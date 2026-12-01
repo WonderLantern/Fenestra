@@ -62,25 +62,42 @@ FxResult fx_overlay_ranges_region(const void *recipe,uint32_t bytes,const uint8_
     return FX_OK;
 }
 
-FxResult fx_overlay_ranges_init(FxOverlayRangeView *view,const void *recipe,uint32_t bytes,
-                                 const FxOverlayRangeOriginal *source) {
+static FxResult init_view(FxOverlayRangeView *view,const void *recipe,uint32_t bytes,
+                          const FxOverlayRangeOriginal *source,const FxOverlayRangeIO *io) {
     if(!view)return FX_ARGUMENT;
     *view=(FxOverlayRangeView){0};
-    if(!source || !source->data || !source->bytes || source->offset>UINT64_MAX-source->bytes ||
-       (uintptr_t)source->data>UINTPTR_MAX-source->bytes)return FX_ARGUMENT;
+    if(!source || !source->bytes || source->offset>UINT64_MAX-source->bytes)return FX_ARGUMENT;
+    if(io) {
+        if(!io->read || source->data)return FX_ARGUMENT;
+    } else if(!source->data || (uintptr_t)source->data>UINTPTR_MAX-source->bytes)return FX_ARGUMENT;
     const uint8_t *version;
     FxResult result=select_version(recipe,bytes,source->application_sha256,&version);
     if(result!=FX_OK)return result;
     if(wide(version+96)!=source->offset || word(version+104)!=source->bytes)return FX_INTEGRITY;
     *view=(FxOverlayRangeView){.recipe=recipe,.recipe_bytes=bytes,.version=version,
         .original=source->data,.bytes=source->bytes,.segments=word(version+112),
-        .segment_count=word(version+108)};
+        .segment_count=word(version+108),.original_offset=source->offset};
+    if(io)view->io=*io;
     fx_sha256_init(&view->original_hash);
     fx_sha256_init(&view->result_hash);
     return FX_OK;
 }
 
-/* Return one contiguous span from the original or a replacement. Binary
+FxResult fx_overlay_ranges_init(FxOverlayRangeView *view,const void *recipe,uint32_t bytes,
+                                 const FxOverlayRangeOriginal *source) {
+    return init_view(view,recipe,bytes,source,NULL);
+}
+
+FxResult fx_overlay_ranges_init_io(FxOverlayRangeView *view,const void *recipe,uint32_t bytes,
+    const FxOverlayRangeOriginal *source,const FxOverlayRangeIO *io) {
+    if(!io) {
+        if(view)*view=(FxOverlayRangeView){0};
+        return FX_ARGUMENT;
+    }
+    return init_view(view,recipe,bytes,source,io);
+}
+
+/* Return one contiguous replacement span, or NULL for original bytes. Binary
  * search keeps seeks practical for recipes with many independent segments. */
 static const uint8_t *span(const FxOverlayRangeView *view,uint32_t at,uint32_t *length) {
     uint32_t low=0u,high=view->segment_count;
@@ -101,36 +118,85 @@ static const uint8_t *span(const FxOverlayRangeView *view,uint32_t at,uint32_t *
         end=start;
     }
     *length=end-at;
-    return view->original+at;
+    return NULL;
+}
+
+static FxResult verify_chunk(FxOverlayRangeView *view,const uint8_t *original,uint32_t bytes) {
+    FxSha256 original_hash=view->original_hash,result_hash=view->result_hash;
+    FxResult result=fx_sha256_update(&original_hash,original,bytes);
+    if(result!=FX_OK)return result;
+    uint32_t used=0u;
+    while(used<bytes) {
+        uint32_t count;
+        const uint8_t *data=span(view,view->verify_offset+used,&count);
+        if(!data)data=original+used;
+        if(count>bytes-used)count=bytes-used;
+        result=fx_sha256_update(&result_hash,data,count);
+        if(result!=FX_OK)return result;
+        used+=count;
+    }
+    view->original_hash=original_hash;
+    view->result_hash=result_hash;
+    view->verify_offset+=used;
+    if(view->verify_offset<view->bytes)return FX_BUSY;
+    uint8_t original_digest[32],output[32];
+    fx_sha256_final(&view->original_hash,original_digest);
+    fx_sha256_final(&view->result_hash,output);
+    if(memcmp(original_digest,view->version+32u,32u) || memcmp(output,view->version+64u,32u)) {
+        view->verified=2u;
+        return FX_INTEGRITY;
+    }
+    view->verified=1u;
+    return FX_OK;
 }
 
 FxResult fx_overlay_ranges_verify(FxOverlayRangeView *view) {
     if(!view || !view->version)return FX_STATE;
     if(view->verified==1u)return FX_OK;
     if(view->verified==2u)return FX_INTEGRITY;
-    uint32_t budget=view->bytes-view->verify_offset;
-    if(budget>FX_RANGE_VERIFY_STEP)budget=FX_RANGE_VERIFY_STEP;
-    FxResult result=fx_sha256_update(&view->original_hash,view->original+view->verify_offset,budget);
+    if(!view->original)return FX_ARGUMENT;
+    uint32_t bytes=view->bytes-view->verify_offset;
+    if(bytes>FX_RANGE_VERIFY_STEP)bytes=FX_RANGE_VERIFY_STEP;
+    return verify_chunk(view,view->original+view->verify_offset,bytes);
+}
+
+static int destination_valid(const FxOverlayRangeView *view,void *destination,uint32_t bytes) {
+    uintptr_t target=(uintptr_t)destination;
+    if((!destination && bytes) || target>UINTPTR_MAX-bytes)return 0;
+    if(!bytes)return 1;
+    if(view->original && target<(uintptr_t)view->original+view->bytes &&
+       (uintptr_t)view->original<target+bytes)return 0;
+    return !(target<(uintptr_t)view->recipe+view->recipe_bytes && (uintptr_t)view->recipe<target+bytes) &&
+           !(target<(uintptr_t)view+sizeof(*view) && (uintptr_t)view<target+bytes);
+}
+
+static FxResult read_original(const FxOverlayRangeView *view,uint32_t offset,void *destination,
+                              uint32_t bytes,uint32_t *actual) {
+    *actual=0u;
+    if(view->original) {
+        memcpy(destination,view->original+offset,bytes);
+        *actual=bytes;
+        return FX_OK;
+    }
+    uint32_t count=0u;
+    FxResult result=view->io.read(view->io.context,view->original_offset+offset,destination,bytes,&count);
+    if(count>bytes || (result!=FX_OK && count) || (result==FX_OK && !count))return FX_IO;
+    if(result==FX_OK)*actual=count;
+    return result;
+}
+
+FxResult fx_overlay_ranges_verify_io(FxOverlayRangeView *view,void *scratch,uint32_t scratch_bytes) {
+    if(!view || !view->version)return FX_STATE;
+    if(view->verified==1u)return FX_OK;
+    if(view->verified==2u)return FX_INTEGRITY;
+    if(!scratch_bytes || !destination_valid(view,scratch,scratch_bytes))return FX_ARGUMENT;
+    uint32_t bytes=view->bytes-view->verify_offset;
+    if(bytes>FX_RANGE_VERIFY_STEP)bytes=FX_RANGE_VERIFY_STEP;
+    if(bytes>scratch_bytes)bytes=scratch_bytes;
+    uint32_t actual=0u;
+    FxResult result=read_original(view,view->verify_offset,scratch,bytes,&actual);
     if(result!=FX_OK)return result;
-    while(budget) {
-        uint32_t count;
-        const uint8_t *data=span(view,view->verify_offset,&count);
-        if(count>budget)count=budget;
-        result=fx_sha256_update(&view->result_hash,data,count);
-        if(result!=FX_OK)return result;
-        budget-=count;
-        view->verify_offset+=count;
-    }
-    if(view->verify_offset<view->bytes)return FX_BUSY;
-    uint8_t original[32],output[32];
-    fx_sha256_final(&view->original_hash,original);
-    fx_sha256_final(&view->result_hash,output);
-    if(memcmp(original,view->version+32u,32u) || memcmp(output,view->version+64u,32u)) {
-        view->verified=2u;
-        return FX_INTEGRITY;
-    }
-    view->verified=1u;
-    return FX_OK;
+    return verify_chunk(view,scratch,actual);
 }
 
 FxResult fx_overlay_ranges_read(const FxOverlayRangeView *view,uint32_t offset,
@@ -140,18 +206,23 @@ FxResult fx_overlay_ranges_read(const FxOverlayRangeView *view,uint32_t offset,
     if(view->verified!=1u)return FX_STATE;
     if(offset>view->bytes)return FX_BOUNDS;
     if(bytes>view->bytes-offset)bytes=view->bytes-offset;
-    uintptr_t target=(uintptr_t)destination;
-    if(target>UINTPTR_MAX-bytes)return FX_ARGUMENT;
     /* A caller cannot use read to overwrite its source recipe or original. */
-    if(bytes && ((target<(uintptr_t)view->original+view->bytes && (uintptr_t)view->original<target+bytes) ||
-       (target<(uintptr_t)view->recipe+view->recipe_bytes && (uintptr_t)view->recipe<target+bytes) ||
-       (target<(uintptr_t)view+sizeof(*view) && (uintptr_t)view<target+bytes)))return FX_ARGUMENT;
+    if(!destination_valid(view,destination,bytes))return FX_ARGUMENT;
     uint32_t copied=0u;
     while(copied<bytes) {
         uint32_t count;
         const uint8_t *data=span(view,offset+copied,&count);
         if(count>bytes-copied)count=bytes-copied;
-        memcpy((uint8_t *)destination+copied,data,count);
+        if(data)memcpy((uint8_t *)destination+copied,data,count);
+        else {
+            uint32_t received=0u;
+            FxResult result=read_original(view,offset+copied,(uint8_t *)destination+copied,count,&received);
+            if(result!=FX_OK) {
+                *actual=copied;
+                return result;
+            }
+            count=received;
+        }
         copied+=count;
     }
     *actual=copied;

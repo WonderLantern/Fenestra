@@ -10,7 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'host'))
-from range_substitution import pack
+from range_substitution import pack, HEADER, VERSION, SEGMENT
 
 
 class RangeSubstitutionTests(unittest.TestCase):
@@ -70,3 +70,38 @@ class RangeSubstitutionTests(unittest.TestCase):
             bad_hash['versions'][0]['original_sha256'] = hashlib.sha256(b'wrong').hexdigest()
             with self.assertRaises(ValueError):
                 pack(bad_hash, directory)
+
+    def test_component_reference_at_64_bit_resource_offset(self):
+        # A small original component can describe a window far into a source.
+        # Packing must seek relative to the component, while FNR1 retains the
+        # provider's full-width offsets. No padded full-chip copy is required.
+        (ROOT / 'build').mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / 'build', prefix='ranges-base-') as tmp:
+            directory = Path(tmp)
+            original = bytes(range(256))
+            (directory / 'component.bin').write_bytes(original)
+            (directory / 'change.bin').write_bytes(b'ABCD')
+            base = 0x10000160000
+            version = {'application_sha256': '11' * 32, 'original': 'component.bin',
+                       'original_base': hex(base),
+                       'region': {'start': base + 16, 'end': base + 80},
+                       'segments': [{'start': base + 30, 'end': base + 34,
+                                     'file': 'change.bin'}]}
+            manifest = {'schema': 'fenestra.range-substitution/v1', 'versions': [version]}
+            recipe = pack(manifest, directory)
+            identity, original_hash, output_hash, offset, length, count, table, _ = (
+                VERSION.unpack_from(recipe, HEADER.size))
+            expected = bytearray(original[16:80])
+            expected[14:18] = b'ABCD'
+            self.assertEqual((offset, length, count), (base + 16, 64, 1))
+            self.assertEqual(original_hash, hashlib.sha256(original[16:80]).digest())
+            self.assertEqual(output_hash, hashlib.sha256(expected).digest())
+            self.assertEqual(SEGMENT.unpack_from(recipe, table)[:2], (14, 18))
+            for invalid_base in [base + 17, base - 256]:
+                version['original_base'] = invalid_base
+                with self.assertRaises(ValueError):
+                    pack(manifest, directory)
+            version['original_base'] = base
+            version['application_sha256'] = '11' * 31 + '  '
+            with self.assertRaises(ValueError):
+                pack(manifest, directory)

@@ -28,7 +28,7 @@ Original and source files are opened read-only with O_NOATIME. All files created
 
 A module may ship one FNR1 recipe containing multiple compatible firmware versions. Each version supplies the exact original application SHA-256, a source region, multiple non-overlapping replacement segments and replacement content. A provider gives the runtime the original read-only region and current application identity. The runtime selects one exact identity, checks the region geometry and verifies the original and resulting view before exposing reads.
 
-Coordinates are byte offsets into the supplied original image. Start is inclusive and end is exclusive. Segments keep their original lengths. Different versions may describe different regions, segment locations and content. The packer rejects overlaps and duplicate identities. The runtime rejects overlaps and ambiguous matches for the current identity. An unsupported application identity returns FX_EMPTY so the caller can keep its original path.
+Coordinates are byte offsets in the provider's source address space. Start is inclusive and end is exclusive. The provider may represent a file, a partition or a NOR read window. Segments keep their original lengths. Different versions may describe different regions, segment locations and content. The packer rejects overlaps and duplicate identities. The runtime rejects overlaps and ambiguous matches for the current identity. An unsupported application identity returns FX_EMPTY so the caller can keep its original path.
 
 Prepare a manifest beside the original reference and replacement fragments.
 
@@ -51,17 +51,47 @@ Prepare a manifest beside the original reference and replacement fragments.
 
 Add more version records for other supported images. An optional original_sha256 pins the declared original region before packaging. Build the recipe with the common entry point.
 
+Each version may also specify original_base, the provider coordinate of byte
+zero in its original reference file. It defaults to zero. For example, an
+application component beginning at chip offset 0x160000 can use
+`"original_base": "0x160000"` while its region and segments use chip offsets.
+The packer seeks to `region.start - original_base` in that component. The
+reference needs only the selected region. FNR1 retains the provider coordinates
+and its existing wire format. Region and replacement choices belong to the
+module, so a new range recipe uses the same Core and Port build.
+
 ```sh
 python fenestra.py range-substitution --manifest replacement.json --output module-data.fnr
 ```
 
 The packer stores hashes and replacement segments. The original image stays local. A module can bundle the recipe as data or load it from the card. The runtime borrows immutable provider-owned recipe bytes and an original read-only region. Call fx_overlay_ranges_init, then fx_overlay_ranges_verify in a worker, yielding on FX_BUSY. Verification processes at most 64 KiB per call. Once verified, fx_overlay_ranges_read composes reads from the original bytes and replacement spans. Random reads use a binary search over sorted segments. RAM usage scales with replacement data and descriptors.
 
+For a source accessed through a driver, supply FxOverlayRangeIO to
+fx_overlay_ranges_init_io, with the same source geometry and identity and a
+null source.data. Its callback receives an absolute provider offset. The
+Port owns the original read operation, access width, alignment, serialization
+and source lifetime. Use fx_overlay_ranges_verify_io with worker-owned scratch
+storage. Each call accepts at most the smaller of 64 KiB and scratch capacity.
+Short reads advance by their accepted byte count. A busy or failed source
+read leaves verification progress intact for retry. Scratch is borrowed only
+for the call. Original source bytes and recipe bytes remain immutable until
+all reads finish. The provider must prevent its destination from aliasing its
+own backing storage.
+
+After verification, fx_overlay_ranges_read accepts both source types.
+Fully replaced spans come directly from the recipe. Gaps are read through
+the provider. If a later source read fails, actual reports the accepted prefix,
+including any preceding replacement bytes. A caller resumes at offset plus
+actual. No-progress success and inconsistent callback byte counts return
+FX_IO. Provider errors propagate to the caller.
+
 Linux consumers of regular resource files can apply the same recipe at the
 original path. Pass the application SHA-256 and the recipe SHA-256 separately.
 Recipe coordinates are offsets in the target file. The helper composes a RAM
 copy of the file using only the selected fragments, then publishes it through
-the same read-only mount used for whole-file replacement. Both the recipe and
+the same read-only mount used for whole-file replacement. Verification reads
+the private RAM snapshot through the shared callback backend with 4 KiB scratch
+storage. Both the recipe and
 the target file must fit the configured byte limit. The range mount serves
 data and uses Linux's no-execute flag.
 
@@ -74,7 +104,73 @@ If its current view is already replaced, unmount that view first to expose the
 original. A missing identity, incorrect original region, or rejected recipe
 leaves the current target visible.
 
-A direct CPU load or instruction fetch from the old NOR mapping still follows that mapping. A platform adapter must publish RAM shadow pages through the applicable MMU or reroute the resource consumer to the range reader. DMA consumers need their own mapping and cache handling. These physical ZR/Z9 mapping and consumer bindings are still outstanding. Retain both the recipe and original mapping until all users have finished.
+A direct CPU load or instruction fetch from the old NOR mapping still follows that mapping. A platform adapter must publish RAM shadow pages through the applicable MMU or reroute the resource consumer to the range reader. DMA consumers need their own mapping and cache handling. Original-consumer hooks and transparent CPU/DMA remapping remain unimplemented; the read service and composition APIs below do not install them. Retain both the recipe and original mapping until all users have finished.
+
+The existing original applications contain the NOR layout records used for
+offline coordinate inspection. Run host/inspect_nor_layout.py with --target
+and --firmware to validate the complete original fingerprint and decode them.
+The original ZR C1.10 and Z9 C5.32 tables independently describe these windows.
+
+| Region | ZR C1.10 mapped window | Z9 C5.32 mapped window |
+| --- | --- | --- |
+| LOADER | [0x40000000, 0x40160000) | [0x40000000, 0x40160000) |
+| SOLID | [0x40160000, 0x46400000) | [0x40160000, 0x45980000) |
+| SNOR_USER | [0x46400000, 0x48000000) | [0x45980000, 0x48000000) |
+
+The 40-byte records begin at application file offset 0x53b3280 on ZR and
+0x4db9d80 on Z9. Their label pointers address RAM, and their mapped and
+physical window addresses match in these static records. Chip-relative
+offsets subtract the window origin. This verifies the original layout and
+address conversion. Runtime alias publication, cached copies and accelerator
+visibility still require the corresponding Port implementation. Runtime
+source adapters get their geometry from their profile. No module fragment
+location is encoded in the shared range reader.
+
+### NOR read service and multi-module views
+
+Both Ports generate `camera.nor/v1` from their independently decoded layout
+records. The same Core implements the service. Open the DEVICE binding through
+the normal module SDK. `q.arg[2] = FX_NOR_QUERY` returns `FxNorInfo`, including
+chip coordinates, the original application identity and the maximum request
+size. `FX_NOR_READ` takes `FxNorRead { offset, bytes, reserved=0 }` in `q.data`.
+It returns copied data in `reply.data`; advance by `reply.bytes`, as reads can
+be short. `q.arg[3]` must be zero. The service has no write/erase/command opcode.
+Geometry discovery does not access the device. Reading checks each touched
+translation against the expected physical NOR before performing aligned
+32-bit loads. An unmapped or RAM-shadowed source returns `FX_STATE`.
+
+`FxNorWindow` is the shared backend for that service and for native consumers.
+Its Port-supplied `words` callback performs aligned reads; the common adapter
+handles unaligned starts, partial words and source bounds without reading
+beyond the declared window. It accepts at most 256 bytes per call. This backend
+requires a stable read window and controller mode during the synchronous call;
+it does not acquire a native controller lock or alter controller registers.
+Actual concurrent original updater/settings activity remains unqualified.
+
+For several modules, verify each selected FNR1 through the same original IO
+provider and pass their views to `fx_nor_view_init`. It fills caller-owned
+`FxNorFragment` storage and reports the required descriptor count when capacity
+is insufficient. There is no compiled module-count limit. Original verification
+regions may overlap; only overlapping replacement segments conflict. Conflicts
+fail publication instead of choosing an implicit winning module. Descriptors
+are sorted by address with an O(n log n) heap sort.
+
+The resulting `FxNorView` is immutable. `fx_nor_view_read` combines original
+gaps with replacement data, including requests spanning several modules.
+Provider failure returns the accepted prefix in `actual`, allowing a retry at
+the next byte. `fx_nor_view_apply` instead updates just the replacement spans
+in a RAM buffer already filled by an original reader. This supports a consumer
+adapter that preserves the original reader's request/completion semantics.
+Only the actual bytes returned by that reader belong in the apply call.
+The destination must be owned RAM; the service does not convert an original
+NOR pointer into writable memory.
+
+Changing the enabled module set builds a new view with separate descriptor
+storage. Publish it at the consumer's own synchronization point. Keep the old
+view, backing IO and recipe owners alive until all existing reads or open
+resources using it finish. `fx_nor_view_init` does not publish a global pointer,
+retire a previous view, or free module-owned data. Admission and lifetime remain
+with the caller's normal owner/consumer mechanism.
 
 ## Shared RTOS snapshot service
 

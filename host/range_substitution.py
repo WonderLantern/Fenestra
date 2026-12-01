@@ -23,7 +23,10 @@ def integer(value, name):
 def digest(value):
     if not isinstance(value, str) or len(value) != 64:
         raise ValueError('application_sha256 must contain 64 hexadecimal characters')
-    return bytes.fromhex(value)
+    data = bytes.fromhex(value)
+    if len(data) != 32:
+        raise ValueError('application_sha256 must contain exactly 32 bytes')
+    return data
 
 
 def pack(manifest, directory):
@@ -46,12 +49,15 @@ def pack(manifest, directory):
         end = integer(version['region']['end'], 'region end')
         if start >= end or end - start > MAX_U32:
             raise ValueError('region must have 1..UINT32_MAX bytes')
+        original_base = integer(version.get('original_base', 0), 'original base')
+        if start < original_base:
+            raise ValueError('region precedes original image base')
         original_path = directory / version['original']
         with original_path.open('rb') as source:
             source.seek(0, 2)
-            if end > source.tell():
+            if end - original_base > source.tell():
                 raise ValueError('region exceeds original image')
-            source.seek(start)
+            source.seek(start - original_base)
             original = source.read(end - start)
         if len(original) != end - start:
             raise ValueError('short original image')

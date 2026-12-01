@@ -8,7 +8,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
@@ -135,6 +134,17 @@ static int write_fragment(int fd,uint64_t offset,const uint8_t *data,uint32_t by
     return 0;
 }
 
+static FxResult read_snapshot(void *context,uint64_t offset,void *data,uint32_t bytes,uint32_t *actual) {
+    *actual=0u;
+    if(offset>INT64_MAX)return FX_BOUNDS;
+    int fd=*(const int *)context;
+    ssize_t count;
+    do {count=pread(fd,data,bytes,(off_t)offset);} while(count<0 && errno==EINTR);
+    if(count<0)return FX_IO;
+    *actual=(uint32_t)count;
+    return FX_OK;
+}
+
 static int compose_ranges(int source,int target,int stage,const struct stat *source_stat,
                           const struct stat *target_stat,const uint8_t digest[32],
                           const uint8_t identity[32],uint64_t limit) {
@@ -150,7 +160,6 @@ static int compose_ranges(int source,int target,int stage,const struct stat *sou
     uint8_t *recipe=malloc(recipe_bytes);
     if(!recipe)return -1;
     size_t snapshot_bytes=(size_t)target_stat->st_size;
-    void *snapshot=MAP_FAILED;
     int result=-1;
     if(read_recipe(source,recipe,recipe_bytes,digest))goto done;
 
@@ -175,15 +184,14 @@ static int compose_ranges(int source,int target,int stage,const struct stat *sou
         errno=ESTALE;
         goto done;
     }
-    snapshot=mmap(NULL,snapshot_bytes,PROT_READ,MAP_PRIVATE,stage,0);
-    if(snapshot==MAP_FAILED)goto done;
-    FxOverlayRangeOriginal original={.data=(const uint8_t *)snapshot+region.offset,
-        .bytes=region.bytes,.offset=region.offset};
+    FxOverlayRangeOriginal original={.bytes=region.bytes,.offset=region.offset};
     memcpy(original.application_sha256,identity,sizeof(original.application_sha256));
+    FxOverlayRangeIO io={.context=&stage,.read=read_snapshot};
     FxOverlayRangeView view;
-    FxResult verified=fx_overlay_ranges_init(&view,recipe,recipe_bytes,&original);
+    FxResult verified=fx_overlay_ranges_init_io(&view,recipe,recipe_bytes,&original,&io);
     if(verified==FX_OK) {
-        do {verified=fx_overlay_ranges_verify(&view);} while(verified==FX_BUSY);
+        uint8_t scratch[4096];
+        do {verified=fx_overlay_ranges_verify_io(&view,scratch,sizeof(scratch));} while(verified==FX_BUSY);
     }
     if(verified!=FX_OK){errno=EBADMSG;goto done;}
     for(uint32_t i=0;i<view.segment_count;++i) {
@@ -199,7 +207,6 @@ static int compose_ranges(int source,int target,int stage,const struct stat *sou
 done:
     {
         int saved=errno;
-        if(snapshot!=MAP_FAILED)munmap(snapshot,snapshot_bytes);
         free(recipe);
         errno=saved;
     }
