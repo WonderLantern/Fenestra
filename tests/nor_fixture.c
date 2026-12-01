@@ -29,6 +29,31 @@ static FxResult words(void *context,uint64_t mapped,uint64_t physical,uint32_t *
         out[i]=(uint32_t)p[4u*i]|(uint32_t)p[4u*i+1u]<<8|(uint32_t)p[4u*i+2u]<<16|(uint32_t)p[4u*i+3u]<<24;
     return FX_OK;
 }
+static int32_t lock_result,unlock_result,held;
+static uint32_t unlocked;
+static int32_t try_lock(int32_t id) {
+    assert(id==7 && !held);
+    if(!lock_result)held=id;
+    return lock_result;
+}
+static int32_t unlock(int32_t id) {
+    assert(id==7 && held==id);++unlocked;held=0;
+    return unlock_result;
+}
+static FxResult guarded_backend(void *context,uint64_t mapped,uint64_t physical,uint32_t *out,uint32_t count) {
+    assert(held==7);return words(context,mapped,physical,out,count);
+}
+typedef struct {uint8_t *data;uint32_t allocations,releases,fail_release;} Arena;
+static FxResult reserve_image(void *context,uint32_t bytes,FxOverlayAllocation *out) {
+    Arena *arena=context;assert(!arena->data);
+    arena->data=malloc(bytes);assert(arena->data);++arena->allocations;
+    *out=(FxOverlayAllocation){arena->data,bytes,arena->allocations};return FX_OK;
+}
+static FxResult release_image(void *context,uint64_t token) {
+    Arena *arena=context;assert(token==arena->allocations && arena->data);++arena->releases;
+    if(arena->fail_release)return FX_IO;
+    free(arena->data);arena->data=NULL;return FX_OK;
+}
 static void prepare(FxOverlayRangeView *out,const uint8_t *recipe,uint32_t bytes,
                     const uint8_t identity[32],FxOverlayRangeIO io) {
     FxOverlayRangeRegion region;
@@ -105,5 +130,94 @@ int main(int argc,char **argv) {
     assert(fx_nor_window_read(&window,base+8190u,original,4u,&actual)==FX_ARGUMENT);
     assert(fx_nor_view_read(&view,base+8190u,original,4u,&actual)==FX_ARGUMENT);
     assert(fx_nor_view_apply(&view,base+8190u,original,4u)==FX_ARGUMENT);
+    window.geometry=bus.geometry;
+    /* The actual native poll contract: no backend access while another task
+     * owns the controller; every successful acquisition releases on all paths. */
+    int32_t mutex=7;
+    FxNorGuard guard={&mutex,try_lock,unlock,{&bus,guarded_backend}};
+    FxNorWindow locked={bus.geometry,{&guard,fx_nor_guarded_words}};
+    calls=bus.calls;lock_result=-50;
+    assert(fx_nor_window_read(&locked,base,buffer,4u,&actual)==FX_BUSY && !actual);
+    assert(bus.calls==calls && !unlocked);
+    lock_result=-41;
+    assert(fx_nor_window_read(&locked,base,buffer,4u,&actual)==FX_STATE && !actual);
+    assert(bus.calls==calls && !unlocked);
+    lock_result=0;bus.fail_at=bus.geometry.mapped;
+    assert(fx_nor_window_read(&locked,base,buffer,4u,&actual)==FX_BUSY && !actual);
+    assert(!held && unlocked==1u);
+    bus.fail_at=0u;unlock_result=-1;memset(buffer,0x55,4u);
+    assert(fx_nor_window_read(&locked,base,buffer,4u,&actual)==FX_CLOSE && !actual);
+    assert(!held && unlocked==2u && buffer[0]==0x55);
+    unlock_result=0;
+    assert(fx_nor_window_read(&locked,base,buffer,4u,&actual)==FX_OK && actual==4u);
+    assert(!held && unlocked==3u && !memcmp(buffer,original,4u));
+    /* A native resource keeps one lease across all of its reads, including
+     * a later original callback. Publication never silently switches it. */
+    FxNorStore store,other;
+    assert(fx_nor_store_init(&store,io,base,original_bytes)==FX_OK);
+    assert(fx_nor_store_init(&other,io,base,original_bytes)==FX_OK);
+    FxNorSnapshot first_snapshot={.view=&view},second_snapshot={.view=&next};
+    FxNorReadLease old={0},fresh={0},absent={0};uint64_t revision=0u;
+    assert(fx_nor_store_open(&store,&absent)==FX_EMPTY);
+    assert(fx_nor_store_publish(&store,1u,&first_snapshot,&revision)==FX_OK && revision==2u);
+    assert(fx_nor_store_open(&store,&old)==FX_OK);
+    assert(fx_nor_store_publish(&other,1u,&first_snapshot,&revision)==FX_STATE && revision==1u);
+    assert(fx_nor_store_publish(&store,1u,&second_snapshot,&revision)==FX_STALE && revision==2u);
+    assert(fx_nor_store_publish(&store,2u,&second_snapshot,&revision)==FX_OK && revision==3u);
+    assert(fx_nor_store_open(&store,&fresh)==FX_OK);
+    assert(fx_nor_store_collect(&store,&first_snapshot)==FX_BUSY);
+    assert(fx_nor_lease_read(&old,base+9000u,buffer,4u,&actual)==FX_OK && !memcmp(buffer,"WXYZ",4u));
+    assert(fx_nor_lease_read(&fresh,base+9000u,buffer,4u,&actual)==FX_OK && !memcmp(buffer,original+9000u,4u));
+    assert(fx_nor_lease_apply(&old,base+9000u,buffer,4u)==FX_OK && !memcmp(buffer,"WXYZ",4u));
+    assert(fx_nor_lease_apply(&old,base,&old,1u)==FX_ARGUMENT);
+    assert(fx_nor_store_publish(&store,3u,NULL,&revision)==FX_OK && revision==4u);
+    assert(fx_nor_store_open(&store,&absent)==FX_EMPTY);
+    assert(fx_nor_store_collect(&store,&second_snapshot)==FX_BUSY);
+    FxNorReadLease copied=old;
+    assert(fx_nor_store_close(&copied)==FX_STALE && first_snapshot.readers==1u);
+    atomic_store(&store.gate,1u);
+    assert(fx_nor_store_close(&old)==FX_BUSY && old.self==&old);
+    assert(fx_nor_store_open(&store,&absent)==FX_BUSY);
+    atomic_store(&store.gate,0u);
+    assert(fx_nor_store_close(&old)==FX_OK && fx_nor_store_close(&old)==FX_STALE);
+    assert(fx_nor_store_collect(&store,&first_snapshot)==FX_OK && !first_snapshot.store);
+    assert(fx_nor_store_collect(&other,&second_snapshot)==FX_STALE);
+    assert(fx_nor_store_close(&fresh)==FX_OK);
+    assert(fx_nor_store_collect(&store,&second_snapshot)==FX_OK && !store.snapshots);
+    /* Pointer consumers get a complete owned RAM image, never the original
+     * XIP pointer. BUSY resumes an accepted prefix; borrowed storage survives
+     * module selection changes and cancellation until native completion. */
+    Arena arena={0};FxOverlayMemory memory={&arena,reserve_image,release_image};
+    FxNorImage materialized={0};const uint8_t *data=NULL;uint32_t size=0u;
+    assert(fx_nor_image_begin(&materialized,&store,base+8000u,2000u,memory)==FX_EMPTY && !arena.allocations);
+    assert(fx_nor_store_publish(&store,4u,&first_snapshot,&revision)==FX_OK && revision==5u);
+    assert(fx_nor_image_begin(&materialized,&store,base+8000u,2000u,memory)==FX_OK);
+    bus.fail_at=window.geometry.mapped+8256u;
+    assert(fx_nor_image_step(&materialized,2000u)==FX_BUSY && materialized.copied>0u);
+    assert(fx_nor_image_borrow(&materialized,&data,&size)==FX_STATE && !data && !size);
+    bus.fail_at=0u;
+    FxResult progress;
+    do {progress=fx_nor_image_step(&materialized,511u);}while(progress==FX_BUSY);
+    assert(progress==FX_OK);
+    assert(fx_nor_store_publish(&store,5u,&second_snapshot,&revision)==FX_OK && revision==6u);
+    assert(fx_nor_store_collect(&store,&first_snapshot)==FX_BUSY);
+    assert(fx_nor_image_borrow(&materialized,&data,&size)==FX_OK && size==2000u);
+    assert(data!=original+8000u && !memcmp(data+190u,"ABCD",4u) && !memcmp(data+1000u,"WXYZ",4u));
+    assert(fx_nor_image_cancel(&materialized)==FX_BUSY && !arena.releases);
+    atomic_store(&store.gate,1u);
+    assert(fx_nor_image_finish(&materialized)==FX_BUSY && arena.releases==1u && !arena.data);
+    atomic_store(&store.gate,0u);
+    assert(fx_nor_image_finish(&materialized)==FX_OK && arena.releases==1u);
+    assert(fx_nor_store_collect(&store,&first_snapshot)==FX_OK);
+    /* An uncertain RAM release must not be retried or make its snapshot
+     * collectible. Keep evidence/ownership until a real recovery decision. */
+    assert(fx_nor_image_begin(&materialized,&store,base+8000u,2000u,memory)==FX_OK);
+    arena.fail_release=1u;
+    assert(fx_nor_image_cancel(&materialized)==FX_CLOSE && arena.releases==2u);
+    assert(fx_nor_image_cancel(&materialized)==FX_CLOSE && arena.releases==2u);
+    assert(fx_nor_store_publish(&store,6u,NULL,&revision)==FX_OK);
+    assert(fx_nor_store_collect(&store,&second_snapshot)==FX_BUSY);
+    /* Test allocator's final process cleanup; production does not do this. */
+    free(arena.data);
     free(a);free(b);free(original);return 0;
 }

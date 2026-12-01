@@ -173,22 +173,37 @@ def load(target,firmware):
 
 def generate(target,firmware,output):
     from inspect_nor_layout import decode_layout
+    from inspect_nor_access import verify_nor_access
     p,data=load(target,firmware);out=Path(output)
     if not out.resolve().is_relative_to(ROOT) or out.exists():raise ValueError('new owned binding output required')
     out.mkdir(parents=True)
     records=[];lines=['/* Generated from a complete pinned original image. */',
                      'static const FxNamedBinding fx_target_bindings[]={']
     nor=decode_layout(data,p['nor_layout_offset'],BASE)
+    nor_access=verify_nor_access(target,data)
     origin=nor[0]['mapped_start'];length=nor[-1]['mapped_end']-origin
     lines.insert(1, '#include "fenestra_nor_sdk.h"\n'
-        'static const FxNorGeometry fx_target_nor_geometry={'
-        f'UINT64_C({origin}),UINT64_C({origin}),0u,UINT64_C({length})'+'};\n'
+        'static const FxNorNative fx_target_nor={.window={'
+        f'{{UINT64_C({origin}),UINT64_C({origin}),0u,UINT64_C({length})}},'
+        '{(void *)&fx_target_nor.guard,fx_nor_guarded_words}},.guard={'
+        f'(const volatile int32_t *)UINT64_C({nor_access["request_mutex"]}),'
+        f'(int32_t (*)(int32_t))UINT64_C({nor_access["try_lock"]}),'
+        f'(int32_t (*)(int32_t))UINT64_C({nor_access["unlock"]}),'
+        '{NULL,fx_native_nor_read_words}}};\n'
         'static FxResult fx_target_nor_resource(void *context,uint32_t op,const FxNamedBinding *binding,'
         'FxPlatformOwner *owner,uint64_t token,uint64_t *cookie,const FxServiceRequest *q,FxServiceReply *a) {\n'
-        '    (void)context;return fx_native_nor_resource(&fx_target_nor_geometry,op,binding,owner,token,cookie,q,a);\n}')
+        '    (void)context;return fx_native_nor_resource(&fx_target_nor,op,binding,owner,token,cookie,q,a);\n}')
     lines.append('{"camera.nor",FX_BIND_DEVICE,FX_CALL_DEVICE,1,FX_BIND_PROVIDER,FX_SDK_BINDING,0,(uintptr_t)fx_target_nor_resource,{0}},')
     records.append(dict(name='camera.nor',kind='device',abi='device',version=1,native_provider=True,
                         origin='src/native_nor.c:fx_native_nor_resource',read_only=True))
+    lines.append('{"camera.nor.window",FX_BIND_TABLE,FX_CALL_BYTES,1,FX_BIND_READ|FX_BIND_ESCAPE,FX_SDK_BINDING,'
+                 'sizeof(FxNorWindow),(uintptr_t)&fx_target_nor.window,{0}},')
+    records.append(dict(name='camera.nor.window',kind='table',abi='native-FxNorWindow',version=1,
+                        bytes=48,native_provider=True,read_only=True,lifetime='Port; retained through reboot'))
+    lines.append('{"camera.nor.api",FX_BIND_TABLE,FX_CALL_BYTES,1,FX_BIND_READ|FX_BIND_ESCAPE,FX_SDK_BINDING|FX_SDK_NATIVE,'
+                 'sizeof(FxNorApi),(uintptr_t)&fx_native_nor_api,{0}},')
+    records.append(dict(name='camera.nor.api',kind='table',abi='native-FxNorApi',version=1,
+                        bytes=160,native_provider=True,read_only=True,lifetime='Core; retained through reboot'))
     for name,address in p['functions'].items():
         at=address-BASE;original=data[at:at+16]
         if at<0 or len(original)!=16 or not any(original):raise ValueError('missing native function '+name)
@@ -275,6 +290,7 @@ def generate(target,firmware,output):
                 native_condition_abi=verify_ui_condition_abi(target,data),
                 native_card_capacity=verify_card_capacity(target,data),
                 native_nor_layout=nor,
+                native_nor_access=nor_access,
                 runtime_hooks_and_devices_qualified=False,
                 registered_native_providers=['core.schedule','core.resources','core.capacity','rtos.mappings','rtos.events','core.machine','core.memory','card.files','core.hooks','core.tick','core.services','camera.nor'])
     (out/'bindings.json').write_text(json.dumps(result,indent=2)+'\n')

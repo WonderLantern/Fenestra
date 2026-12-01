@@ -73,8 +73,8 @@
     },
     {
       "path": "docs/api-reference.md",
-      "bytes": 9437,
-      "sha256": "84965efbae519b6a55969b69c0f945fac04cc5d5424f72a6b5db1d402d114960",
+      "bytes": 9502,
+      "sha256": "353fc74871da100a55267ae340b2be9374d00231a99303c7aa6c13b7197b7864",
       "origin": "authored-for-public-distribution",
       "snapshot_sha256": null,
       "transformed": true,
@@ -113,8 +113,8 @@
     },
     {
       "path": "docs/file-substitution.md",
-      "bytes": 15128,
-      "sha256": "b62648964da94a2c5ffd8aca06f9c215f59e279c1e96645910a39c45c7e470b7",
+      "bytes": 19639,
+      "sha256": "b0ac71e4776759d1c7e8e6b0529d313fd7bace4a63d4e266bd80b4ac407fcf0e",
       "origin": "authored-for-public-distribution",
       "snapshot_sha256": null,
       "transformed": false,
@@ -150,6 +150,16 @@
       "transformed": true,
       "license": "CC-BY-NC-SA-4.0",
       "additional_permission": "EXCEPTIONS.md"
+    },
+    {
+      "path": "docs/nor-porting.md",
+      "origin": "authored-for-public-distribution",
+      "snapshot_sha256": null,
+      "transformed": false,
+      "license": "CC-BY-NC-SA-4.0",
+      "additional_permission": "EXCEPTIONS.md",
+      "bytes": 3695,
+      "sha256": "9ea3f54ea46ad14f1dd7b1d0677c0ae1bcdf037c7d70a4a56c1881a452dd7f69"
     },
     {
       "path": "docs/porting.md",
@@ -442,6 +452,16 @@
       "additional_permission": "EXCEPTIONS.md"
     },
     {
+      "path": "host/inspect_nor_access.py",
+      "origin": "authored-for-public-distribution",
+      "snapshot_sha256": null,
+      "transformed": false,
+      "license": "CC-BY-NC-SA-4.0",
+      "additional_permission": "EXCEPTIONS.md",
+      "bytes": 3341,
+      "sha256": "0b698ab4c0abf2afd2e4715e9d53fdaa8adf2f68bf80bc0297c89bf5aa805909"
+    },
+    {
       "path": "host/inspect_nor_layout.py",
       "bytes": 3122,
       "sha256": "3dc97a85d048c092011e127ace7d8ccb97f12d0ddc869c0afe455a07a21c7928",
@@ -513,8 +533,8 @@
     },
     {
       "path": "host/platform_profiles.py",
-      "bytes": 23548,
-      "sha256": "66f7e0f96d5fb345688fc021aac8100e7cf3ebfd40b9360949b37205b6253f20",
+      "bytes": 24835,
+      "sha256": "598c910c6fc5168988e350d8eda3e148da66e9dcfb974284a035fe09a3172df4",
       "origin": "project-source",
       "snapshot_sha256": "78a2f74229773e5ba8dbebcbdff0ce4035f3002b413d39d0c9331cd98fb310eb",
       "transformed": true,
@@ -1618,8 +1638,8 @@
       "transformed": false,
       "license": "CC-BY-NC-SA-4.0",
       "additional_permission": "EXCEPTIONS.md",
-      "bytes": 2306,
-      "sha256": "993d02011d11d206b698cb89b3faa78657adef5af5b37d77dce1f81bca6eebe7"
+      "bytes": 6162,
+      "sha256": "7f9335b9d6b6c36ec90191b7745dc230e9b6331b1afa621ec973b7450015b9c6"
     },
     {
       "path": "include/fenestra_nor_sdk.h",
@@ -1628,8 +1648,8 @@
       "transformed": false,
       "license": "CC-BY-NC-SA-4.0",
       "additional_permission": "EXCEPTIONS.md",
-      "bytes": 999,
-      "sha256": "2b4a8cd6dcc8ad7428bf704f998dd1b972f38849b98387d76d22e6709897d882"
+      "bytes": 3558,
+      "sha256": "8b78679d656212cd4c5534d15db8a12de2f9546191caf91f11eebf0e693a0c50"
     },
     {
       "path": "include/fenestra_nvme.h",
@@ -2518,8 +2538,8 @@
       "transformed": false,
       "license": "CC-BY-NC-SA-4.0",
       "additional_permission": "EXCEPTIONS.md",
-      "bytes": 2636,
-      "sha256": "e326b8a27d69604d060f4bf1364e90f68b061b5c19eb1b6517a3c2fa219384f0"
+      "bytes": 3294,
+      "sha256": "aff5d35687a00419102ae7471bc098498826944538c3a8341c1968b2f2386a96"
     },
     {
       "path": "src/native_panic.c",
@@ -2728,8 +2748,8 @@
       "transformed": false,
       "license": "CC-BY-NC-SA-4.0",
       "additional_permission": "EXCEPTIONS.md",
-      "bytes": 8403,
-      "sha256": "dad12b7e1ba43f7607055c644d36b8b165024c19afb57b149a7ef23b20199438"
+      "bytes": 18080,
+      "sha256": "f6190a4d7ac7cf4737b62a6e231e941e077d4111eb67ede59efbeff5a8efabd1"
     },
     {
       "path": "src/observation.c",
@@ -3782,14 +3802,24 @@
       "additional_permission": "EXCEPTIONS.md"
     },
     {
+      "path": "tests/nor_concurrency_fixture.c",
+      "origin": "authored-for-public-distribution",
+      "snapshot_sha256": null,
+      "transformed": false,
+      "license": "CC-BY-NC-SA-4.0",
+      "additional_permission": "EXCEPTIONS.md",
+      "bytes": 2597,
+      "sha256": "1be62cbf995e4bfabbbb087f153e8d44fa4dc39058d16f06f7fc8e0915d67b17"
+    },
+    {
       "path": "tests/nor_fixture.c",
       "origin": "authored-for-public-distribution",
       "snapshot_sha256": null,
       "transformed": false,
       "license": "CC-BY-NC-SA-4.0",
       "additional_permission": "EXCEPTIONS.md",
-      "bytes": 6304,
-      "sha256": "ced45a7a50e6b77e8aec1655aad9fc0f712d7ca140e31af3bee74bea6938f7fd"
+      "bytes": 13397,
+      "sha256": "cc8f358813a10870725cf1a649b0c5aa35bd56bcc84d27d7eca2e67b66059bfe"
     },
     {
       "path": "tests/overlay_ranges_fixture.c",
@@ -3868,8 +3898,8 @@
       "transformed": false,
       "license": "CC-BY-NC-SA-4.0",
       "additional_permission": "EXCEPTIONS.md",
-      "bytes": 4165,
-      "sha256": "24eb1270a39f1facbf22370abf2a09b36b24d93843cdca0c44394395c6d8d5d9"
+      "bytes": 5187,
+      "sha256": "85218a9cb5221639289e6067c8ff83db22573a0e33e89307c1e0357727519db9"
     },
     {
       "path": "tests/test_overlay_ranges.py",

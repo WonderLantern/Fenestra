@@ -142,10 +142,45 @@ translation against the expected physical NOR before performing aligned
 `FxNorWindow` is the shared backend for that service and for native consumers.
 Its Port-supplied `words` callback performs aligned reads; the common adapter
 handles unaligned starts, partial words and source bounds without reading
-beyond the declared window. It accepts at most 256 bytes per call. This backend
-requires a stable read window and controller mode during the synchronous call;
-it does not acquire a native controller lock or alter controller registers.
-Actual concurrent original updater/settings activity remains unqualified.
+beyond the declared window. It accepts at most 256 bytes per call. The native
+backend polls the original NOR request mutex once, checks the translation,
+reads the words, and releases the mutex on every acquired path. Contention
+returns `FX_BUSY` with no copied reply; a failed unlock returns `FX_CLOSE`.
+It never leaves that mutex held across SDK calls or spins waiting for a writer.
+The shared guard also rejects a self-owned nonrecursive mutex or an invalid
+native task context rather than treating it as an acquired lock.
+
+The original request wrappers hold this mutex through worker completion,
+including the mapping/controller restoration. Both model bindings are checked
+independently by `host/inspect_nor_access.py` during Port generation. This
+coordinates with the normal RTOS NOR worker. It does not establish exclusion
+with early boot, panic logging, an independent updater or diagnostic code that
+bypasses that worker. It issues no original update/write/erase request.
+
+Native modules open two additional named TABLE bindings:
+
+| Binding | Native type | Lifetime |
+| --- | --- | --- |
+| `camera.nor.window/v1` | `const FxNorWindow` (48 bytes) | Port, until reboot |
+| `camera.nor.api/v1` | `const FxNorApi` (160 bytes) | Shared Core, until reboot |
+
+`FX_BIND_DESCRIBE` supplies their addresses under the existing native binding
+contract. The API table requires `FX_SDK_BINDING | FX_SDK_NATIVE`; check its
+`abi` and `bytes` before calling the typed C callbacks. This is the native
+AArch64 ABI, not a host wire format. Future compatible table versions append
+fields. Modules share the Core implementation, rather than statically linking
+their own copies. The original-source IO is constructed as follows:
+
+```c
+FxOverlayRangeIO original = {(void *)window, api->window_read};
+```
+
+The Port's descriptor is immutable. Copying it does not make the physical NOR
+window writable. Static layout records are not a live mapping guarantee: the
+original system can remap application pages to RAM. Such pages intentionally
+fail the physical-source check. An adapter needing them must supply a stable,
+verified original-source alias or a fingerprinted original backing; it must
+not relabel current patched application RAM as the original NOR.
 
 For several modules, verify each selected FNR1 through the same original IO
 provider and pass their views to `fx_nor_view_init`. It fills caller-owned
@@ -166,11 +201,52 @@ The destination must be owned RAM; the service does not convert an original
 NOR pointer into writable memory.
 
 Changing the enabled module set builds a new view with separate descriptor
-storage. Publish it at the consumer's own synchronization point. Keep the old
-view, backing IO and recipe owners alive until all existing reads or open
-resources using it finish. `fx_nor_view_init` does not publish a global pointer,
-retire a previous view, or free module-owned data. Admission and lifetime remain
-with the caller's normal owner/consumer mechanism.
+storage. `FxNorStore` publishes those views for a specific resource consumer:
+
+1. Initialize one store with the original provider and its geometry. Its
+   initial revision is 1 and no replacement is selected.
+2. A zero-initialized `FxNorSnapshot` borrows a verified `FxNorView`. Publish
+   it using the expected store revision. A stale revision changes nothing;
+   another store cannot simultaneously claim the same snapshot.
+3. Open a caller-owned `FxNorReadLease` at the resource's original open/admission
+   point. `FX_EMPTY` resumes the stock path; `FX_BUSY` means retry, not absence.
+   All reads/applications through that lease use its original snapshot even
+   if another module selection is published in the meantime.
+4. Close only when the consumer finishes. A busy close retains the lease.
+   Copying a lease does not create a reference and cannot close the real lease.
+5. Publishing NULL restores stock resolution for future opens. Old consumers
+   still retain their selected bytes. Collect an unpublished snapshot after its
+   last lease closes, then release its view, recipes and backing owners.
+
+Store operations use a short nonblocking publication lock. They never hold it
+while reading NOR, allocating, hashing, or running a native consumer. Snapshot
+and lease storage is supplied by the caller, without fixed module/reader slot
+arrays. A module unload must wait for collection; closing its menu is not a
+native consumer completion. The native hook and its code/context owners also
+remain retained under the existing hook lifetime contract.
+
+### Native consumers that retain a pointer
+
+`FxNorImage` turns a pinned snapshot range into one contiguous RAM allocation
+using the existing `FxOverlayMemory` allocator contract. The range comes from
+the consumer, not a compiled resource list. `image_begin` opens a lease and
+reserves RAM, then `image_step` copies at most the caller's budget or 64 KiB per
+call. A source BUSY preserves the accepted prefix. No incomplete pointer is
+exposed. `image_borrow` returns the finished address and length once; pass that
+address through the consumer's original resource parameter, keeping the job
+alive through all asynchronous users.
+
+Cancellation cannot free a borrowed image. After real native completion,
+`image_finish` releases its RAM and closes its snapshot lease. If the lease
+close is busy after RAM release, retry finish without releasing RAM again.
+An uncertain allocator release retains ownership and is not retried. Before
+borrow, an ordinary preparation failure can be cancelled safely. Allocator
+callbacks must supply RAM only and must not reenter the same image operation.
+
+CPU publication does not provide accelerator coherency. A DMA consumer needs
+its original cache-clean, address-translation, submission and completion
+sequence before handing this RAM pointer to hardware. These helpers do not
+alter an original XIP pointer, change page tables, or submit accelerator work.
 
 ## Shared RTOS snapshot service
 

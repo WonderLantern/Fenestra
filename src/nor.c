@@ -1,6 +1,21 @@
 #include "fenestra_nor.h"
 #include "fenestra_memory.h"
 
+FxResult fx_nor_guarded_words(void *context,uint64_t mapped,uint64_t physical,
+                            uint32_t *out,uint32_t count) {
+    const FxNorGuard *guard=context;
+    if(!guard || !guard->mutex || !guard->try_lock || !guard->unlock ||
+       !guard->access.words || !out || !count || count>64u || ((mapped|physical)&3u))return FX_ARGUMENT;
+    int32_t mutex=*guard->mutex;
+    if(mutex<=0)return FX_STATE;
+    int32_t acquired=guard->try_lock(mutex);
+    /* Original RTOS poll: -50 other owner; -41 self-owned (nonrecursive),
+     * -25 IRQ/CPU-locked context. Only contention permits a later retry. */
+    if(acquired)return acquired==-50?FX_BUSY:FX_STATE;
+    FxResult result=guard->access.words(guard->access.context,mapped,physical,out,count);
+    return guard->unlock(mutex)?FX_CLOSE:result;
+}
+
 static int overlap(const void *a,size_t an,const void *b,size_t bn) {
     uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;
     if(x>UINTPTR_MAX-an || y>UINTPTR_MAX-bn)return 1;
@@ -168,4 +183,184 @@ FxResult fx_nor_view_apply(const FxNorView *view,uint64_t offset,void *destinati
         memcpy((uint8_t *)destination+(size_t)(start-offset),part->data+(size_t)(start-part->offset),(size_t)(stop-start));
     }
     return FX_OK;
+}
+
+static int enter(FxNorStore *store) {
+    uint32_t expected=0u;
+    return atomic_compare_exchange_strong_explicit(&store->gate,&expected,1u,
+        memory_order_acquire,memory_order_relaxed);
+}
+static void leave(FxNorStore *store) {
+    atomic_store_explicit(&store->gate,0u,memory_order_release);
+}
+FxResult fx_nor_store_init(FxNorStore *store,FxOverlayRangeIO original,uint64_t offset,uint64_t bytes) {
+    if(!store || !original.read || !bytes || offset>UINT64_MAX-bytes)return FX_ARGUMENT;
+    *store=(FxNorStore){.original=original,.offset=offset,.bytes=bytes,.revision=1u};
+    atomic_init(&store->gate,0u);return FX_OK;
+}
+FxResult fx_nor_store_publish(FxNorStore *store,uint64_t expected,FxNorSnapshot *snapshot,uint64_t *revision) {
+    if(!store || !revision || !store->original.read)return FX_ARGUMENT;
+    if(!enter(store))return FX_BUSY;
+    FxResult result=FX_OK;
+    *revision=store->revision;
+    if(expected!=store->revision){result=FX_STALE;goto done;}
+    if(snapshot==store->current)goto done;
+    if(store->revision==UINT64_MAX){result=FX_BUDGET;goto done;}
+    if(snapshot) {
+        const FxNorView *view=snapshot->view;
+        if(!view) {
+            result=FX_STATE;goto done;
+        }
+        if(view->original.read!=store->original.read || view->original.context!=store->original.context ||
+           view->offset!=store->offset || view->bytes!=store->bytes) {result=FX_INTEGRITY;goto done;}
+        FxNorStore *unowned=NULL;
+        if(!atomic_compare_exchange_strong_explicit(&snapshot->store,&unowned,store,
+            memory_order_acq_rel,memory_order_acquire)){result=FX_STATE;goto done;}
+        if(snapshot->readers || snapshot->previous || snapshot->next) {
+            atomic_store_explicit(&snapshot->store,NULL,memory_order_release);result=FX_STATE;goto done;
+        }
+        snapshot->next=store->snapshots;
+        if(snapshot->next)snapshot->next->previous=snapshot;
+        store->snapshots=snapshot;
+    }
+    store->current=snapshot;*revision=++store->revision;
+done:
+    leave(store);return result;
+}
+FxResult fx_nor_store_open(FxNorStore *store,FxNorReadLease *lease) {
+    if(!store || !lease || !store->original.read)return FX_ARGUMENT;
+    if(lease->self || lease->store || lease->snapshot)return FX_STATE;
+    if(!enter(store))return FX_BUSY;
+    FxResult result=FX_EMPTY;
+    FxNorSnapshot *snapshot=store->current;
+    if(snapshot) {
+        if(snapshot->readers==UINT32_MAX)result=FX_BUDGET;
+        else {
+            ++snapshot->readers;*lease=(FxNorReadLease){lease,store,snapshot};result=FX_OK;
+        }
+    }
+    leave(store);return result;
+}
+static FxResult lease_output(const FxNorReadLease *lease,void *destination,uint32_t bytes) {
+    if(!lease || lease->self!=lease || !lease->store || !lease->snapshot)return FX_STALE;
+    if(overlap(destination,bytes,lease,sizeof(*lease)) ||
+       overlap(destination,bytes,lease->store,sizeof(*lease->store)) ||
+       overlap(destination,bytes,lease->snapshot,sizeof(*lease->snapshot)))return FX_ARGUMENT;
+    return FX_OK;
+}
+FxResult fx_nor_lease_read(const FxNorReadLease *lease,uint64_t offset,void *destination,
+                         uint32_t bytes,uint32_t *actual) {
+    if(!actual)return FX_ARGUMENT;
+    *actual=0u;
+    FxResult result=lease_output(lease,destination,bytes);
+    return result==FX_OK?fx_nor_view_read(lease->snapshot->view,offset,destination,bytes,actual):result;
+}
+FxResult fx_nor_lease_apply(const FxNorReadLease *lease,uint64_t offset,void *destination,uint32_t bytes) {
+    FxResult result=lease_output(lease,destination,bytes);
+    return result==FX_OK?fx_nor_view_apply(lease->snapshot->view,offset,destination,bytes):result;
+}
+FxResult fx_nor_store_close(FxNorReadLease *lease) {
+    if(!lease || lease->self!=lease || !lease->store || !lease->snapshot)return FX_STALE;
+    FxNorStore *store=lease->store;
+    if(!enter(store))return FX_BUSY;
+    FxResult result=FX_STATE;
+    if(lease->snapshot->store==store && lease->snapshot->readers) {
+        --lease->snapshot->readers;*lease=(FxNorReadLease){0};result=FX_OK;
+    }
+    leave(store);return result;
+}
+FxResult fx_nor_store_collect(FxNorStore *store,FxNorSnapshot *snapshot) {
+    if(!store || !snapshot || !store->original.read)return FX_ARGUMENT;
+    if(!enter(store))return FX_BUSY;
+    FxResult result=FX_OK;
+    if(snapshot->store!=store)result=FX_STALE;
+    else if(snapshot==store->current || snapshot->readers)result=FX_BUSY;
+    else {
+        if(snapshot->previous)snapshot->previous->next=snapshot->next;
+        else store->snapshots=snapshot->next;
+        if(snapshot->next)snapshot->next->previous=snapshot->previous;
+        snapshot->previous=NULL;snapshot->next=NULL;
+        atomic_store_explicit(&snapshot->store,NULL,memory_order_release);
+    }
+    leave(store);return result;
+}
+
+static FxResult image_close(FxNorImage *image) {
+    if(image->phase==FX_NOR_IMAGE_UNCERTAIN)return FX_CLOSE;
+    image->phase=FX_NOR_IMAGE_CLOSING;
+    if(image->allocation.token) {
+        FxResult result=image->memory.release(image->memory.context,image->allocation.token);
+        if(result!=FX_OK) {image->phase=FX_NOR_IMAGE_UNCERTAIN;image->failure=result;return FX_CLOSE;}
+        image->allocation=(FxOverlayAllocation){0};
+    }
+    FxResult result=fx_nor_store_close(&image->lease);
+    if(result==FX_OK)*image=(FxNorImage){0};
+    return result;
+}
+FxResult fx_nor_image_begin(FxNorImage *image,FxNorStore *store,uint64_t offset,uint32_t bytes,FxOverlayMemory memory) {
+    if(!image || !store || !bytes || !memory.reserve || !memory.release)return FX_ARGUMENT;
+    if(image->phase || image->lease.self || image->allocation.token)return FX_STATE;
+    if(offset<store->offset || offset-store->offset>store->bytes ||
+       bytes>store->bytes-(offset-store->offset))return FX_BOUNDS;
+    FxResult result=fx_nor_store_open(store,&image->lease);
+    if(result!=FX_OK)return result;
+    image->offset=offset;image->bytes=bytes;image->memory=memory;image->phase=FX_NOR_IMAGE_COPYING;
+    FxOverlayAllocation allocation={0};
+    result=memory.reserve(memory.context,bytes,&allocation);
+    if(result!=FX_OK) {
+        /* Failed reserve owns nothing by the allocator contract. A contended
+         * close is retained in the job, which the caller must cancel later. */
+        image->failure=result;
+        FxResult closed=image_close(image);
+        return closed==FX_OK?result:closed;
+    }
+    image->allocation=allocation;
+    if(!allocation.token || !allocation.data || allocation.capacity<bytes ||
+       (uintptr_t)allocation.data>UINTPTR_MAX-allocation.capacity ||
+       overlap(allocation.data,allocation.capacity,image,sizeof(*image)) ||
+       lease_output(&image->lease,allocation.data,allocation.capacity)!=FX_OK ||
+       check_read(image->lease.snapshot->view,offset,allocation.data,bytes)!=FX_OK) {
+        /* An invalid allocator output has uncertain ownership. In particular
+         * do not call release on a purported allocation aliasing the source. */
+        image->phase=FX_NOR_IMAGE_UNCERTAIN;image->failure=FX_INTEGRITY;return FX_INTEGRITY;
+    }
+    return FX_OK;
+}
+FxResult fx_nor_image_step(FxNorImage *image,uint32_t budget) {
+    if(!image || !budget)return FX_ARGUMENT;
+    if(image->phase!=FX_NOR_IMAGE_COPYING)return FX_STATE;
+    uint32_t take=image->bytes-image->copied;
+    if(take>budget)take=budget;
+    if(take>FX_RANGE_VERIFY_STEP)take=FX_RANGE_VERIFY_STEP;
+    uint32_t actual=0u;
+    FxResult result=fx_nor_lease_read(&image->lease,image->offset+image->copied,
+        image->allocation.data+image->copied,take,&actual);
+    image->copied+=actual;
+    if(result!=FX_OK && result!=FX_BUSY) {
+        image->failure=result;image->phase=FX_NOR_IMAGE_FAILED;return result;
+    }
+    if(image->copied!=image->bytes)return FX_BUSY;
+    image->phase=FX_NOR_IMAGE_READY;return FX_OK;
+}
+FxResult fx_nor_image_borrow(FxNorImage *image,const uint8_t **data,uint32_t *bytes) {
+    if(data)*data=NULL;
+    if(bytes)*bytes=0u;
+    if(!image || !data || !bytes)return FX_ARGUMENT;
+    if(image->phase!=FX_NOR_IMAGE_READY)return FX_STATE;
+    /* CPU publication only. A noncoherent accelerator still needs the native
+     * cache-clean/map/submit sequence before its pointer escapes. */
+    atomic_thread_fence(memory_order_release);
+    image->phase=FX_NOR_IMAGE_BORROWED;*data=image->allocation.data;*bytes=image->bytes;return FX_OK;
+}
+FxResult fx_nor_image_cancel(FxNorImage *image) {
+    if(!image)return FX_ARGUMENT;
+    if(image->phase==FX_NOR_IMAGE_EMPTY)return FX_OK;
+    if(image->phase==FX_NOR_IMAGE_BORROWED)return FX_BUSY;
+    return image_close(image);
+}
+FxResult fx_nor_image_finish(FxNorImage *image) {
+    if(!image)return FX_ARGUMENT;
+    if(image->phase!=FX_NOR_IMAGE_BORROWED && image->phase!=FX_NOR_IMAGE_CLOSING &&
+       image->phase!=FX_NOR_IMAGE_UNCERTAIN)return FX_STATE;
+    return image_close(image);
 }

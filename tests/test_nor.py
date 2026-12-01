@@ -1,5 +1,6 @@
 """NOR data substitution: real packed recipes, aligned backend, retained views."""
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -15,6 +16,22 @@ from inspect_nor_layout import decode_layout
 
 
 class NorTests(unittest.TestCase):
+    def test_concurrent_snapshot_ownership(self):
+        compiler = shutil.which('clang') or shutil.which('gcc')
+        self.assertIsNotNone(compiler)
+        (ROOT / 'build').mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / 'build', prefix='nor-race-') as tmp:
+            binary = Path(tmp) / 'race.exe'
+            command = [compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-I', 'include',
+                       'src/nor.c', 'src/overlay_ranges.c', 'src/sha256.c', 'src/memory.c',
+                       'tests/nor_concurrency_fixture.c', '-o', str(binary)]
+            if os.name != 'nt':
+                command.append('-pthread')
+            built = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=60)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            run = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
     def test_shared_nor_reader_and_multiple_modules(self):
         compiler = shutil.which('clang') or shutil.which('gcc')
         self.assertIsNotNone(compiler)
