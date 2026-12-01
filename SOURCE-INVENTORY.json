@@ -2043,8 +2043,8 @@
     },
     {
       "path": "linux/fenestra_file_overlay.c",
-      "bytes": 12393,
-      "sha256": "cc9fd4f4dd15dfd9b3b9d7fc9b22bc639cc0b3bb6baa70fe5527dd92ef4c9685",
+      "bytes": 12419,
+      "sha256": "36a2a380c844bc67b2d0c8f12113460b718b7c77e6bb31e6d8911fe2816d30a8",
       "origin": "authored-for-public-distribution",
       "snapshot_sha256": null,
       "transformed": false,

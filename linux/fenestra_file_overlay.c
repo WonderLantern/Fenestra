@@ -115,7 +115,9 @@ static int read_recipe(int fd,uint8_t *data,uint32_t bytes,const uint8_t expecte
     uint8_t extra,actual[32];
     ssize_t trailing=read_retry(fd,&extra,1u);
     if(trailing<0)return -1;
-    if(trailing || fx_sha256(data,bytes,actual)!=FX_OK || memcmp(expected,actual,sizeof(actual))) {
+    if(trailing){errno=EBADMSG;return -1;}
+    fx_sha256(data,bytes,actual);
+    if(memcmp(expected,actual,sizeof(actual))) {
         errno=EBADMSG;
         return -1;
     }
