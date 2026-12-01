@@ -8,11 +8,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <unistd.h>
-#include "fenestra_sha256.h"
+#include "fenestra_overlay_ranges.h"
 
 #define TMPFS_MAGIC 0x01021994L
 #define RAMFS_MAGIC 0x858458f6L
@@ -81,7 +82,7 @@ static int copy_verified(int source,int destination,const uint8_t expected[32],u
         if(!bytes)break;
         if((uint64_t)bytes>limit-copied){errno=EFBIG;return -1;}
         copied+=(uint64_t)bytes;
-        if(fx_sha256_update(&hash,data,(size_t)bytes)!=FX_OK){errno=EOVERFLOW;return -1;}
+        if(expected && fx_sha256_update(&hash,data,(size_t)bytes)!=FX_OK){errno=EOVERFLOW;return -1;}
         size_t offset=0u;
         while(offset<(size_t)bytes) {
             ssize_t done=write(destination,data+offset,(size_t)bytes-offset);
@@ -90,14 +91,129 @@ static int copy_verified(int source,int destination,const uint8_t expected[32],u
             offset+=(size_t)done;
         }
     }
-    fx_sha256_final(&hash,actual);
-    if(memcmp(actual,expected,32u)){errno=EBADMSG;return -1;}
+    if(expected) {
+        fx_sha256_final(&hash,actual);
+        if(memcmp(actual,expected,32u)){errno=EBADMSG;return -1;}
+    }
     return 0;
 }
 
+static ssize_t read_retry(int fd,void *data,size_t bytes) {
+    ssize_t result;
+    do {result=read(fd,data,bytes);} while(result<0 && errno==EINTR);
+    return result;
+}
+
+static int read_recipe(int fd,uint8_t *data,uint32_t bytes,const uint8_t expected[32]) {
+    uint32_t loaded=0u;
+    while(loaded<bytes) {
+        ssize_t count=read_retry(fd,data+loaded,bytes-loaded);
+        if(count<0)return -1;
+        if(!count){errno=EBADMSG;return -1;}
+        loaded+=(uint32_t)count;
+    }
+    uint8_t extra,actual[32];
+    ssize_t trailing=read_retry(fd,&extra,1u);
+    if(trailing<0)return -1;
+    if(trailing || fx_sha256(data,bytes,actual)!=FX_OK || memcmp(expected,actual,sizeof(actual))) {
+        errno=EBADMSG;
+        return -1;
+    }
+    return 0;
+}
+
+static int write_fragment(int fd,uint64_t offset,const uint8_t *data,uint32_t bytes) {
+    uint32_t written=0u;
+    while(written<bytes) {
+        ssize_t count=pwrite(fd,data+written,bytes-written,(off_t)(offset+written));
+        if(count<0){if(errno==EINTR)continue;return -1;}
+        if(!count){errno=EIO;return -1;}
+        written+=(uint32_t)count;
+    }
+    return 0;
+}
+
+static int compose_ranges(int source,int target,int stage,const struct stat *source_stat,
+                          const struct stat *target_stat,const uint8_t digest[32],
+                          const uint8_t identity[32],uint64_t limit) {
+    if(source_stat->st_size<FX_RANGE_HEADER_BYTES ||
+       (uint64_t)source_stat->st_size>UINT32_MAX ||
+       (uint64_t)source_stat->st_size>limit ||
+       target_stat->st_size<=0 || (uint64_t)target_stat->st_size>limit ||
+       (uint64_t)target_stat->st_size>SIZE_MAX) {
+        errno=EFBIG;
+        return -1;
+    }
+    uint32_t recipe_bytes=(uint32_t)source_stat->st_size;
+    uint8_t *recipe=malloc(recipe_bytes);
+    if(!recipe)return -1;
+    size_t snapshot_bytes=(size_t)target_stat->st_size;
+    void *snapshot=MAP_FAILED;
+    int result=-1;
+    if(read_recipe(source,recipe,recipe_bytes,digest))goto done;
+
+    FxOverlayRangeRegion region;
+    FxResult selection=fx_overlay_ranges_region(recipe,recipe_bytes,identity,&region);
+    if(selection!=FX_OK) {
+        errno=selection==FX_EMPTY?ENOENT:EBADMSG;
+        goto done;
+    }
+    if(region.offset>snapshot_bytes || region.bytes>snapshot_bytes-region.offset) {
+        errno=EBADMSG;
+        goto done;
+    }
+    if(copy_verified(target,stage,NULL,limit))goto done;
+    struct stat after,copied;
+    if(fstat(target,&after) || fstat(stage,&copied))goto done;
+    if(copied.st_size!=target_stat->st_size || after.st_size!=target_stat->st_size ||
+       after.st_mtim.tv_sec!=target_stat->st_mtim.tv_sec ||
+       after.st_mtim.tv_nsec!=target_stat->st_mtim.tv_nsec ||
+       after.st_ctim.tv_sec!=target_stat->st_ctim.tv_sec ||
+       after.st_ctim.tv_nsec!=target_stat->st_ctim.tv_nsec) {
+        errno=ESTALE;
+        goto done;
+    }
+    snapshot=mmap(NULL,snapshot_bytes,PROT_READ,MAP_PRIVATE,stage,0);
+    if(snapshot==MAP_FAILED)goto done;
+    FxOverlayRangeOriginal original={.data=(const uint8_t *)snapshot+region.offset,
+        .bytes=region.bytes,.offset=region.offset};
+    memcpy(original.application_sha256,identity,sizeof(original.application_sha256));
+    FxOverlayRangeView view;
+    FxResult verified=fx_overlay_ranges_init(&view,recipe,recipe_bytes,&original);
+    if(verified==FX_OK) {
+        do {verified=fx_overlay_ranges_verify(&view);} while(verified==FX_BUSY);
+    }
+    if(verified!=FX_OK){errno=EBADMSG;goto done;}
+    for(uint32_t i=0;i<view.segment_count;++i) {
+        uint32_t offset,bytes;
+        const uint8_t *fragment;
+        if(fx_overlay_ranges_fragment(&view,i,&offset,&fragment,&bytes)!=FX_OK) {
+            errno=EBADMSG;
+            goto done;
+        }
+        if(write_fragment(stage,region.offset+offset,fragment,bytes))goto done;
+    }
+    result=0;
+done:
+    {
+        int saved=errno;
+        if(snapshot!=MAP_FAILED)munmap(snapshot,snapshot_bytes);
+        free(recipe);
+        errno=saved;
+    }
+    return result;
+}
+
 int main(int argc,char **argv) {
-    if(argc!=5 && argc!=6) {
-        fputs("Usage: fenestra-file-overlay SOURCE TARGET SHA256 RAM_DIRECTORY [MAX_BYTES]\n",stderr);
+    const char *const program=argv[0];
+    int ranges=argc>1 && !strcmp(argv[1],"--ranges");
+    uint8_t identity[32];
+    if(ranges && (argc==7 || argc==8)) {
+        if(parse_digest(argv[2],identity)){errno=EINVAL;return fail("application SHA-256");}
+        argv+=2;
+        argc-=2;
+    } else if(ranges || (argc!=5 && argc!=6)) {
+        fprintf(stderr,"Usage: %s [--ranges APPLICATION_SHA256] SOURCE TARGET SHA256 RAM_DIRECTORY [MAX_BYTES]\n",program);
         return 2;
     }
     uint8_t expected[32];
@@ -148,12 +264,16 @@ int main(int argc,char **argv) {
     directory=open(directory_path,O_PATH|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
     if(directory<0 || ram_storage(directory))goto cleanup;
     step="create RAM snapshot";
-    payload=openat(directory,"payload",O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+    int access=ranges?O_RDWR:O_WRONLY;
+    payload=openat(directory,"payload",access|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
     if(payload<0)goto cleanup;
     step="copy and verify replacement";
-    if(copy_verified(source,payload,expected,limit))goto cleanup;
+    if(ranges) {
+        if(compose_ranges(source,target,payload,&source_stat,&original,expected,identity,limit))goto cleanup;
+    } else if(copy_verified(source,payload,expected,limit))goto cleanup;
     step="set snapshot ownership";
-    if(fchown(payload,original.st_uid,original.st_gid) || fchmod(payload,original.st_mode&0777u))goto cleanup;
+    mode_t mode=original.st_mode&(ranges?0666u:0777u);
+    if(fchown(payload,original.st_uid,original.st_gid) || fchmod(payload,mode))goto cleanup;
     step="close snapshot";
     if(close(payload)){payload=-1;goto cleanup;}
     payload=-1;
@@ -163,7 +283,9 @@ int main(int argc,char **argv) {
     if(mount(file_path,file_path,NULL,MS_BIND,NULL))goto cleanup;
     file_mounted=1;
     step="make snapshot read-only";
-    if(mount(NULL,file_path,NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NODEV|MS_NOSUID,NULL))goto cleanup;
+    unsigned long flags=MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NODEV|MS_NOSUID;
+    if(ranges)flags|=MS_NOEXEC;
+    if(mount(NULL,file_path,NULL,flags,NULL))goto cleanup;
     step="publish RAM snapshot";
     if(mount(file_path,target_path,NULL,MS_MOVE,NULL))goto cleanup;
     file_mounted=0;

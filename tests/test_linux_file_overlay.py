@@ -10,6 +10,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'host'))
+from range_substitution import pack
 
 
 @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux syscall helper')
@@ -23,7 +25,8 @@ class LinuxFileOverlayTests(unittest.TestCase):
         compiler = shutil.which('cc') or shutil.which('clang')
         subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
                         '-I', str(ROOT / 'include'), str(ROOT / 'linux/fenestra_file_overlay.c'),
-                        str(ROOT / 'src/sha256.c'), str(ROOT / 'src/memory.c'),
+                        str(ROOT / 'src/overlay_ranges.c'), str(ROOT / 'src/sha256.c'),
+                        str(ROOT / 'src/memory.c'),
                         '-o', str(cls.binary)], check=True)
 
     @classmethod
@@ -81,6 +84,51 @@ class LinuxFileOverlayTests(unittest.TestCase):
                 self.assertNotEqual(bad.returncode, 0)
                 self.assertEqual(target.read_bytes(), replacement)
                 self.assertEqual(sorted(p.name for p in ram.iterdir()), before)
+                subprocess.run(['umount', str(target)], check=True)
+                published = False
+                self.assertEqual(target.read_bytes(), original)
+
+                # Both versions share the original file but describe different
+                # regions and replacements. Only version 2 may appear here.
+                ref = root / 'original'
+                ref.write_bytes(original)
+                source.write_bytes(b'RAM')
+                (root / 'tail').write_bytes(b'v2')
+                versions = [
+                    dict(application_sha256='11'*32, original=ref.name,
+                         region=dict(start=0, end=8), segments=[
+                             dict(start=0, end=3, file=source.name)]),
+                    dict(application_sha256='22'*32, original=ref.name,
+                         region=dict(start=3, end=len(original)), segments=[
+                             dict(start=4, end=7, file=source.name),
+                             dict(start=len(original)-3, end=len(original)-1, file='tail')]),
+                ]
+                recipe = pack(dict(schema='fenestra.range-substitution/v1', versions=versions), root)
+                source.write_bytes(recipe)
+                digest = hashlib.sha256(recipe).hexdigest()
+                command = [str(self.binary), '--ranges', '22'*32, str(source),
+                           str(target), digest, str(ram)]
+                wrong = list(command)
+                wrong[2] = '33'*32
+                self.assertNotEqual(subprocess.run(wrong, capture_output=True, timeout=15).returncode, 0)
+                self.assertEqual(target.read_bytes(), original)
+
+                bad_data = root / 'wrong-original'
+                bad_data.write_bytes(b'x'*len(original))
+                wrong = list(command)
+                wrong[4] = str(bad_data)
+                self.assertNotEqual(subprocess.run(wrong, capture_output=True, timeout=15).returncode, 0)
+                self.assertEqual(bad_data.read_bytes(), b'x'*len(original))
+                self.assertFalse(list(ram.iterdir()))
+
+                run = subprocess.run(command, capture_output=True, text=True, timeout=15)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                published = True
+                self.assertEqual(target.read_bytes(), original[:4] + b'RAM' + original[7:-3] + b'v2\n')
+                self.assertFalse(list(ram.iterdir()))
+                self.assertEqual(ref.read_bytes(), original)
+                old.seek(0)
+                self.assertEqual(old.read(), original)
                 subprocess.run(['umount', str(target)], check=True)
                 published = False
                 self.assertEqual(target.read_bytes(), original)

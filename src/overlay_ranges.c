@@ -21,8 +21,6 @@ static FxResult check_recipe(const uint8_t *p,uint32_t bytes) {
         uint32_t length=word(v+104),count=word(v+108),table=word(v+112);
         if(!length || wide(v+96)>UINT64_MAX-length || word(v+116) || !count ||
            table!=cursor || count>(bytes-cursor)/FX_RANGE_SEGMENT_BYTES)return FX_BOUNDS;
-        for(uint32_t j=0;j<i;++j)
-            if(!memcmp(v,p+FX_RANGE_HEADER_BYTES+j*FX_RANGE_VERSION_BYTES,32u))return FX_INTEGRITY;
         cursor+=count*FX_RANGE_SEGMENT_BYTES;
         uint32_t previous=0u;
         for(uint32_t j=0;j<count;++j) {
@@ -37,27 +35,49 @@ static FxResult check_recipe(const uint8_t *p,uint32_t bytes) {
     return cursor==bytes?FX_OK:FX_INTEGRITY;
 }
 
+static FxResult select_version(const uint8_t *recipe,uint32_t bytes,const uint8_t identity[32],
+                               const uint8_t **version) {
+    if(!recipe || !identity || (uintptr_t)recipe>UINTPTR_MAX-bytes)return FX_ARGUMENT;
+    FxResult result=check_recipe(recipe,bytes);
+    if(result!=FX_OK)return result;
+    const uint8_t *selected=NULL;
+    for(uint32_t i=0;i<word(recipe+12);++i) {
+        const uint8_t *entry=recipe+FX_RANGE_HEADER_BYTES+i*FX_RANGE_VERSION_BYTES;
+        if(memcmp(entry,identity,32u))continue;
+        if(selected)return FX_INTEGRITY;
+        selected=entry;
+    }
+    *version=selected;
+    return selected?FX_OK:FX_EMPTY;
+}
+
+FxResult fx_overlay_ranges_region(const void *recipe,uint32_t bytes,const uint8_t identity[32],
+                                  FxOverlayRangeRegion *region) {
+    if(!region)return FX_ARGUMENT;
+    *region=(FxOverlayRangeRegion){0};
+    const uint8_t *version;
+    FxResult result=select_version(recipe,bytes,identity,&version);
+    if(result!=FX_OK)return result;
+    *region=(FxOverlayRangeRegion){.offset=wide(version+96),.bytes=word(version+104)};
+    return FX_OK;
+}
+
 FxResult fx_overlay_ranges_init(FxOverlayRangeView *view,const void *recipe,uint32_t bytes,
                                  const FxOverlayRangeOriginal *source) {
-    if(!view || !recipe || !source || !source->data || !source->bytes ||
-       source->offset>UINT64_MAX-source->bytes ||
-       (uintptr_t)source->data>UINTPTR_MAX-source->bytes ||
-       (uintptr_t)recipe>UINTPTR_MAX-bytes)return FX_ARGUMENT;
+    if(!view)return FX_ARGUMENT;
     *view=(FxOverlayRangeView){0};
-    const uint8_t *p=recipe;
-    FxResult result=check_recipe(p,bytes);
+    if(!source || !source->data || !source->bytes || source->offset>UINT64_MAX-source->bytes ||
+       (uintptr_t)source->data>UINTPTR_MAX-source->bytes)return FX_ARGUMENT;
+    const uint8_t *version;
+    FxResult result=select_version(recipe,bytes,source->application_sha256,&version);
     if(result!=FX_OK)return result;
-    for(uint32_t i=0;i<word(p+12);++i) {
-        const uint8_t *v=p+FX_RANGE_HEADER_BYTES+i*FX_RANGE_VERSION_BYTES;
-        if(memcmp(v,source->application_sha256,32u))continue;
-        if(wide(v+96)!=source->offset || word(v+104)!=source->bytes)return FX_INTEGRITY;
-        *view=(FxOverlayRangeView){.recipe=p,.recipe_bytes=bytes,.version=v,
-            .original=source->data,.bytes=source->bytes,.segments=word(v+112),.segment_count=word(v+108)};
-        fx_sha256_init(&view->original_hash);
-        fx_sha256_init(&view->result_hash);
-        return FX_OK;
-    }
-    return FX_EMPTY;
+    if(wide(version+96)!=source->offset || word(version+104)!=source->bytes)return FX_INTEGRITY;
+    *view=(FxOverlayRangeView){.recipe=recipe,.recipe_bytes=bytes,.version=version,
+        .original=source->data,.bytes=source->bytes,.segments=word(version+112),
+        .segment_count=word(version+108)};
+    fx_sha256_init(&view->original_hash);
+    fx_sha256_init(&view->result_hash);
+    return FX_OK;
 }
 
 /* Return one contiguous span from the original or a replacement. Binary
@@ -135,5 +155,17 @@ FxResult fx_overlay_ranges_read(const FxOverlayRangeView *view,uint32_t offset,
         copied+=count;
     }
     *actual=copied;
+    return FX_OK;
+}
+
+FxResult fx_overlay_ranges_fragment(const FxOverlayRangeView *view,uint32_t index,
+    uint32_t *offset,const uint8_t **data,uint32_t *bytes) {
+    if(!view || !offset || !data || !bytes)return FX_ARGUMENT;
+    if(view->verified!=1u)return FX_STATE;
+    if(index>=view->segment_count)return FX_EMPTY;
+    const uint8_t *entry=view->recipe+view->segments+index*FX_RANGE_SEGMENT_BYTES;
+    *offset=word(entry);
+    *data=view->recipe+word(entry+8);
+    *bytes=word(entry+4)-*offset;
     return FX_OK;
 }

@@ -24,9 +24,22 @@ typedef struct {
     FxSha256 original_hash,result_hash;
 } FxOverlayRangeView;
 
+typedef struct {
+    uint64_t offset;
+    uint32_t bytes;
+} FxOverlayRangeRegion;
+
+/* Locate the region before constructing its read-only input view. A zero
+ * result region accompanies any failure. */
+FxResult fx_overlay_ranges_region(const void *recipe,uint32_t bytes,
+                                  const uint8_t application_sha256[32],FxOverlayRangeRegion *);
 FxResult fx_overlay_ranges_init(FxOverlayRangeView *,const void *recipe,uint32_t bytes,
                                  const FxOverlayRangeOriginal *);
 FxResult fx_overlay_ranges_verify(FxOverlayRangeView *);
 FxResult fx_overlay_ranges_read(const FxOverlayRangeView *,uint32_t offset,
                                 void *,uint32_t bytes,uint32_t *actual);
+/* Borrow one verified replacement fragment. Offsets are relative to the
+ * selected region. The fragment stays valid for the lifetime of the recipe. */
+FxResult fx_overlay_ranges_fragment(const FxOverlayRangeView *,uint32_t index,
+    uint32_t *offset,const uint8_t **data,uint32_t *bytes);
 #endif

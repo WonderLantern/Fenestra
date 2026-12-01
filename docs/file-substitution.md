@@ -28,7 +28,7 @@ Original and source files are opened read-only with O_NOATIME. All files created
 
 A module may ship one FNR1 recipe containing multiple compatible firmware versions. Each version supplies the exact original application SHA-256, a source region, multiple non-overlapping replacement segments and replacement content. A provider gives the runtime the original read-only region and current application identity. The runtime selects one exact identity, checks the region geometry and verifies the original and resulting view before exposing reads.
 
-Coordinates are byte offsets into the supplied original image. Start is inclusive and end is exclusive. Segments keep their original lengths. Different versions may describe different regions, segment locations and content. Overlap within a version and duplicate identities are rejected. An unsupported application identity returns FX_EMPTY so the caller can keep its original path.
+Coordinates are byte offsets into the supplied original image. Start is inclusive and end is exclusive. Segments keep their original lengths. Different versions may describe different regions, segment locations and content. The packer rejects overlaps and duplicate identities. The runtime rejects overlaps and ambiguous matches for the current identity. An unsupported application identity returns FX_EMPTY so the caller can keep its original path.
 
 Prepare a manifest beside the original reference and replacement fragments.
 
@@ -56,6 +56,23 @@ python fenestra.py range-substitution --manifest replacement.json --output modul
 ```
 
 The packer stores hashes and replacement segments. The original image stays local. A module can bundle the recipe as data or load it from the card. The runtime borrows immutable provider-owned recipe bytes and an original read-only region. Call fx_overlay_ranges_init, then fx_overlay_ranges_verify in a worker, yielding on FX_BUSY. Verification processes at most 64 KiB per call. Once verified, fx_overlay_ranges_read composes reads from the original bytes and replacement spans. Random reads use a binary search over sorted segments. RAM usage scales with replacement data and descriptors.
+
+Linux consumers of regular resource files can apply the same recipe at the
+original path. Pass the application SHA-256 and the recipe SHA-256 separately.
+Recipe coordinates are offsets in the target file. The helper composes a RAM
+copy of the file using only the selected fragments, then publishes it through
+the same read-only mount used for whole-file replacement. Both the recipe and
+the target file must fit the configured byte limit. The range mount serves
+data and uses Linux's no-execute flag.
+
+```sh
+fenestra-file-overlay --ranges APPLICATION_SHA256 /card/patch.fnr /path/to/resource.bin RECIPE_SHA256 /run
+```
+
+The target must match the selected original region before applying the recipe.
+If its current view is already replaced, unmount that view first to expose the
+original. A missing identity, incorrect original region, or rejected recipe
+leaves the current target visible.
 
 A direct CPU load or instruction fetch from the old NOR mapping still follows that mapping. A platform adapter must publish RAM shadow pages through the applicable MMU or reroute the resource consumer to the range reader. DMA consumers need their own mapping and cache handling. These physical ZR/Z9 mapping and consumer bindings are still outstanding. Retain both the recipe and original mapping until all users have finished.
 

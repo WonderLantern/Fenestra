@@ -18,7 +18,7 @@ def build(compiler, output):
         raise ValueError('choose a new output directory below build/')
     output.mkdir(parents=True)
     binary = output / 'fenestra-file-overlay'
-    inputs = ['linux/fenestra_file_overlay.c', 'src/sha256.c', 'src/memory.c']
+    inputs = ['linux/fenestra_file_overlay.c', 'src/overlay_ranges.c', 'src/sha256.c', 'src/memory.c']
     subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
                     '-I', str(ROOT / 'include'), *(str(ROOT / p) for p in inputs),
                     '-o', str(binary)], check=True)
