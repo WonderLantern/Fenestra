@@ -30,7 +30,8 @@ SHARED = tuple('src/'+name for name in '''
     native_ptp.c native_resources.c native_rtos.c native_rtos_monitor.c native_scene.c
     native_tasks.c native_text.c native_title.c native_ui.c native_ui_callbacks.c
     native_ui_dispatch.c native_ui_editor.c native_ui_pager.c native_ui_reader.c
-    native_ui_routes.c native_vg_call.S native_visibility.c panic.c platform.c ptp.c
+    native_ui_routes.c native_vg_call.S native_visibility.c overlay.c
+    overlay_bulk.c overlay_file.c overlay_ranges.c overlay_service.c nor.c native_nor.c nor_redirect.c native_nor_redirect.c panic.c platform.c ptp.c
     ptp_device_info.c records.c runtime.c scene.c services.c sha256.c slot_pool.c
     startup.c startup_files.c tasks.c text_fit.c text_page.c text_regions.c
     transfers.c ui_dispatch.c ui_document.c video_configuration.c worker_wait.c
@@ -193,8 +194,12 @@ def original_flow(instruction,label,absolute):
 
 def make_port_source(out,plan,core,original,boot_site):
     from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+    from inspect_nor_resource import verify_nor_resource
     decode=Cs(CS_ARCH_ARM64,CS_MODE_ARM)
     routes=plan['routes']
+    resource=verify_nor_resource(plan['target'],original)
+    routes=[*routes,dict(site=resource['site'],symbol='fx_card_nor_pointer_gate',link=False,before=resource['before'])]
+    routes.sort(key=lambda row:row['site'])
     [dispatch]=[row['symbol'] for row in routes if row['site']==boot_site]
     assembly=['.section .fx_card_header,"a",%progbits','.p2align 3',
               f'.word {PORT_MAGIC:#x},1,{HEADER.size},0',
@@ -208,6 +213,24 @@ def make_port_source(out,plan,core,original,boot_site):
         definitions.append(f'--defsym={name}={value:#x}')
         return name
     loader=absolute('fx_card_port_loader_fallback',LOADER)
+    reader=absolute('fx_card_nor_original_reader',resource['inner'])
+    # The displaced instruction is a tail B: LR is still the original caller.
+    # Preserve it, get the unmodified pointer, then run a lock-free lookup.
+    # Preserve the original reader's volatile register/flags results too:
+    # whole-program native callers may rely on more than baseline AAPCS64.
+    # Core/Port compile with -mgeneral-regs-only, so this lookup does not touch SIMD.
+    assembly.extend(('.p2align 2','.global fx_card_nor_pointer_gate','fx_card_nor_pointer_gate:',
+        'stp x19,x30,[sp,#-16]!','mov w19,w0',f'bl {reader}',
+        'sub sp,sp,#160'))
+    for register in range(1,19,2):
+        assembly.append(f'stp x{register},x{register+1},[sp,#{(register-1)*8}]')
+    assembly.extend(('mrs x16,nzcv','str x16,[sp,#144]',
+        'mov x2,x0','mov w0,w19','ldr x1,[sp,#168]','bl fx_native_nor_redirect_pointer',
+        'ldr x16,[sp,#144]','msr nzcv,x16'))
+    for register in range(1,19,2):
+        assembly.append(f'ldp x{register},x{register+1},[sp,#{(register-1)*8}]')
+    assembly.extend(('add sp,sp,#160',
+        'ldp x19,x30,[sp],#16','ret'))
     observed=set()
     for index,row in enumerate(routes):
         site,extension,link=row['site'],row['symbol'],row['link']
@@ -280,6 +303,7 @@ def build_port(target,firmware,core_dir,destination):
     path.write_bytes(image)
     report=dict(target=target,core_sha256=core['core_sha256'],boot_sha256=sha(payload),
                 application_sha256=profile['sha256'],port_sha256=sha(image),port_bytes=len(image),
-                port_address=at,port_file=path.relative_to(out).as_posix(),routes=len(plan['routes']))
+                port_address=at,port_file=path.relative_to(out).as_posix(),routes=len(plan['routes'])+1,
+                nor_pointer_redirect=True)
     (out/'build.json').write_text(json.dumps(report,indent=2)+'\n',encoding='ascii')
     return report

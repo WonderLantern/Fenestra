@@ -22,6 +22,7 @@ def native_optimization(source):
 
 PROFILES={
  'zr-c110':dict(model='Nikon ZR',version='C 1.10',bytes=88157349,
+  nor_layout_offset=0x53b3280,
   sha256='606d6116dc8e1560fb1608743a18840e0f7ab2617d11bcf02af025405aca1542',
   module_identity='43bf4f5f1278fa6b0a551ceb6fa4ee749dc74bbc8a5ef4fba19b30062184e546',
   functions={'rtos.memory.allocate':0x40f41084,'rtos.task.create':0x4018507c,'rtos.task.resume':0x401855f8,'rtos.task.delay':0x40187b18,
@@ -63,6 +64,7 @@ PROFILES={
   native_pages=dict(first=84296264,stop=0x749,kinds={2:1518,0:3,3:147,5:196}),
   abi_evidence=['docs/porting.md','host/verify_platform_build.py','host/verify_native_namespace.py']),
  'z9-c532':dict(model='Nikon Z9',version='C 5.32',bytes=81823629,
+  nor_layout_offset=0x4db9d80,
   sha256='6380ded18395ce11cb327c766721274c85127d2cf1a1e887ee60e3d156810bdd',
   module_identity='6380ded18395ce11cb327c766721274c85127d2cf1a1e887ee60e3d156810bdd',
   functions={'rtos.memory.allocate':0x40d30458,'rtos.task.create':0x40185064,'rtos.task.resume':0x401855e0,'rtos.task.delay':0x40187b00,
@@ -170,11 +172,57 @@ def load(target,firmware):
     return p,data
 
 def generate(target,firmware,output):
+    from inspect_nor_layout import decode_layout
+    from inspect_nor_access import verify_nor_access
+    from inspect_nor_resource import verify_nor_resource
     p,data=load(target,firmware);out=Path(output)
     if not out.resolve().is_relative_to(ROOT) or out.exists():raise ValueError('new owned binding output required')
     out.mkdir(parents=True)
     records=[];lines=['/* Generated from a complete pinned original image. */',
                      'static const FxNamedBinding fx_target_bindings[]={']
+    nor=decode_layout(data,p['nor_layout_offset'],BASE)
+    nor_access=verify_nor_access(target,data)
+    nor_resource=verify_nor_resource(target,data)
+    origin=nor[0]['mapped_start'];length=nor[-1]['mapped_end']-origin
+    lines.insert(1, '#include "fenestra_nor_sdk.h"\n'
+        'static const FxNorNative fx_target_nor={.window={'
+        f'{{UINT64_C({origin}),UINT64_C({origin}),0u,UINT64_C({length})}},'
+        '{(void *)&fx_target_nor.guard,fx_nor_guarded_words}},.guard={'
+        f'(const volatile int32_t *)UINT64_C({nor_access["request_mutex"]}),'
+        f'(int32_t (*)(int32_t))UINT64_C({nor_access["try_lock"]}),'
+        f'(int32_t (*)(int32_t))UINT64_C({nor_access["unlock"]}),'
+        '{NULL,fx_native_nor_read_words}}};\n'
+        'static FxResult fx_target_nor_resource(void *context,uint32_t op,const FxNamedBinding *binding,'
+        'FxPlatformOwner *owner,uint64_t token,uint64_t *cookie,const FxServiceRequest *q,FxServiceReply *a) {\n'
+        '    (void)context;return fx_native_nor_resource(&fx_target_nor,op,binding,owner,token,cookie,q,a);\n}')
+    lines.append('{"camera.nor",FX_BIND_DEVICE,FX_CALL_DEVICE,1,FX_BIND_PROVIDER,FX_SDK_BINDING,0,(uintptr_t)fx_target_nor_resource,{0}},')
+    records.append(dict(name='camera.nor',kind='device',abi='device',version=1,native_provider=True,
+                        origin='src/native_nor.c:fx_native_nor_resource',read_only=True))
+    lines.append('{"camera.nor.window",FX_BIND_TABLE,FX_CALL_BYTES,1,FX_BIND_READ|FX_BIND_ESCAPE,FX_SDK_BINDING,'
+                 'sizeof(FxNorWindow),(uintptr_t)&fx_target_nor.window,{0}},')
+    records.append(dict(name='camera.nor.window',kind='table',abi='native-FxNorWindow',version=1,
+                        bytes=48,native_provider=True,read_only=True,lifetime='Port; retained through reboot'))
+    lines.append('{"camera.nor.api",FX_BIND_TABLE,FX_CALL_BYTES,1,FX_BIND_READ|FX_BIND_ESCAPE,FX_SDK_BINDING|FX_SDK_NATIVE,'
+                 'sizeof(FxNorApi),(uintptr_t)&fx_native_nor_api,{0}},')
+    records.append(dict(name='camera.nor.api',kind='table',abi='native-FxNorApi',version=1,
+                        bytes=160,native_provider=True,read_only=True,lifetime='Core; retained through reboot'))
+    # Card Ports install the independently checked getter route. Legacy
+    # monolithic builds do not advertise a device whose route is absent.
+    lines.insert(2, '#ifdef FX_CARD_NOR_REDIRECT\n#include "fenestra_nor_redirect.h"\n'
+        'static const uint64_t fx_target_nor_callers[]={'+','.join(f'UINT64_C({pc})' for pc in nor_resource['callers'])+'};\n'
+        'static const FxNorRedirectPort fx_target_nor_redirect={&fx_target_nor.window,'
+        f'(uint32_t (*)(uint32_t,FxNorResourceInfo *))UINT64_C({nor_resource["describe"]}),'
+        f'fx_target_nor_callers,{len(nor_resource["callers"])}u,{nor_resource["limit"]}u}};\n'
+        'static FxResult fx_target_nor_redirect_resource(void *context,uint32_t op,const FxNamedBinding *binding,'
+        'FxPlatformOwner *owner,uint64_t token,uint64_t *cookie,const FxServiceRequest *q,FxServiceReply *a) {\n'
+        '    (void)context;(void)binding;return fx_native_nor_redirect_resource(&fx_target_nor_redirect,op,owner,token,cookie,q,a);\n}'
+        '\n#endif')
+    lines+=['#ifdef FX_CARD_NOR_REDIRECT',
+        '{"camera.nor.redirect",FX_BIND_DEVICE,FX_CALL_DEVICE,1,FX_BIND_PROVIDER,FX_SDK_BINDING|FX_SDK_NATIVE,0,(uintptr_t)fx_target_nor_redirect_resource,{0}},',
+        '#endif']
+    records.append(dict(name='camera.nor.redirect',kind='device',abi='device',version=1,
+        native_provider=True,conditional='FX_CARD_NOR_REDIRECT',origin='src/nor_redirect.c',
+        scope='explicit caller/resource CPU pointer override; no global NOR mapping'))
     for name,address in p['functions'].items():
         at=address-BASE;original=data[at:at+16]
         if at<0 or len(original)!=16 or not any(original):raise ValueError('missing native function '+name)
@@ -260,7 +308,10 @@ def generate(target,firmware,output):
                 abi_evidence=p['abi_evidence'],native_namespace=verify_page_namespace(p,data),
                 native_condition_abi=verify_ui_condition_abi(target,data),
                 native_card_capacity=verify_card_capacity(target,data),
+                native_nor_layout=nor,
+                native_nor_access=nor_access,
+                native_nor_resource=nor_resource,
                 runtime_hooks_and_devices_qualified=False,
-                registered_native_providers=['core.schedule','core.resources','core.capacity','rtos.mappings','rtos.events','core.machine','core.memory','card.files','core.hooks','core.tick','core.services'])
+                registered_native_providers=['core.schedule','core.resources','core.capacity','rtos.mappings','rtos.events','core.machine','core.memory','card.files','core.hooks','core.tick','core.services','camera.nor'])
     (out/'bindings.json').write_text(json.dumps(result,indent=2)+'\n')
     return result

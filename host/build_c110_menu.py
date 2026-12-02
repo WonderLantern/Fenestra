@@ -121,11 +121,12 @@ def main():
              "src/module_load_buffer.c","src/accounting.c","src/file_card.c",
              "src/loader.c","src/exec.c","src/module.c","src/memory.c","src/sha256.c","src/card.c",
              "src/text.c","src/platform/zr_c110/text.c"]
+    sources+=['src/nor.c','src/native_nor.c','src/overlay_ranges.c','src/nor_redirect.c','src/native_nor_redirect.c']
     if fault_case:sources.append('modules/card_test/menu.c')
     hooks=dict(HOOKS)
     ui_hooks=ui_sites('zr-c110');font_hooks=font_sites('zr-c110');hooks.update(ui_hooks);hooks.update(font_hooks)
     sources+=['src/ui_dispatch.c','src/native_ui_dispatch.c','src/platform/zr_c110/ui_dispatch_profile.c','src/tasks.c','src/native_tasks.c']
-    generated_headers=[(out/'bindings/platform_bindings.h').relative_to(ROOT).as_posix()];host_inputs=['host/build_c110_menu.py','host/inspect_c110_display_abi.py','host/inspect_c110_file_abi.py','host/target_c110.py','targets/nikon-zr.json','host/compiler_dependencies.py','host/platform_profiles.py','host/native_binding_inventory.py','emulation/c110_menu.ld','emulation/native_ui_dispatch_sites.py','emulation/native_font_sites.py']
+    generated_headers=[(out/'bindings/platform_bindings.h').relative_to(ROOT).as_posix()];host_inputs=['host/build_c110_menu.py','host/inspect_c110_display_abi.py','host/inspect_c110_file_abi.py','host/inspect_nor_layout.py','host/inspect_nor_access.py','host/inspect_nor_resource.py','host/target_c110.py','targets/nikon-zr.json','host/compiler_dependencies.py','host/platform_profiles.py','host/native_binding_inventory.py','emulation/c110_menu.ld','emulation/native_ui_dispatch_sites.py','emulation/native_font_sites.py']
     from c110_menu_image import SENSOR_TRACE_HOOKS,SENSOR_TRACE_PREIMAGES,direct_branch
     if args.sensor_trace:
         sources += ['src/platform/zr_c110/sensor_trace.c','src/platform/zr_c110/sensor_trace_native.c',
@@ -192,6 +193,7 @@ def main():
              "-mstrict-align","-fno-stack-protector","-fno-unwind-tables",
              "-fno-asynchronous-unwind-tables","-ffunction-sections","-fdata-sections",
              "-DFX_FREESTANDING=1","-DFX_PLATFORM_PROFILE=1","-DFX_NATIVE_SCENE=1","-DFX_NATIVE_TASKS=1","-DFX_NATIVE_UI_INPUT=1","-I","include","-I",str(out),"-I",str(out/'bindings')]
+        if args.card_port_inputs:flags += ['-DFX_CARD_NOR_REDIRECT=1']
         if args.native_file_test_backend:flags += ['-DFX_NATIVE_FILE_TEST_BACKEND=1','-I','emulation']
         if args.qemu_test:flags += ['-DFX_C110_QEMU_TEST=1']
         if capture:flags += ['-DFX_C110_CAPTURE_EXPERIMENT=1']
