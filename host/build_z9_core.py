@@ -38,7 +38,7 @@ def build(firmware,output,*,card_port_inputs=False):
     cc,ld,objcopy,nm=tools
     names=['src/panic.c','src/native_panic.c','src/scene.c','src/native_scene.c','src/native_display.c','src/native_vg_call.S','src/platform/z9_c532/display_profile.c','src/module_bus.c','src/native_resources.c','src/worker_wait.c','src/capacity.c','src/slot_pool.c','src/machine.c','src/hooks.c','src/native_hook_pages.c','src/module_manager.c','src/native_modules.c','src/platform.c','src/binding_store.c','src/records.c','src/video_configuration.c','src/capture_profile.c','src/native_call.c','src/native_call_a64.S','src/platform_native.c','src/native_editor.c','src/native_menu.c','src/native_ui.c','src/native_ui_routes.c','src/native_ui_pager.c','src/native_ui_editor.c','src/ui_document.c','src/native_ui_reader.c','src/text_page.c','src/native_visibility.c','src/native_title.c','src/native_ui_callbacks.c','src/native_text.c','src/native_font.c','src/text_regions.c','src/native_apps.c','src/text_fit.c','src/services.c','src/memory.c',
            'src/sha256.c','src/module.c','src/loader.c','src/card.c','src/exec.c','src/module_load_buffer.c','src/accounting.c','src/file_card.c','src/runtime.c']
-    names+=['src/nor.c','src/native_nor.c','src/overlay_ranges.c']
+    names+=['src/nor.c','src/native_nor.c','src/overlay_ranges.c','src/nor_redirect.c','src/native_nor_redirect.c']
     names+=['src/platform/z9_c532/'+s for s in ('menu.c','services.c','task.c','card.c','module_stage.c',
         'address_space.c','exec_context.c','module_session.c','module_worker.c','private_call.S','user_call.S','startup_trampoline.S')]
     names+=['src/ui_dispatch.c','src/native_ui_dispatch.c','src/platform/z9_c532/ui_dispatch_profile.c','src/tasks.c','src/native_tasks.c',
@@ -48,7 +48,7 @@ def build(firmware,output,*,card_port_inputs=False):
             'src/native_rtos.c','src/native_rtos_monitor.c','src/platform/z9_c532/rtos.c','src/platform/z9_c532/rtos_printf.S',
             'src/native_linux.c','src/transfers.c','src/platform/z9_c532/usb_debug.c']
     identity_inputs=sorted(set([p.relative_to(ROOT).as_posix() for p in displaced_inputs]+['host/displaced.py']+names+['host/build_z9_core.py','host/platform_profiles.py',
-        'host/compiler_dependencies.py','host/inspect_nor_layout.py','src/native_rtos_printf.inc','src/native_translation_impl.h','emulation/z9_core.ld','emulation/native_ui_dispatch_sites.py','emulation/native_font_sites.py']+
+        'host/compiler_dependencies.py','host/inspect_nor_layout.py','host/inspect_nor_access.py','host/inspect_nor_resource.py','src/native_rtos_printf.inc','src/native_translation_impl.h','emulation/z9_core.ld','emulation/native_ui_dispatch_sites.py','emulation/native_font_sites.py']+
         [p.relative_to(ROOT).as_posix() for p in (ROOT/'include').rglob('*.h')]+
         [p.relative_to(ROOT).as_posix() for p in (ROOT/'src/platform/z9_c532').glob('*.h')]))
     debug_configuration={}
@@ -77,6 +77,7 @@ def build(firmware,output,*,card_port_inputs=False):
                '-fno-unwind-tables','-fno-asynchronous-unwind-tables','-ffunction-sections','-fdata-sections',
                '-DFX_FREESTANDING=1','-DFX_PLATFORM_PROFILE=1','-DFX_NATIVE_SCENE=1','-DFX_NATIVE_TASKS=1','-DFX_NATIVE_UI_INPUT=1','-I','include','-I',str(out/'bindings'),'-I',str(out)]
         if name.endswith('.S'):flags=['--target=aarch64-none-elf','-I','include','-I',str(out)]
+        if card_port_inputs:flags.append('-DFX_CARD_NOR_REDIRECT=1')
         if card_port_inputs and name=='src/platform/z9_c532/menu.c':
             flags.append('-DFX_CARD_PORT_INPUTS=1')
         dep=obj.with_suffix('.d')

@@ -73,8 +73,8 @@
     },
     {
       "path": "docs/api-reference.md",
-      "bytes": 9502,
-      "sha256": "353fc74871da100a55267ae340b2be9374d00231a99303c7aa6c13b7197b7864",
+      "bytes": 9537,
+      "sha256": "535ffc6f06a8bb1ebca3b44201e67143ac1313123e9576ffda80326d1466300c",
       "origin": "authored-for-public-distribution",
       "snapshot_sha256": null,
       "transformed": true,
@@ -113,8 +113,8 @@
     },
     {
       "path": "docs/file-substitution.md",
-      "bytes": 19639,
-      "sha256": "b0ac71e4776759d1c7e8e6b0529d313fd7bace4a63d4e266bd80b4ac407fcf0e",
+      "bytes": 25095,
+      "sha256": "fa26c6153d7ef0c90fc640ddfe3dec8606c1fefd9ace011e2b01048b0c36e131",
       "origin": "authored-for-public-distribution",
       "snapshot_sha256": null,
       "transformed": false,
@@ -158,8 +158,8 @@
       "transformed": false,
       "license": "CC-BY-NC-SA-4.0",
       "additional_permission": "EXCEPTIONS.md",
-      "bytes": 3695,
-      "sha256": "9ea3f54ea46ad14f1dd7b1d0677c0ae1bcdf037c7d70a4a56c1881a452dd7f69"
+      "bytes": 6478,
+      "sha256": "c4c5e6209da43decc4f8b500315b1256ac5df94d44009b1aa2de74ebcdfd385c"
     },
     {
       "path": "docs/porting.md",
@@ -283,8 +283,8 @@
     },
     {
       "path": "host/build_c110_menu.py",
-      "bytes": 36749,
-      "sha256": "f622393fa67bc7a3f541d326ee99db24f8f8fdb65cbe22acf1d8de854027ae11",
+      "bytes": 36930,
+      "sha256": "343a548355033d1ac373b8065425d5d3d572ac55fa5b7e2e2d4d202cce32b551",
       "origin": "project-source",
       "snapshot_sha256": "262fd42abd022e62dc04f4c06aec9ff0a577ef218395adbe80c8a2cbcab07744",
       "transformed": true,
@@ -293,8 +293,8 @@
     },
     {
       "path": "host/build_card_fenestra.py",
-      "bytes": 14635,
-      "sha256": "ba9ab61bb5549c0337c084c26c2e983e122a4aa093d9733a861a0dc3a45eb30b",
+      "bytes": 16142,
+      "sha256": "6af4848f103e455b194e15921f393e0ed399c329becff8a85f14dea6c0678fba",
       "origin": "authored-for-public-distribution",
       "snapshot_sha256": null,
       "transformed": false,
@@ -343,8 +343,8 @@
     },
     {
       "path": "host/build_z9_core.py",
-      "bytes": 13406,
-      "sha256": "d4936aa9166ff914a778c88289956a93b74f2a260d4b797a36fa2d52b98728fa",
+      "bytes": 13584,
+      "sha256": "7f79785020202207ea38a4ad77813f7248601ae4dbad09036be8fec0c00b0400",
       "origin": "project-source",
       "snapshot_sha256": "41e35ef55be0023dce129c78b79b78be5d327be6166272d5804719506a113ef8",
       "transformed": true,
@@ -472,6 +472,16 @@
       "additional_permission": "EXCEPTIONS.md"
     },
     {
+      "path": "host/inspect_nor_resource.py",
+      "origin": "authored-for-public-distribution",
+      "snapshot_sha256": null,
+      "transformed": false,
+      "license": "CC-BY-NC-SA-4.0",
+      "additional_permission": "EXCEPTIONS.md",
+      "bytes": 5582,
+      "sha256": "95d32c0c518867fce3ef0c129b40f7ae046eb5bf0637f3323f5dff04667c8d36"
+    },
+    {
       "path": "host/linux_debug.py",
       "bytes": 7345,
       "sha256": "43eba1f7255c18b19996281a8c9c038c2a197d9b943457118c4bbc69c04983e2",
@@ -533,8 +543,8 @@
     },
     {
       "path": "host/platform_profiles.py",
-      "bytes": 24835,
-      "sha256": "598c910c6fc5168988e350d8eda3e148da66e9dcfb974284a035fe09a3172df4",
+      "bytes": 26526,
+      "sha256": "ed1459d8c60dbb12730857418bca57d68c75a20b5cf04429248d20674c0e9f97",
       "origin": "project-source",
       "snapshot_sha256": "78a2f74229773e5ba8dbebcbdff0ce4035f3002b413d39d0c9331cd98fb310eb",
       "transformed": true,
@@ -1203,8 +1213,8 @@
     },
     {
       "path": "include/fenestra_hooks.h",
-      "bytes": 4033,
-      "sha256": "2c06613ca79077339f7d5df88c4dac274d01d6427136247db8c1699ae2586314",
+      "bytes": 4108,
+      "sha256": "1cb3fedf9018c9109f1a2d74479dc41026d2d9ccfaa5b05f9684d3083c27a37e",
       "origin": "project-source",
       "snapshot_sha256": "78da53b88bc129dab64e79db13c2eff479cfa664889587c7e572b2261730fee6",
       "transformed": true,
@@ -1640,6 +1650,16 @@
       "additional_permission": "EXCEPTIONS.md",
       "bytes": 6162,
       "sha256": "7f9335b9d6b6c36ec90191b7745dc230e9b6331b1afa621ec973b7450015b9c6"
+    },
+    {
+      "path": "include/fenestra_nor_redirect.h",
+      "origin": "authored-for-public-distribution",
+      "snapshot_sha256": null,
+      "transformed": false,
+      "license": "CC-BY-NC-SA-4.0",
+      "additional_permission": "EXCEPTIONS.md",
+      "bytes": 3903,
+      "sha256": "a904b21601a166b0095d056298a4023f281923aa405ef2b9ca57fb6104c064b4"
     },
     {
       "path": "include/fenestra_nor_sdk.h",
@@ -2542,6 +2562,16 @@
       "sha256": "aff5d35687a00419102ae7471bc098498826944538c3a8341c1968b2f2386a96"
     },
     {
+      "path": "src/native_nor_redirect.c",
+      "origin": "authored-for-public-distribution",
+      "snapshot_sha256": null,
+      "transformed": false,
+      "license": "CC-BY-NC-SA-4.0",
+      "additional_permission": "EXCEPTIONS.md",
+      "bytes": 692,
+      "sha256": "c6c2f2353bfc4d5cbc132ef635e80c6dd595c0afba2ef1a3540cdf2d133e9a23"
+    },
+    {
       "path": "src/native_panic.c",
       "bytes": 1695,
       "sha256": "3618d4b3c547eca99af6fa8e8d8da4c435221abedd3d8b625bb7b4578f70f3d2",
@@ -2750,6 +2780,16 @@
       "additional_permission": "EXCEPTIONS.md",
       "bytes": 18080,
       "sha256": "f6190a4d7ac7cf4737b62a6e231e941e077d4111eb67ede59efbeff5a8efabd1"
+    },
+    {
+      "path": "src/nor_redirect.c",
+      "origin": "authored-for-public-distribution",
+      "snapshot_sha256": null,
+      "transformed": false,
+      "license": "CC-BY-NC-SA-4.0",
+      "additional_permission": "EXCEPTIONS.md",
+      "bytes": 13646,
+      "sha256": "3e906b793cae53774dfc92b4655731a9ca3600861c4b811e67ffdb119ef9a6e8"
     },
     {
       "path": "src/observation.c",
@@ -3822,6 +3862,16 @@
       "sha256": "cc8f358813a10870725cf1a649b0c5aa35bd56bcc84d27d7eca2e67b66059bfe"
     },
     {
+      "path": "tests/nor_redirect_fixture.c",
+      "origin": "authored-for-public-distribution",
+      "snapshot_sha256": null,
+      "transformed": false,
+      "license": "CC-BY-NC-SA-4.0",
+      "additional_permission": "EXCEPTIONS.md",
+      "bytes": 10926,
+      "sha256": "bf7b3780181f0430c908e691399c0cda4614f711649dc6665c126e7f7e6e1324"
+    },
+    {
       "path": "tests/overlay_ranges_fixture.c",
       "bytes": 8042,
       "sha256": "511983c598ad3a255e9cf1aa07ebabd9701bf536915fdc642748dd13d5dbe809",
@@ -3900,6 +3950,16 @@
       "additional_permission": "EXCEPTIONS.md",
       "bytes": 5187,
       "sha256": "85218a9cb5221639289e6067c8ff83db22573a0e33e89307c1e0357727519db9"
+    },
+    {
+      "path": "tests/test_nor_redirect.py",
+      "origin": "authored-for-public-distribution",
+      "snapshot_sha256": null,
+      "transformed": false,
+      "license": "CC-BY-NC-SA-4.0",
+      "additional_permission": "EXCEPTIONS.md",
+      "bytes": 1226,
+      "sha256": "f4418bc95df65f7eb45bd278e65810b6a43d193bb1a4bab758a493da1b8436b5"
     },
     {
       "path": "tests/test_overlay_ranges.py",

@@ -53,14 +53,62 @@ it. A consumer adapter must select the intended resource-reading path, without
 changing the bytes seen by persistence or updater consumers. The range recipe
 does not, by itself, prove that an arbitrary original caller is read-only.
 
-## Remaining native integration
+## Installed resource-pointer route
 
-The original resource/model consumer hooks and transparent CPU/DMA mapping
-remain separate work. The typed API now supplies native readers, publication,
-retention and RAM pointer materialization; opening those bindings does not
-install a hook or redirect an original caller. A fully integrated target needs
-the original consumer's request/completion ABI, a stable physical-source alias
-when its usual VA is already RAM-backed, and that consumer's synchronization.
-These must be derived from the matching original image, not another model's
-addresses. No particular module's ranges or replacement content are needed to
-implement those generic adapters.
+Card Ports now include one resource-pointer route per target. The original
+getter still runs first. A lock-free lookup then substitutes a fully prepared
+RAM image **only** for an explicitly published `(caller return PC, resource ID,
+original pointer)` match. Unselected calls, invalid resources and original
+null results retain the original result. There is no global replacement of
+the resource table, its shared cache, `memcpy`, or an MMU entry.
+
+| Original entry | ZR C1.10 | Z9 C5.32 |
+| --- | --- | --- |
+| Public pointer getter | `0x40f80fa4` | `0x40d700e0` |
+| Tail branch routed by Port | `0x40f80fb4` | `0x40d700f0` |
+| Original inner reader | `0x40f82cd0` | `0x40d718ac` |
+| Descriptor getter | `0x40f80f24` | `0x40d70060` |
+| Maximum resource ID | 100 | 95 |
+
+`host/inspect_nor_resource.py` checks each getter's ID bound, table stride,
+descriptor lookup, pointer offset, tail branch and descriptor output layout.
+It follows the descriptor helper's selected-bank path as well: resource size
+comes from resource descriptor +24, selected bank size from bank record +16,
+and the wrapper stores those separately at output +20/+24. This avoids
+mistaking the packed pair for a single 64-bit size. Both descriptor helpers
+are fingerprinted in the binding receipt.
+The route preserves LR, stack alignment, x1–x18 and NZCV after the original
+reader. Both builds use `-mgeneral-regs-only`; the added lookup does not touch
+SIMD registers. The normal card route publication gate retains original
+dispatch until installation completes. No replacement exists until a module
+has activated, uploaded, verified and committed it.
+
+The generated `native_nor_resource.callers` list contains direct BL return
+addresses, not a list of approved read-only consumers. A module must select a
+consumer whose downstream use is read-only. **Do not select settings-save,
+update, calibration-write or writable-cache consumers.** Reachability alone
+does not establish that property. Tail wrappers and descriptor-getter calls
+are outside this route; their callers do not acquire replacements accidentally.
+The Core does not automatically enable any caller or resource.
+
+See [the module protocol](file-substitution.md#scoped-native-nor-resource-pointers)
+for `camera.nor.redirect/v1`. This route covers native CPU resource-pointer
+consumers, including consumers retaining pointers after the getter returns.
+It does not establish that any particular neural-network loader uses this
+getter, or that a replacement's model format is compatible.
+
+## Remaining address-space coverage
+
+Literal NOR loads, instruction fetches, descriptor-getter callers and DMA
+engines using hardcoded physical source addresses are not redirected by this
+resource-pointer route. A global transparent CPU/DMA overlay remains
+unimplemented. Returning an owned RAM pointer is not a DMA mapping operation;
+accelerator-specific alignment, mapping, submission and completion still
+belong to the consumer adapter. The service cleans prepared RAM to PoC before
+publication, but that alone does not establish an accelerator contract.
+
+Where the ordinary NOR VA already maps to RAM, the original-source reader
+still rejects it. Supporting that range requires a stable physical-source
+alias or verified original backing. No global mapping change or updater
+interception is hidden behind this service. Resource ranges and replacement
+content remain module inputs, not hardcoded Port lists.

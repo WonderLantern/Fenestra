@@ -248,6 +248,84 @@ its original cache-clean, address-translation, submission and completion
 sequence before handing this RAM pointer to hardware. These helpers do not
 alter an original XIP pointer, change page tables, or submit accelerator work.
 
+### Scoped native NOR resource pointers
+
+Card Ports expose `camera.nor.redirect/v1`, a DEVICE requiring
+`FX_SDK_BINDING | FX_SDK_NATIVE`. The ordinary resource getter is routed in
+both ZR C1.10 and Z9 C5.32. This binding is absent from legacy monolithic builds,
+which do not install the route. Opening the service creates a Core-owned
+session, not a replacement. All operations use `q.arg[2]`; `q.arg[3]` is zero.
+
+| Operation | Request payload | Effect |
+| --- | --- | --- |
+| QUERY (0) | empty | `FxNorRedirectInfo`: ABI, operations, maximum FEED, retained/staged byte budget |
+| BEGIN (1) | `FxNorRedirectSpec` | Validate exact original caller/resource, pointer, full resource length and chip offset; reserve owned RAM |
+| FEED (2) | `FxNorRedirectFeed` followed by data | Append at the exact next offset; hash the full prepared replacement |
+| VERIFY (3) | empty | Hash original NOR in bounded steps, clean prepared RAM to PoC; BUSY retains progress |
+| COMMIT (4) | empty | Recheck descriptor, publish completed RAM atomically; conflict returns BUSY |
+| RESTORE (5) | empty | Close this session's future pointer substitution |
+| CANCEL (6) | empty | Free unpublished staging; forget a restored publication without freeing escaped RAM |
+| STATUS (7) | empty | `FxNorRedirectStatus`: phase, uploaded/verified bytes, first failure, selected-call count |
+| DESCRIBE (8) | `FxNorRedirectIndex` containing resource ID | Current `FxNorRedirectDescription`: original pointer, chip offset, resource ID and length |
+| CALLERS (9) | `FxNorRedirectIndex` containing first list index | Copied u64 return PCs; `reply.value[0]` is total count, `reply.bytes / 8` is this page's count |
+
+The specification is 96 bytes: three u64 values (`caller`, `original_pointer`,
+`source_offset`), two u32 (`resource`, `bytes`), then the original and replacement
+SHA-256 digests. `caller` is the return PC immediately after an original direct
+BL to the public resource getter, from the independently checked Port binding
+receipt. It is not a wildcard or the getter's address. The descriptor's ROM
+bank plus resource offset must equal the requested chip offset; its cache
+pointer and full resource length must also match. The original descriptor is
+read, never overwritten.
+
+`FxNorRedirectIndex` is two u32 values: `value`, then zero `reserved`.
+DESCRIBE returns 24 bytes (two u64, then two u32). CALLERS returns an empty
+page when `value` equals the total count. These queries avoid embedding a
+different raw descriptor address in each module. The list records direct
+reachability only; modules still need the selected consumer's ABI and meaning.
+
+Module sequence:
+
+1. Select a **read-only** consumer in the matching model's profile. Direct
+   call reachability does not prove that the consumer is safe: do not target
+   settings persistence, updater, calibration writer or writable caches.
+2. Select and verify the compatible FNR1 recipes with `camera.nor.api/v1` and
+   `camera.nor.window/v1`. Compose their arbitrary ranges in a `FxNorView`.
+3. Materialize or stream the complete requested resource view, calculate its
+   result digest, and BEGIN with the original descriptor and both digests.
+   FEED carries at most `QUERY.max_feed` bytes after its 8-byte header. Use the
+   existing reliable SDK request/reply sequence; a successful chunk advances
+   once. Do not retry accepted chunks after losing local progress: use STATUS.
+4. Repeat VERIFY from a worker when BUSY, yielding between calls. It handles
+   at most 64 KiB per call; contention preserves accepted hash progress. A
+   source access, mapping or unlock error is terminal for that preparation.
+   Cache BUSY retries its pending prefix before reading further NOR, and READY
+   requires every prepared byte to have completed cache cleaning.
+5. COMMIT only after READY. A second live publication of the same caller and
+   resource conflicts, even from the same module. Restore the earlier handle
+   before publishing a replacement. Different callers/resources are independent.
+6. RESTORE, owner stop, fault or detach restores original resolution for future
+   calls. A late reader may still hold the previously returned pointer. Every
+   published image and its metadata therefore remain allocated until reboot;
+   closing a menu or restoring a handle is not permission to free them.
+
+Core copies upload data; it never returns a pointer into module memory. The
+hot lookup uses configurable hash buckets, with no allocation, lock, NOR read
+or hashing of resource contents. It matches the exact
+caller, resource and original pointer. A changed pointer or null original
+result leaves original behavior intact. A restored newest entry is a tombstone,
+so it cannot resurrect an older replacement. Restoring an old handle cannot
+remove another owner's later publication. There is no fixed module/route count;
+the aggregate staging/retention budget defaults to 128 MiB and is configurable
+with `FX_NOR_REDIRECT_BUDGET`. QUERY reports actual retained plus staged bytes.
+
+This is a CPU resource-pointer adapter. It does not redirect direct NOR loads,
+instruction fetches or physical DMA addresses, and does not rewrite original
+shared caches or settings. A consumer requiring special alignment, writable
+buffers, model validation or accelerator mappings needs its own adapter.
+No specific neural-network loader or camera behavior has been physically
+qualified by the host fixture. See [NOR Port integration](nor-porting.md).
+
 ## Shared RTOS snapshot service
 
 The shared Core includes the RAM snapshot store, card staging, exact-name resolver and range reader. This also supports embedded resources without a filesystem path.
