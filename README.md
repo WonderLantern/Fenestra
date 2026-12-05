@@ -2,9 +2,7 @@
 
 > **Early development:** Fenestra is still at an early stage. Major changes, including breaking changes to interfaces and behavior, are likely as the project evolves. Backward compatibility is not yet guaranteed.
 
-**DO NOT FLASH CURRENT VERSION AS WE DISCOVERED POTENTIAL RISK OF BRICKING YOUR DEVICE**
-
-**DO NOT FLASH UNREVIEWED/UNAPPROVED PORTS/FORKS AS WE DISCOVERED POTENTIAL RISK OF BRICKING YOUR DEVICE**
+**Bricking risk is still there, but we found ways to unbrick your brick😋.**
 
 Fenestra is a camera firmware extension runtime that loads independent `.wlm` modules from a memory card. The Fenestra menu manages activation, modules, and debugging. WonderLantern hosts module pages and settings. Adding a module does not require rebuilding the core. A character-rain animation is included as `modules/demo/`.
 
