@@ -22,10 +22,12 @@ Handlers may be concurrent and return a normal service result. A reply cannot
 exceed 768 bytes.
 
 Removal immediately rejects new calls and returns BUSY until in-flight calls
-finish. A fresh publication gets a fresh token. Provider names are globally
-unique while active. Publication/removal wakes existing clients; use LOOKUP
-again after a wake. No automatic dependency solver or module-load ordering is
-implied. Published code and contexts stay pinned until restart.
+finish. Once inactive and drained (`!active && calls == 0`), a `Provider` slot
+can be recycled for a subsequent publication with a fresh monotonic token.
+Provider names are globally unique while active. Publication/removal wakes
+existing clients; use LOOKUP again after a wake. No automatic dependency solver
+or module-load ordering is implied. Published native code and contexts stay
+pinned until restart.
 
 `core.self`, operation 0, returns `FxModuleSelfInfo`: owner/generation, purpose,
 entry ABI, image address/size, capabilities and target identity. It does not
@@ -43,11 +45,18 @@ access the same retained CPU address through the token descriptor.
 `fenestra_stream.h` implements a single-producer/single-consumer ring with
 fixed payload slots, a 128-byte header and a 32-byte per-slot descriptor.
 Slot counts are powers of two. Producer/consumer claims carry epoch, position
-and nonce so a cancelled claim cannot commit a later reservation. Publishing a
-frame uses release/acquire ordering; no per-frame service request is needed.
-Full rings return BUSY and increment dropped attempts rather than overwriting
-unread data. Close blocks publication and allows committed data to drain.
-`fx_stream_quiesced` concerns ring claims, not external DMA completion.
+and atomic nonces (`_Atomic uint64_t`) so a cancelled claim cannot commit a
+later reservation. Cross-privilege EL1↔EL0 consumers should use the bounded
+APIs (`fx_stream_produce_bounded`, `fx_stream_commit_bounded`,
+`fx_stream_cancel_bounded`, `fx_stream_consume_bounded`,
+`fx_stream_release_bounded`) with the registered `max_bytes`, which take a
+single `volatile` geometry snapshot to prevent EL0 in-place `slots`/`payload`
+inflation; `FX_STREAM_LOOKUP` also revalidates the live `FxStream` header
+against the registered `FxStreamInfo`. Publishing a frame uses release/acquire
+ordering; no per-frame service request is needed. Full rings return BUSY and
+increment dropped attempts rather than overwriting unread data. Close blocks
+publication and allows committed data to drain. `fx_stream_quiesced` concerns
+ring claims, not external DMA completion.
 
 Set `clock_id`/`clock_hz` before publication with `fx_stream_set_clock`.
 Timestamps may use monotonic nanoseconds, the architectural counter or a sample
@@ -65,7 +74,9 @@ provides them. CREATE returns a token; ARM takes `FxTimerRequest`. POLL returns
 cumulative expirations since the last ARM and the next deadline, aggregating
 missed periods. CANCEL disarms; RELEASE disarms and permits metadata reuse
 with a fresh token. Old tokens become stale. Expiration wakes the ordinary
-worker's WAIT path. These are cooperative worker timers, not hard IRQ deadlines.
+worker's WAIT path (`fx_sdk_wait` with `observed = 0` returns the current
+ticket immediately without sleeping). These are cooperative worker timers, not
+hard IRQ deadlines.
 
 `core.logs` offers per-owner structured records with sequence, time, severity,
 owner/generation and up to 160 text bytes. Storage is allocated lazily, with 32
@@ -78,10 +89,12 @@ one request at a time and copies each result before reusing the exchange.
 Cancellation drains an already submitted result, then prevents subsequent
 commands. It is not a multi-request wire protocol or a task scheduler.
 
-The shared extension registry has a lazy 4 MiB metadata budget. Timers can reuse
-released nodes; provider/stream metadata is retained until restart. Image and
-stream storage is separate from that budget. Hundreds of installed modules do
-not imply hundreds of simultaneously active tasks or unlimited RAM.
+The shared extension registry has a lazy 4 MiB metadata budget. Timers reuse
+released nodes and drained inactive `Provider` slots are recycled with fresh
+tokens; stream metadata and published native code/contexts remain retained
+until restart. Image and stream storage is separate from that budget. Hundreds
+of installed modules do not imply hundreds of simultaneously active tasks or
+unlimited RAM.
 
 ## Files and UI
 
@@ -90,10 +103,14 @@ QUERY advertises available operations. READ_MODULE/WRITE_MODULE transfer an
 entire validated image range directly through original file functions, without
 768-byte copies. Return values include the actual transferred count and native
 status. Partial transfers are valid; the caller advances by the returned count.
+Both `"A:"` and `"B:"` file opens as well as `DIRECTORY_OPEN` handles share the
+30-FCB `"camera.card.streams.a"` quota domain so modules cannot exhaust stock
+RTOS FCBs.
 
 OPEN also accepts `FxFileOriginalOpen` for original flags/attributes; these are
-not POSIX flags. DIRECTORY_OPEN/NEXT/CLOSE enumerate `A:\FENESTRA` with UTF-16
-names, 64-bit sizes and original attributes. RENAME uses two validated card
+not POSIX flags. DIRECTORY_OPEN/NEXT/CLOSE enumerate the active boot drive's
+`FENESTRA` directory with UTF-16 names (including transparent `.off` →
+`.wlm.disabled` translation on FAT32), 64-bit sizes and original attributes. RENAME uses two validated card
 names. Original rename semantics do not promise atomic replacement or
 power-loss durability. Uncertain closes retain their resource and cannot be
 blindly repeated. These adapters do not add stat, delete, fsync or internal

@@ -24,9 +24,12 @@ def export(output):
         '    python build_module.py /path/to/project/module.c --target zr-c110 --id my_module --output-dir /path/to/new/build\n'
         '    python build_module.py /path/to/project/module.c --portable --id my_module --output-dir /path/to/new/build\n\n'
         'Add `--portable` for cross-camera EL0 SDK modules, `--native` for target-pinned `fenestra_native_entry`, '
+        '`--nor <relpath.nor>` to declare external `.nor` overlays, '
+        '`--native-stack-bytes` / `--user-stack-bytes` for v3 stack sizing, '
         '`--source` for additional C translation units, '
         '`--library` for static archives, `--include-dir` for external headers, and `--debug` for local symbols. '
-        'Use `src/stream.c` and `src/audio.c` as optional module-side libraries. '
+        'Include `fenestra_version.h` for version macros, and use `src/stream.c` (`fx_stream_*_bounded`) '
+        'and `src/audio.c` as optional module-side libraries. '
         'Native callbacks and code remain resident until restart.\n'
     ).encode()
     output.mkdir(parents=True)

@@ -14,7 +14,7 @@ python fenestra.py module modules/demo/sdk.c --id demo --target zr-c110 --output
 python fenestra.py module modules/demo/sdk.c --id demo --target z9-c532 --output-dir build/demo-z9
 ```
 
-Pass `--nor <relpath.nor>` (repeatable) to declare external `.nor` substitution files alongside a target-pinned module. Each output directory must be new. Outputs include `.wlm`, an intermediate ELF and `module.json`. The JSON file records the build; it is not a runtime module catalog. The camera discovers modules from the card directory without that file.
+Pass `--nor <relpath.nor>` (repeatable) to declare external `.nor` substitution files alongside a target-pinned module, or emit a standalone `.nor`-carrier `.wlm` (automatically carrying `FX_SDK_QUERY = 0x10000`) with `python fenestra.py nor-module --target <target> --nor <relpath.nor> [--pin <local.nor>] [--optional] --output <out.wlm>`. Each output directory must be new. Outputs include `.wlm`, an intermediate ELF and `module.json`. The JSON file records the build; it is not a runtime module catalog. The camera discovers modules from the card directory without that file.
 
 ## Entry contract
 
@@ -58,10 +58,10 @@ The current native worker accepts packages up to 1 MiB, loaded images up to 4 Mi
 Request a v3 package when explicit stack sizes are needed:
 
 ```sh
-python host/build_sdk_module.py examples/hello/module.c --id hello --target zr-c110 --native-stack-bytes 131072 --user-stack-bytes 131072 --output-dir build/hello-large-stack
+python fenestra.py module examples/hello/module.c --id hello --target zr-c110 --native-stack-bytes 131072 --user-stack-bytes 131072 --output-dir build/hello-large-stack
 ```
 
-Native stacks range from 32 KiB to 1 MiB; user stacks range from 4 KiB to 1 MiB. Both use 4 KiB alignment. v1/v2 default to 64 KiB for each stack. Use `--simd` for code that requires full SIMD context preservation; the capability requirement lets incompatible cores reject it.
+Native stacks range from 32 KiB to 1 MiB (with an unmapped 4 KiB guard page separating `user_tables` and `native_stack`); user stacks range from 4 KiB to 1 MiB. Both use 4 KiB alignment (`host/build_sdk_module.py` and the exported standalone `build_module.py` accept the exact same flags). v1/v2 default to 64 KiB for each stack. Use `--simd` for code that requires full SIMD context preservation; the capability requirement lets incompatible cores reject it.
 
 Store large data in allocated buffers or card files and access it through block reads or mapping services. Model weights need not occupy static `.wlm` segments. Keep asynchronous task data alive until the task completes. Closing a page does not permit reclamation of resources retained by an owner.
 

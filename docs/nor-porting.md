@@ -45,7 +45,9 @@ nor that every unrelated MMU writer has finished a transaction.
   need an MMU adapter. Static NOR layout records alone are insufficient:
   original application code remaps some addresses to RAM. The existing
   `rtos.mappings` service claims unused VA ranges; it does not replace an
-  existing original mapping. No transparent XIP/MMU adapter is installed here.
+  existing original mapping. Card Ports therefore install the dedicated `SOLID`
+  CPU XIP MMU adapter below (while keeping `SNOR_USER` covered through resource
+  getters and `copy_submit` without placing MMU shadow pages over `SNOR_USER`).
 
 Do not hook all `memcpy` calls or patch every copy of a NOR byte pattern.
 Original settings/update paths may read a resource and subsequently persist
@@ -55,44 +57,57 @@ does not, by itself, prove that an arbitrary original caller is read-only.
 
 ## Installed routes and unified SOLID + SNOR_USER coverage
 
-Card Ports install **seven** NOR-substitution routes per target, each
+Card Ports install **eight** NOR-substitution routes per target, each
 independently checked against the complete pinned application image:
 
-1. **Public resource-pointer routes (2 sites)**: routes BOTH public resource
-   getter tail branches (`getter1` at `0x40f80fb4` ZR / `0x40d700f0` Z9 and
-   `getter2` cache branch at `0x40f80fec` ZR / `0x40d70128` Z9) through
-   `fx_card_nor_pointer_gate`. The original inner reader still runs first; a
-   lock-free O(1) lookup returns a 64-byte cache-line-aligned RAM copy for any
-   affected cached resource in `[0x40200000, 0x48000000)` (both `SOLID` and
-   `SNOR_USER`), preserving LR, x1–x18, stack alignment, and NZCV, and
-   atomically synchronizing early-boot latched CMOS sensor BSS pointers via CAS.
-   Internal writer paths (e.g. `0x40f810d8`) are never routed, and zero MMU
-   shadow pages are placed over `SNOR_USER`.
+1. **Public resource-pointer routes (3 sites)**: routes all three public
+   resource getter tail branches — `getter1` (`0x40f80fb4` ZR / `0x40d700f0`
+   Z9) and `getter2` cached-resource branch (`0x40f80fec` ZR / `0x40d70128` Z9)
+   through `fx_card_nor_pointer_gate`, plus `getter2` uncached ROM-pointer
+   branch (`site3` at `0x40f80ff8` ZR / `0x40d70134` Z9, calling `getter2_rom`
+   `0x40f82db4` ZR / `0x40d71990` Z9) through `fx_card_nor_rom_pointer_gate`.
+   The original inner reader still runs first; a lock-free O(1) lookup returns
+   a 64-byte cache-line-aligned RAM copy for any affected resource in
+   `[0x40200000, 0x48000000)` (both `SOLID` and `SNOR_USER`, whether cached or
+   ROM-backed), preserving LR, x1–x18, stack alignment, and NZCV, and
+   atomically synchronizing early-boot latched CMOS sensor BSS pointers via CAS
+   against either `info.cache` or `rom_va`. Internal writer paths (e.g.
+   `0x40f810d8`) are never routed, and zero MMU shadow pages are placed over
+   `SNOR_USER`.
 2. **Unified synchronous DMA submission route (`copy_submit`)**: routes
    `copy_submit` (`0x40eb4a30` ZR / `0x40cab09c` Z9; ABI `w0=channel, x1=dst,
    x2=src, w3=bytes, x4=desc`) through `fx_card_nor_copy_submit_gate` across
    `[0x40200000, 0x48000000)`. Non-NOR or non-intersecting transfers
    tail-call original `copy_submit` with zero allocation; intersecting linear
-   transfers are split across original NOR spans and PoC-cleaned DDR RAM chunks
-   using stack-copied descriptors across both cached `[0xa00000000, 0xa80000000)`
-   and uncached `[0x840000000, 0x8c0000000)` DDR windows.
+   transfers run a two-phase preflight (verifying descriptor alignment,
+   `d[14..17] == 0`, physical destination contiguity via `copy_xlate`, and
+   1 GiB physical DDR destination windows — cached `[0xa00000000, 0xa40000000)`
+   and uncached `[0x880000000, 0x8c0000000)`) before issuing chunk 0, split
+   across original NOR spans and PoC-cleaned DDR RAM chunks with automatic
+   beat-width downgrade on unaligned sub-chunks, and pin `active_copiers` so
+   retired `FxNorSpanTable` / replaced `active_raw` buffers are freed only
+   after all in-flight DMA copies complete.
 3. **NOR callback wrapper route**: routes `0x40eb2148` ZR / `0x40ca87b4` Z9 to
    `fx_native_nor_callback_wrapper`, fixing the stock race where the shared
    callback slot (`0xa030f0340` ZR / `0xa02f3faf0` Z9) was written before
-   acquiring the NOR request mutex.
+   acquiring the NOR request mutex, and unlocking `NOR_mutex` / clearing
+   `*p->callback` cleanly if `p->post` fails.
 4. **MMU mutator lock gates (3 sites)**: routes `mmu.context.unmap`
    (`0x40172380`), `mmu.context.map` (`0x40172b88`), and `mmu.context.protect`
    (`0x401731c0`) through `fx_native_nor_mmu_enter` / `fx_native_nor_mmu_leave`
-   using a shared recursive native spinlock (`rtos.spinlock.{init,try-lock,unlock}`)
-   once activated inside a peer-parked NOR worker callback, refreshing and
-   committing view-copy `allocated[]` L3 page-table bitmaps strictly under that lock.
+   using an eagerly initialized, SIMD-free recursive MMU spinlock with IRQ+FIQ
+   masking (`daifset #3`, avoiding stock `spin_init`'s `movi d0`) shared across
+   `native_nor_cpu`, `native_hook_pages`, and `resident_native`. Unmap forces
+   break-before-make TLB invalidation (`tlbi = 1u`), and view-copy `allocated[]`
+   L3 page-table bitmaps are refreshed and committed strictly under that lock.
 
 | Original entry | ZR C1.10 | Z9 C5.32 |
 | --- | --- | --- |
 | `SOLID` CPU XIP overlay window | `[0x40200000, 0x46400000)` | `[0x40200000, 0x45980000)` |
 | `copy_submit` + resource cache window | `[0x40200000, 0x48000000)` | `[0x40200000, 0x48000000)` |
 | Public pointer getter 1 / tail route | `0x40f80fa4` / `0x40f80fb4` | `0x40d700e0` / `0x40d700f0` |
-| Public pointer getter 2 / tail route | `0x40f80fb8` / `0x40f80fec` | `0x40d700f4` / `0x40d70128` |
+| Public pointer getter 2 / cache tail route | `0x40f80fb8` / `0x40f80fec` | `0x40d700f4` / `0x40d70128` |
+| Public pointer getter 2 ROM tail route (`site3`) / reader | `0x40f80ff8` / `0x40f82db4` | `0x40d70134` / `0x40d71990` |
 | Original inner reader | `0x40f82cd0` | `0x40d718ac` |
 | Descriptor getter | `0x40f80f24` | `0x40d70060` |
 | Maximum resource ID | 100 | 95 |
@@ -105,11 +120,13 @@ independently checked against the complete pinned application image:
 `host/inspect_nor_resource.py` and `host/inspect_nor_cpu.py` verify both
 firmware images independently. The Port merges all 4 KiB-aligned coordinator,
 allocator, IRQ, NOR worker, and kernel/Loader/Core/Port reservation
-(`0x40160000..0x40200000`) pages together with exact byte ranges of resource
-helpers and displaced Port route instructions into
-`FxNorCpuNativeProfile.protected_ranges` so XIP targets never overwrite Fenestra
-or coordination code while keeping non-overlapping bytes on route-bearing pages
-patchable. Native snapshot reads verify `AT S1E1R == table_pa` and MMU
+(`0x40160000..0x40200000`) pages together with resource helpers and displaced
+Port route addresses into `FxNorCpuNativeProfile.protected_ranges`, and
+`target()` rounds every XIP target range to 4 KiB page boundaries before
+checking `protected_ranges` so no XIP shadow page can ever collide with
+Fenestra, coordination code, or a 4 KiB page carrying a displaced Port route
+(while disjoint spans on clean `SOLID` 4 KiB pages remain composable across
+multiple modules). Native snapshot reads verify `AT S1E1R == table_pa` and MMU
 transactions pre-check free bitmap pages in `FxNativeMmuContext.allocated[]`
 before splitting 2 MiB blocks.
 

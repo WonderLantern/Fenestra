@@ -9,7 +9,7 @@ python -B -m unittest discover -s tests -v
 python -B verify_source.py
 ```
 
-Unit tests cover patch round trips, input identity, truncation, overlapping and out-of-bounds ranges, content digests, file protection, and host protocols. `verify_source.py` compares files with the distribution inventory. In a freshly extracted tree without local outputs, add `--distribution` to reject unlisted files as well.
+Unit tests (76 total: 74 cross-platform plus 2 Linux mount-namespace VFS tests, alongside an AArch64 static `fenestra-file-overlay` build in Linux CI) cover `.zplugin` v6/v7 round trips, input identity, truncation, overlapping and out-of-bounds ranges, bounded shared streams, startup journal recovery, Port card shim translation, NOR redirection, content digests, file protection, and host PTP protocols. `verify_source.py` compares files with the distribution inventory. In a freshly extracted tree without local outputs, add `--distribution` to reject unlisted files as well.
 
 ## Core and AnyZCam `.zplugin` builds
 

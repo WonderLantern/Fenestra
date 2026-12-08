@@ -16,8 +16,8 @@ USB Debugging is designed to provide authorized entities with full access to the
 
 | Profile | Original firmware | Source support | AnyZCam deliverables |
 | --- | --- | --- | --- |
-| `zr-c110` | Nikon ZR C1.10 | Core, card-boot loader/Port, SDK, `.nor` overlays, native menus, and PTP debugging | `zr-fenestra-c110-loader.zplugin` + `FENESTRA/B_606D61.BIN`, `zr-fenestra-c110.zplugin` |
-| `z9-c532` | Nikon Z9 C5.32 | Core, card-boot loader/Port, SDK, `.nor` overlays, native menus, and PTP debugging | `z9-fenestra-c532-loader.zplugin` + `FENESTRA/B_6380DE.BIN`, `z9-fenestra-c532.zplugin` |
+| `zr-c110` | Nikon ZR C1.10 | Core, card-boot loader/Port, SDK, `.nor` overlays, native menus, and PTP debugging | `zr-fenestra-c110-loader.zplugin` + `FENESTRA/B_606D61.BIN` + `PORTS/P_606D61.BIN`, `zr-fenestra-c110.zplugin` |
+| `z9-c532` | Nikon Z9 C5.32 | Core, card-boot loader/Port, SDK, `.nor` overlays, native menus, and PTP debugging | `z9-fenestra-c532-loader.zplugin` + `FENESTRA/B_6380DE.BIN` + `PORTS/P_6380DE.BIN`, `z9-fenestra-c532.zplugin` |
 
 Other firmware versions require their own validated profiles. Fenestra is experimental and has not completed full hardware qualification. Auto activate defaults to off; existing card settings remain effective.
 
@@ -60,6 +60,10 @@ For a module targeting an already supported profile, begin with [Module developm
 - [Card boot loader, Core, and Port ABI](docs/card-payload.md)
 - [Module development tutorial](docs/module-development.md)
 - [`.wlm` file format](docs/module-format.md)
+- [Generic module services, providers, streams, and audio](docs/module-services.md)
+- [Native resident EL1 extensions (`v4`)](docs/native-extensions.md)
+- [File, range, and `.nor` resource substitution](docs/file-substitution.md)
+- [NOR Port integration and 8-route architecture](docs/nor-porting.md)
 - [SDK and named binding reference](docs/api-reference.md)
 - [Platform porting guide](docs/porting.md)
 - [USB/PTP, RTOS/Linux, and remote debugging](docs/debugging.md)

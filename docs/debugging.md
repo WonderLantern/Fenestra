@@ -22,7 +22,7 @@ A disconnect or mismatched reply can leave execution status unknown. Query retai
 
 ## RTOS
 
-`host/ptp_rtos.py` supports registers, address translation, memory reads and writes, dumps, native execution, shell/call operations and job management. Consult `--help` for arguments. Addresses accept hexadecimal notation.
+`host/ptp_rtos.py` supports registers, address translation, memory reads and writes, dumps, native execution, shell/call operations and job management. Consult `--help` for arguments. Addresses accept hexadecimal notation. `fx_rtos_read` and `fx_rtos_debug` probe each 4 KiB page via `fx_translation_probe()` before dereferencing, returning `FX_PTP_ARGUMENT` cleanly on unmapped pages instead of faulting EL1.
 
 ```sh
 python host/ptp_rtos.py registers
@@ -30,7 +30,7 @@ python host/ptp_rtos.py status
 python host/ptp_rtos.py execute --line "echo Fenestra"
 ```
 
-MMIO reads can have device side effects. Native calls require the correct ABI, execution context, locks and object lifetime. Debug privileges do not establish a boundary that prevents Flash writes.
+MMIO reads can have device side effects. Native calls require the correct ABI, execution context, locks and object lifetime. Debug privileges do not establish a boundary that prevents Flash writes. Turning `USB Debug` to `Off` in the Setup menu immediately revokes active USB/Linux debug sessions on both ZR and Z9.
 
 ## Linux agent
 
@@ -42,7 +42,7 @@ python host/ptp_linux.py --agent build/linux-agent/fenestra-agent info
 python host/ptp_linux.py --agent build/linux-agent/fenestra-agent exec -- /bin/uname -a
 ```
 
-Run the builder in Linux or supply an available cross-compiler. It does not select a WSL distribution, container or remote host. Bootstrap checks that `/tmp` is tmpfs before creating a directory there. Access is limited by the native process's UID/GID. The agent provides shell, exec, file and process-memory access under those permissions.
+Run the builder in Linux or supply an available cross-compiler. It does not select a WSL distribution, container or remote host. Bootstrap checks that `/tmp` is tmpfs before creating a directory there. Access is limited by the native process's UID/GID. The agent provides shell, exec, file and process-memory access under those permissions. Once a direct child exits and is reaped (`j->done`), `JOB_CLOSE` closes any remaining inherited pipe descriptors (e.g. held by a background grandchild) so job slots cannot wedge. Ordinary raw `sh` commands that do not reference `memhelper`, `/dev/mem`, or the shared memory window quiesce cleanly on revoke.
 
 ## Observation and pixel data
 

@@ -6,11 +6,15 @@ This index follows the SDK headers and profiles in this distribution. Refer to t
 
 | Service | Entry points | Contract |
 | --- | --- | --- |
-| Messages and bindings | `fenestra_sdk.h` | One in-flight request per client; retrieve the reply for the matching sequence. |
-| UI and input | `fenestra_sdk.h`, `fenestra_document_sdk.h` | Owner, control ID, revision, and focus epoch. |
+| Version metadata | `fenestra_version.h` | Compile-time `FX_VERSION_MAJOR/MINOR/PATCH`, `FX_VERSION_STRING`, and `FX_RELEASE_TAG`. |
+| Messages, bindings, and continuations | `fenestra_sdk.h`, `fenestra_async.h` | One in-flight request per client; retrieve the reply for the matching sequence (`FxSdkBatch` chains sequential requests). |
+| Generic extensions | `fenestra_extensions_sdk.h`, [Module services](module-services.md) | `core.providers`, `core.streams`, `core.time`, `core.logs`, and `core.self`. |
+| Shared streams and audio | `fenestra_stream.h`, `fenestra_audio.h` | SPSC lock-free ring (`fx_stream_*_bounded` with single-fetch `volatile` geometry) and optional module-side PCM provider library. |
+| Native resident extensions (`v4`) | `fenestra_native_sdk.h`, `fenestra_native_hook.h`, [Native extensions](native-extensions.md) | EL1 `fenestra_native_entry`, synchronous service adapter, and atomic pointer hooks. |
+| UI and input | `fenestra_sdk.h`, `fenestra_document_sdk.h`, `fenestra_ui_list_sdk.h` | Owner, control ID, revision, focus epoch, and paged `ACTION` lists. |
 | Drawing | `fenestra_scene_sdk.h` | Submission acknowledgment does not confirm physical display scanout. |
-| Card streams | `fenestra_file_sdk.h` | Module file handles and their owner lifetime. |
-| Resource substitution | [Resource substitution](file-substitution.md) | Linux RAM bind mounts, versioned NOR ranges, native reader/API tables, retained snapshots, RAM images, scoped pointer/DMA range overrides and executable same-VA XIP. See [NOR Port integration](nor-porting.md). |
+| Card streams | `fenestra_file_sdk.h` | Module file handles (sharing the 30-FCB `"camera.card.streams.a"` quota) and their owner lifetime. |
+| Resource substitution | `fenestra_nor_sdk.h`, `fenestra_nor_file.h`, `fenestra_nor_redirect.h`, [Resource substitution](file-substitution.md) | Linux RAM bind mounts, versioned NOR ranges, native reader/API tables, retained snapshots, RAM images, 3-site pointer + `copy_submit` DMA overrides, and executable `SOLID` XIP. See [NOR Port integration](nor-porting.md). |
 | Mapping and MMU | `fenestra_mapping_sdk.h`, `fenestra_mmu_sdk.h` | Address spaces, permissions, caches, invalidation, and reclamation. |
 | Tasks, locks, and events | `fenestra_tasks_sdk.h`, `fenestra_mutex_sdk.h`, `fenestra_events_sdk.h` | Context and blocking rules depend on the operation. |
 | Video configuration | `fenestra_video_sdk.h` | General record/configuration services do not add sensor capabilities by themselves. |
@@ -27,6 +31,20 @@ Query the platform and binding descriptors. Check version, kind, ABI, availabili
 Source: [fenestra_accounting_sdk.h](../include/fenestra_accounting_sdk.h)
 
 - `fx_sdk_account`
+
+### fenestra_async.h
+
+Source: [fenestra_async.h](../include/fenestra_async.h)
+
+- `fx_sdk_batch_step`
+- `fx_sdk_batch_cancel`
+
+### fenestra_audio.h
+
+Source: [fenestra_audio.h](../include/fenestra_audio.h)
+
+- `fx_audio_provider`
+- `fx_audio_sample_bytes`
 
 ### fenestra_bus_sdk.h
 
@@ -58,6 +76,16 @@ Source: [fenestra_document_sdk.h](../include/fenestra_document_sdk.h)
 Source: [fenestra_events_sdk.h](../include/fenestra_events_sdk.h)
 
 - `fx_sdk_event`
+
+### fenestra_extensions_sdk.h
+
+Source: [fenestra_extensions_sdk.h](../include/fenestra_extensions_sdk.h)
+
+- `fx_sdk_provider_find`
+- `fx_sdk_provider_call`
+- `fx_sdk_stream_register`
+- `fx_sdk_log_write`
+- `fx_sdk_timer_arm`
 
 ### fenestra_file_sdk.h
 
@@ -91,6 +119,28 @@ Source: [fenestra_mutex_sdk.h](../include/fenestra_mutex_sdk.h)
 - `fx_sdk_mutex_config`
 - `fx_sdk_mutex_create`
 - `fx_sdk_mutex_call`
+
+### fenestra_native_hook.h
+
+Source: [fenestra_native_hook.h](../include/fenestra_native_hook.h)
+
+- `fx_native_hook_pointer`
+- `fx_native_hook_restore`
+
+### fenestra_native_sdk.h
+
+Source: [fenestra_native_sdk.h](../include/fenestra_native_sdk.h)
+
+- `fx_native_request`
+- `fx_native_ui_put`
+
+### fenestra_nor_sdk.h
+
+Source: [fenestra_nor_sdk.h](../include/fenestra_nor_sdk.h)
+
+- `FxNorApi` (`camera.nor/v1`, `camera.nor.window/v1`, `camera.nor.api/v1`)
+- `fx_native_nor_read_words`
+- `fx_native_nor_bulk_read`
 
 ### fenestra_scene_sdk.h
 
@@ -140,12 +190,50 @@ Source: [fenestra_semaphore_sdk.h](../include/fenestra_semaphore_sdk.h)
 - `fx_sdk_semaphore_create`
 - `fx_sdk_semaphore_call`
 
+### fenestra_stream.h
+
+Source: [fenestra_stream.h](../include/fenestra_stream.h)
+
+- `fx_stream_layout`
+- `fx_stream_init`
+- `fx_stream_produce`
+- `fx_stream_commit`
+- `fx_stream_cancel`
+- `fx_stream_consume`
+- `fx_stream_release`
+- `fx_stream_produce_bounded`
+- `fx_stream_commit_bounded`
+- `fx_stream_cancel_bounded`
+- `fx_stream_consume_bounded`
+- `fx_stream_release_bounded`
+- `fx_stream_set_clock`
+- `fx_stream_close`
+- `fx_stream_quiesced`
+
 ### fenestra_tasks_sdk.h
 
 Source: [fenestra_tasks_sdk.h](../include/fenestra_tasks_sdk.h)
 
 - `fx_sdk_task_post`
 - `fx_sdk_task`
+
+### fenestra_ui_list_sdk.h
+
+Source: [fenestra_ui_list_sdk.h](../include/fenestra_ui_list_sdk.h)
+
+- `fx_sdk_list_item`
+- `fx_sdk_list_published`
+- `fx_sdk_list_selected`
+
+### fenestra_version.h
+
+Source: [fenestra_version.h](../include/fenestra_version.h)
+
+- `FX_VERSION_MAJOR`
+- `FX_VERSION_MINOR`
+- `FX_VERSION_PATCH`
+- `FX_VERSION_STRING`
+- `FX_RELEASE_TAG`
 
 ### fenestra_video_sdk.h
 
@@ -174,6 +262,11 @@ The following table lists native function bindings. Composite services such as `
 | `camera.card.write` | Available | Available |
 | `camera.menu.page.get` | Available | Available |
 | `camera.menu.text.get` | Available | Available |
+| `camera.sensor.cold-init` | Available | Available |
+| `camera.sensor.power` | Available | Available |
+| `camera.sensor.resource.set` | Available | Available |
+| `camera.sensor.spi.read` | Available | Available |
+| `camera.sensor.spi.write` | Available | Available |
 | `camera.ui.bounds.get` | Available | Available |
 | `camera.ui.bounds.set` | Available | Available |
 | `camera.ui.editor.delete-byte` | Available | Available |

@@ -22,7 +22,7 @@ Include project source, the SDK, module examples, maintained documentation, and 
 
 1. Pin the source revision, run relevant tests, and confirm the target profiles and original firmware identities.
 2. Create a source tree from an explicit file inventory, excluding `.git`, local inputs, build outputs, and caches.
-3. Include LICENSE, EXCEPTIONS.md, NOTICE, and user documentation. Update SOURCE-INVENTORY.json.
+3. Include LICENSE, EXCEPTIONS.md, NOTICE, and user documentation. Normalize tracked text files to LF (`\n`) line endings so Windows and Linux checkouts hash identically, then update `SOURCE-INVENTORY.json`.
 4. Run `python -B verify_source.py --distribution`, then create the ZIP and SHA-256 file.
 5. Read the archive back and compare its file list and bytes with the source tree.
 6. Build and replay-verify AnyZCam `.zplugin` deliverables and `card/FENESTRA/` runtime bundles via `python fenestra.py dist` and `python fenestra.py zplugin-inspect`, then publish them with matching original-firmware SHA-256 identities, [AnyZCam installation instructions](anyzcam.md), and compatibility limits. Include the corresponding project source alongside executable release artifacts as part of the project release process.

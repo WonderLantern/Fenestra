@@ -53,7 +53,7 @@ python fenestra.py card-loader --target zr-c110 --firmware inputs/zr-c110-main.b
 python fenestra.py card-loader --target z9-c532 --firmware inputs/z9-c532-main.bin --output build/z9-loader
 ```
 
-Build the shared card Core once and per-camera card Ports separately:
+Build the shared card Core once and per-camera card Ports separately (`zr-c110` also accepts `--no-native-capture`, `--sensor-trace`, and `--event-trace`; `fenestra.py dist` enables capture, sensor trace, and event trace on `zr-c110` automatically):
 
 ```sh
 python fenestra.py card-core --output build/card-core
@@ -84,7 +84,7 @@ The Fenestra menu provides `Activate`, `Auto activate`, module management (`Modu
 
 If an abnormal shutdown leaves `FENESTRA\B_<TAG6>.FLG` on the card, Fenestra suppresses automatic activation on the next boot only; manual `Activate` remains available, and enabling `Auto activate` automatically clears the abnormal-boot flag. Reboot the camera to unload active hooks or return to a clean stock state.
 
-Place `.wlm` modules (keep stems `<= 8` chars for FAT32 cards) and `.nor` overlays in `FENESTRA/` on the card. Disabled modules use `.wlm.disabled` on exFAT (or `.off` on FAT32, translated transparently by the Port card shim). On a shared multi-camera card, each camera loads matching target-pinned `.wlm` files and cross-camera `--portable` EL0 `.wlm` files while marking foreign-target `.wlm` packages as `Incompatible`.
+Place `.wlm` modules (keep stems `<= 8` chars for FAT32 cards; FAT32 SFN-mangled `~` `.wlm` names are skipped during discovery) and `.nor` overlays in `FENESTRA/` on the card. Disabled modules use `.wlm.disabled` on exFAT (or `.off` on FAT32, translated transparently across both ASCII SFNs and UTF-16LE LFNs by the Port card shim, which scopes `"A:"` → `"B:"` drive rewriting strictly to `A:\FENESTRA` without affecting `DCIM`). On a shared multi-camera card, each camera loads matching target-pinned `.wlm` files and cross-camera `--portable` EL0 `.wlm` files while marking foreign-target `.wlm` packages as `Incompatible`.
 
 ## 7. Troubleshooting
 

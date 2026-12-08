@@ -27,8 +27,10 @@ initialization that may already have published a pointer.
 
 The Loader validates the v4 package and target, prepares a private heap image,
 applies internal relocations, then publishes original-view RX/RO/RW permissions
-and synchronizes executable caches. It rejects W+X segments. Allocation or
-mapping failure does not permit jumping into partially published code.
+under the unified IRQ+FIQ-masked MMU spinlock (shared with `native_hook_pages`
+and `native_nor_cpu`) and synchronizes executable caches. It rejects W+X
+segments. Allocation or mapping failure does not permit jumping into partially
+published code.
 
 ## Bootstrap services
 

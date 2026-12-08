@@ -18,12 +18,12 @@ This specification accompanies `include/fenestra_module.h`, `host/module_header.
 | 96 | 4 | Entry offset within the loaded image, aligned to 4 bytes |
 | 100 | 4 | Segment count: 1–8 |
 | 104 | 4 | Relocation count: 0–128 |
-| 108 | 8 | Required capability bitmap |
+| 108 | 8 | Required capability bitmap (unknown/unassigned upper bits outside `FX_SDK_CAPS` are rejected) |
 | 116 | 4 | v2/v3/v4 entry ABI: 1 (copied EL0 services) or 2 (v4 native resident EL1 `fenestra_native_entry`); reserved zero in v1 |
 | 120 | 4 | v3/v4 native task stack bytes; reserved zero in v1/v2 |
 | 124 | 4 | v3/v4 user stack bytes; reserved zero in v1/v2 |
 
-Legacy v1 service-entry inference uses capability bits for compatibility. New packers should explicitly emit v2, v3, or v4: bytes 116–127 are not all reserved in those formats. In v4 packages, an optional trailing `FND1` external `.nor` declaration block may follow the relocation table to auto-activate card `.nor` overlays alongside the module.
+Legacy v1 service-entry inference uses capability bits for compatibility. New packers should explicitly emit v2, v3, or v4: bytes 116–127 are not all reserved in those formats. Target-pinned v2/v3/v4 packages (including standalone `.nor`-carrier packages built by `fenestra.py nor-module` with `FX_SDK_QUERY = 0x10000`) may include an `FX_READ` `FND1` external `.nor` declaration segment to auto-activate card `.nor` overlays when the module binds.
 
 ZR uses the complete original update-package digest for target-pinned `module_identity`; Z9 uses the original MAIN application digest. Pure EL0 SDK modules (`entry_abi = 1`, without `FX_SDK_NATIVE` or embedded target-offset `FND1` `.nor` segments) may use `PORTABLE_MODULE_IDENTITY` (`291935340688d84ad805ade415ed1e13c18f760129bf3d2f228a91183d4281c7`) so one `.wlm` runs across all supported cameras. Read the identity from the matching profile rather than applying one convention to both targets.
 

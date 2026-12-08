@@ -4,20 +4,20 @@
 
 | Layer | Responsibilities | Main sources |
 | --- | --- | --- |
-| Card loader | Early-boot card-mount barrier, `"A:"`/`"B:"` slot scan, payload staging (per-model customization allowed) | `src/card_boot_*.c`, `host/build_card_loader.py` |
-| Core | Camera-agnostic module format, state machines, accounting, messages, scheduling (kept frozen across ports) | `src/module.c`, `src/services.c`, `src/module_manager.c`, `src/core_port.c` |
+| Card loader | Early-boot card-mount barrier, `"A:"`/`"B:"` slot scan, DDR arena backing, payload staging (`0x401fd000..0x401ff000`, `<= 8 KiB`; per-model customization allowed) | `src/card_boot_*.c`, `host/build_card_loader.py` |
+| Core | Camera-agnostic module format, state machines, accounting, messages, scheduling (kept frozen across ports; payload arena `0x401a0000..0x401fd000`) | `src/module.c`, `src/services.c`, `src/module_manager.c`, `src/core_port.c` |
 | Common native adapters | Binding registry, native calls, UI, display, tasks, memory | `src/platform_native.c`, `src/native_*.c` |
 | Platform Port | Unrestricted per-target ABI, addresses, event IDs, page layouts, active-drive & FAT32 `8.3` card shims | `host/platform_profiles.py`, `src/platform/`, `include/fenestra_port_card_shim.h` |
 | Modules | Feature policy, settings, state machines, algorithms | `modules/demo/`, `examples/hello/` |
 | Host tools | Compilation, validation, PTP, AnyZCam `.zplugin` packaging, card bundle assembly | `host/`, `fenestra.py` |
 
-Addresses and filesystem quirks belong to Ports (and per-model loaders where early boot requires it), never to Core. Core stays camera-agnostic and byte-identical across all targets; Ports absorb hardware and filesystem differences—such as active-drive `"A:"` → `"B:"` remapping and FAT32 `8.3` `<stem>.OFF` ↔ `<stem>.wlm.disabled` translation—behind named bindings (`camera.card.*`). Modules request named services and versions rather than embedding a camera's addresses in shared algorithms. The core exposes capability queries, resource allocation and described native interfaces. Sensor, codec and accelerator capabilities depend on the selected profile.
+Addresses and filesystem quirks belong to Ports (and per-model loaders where early boot requires it), never to Core. Core stays camera-agnostic and byte-identical across all targets; Ports absorb hardware and filesystem differences—such as active-drive `"A:"` → `"B:"` remapping (scoped strictly to `A:\FENESTRA` / `A:/FENESTRA` so `DCIM` paths stay untouched) and FAT32 `8.3` / UTF-16LE LFN `<stem>.off` ↔ `<stem>.wlm.disabled` translation—behind named bindings (`camera.card.*`). Modules request named services and versions rather than embedding a camera's addresses in shared algorithms. The core exposes capability queries, resource allocation and described native interfaces. Sensor, codec and accelerator capabilities depend on the selected profile.
 
 ## Startup and activation
 
 The firmware contains menu and event hooks that execute before activation. These hooks check extension state and preserve stock behavior while inactive. Menu registration and the startup guard also require extension code. Build checks validate patch locations and branch targets; startup behavior requires a separate comparison with stock firmware.
 
-Auto activate defaults to Off. Activation creates a strict `8.3` per-firmware startup flag (`B_<TAG6>.FLG`) and journal slots (`S_<TAG6>.0` / `S_<TAG6>.1`) on the active memory card (`"A:"` Slot 1 or `"B:"` Slot 2). The normal shutdown path clears the flag after resources and tasks meet their completion conditions. A flag left over at the next boot suppresses automatic activation for that boot while leaving manual activation available; re-enabling Auto activate clears the abnormal flag. These card files are separate from internal firmware Flash. Existing card settings remain effective across updates.
+Auto activate defaults to Off. Activation creates a strict `8.3` per-firmware startup flag (`B_<TAG6>.FLG`) and journal slots (`S_<TAG6>.0` / `S_<TAG6>.1`) on the active memory card (`"A:"` Slot 1 or `"B:"` Slot 2). The normal shutdown path clears the flag after resources and tasks meet their completion conditions. A flag left over at the next boot suppresses automatic activation for that boot while leaving manual activation available; re-enabling Auto activate persists any config slot change before unlinking stale `B_<TAG6>.FLG` and clearing the abnormal flag. Torn or corrupt inactive config slots are overwritten cleanly while preserving valid foreign-identity records. These card files are separate from internal firmware Flash. Existing card settings remain effective across updates.
 
 ## Module entry and messages
 
@@ -45,10 +45,10 @@ Graphics services use named bindings such as `camera.display.scene`. The demo mo
 
 Bindings describe kind, ABI, version, address and expected firmware bytes. Calls, code patches, MMU mappings and device access have distinct context requirements. A readable address is not necessarily callable. Respect task versus interrupt context, physical versus virtual addresses, cache coherence and outstanding DMA access.
 
-Dynamic hook pages and resource indexes reduce fixed-table limits. They do not provide unlimited concurrent extensions or repeated installations. Published native references must retain their backing resources. Hot replacement requires stable indirection and a reliable reference-revocation protocol.
+Dynamic hook pages, native resident mappings, and `SOLID` NOR CPU XIP pages serialize all AArch64 page-table mutations under a unified eager SIMD-free IRQ+FIQ-masked MMU spinlock (`fx_native_mmu_lock_enter/leave`). EL0 module address spaces resolve DDR-backed code and trampoline pages via `fx_translation_probe()` (supporting `PA != VA`), place an unmapped 4 KiB guard page below `native_stack`, and synchronize TTBR0/TLB transitions with inner-shareable (`dsb ishst` / `dsb ish`) barriers. Published native references must retain their backing resources. Hot replacement requires stable indirection and a reliable reference-revocation protocol.
 
-## Panic and debugging
+## Fault isolation and debugging
 
-Panic records the first fault, stops further module execution and enters the applicable recovery path. It does not isolate every possible stock-firmware failure or reverse arbitrary hardware effects. Native calls and MMIO operations retain their hardware-specific requirements.
+v1.0 isolates faults per module: a faulting `.wlm` records its first fault, stops its own execution, and retains only its uncertain native resources without triggering a global Fenestra Panic takeover of other modules or USB/PTP. Native calls and MMIO operations retain their hardware-specific requirements and cannot isolate arbitrary privileged EL1 corruption.
 
-USB Debug exposes explicit memory access, execution and shell operations. Normal Fenestra operation does not schedule internal firmware Flash writes. This does not impose hardware write protection on commands deliberately issued through the debugger.
+USB Debug exposes explicit memory access, execution and shell operations. RTOS memory reads and dumps probe each 4 KiB page via `fx_translation_probe()` before dereferencing, returning `FX_PTP_ARGUMENT` on unmapped pages. Normal Fenestra operation does not schedule internal firmware Flash writes. This does not impose hardware write protection on commands deliberately issued through the debugger.

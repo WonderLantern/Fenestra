@@ -20,7 +20,7 @@ Running `python fenestra.py dist` produces two AnyZCam installation modes under 
 
 Why card-boot mode is recommended:
 
-1. **Minimal NOR footprint**: touches only **2 × 128 KiB SPI NOR erase units** inside `MAIN` (`0x401fe000` loader reservation + one 4-byte branch at `system_dispatch`), with **zero modifications** to Nikon's `LOADER` partition (`[0x40000000, 0x40160000)`).
+1. **Minimal NOR footprint**: touches only **2 × 128 KiB SPI NOR erase units** inside `MAIN` (`0x401fd000..0x401ff000` `<= 8 KiB` loader reservation — currently `5,309` bytes on ZR C1.10 and Z9 C5.32, followed by the `0x401ff000..0x40200000` control page — plus one 4-byte branch at `system_dispatch`), with **zero modifications** to Nikon's `LOADER` partition (`[0x40000000, 0x40160000)`).
 2. **Card-only upgrades**: updating Fenestra Core, camera Ports, `.wlm` modules, or `.nor` overlays only requires copying files to `FENESTRA/` on the memory card—no re-flashing required.
 3. **Single-card multi-camera coexistence (exFAT & FAT32, Slot 1 or Slot 2)**: strict `8.3` firmware-tagged filenames (`<TAG6>` = first 6 uppercase hex digits of `application_sha256`) allow one memory card—formatted as either exFAT or FAT32, in `"A:"` or `"B:"`—to boot and run Fenestra across multiple camera bodies and firmware versions without collisions.
 4. **Fail-safe stock fallback**: booting without a card (or without `FENESTRA/B_<TAG6>.BIN`) bypasses the loader barrier cleanly and runs stock firmware.
@@ -72,7 +72,7 @@ Before erasing or programming any SPI NOR sector, `ZFlashCore` verifies every pr
 
 ## 4. Building and verifying `.zplugin` deliverables locally
 
-All build commands accept any of three unencrypted stock application inputs as `--firmware`:
+All build commands—as well as `locate-profile` and `zplugin-inspect --target <target> --original <path>`—accept any of three unencrypted stock application inputs:
 
 1. Raw `MAIN` / `EG` application image (`88,157,349` bytes for `zr-c110`, `81,823,629` bytes for `z9-c532`)
 2. Full `128 MiB` (`134,217,728` bytes) `P0` SPI NOR dump (automatically slices `PATCH_EG` at `0x00160000`, e.g. from `ZFlashCli dump P0`)
@@ -103,8 +103,8 @@ python fenestra.py zplugin-inspect build/dist/plugins/zr-fenestra-c110-loader.zp
 
 `host/zplugin.py` implements the complete AnyZCam [SAPLUGIN v6 / v7 specification](https://github.com/AnyZcam/zplugin-examples/blob/main/docs/SAPLUGIN-SCHEMA.md):
 
-- **SAPLUGIN v6** (`version = 6`): 256-byte header (`ZPLUGIN\0`), `count * 32-byte` CRC-32 diff records (`nor-eg` region `1` or `nand-nisi` region `2`), contiguous replacement literals, and streaming body SHA-256.
-- **SAPLUGIN v7** (`version = 7`): 128-byte bundle envelope + `24-byte` region-sorted directory combining 1–3 standalone v6 members for atomic multi-region installation:
+- **SAPLUGIN v6** (`version = 6`): 256-byte header (`ZPLUGIN\0`), `count * 32-byte` CRC-32 diff records (`nor-eg` region `1` or `nand-nisi` region `2`, both accounting touched eraseblocks in `128 KiB` / `0x20000` units), contiguous replacement literals, and streaming body SHA-256. `build_zplugin` refuses accidental 0-record `.zplugin` outputs by default (`allow_empty=False`).
+- **SAPLUGIN v7** (`version = 7`): 128-byte bundle envelope + `24-byte` region-sorted directory combining 1–3 standalone v6 members for atomic multi-region installation; `inspect_zplugin` also supports dict-keyed `original`/`expected_patched` maps (by region name or ID) for offline multi-region replay verification:
 
 ```sh
 python fenestra.py zplugin --target zr-c110 --original inputs/zr-c110-main.bin --patched build/custom-main.bin --output build/zr-custom-c110.zplugin

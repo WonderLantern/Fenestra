@@ -429,7 +429,7 @@ def build_port(target,firmware,core_dir,destination,*,native_capture=True,sensor
     report=dict(target=target,firmware_tag=tag,core_sha256=core['core_sha256'],boot_sha256=sha(payload),
                 boot_file=boot_path.relative_to(out).as_posix(),
                 application_sha256=profile['sha256'],port_sha256=sha(image),port_bytes=len(image),
-                port_address=at,port_file=path.relative_to(out).as_posix(),routes=len(plan['routes'])+7,
+                port_address=at,port_file=path.relative_to(out).as_posix(),routes=len(plan['routes'])+8,
                 nor_pointer_redirect=True,nor_copy_redirect=True,nor_cpu_xip=True,nor_global_solid=True)
     (out/'build.json').write_text(json.dumps(report,indent=2)+'\n',encoding='ascii')
     return report
