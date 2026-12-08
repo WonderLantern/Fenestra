@@ -57,9 +57,10 @@ static FxResult copy_at(uint32_t offset, const void *data, uint32_t bytes) {
         return FX_BOUNDS;
     const uintptr_t destination = FX_CARD_PAYLOAD_ADDRESS + offset;
     const uintptr_t alias = FX_BOOT_ALIAS_ADDRESS + FX_BOOT_PAGE;
+    const uint32_t span = (bytes + FX_BOOT_PAGE - 1u) & ~(FX_BOOT_PAGE - 1u);
     uint32_t mapped = 0u;
-    FxResult result = FX_OK;
-    while (mapped < bytes) {
+    FxResult result = fx_card_boot_ensure_ddr(destination, span, 1u);
+    while (result == FX_OK && mapped < bytes) {
         result = fx_card_boot_map_alias(destination + mapped, alias + mapped);
         if (result != FX_OK) break;
         mapped += FX_BOOT_PAGE;
@@ -113,6 +114,10 @@ static void worker(void *unused) {
         (void)atomic_compare_exchange_strong(PHASE_W, &expected, SKIPPED);
         return;
     }
+    if (atomic_load_explicit(GATE_R, memory_order_acquire) & FX_BOOT_GATE_ABORT) {
+        (void)atomic_compare_exchange_strong(PHASE_W, &expected, SKIPPED);
+        return;
+    }
     if (!atomic_compare_exchange_strong_explicit(PHASE_W, &expected, HANDED_OFF,
         memory_order_release, memory_order_relaxed))
         return;
@@ -132,6 +137,7 @@ static void start(uint32_t gate_bits) {
         return;
     }
     if (fx_card_boot_mount_state(0) == FX_CARD_MOUNT_FAILED) return;
+    if (fx_card_boot_ensure_ddr(FX_BOOT_CONTROL_ADDRESS, FX_BOOT_PAGE, 0u) != FX_OK) return;
     if (fx_card_boot_ensure_alias(FX_BOOT_CONTROL_ADDRESS, FX_BOOT_ALIAS_ADDRESS) != FX_OK) return;
     if (gate_bits) atomic_fetch_or_explicit(GATE_W, gate_bits, memory_order_release);
     uint32_t expected = 0u;
@@ -163,9 +169,18 @@ static void barrier_wait(void) {
         phase = atomic_load_explicit(PHASE_R, memory_order_acquire);
         if (phase != STARTED && phase != HANDED_OFF) return;
         if (atomic_load_explicit(GATE_R, memory_order_acquire) & FX_BOOT_GATE_ABORT) return;
-        if (phase == STARTED && fx_card_boot_mount_state(0) == FX_CARD_MOUNT_FAILED) return;
-        if (fx_card_boot_clock_ms(0) >= deadline) return;
-        if (fx_card_boot_wait_ms(0, 5u) != FX_OK) return;
+        if (phase == STARTED && fx_card_boot_mount_state(0) == FX_CARD_MOUNT_FAILED) {
+            atomic_fetch_or_explicit(GATE_W, FX_BOOT_GATE_ABORT, memory_order_release);
+            uint32_t expected = STARTED;
+            (void)atomic_compare_exchange_strong(PHASE_W, &expected, SKIPPED);
+            return;
+        }
+        if (fx_card_boot_clock_ms(0) >= deadline || fx_card_boot_wait_ms(0, 5u) != FX_OK) {
+            atomic_fetch_or_explicit(GATE_W, FX_BOOT_GATE_ABORT, memory_order_release);
+            uint32_t expected = STARTED;
+            (void)atomic_compare_exchange_strong(PHASE_W, &expected, SKIPPED);
+            return;
+        }
     }
 }
 

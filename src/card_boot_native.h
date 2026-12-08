@@ -29,6 +29,7 @@ uint32_t fx_card_boot_read_native(void *,int32_t,void *,uint32_t,uint32_t *);
 uint32_t fx_card_boot_close(void *,int32_t);
 
 /* Only borrow writable aliases for application DDR. */
+FxResult fx_card_boot_ensure_ddr(uintptr_t address,uint32_t bytes,uint32_t executable);
 FxResult fx_card_boot_map_alias(uintptr_t address,uintptr_t alias);
 FxResult fx_card_boot_ensure_alias(uintptr_t address,uintptr_t alias);
 FxResult fx_card_boot_unmap_alias(uintptr_t alias);

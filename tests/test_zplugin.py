@@ -249,6 +249,34 @@ class AnyZCamSapluginTests(unittest.TestCase):
             self.assertEqual(parsed['version'], VERSION_V7)
             self.assertEqual(parsed['member_count'], 2)
 
+            # Verify v7 dict original/expected_patched replay across both regions.
+            replayed = inspect_zplugin(
+                bundle_path.read_bytes(),
+                original={'nor-eg': eg_orig, 'nand-nisi': nisi_orig},
+                expected_patched={'nor-eg': bytes(eg_new), 'nand-nisi': bytes(nisi_new)},
+            )
+            self.assertEqual(len(replayed['members']), 2)
+            self.assertTrue(all(m['replayed'] for m in replayed['members']))
+
+    def test_v6_empty_refusal_and_nand_nisi_unit(self):
+        orig = b'\x33' * 0x40000
+        patched = bytearray(orig)
+        patched[0x20010:0x20014] = b'\x44\x55\x66\x77'
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            # build_zplugin must refuse 0-record output by default.
+            with self.assertRaisesRegex(ValueError, '0-record'):
+                build_zplugin(tdir / 'empty.zplugin', model='ZR', firmware='C 1.10',
+                              region='nor-eg', original=orig, patched=orig)
+            # Explicit allow_empty=True still succeeds.
+            empty_info = build_zplugin(tdir / 'empty_ok.zplugin', model='ZR', firmware='C 1.10',
+                                       region='nor-eg', original=orig, patched=orig, allow_empty=True)
+            self.assertEqual(empty_info['records'], 0)
+            # nand-nisi must use 0x20000 (128 KiB) eraseblock unit for touched_units.
+            nisi_info = build_zplugin(tdir / 'nisi.zplugin', model='ZR', firmware='C 1.10',
+                                      region='nand-nisi', original=orig, patched=bytes(patched))
+            self.assertEqual(nisi_info['touched_units'], [1])
+
     def test_read_stock_application_accepts_eg_crc16_and_128mib_p0(self):
         payload = bytes((i * 37) & 0xFF for i in range(4096))
         fake_profile = {'bytes': len(payload)}

@@ -26,6 +26,7 @@ fx_c110_user_call:
     msr sp_el0,x3
 3:
     orr x8,x2,#0x2000000000000 /* ASID 2: non-global EL0 view, pre-flushed by private_call */
+    dsb ishst
     msr ttbr0_el1,x8
     isb
     ldr x9,[x4,#544]

@@ -57,9 +57,10 @@ static int ram_storage(int fd) {
     if(fstatfs(fd,&fs))return -1;
     if((unsigned long)fs.f_type==RAMFS_MAGIC)return 0;
     if((unsigned long)fs.f_type!=TMPFS_MAGIC){errno=EROFS;return -1;}
-    /* Linux 4.14 lacks the later tmpfs noswap mount option. */
+    /* Linux 4.14 lacks the later tmpfs noswap mount option.
+     * Treat missing /proc/swaps (CONFIG_SWAP=n) as zero active swap devices. */
     FILE *swaps=fopen("/proc/swaps","re");
-    if(!swaps)return -1;
+    if(!swaps)return errno==ENOENT?0:-1;
     char line[4096];
     int error=0;
     if(!fgets(line,sizeof(line),swaps))error=EIO;
@@ -213,8 +214,30 @@ done:
     return result;
 }
 
+static int is_file_mountpoint(const char *path,const struct stat *st) {
+    const char *slash=strrchr(path,'/');
+    if(!slash)return 0;
+    char parent[4096];
+    size_t plen=(slash==path)?1u:(size_t)(slash-path);
+    if(plen>=sizeof(parent))return 0;
+    memcpy(parent,path,plen);
+    parent[plen]='\0';
+    struct stat pst;
+    if(lstat(parent,&pst))return 0;
+    return pst.st_dev!=st->st_dev;
+}
+
 int main(int argc,char **argv) {
     const char *const program=argv[0];
+    if(argc==3 && !strcmp(argv[1],"--unmount")) {
+        if(argv[2][0]!='/'){errno=EINVAL;return fail("paths must be absolute");}
+        struct stat st;
+        if(lstat(argv[2],&st))return fail("stat target");
+        if(!S_ISREG(st.st_mode)){errno=EINVAL;return fail("target must be a regular file");}
+        if(umount2(argv[2],MNT_DETACH))return fail("unmount target");
+        fputs("Unmounted RAM replacement in the current mount namespace.\n",stdout);
+        return 0;
+    }
     int ranges=argc>1 && !strcmp(argv[1],"--ranges");
     uint8_t identity[32];
     if(ranges && (argc==7 || argc==8)) {
@@ -252,6 +275,8 @@ int main(int argc,char **argv) {
     step="open original";
     target=open(argv[2],O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW|O_NOATIME);
     if(target<0 || regular(target,&original))goto cleanup;
+    int target_mounted=is_file_mountpoint(argv[2],&original);
+    if(ranges && target_mounted){errno=EBUSY;goto cleanup;}
     step="open RAM directory";
     root=open(argv[4],O_PATH|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
     if(root<0 || ram_storage(root))goto cleanup;
@@ -296,6 +321,17 @@ int main(int argc,char **argv) {
     if(ranges)flags|=MS_NOEXEC;
     if(mount(NULL,file_path,NULL,flags,NULL))goto cleanup;
     step="publish RAM snapshot";
+    if(target_mounted) {
+        if(umount2(argv[2],MNT_DETACH))goto cleanup;
+        int under=open(argv[2],O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW|O_NOATIME);
+        struct stat check;
+        if(under<0 || regular(under,&check) || proc_path(target_path,sizeof(target_path),under,"")) {
+            if(under>=0)close(under);
+            goto cleanup;
+        }
+        close(target);
+        target=under;
+    }
     if(mount(file_path,target_path,NULL,MS_MOVE,NULL))goto cleanup;
     file_mounted=0;
     published=1;

@@ -244,7 +244,8 @@ static FxResult file_call(FxPlatformOwner *o,Resources *s,const FxServiceRequest
         void *item=0;uint64_t handle=0u;FxResult result=resource_slot(o,&s->file,&item,&handle);File *f=item;
         if(result!=FX_OK)return result;
         int32_t fd=((int32_t (*)(const char *,uint32_t,uint32_t))fn)(path,flags,attributes);
-        FxCapacityClaim claim=fx_capacity_file_open(fx_capacity_find(o->capacity,path[0]=='B'?"camera.card.streams.b":"camera.card.streams.a"),fd);
+        /* Nikon shares a single global 30-FCB pool across card slots A: and B:. */
+        FxCapacityClaim claim=fx_capacity_file_open(fx_capacity_find(o->capacity,"camera.card.streams.a"),fd);
         if(fd<0){(void)fx_slot_pool_release(&s->file,handle);a->value[3]=(uint32_t)fd;return (uint32_t)fd==UINT32_C(0x80000010)?FX_EMPTY:FX_IO;}
         *f=(File){.fd=fd,.mode=r.mode,.id=handle,.claim=claim};acquired(s->files,0u);a->value[0]=f->id;return FX_OK;
     }

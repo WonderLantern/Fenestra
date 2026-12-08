@@ -140,6 +140,56 @@ class NorRedirectTests(unittest.TestCase):
             ], capture_output=True, text=True, timeout=15)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
+    def test_nor_file_merge_gap_split_and_nor_diff_defaults(self):
+        from module_header import validate_package
+        from nor_file import diff_to_nor, pack_nor, parse_nor
+        from pack_module import pack_nor_module
+
+        orig = bytearray(b'\x11' * 256)
+        patched = bytearray(orig)
+        # Two 1-byte edits separated by a 4-byte unchanged gap: indices 10 and 15 (gap = 4).
+        patched[10] = 0x22
+        patched[15] = 0x33
+        # merge_gap=3 must keep them separate; merge_gap=4 must merge into [10..16).
+        sep = parse_nor(diff_to_nor(bytes(orig), bytes(patched), merge_gap=3))
+        merged = parse_nor(diff_to_nor(bytes(orig), bytes(patched), merge_gap=4))
+        self.assertEqual(sep['entry_count'], 2)
+        self.assertEqual(merged['entry_count'], 1)
+        self.assertEqual(merged['entries'][0]['nor_offset'], 10)
+        self.assertEqual(merged['entries'][0]['bytes'], 6)
+
+        # split_offsets must prevent any single span from straddling the boundary (e.g., SOLID -> SNOR_USER).
+        split_info = parse_nor(diff_to_nor(bytes(orig), bytes(patched), merge_gap=8, split_offsets=(12,)))
+        self.assertEqual(split_info['entry_count'], 2)
+        self.assertEqual(split_info['entries'][0]['nor_offset'], 10)
+        self.assertEqual(split_info['entries'][0]['bytes'], 2)
+        self.assertEqual(split_info['entries'][1]['nor_offset'], 12)
+        self.assertEqual(split_info['entries'][1]['bytes'], 4)
+
+        # pack_nor_module must always include FX_SDK_QUERY (0x10000) even if capabilities=0 is passed.
+        fw = b'\xaa' * 32
+        pkg = pack_nor_module(fw, ['demo.nor'], capabilities=0)
+        hdr = validate_package(pkg, fw)
+        self.assertEqual(hdr['required'] & 0x10000, 0x10000)
+
+        # fenestra.py nor-diff with --target and --base-offset 0x160000 emits expected NOR offsets.
+        with tempfile.TemporaryDirectory(prefix='fenestra-nor-diff-') as tmp:
+            tdir = Path(tmp)
+            a = tdir / 'orig.bin'
+            b = tdir / 'patched.bin'
+            out = tdir / 'out.nor'
+            a.write_bytes(bytes(orig))
+            b.write_bytes(bytes(patched))
+            res = subprocess.run(
+                [sys.executable, '-B', str(ROOT / 'fenestra.py'), 'nor-diff',
+                 '--target', 'zr-c110', '--base-offset', '0x160000',
+                 '--original', str(a), '--patched', str(b), '--output', str(out)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            info = parse_nor(out.read_bytes())
+            self.assertEqual(info['entries'][0]['nor_offset'], 0x160000 + 10)
+
 
 if __name__ == '__main__':
     unittest.main()

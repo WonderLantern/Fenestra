@@ -332,17 +332,20 @@ int main(void) {
     assert(fx_nor_redirect_resolve(&registry, 8u, (uintptr_t)res8_cache) == (uintptr_t)res8_cache);
     detach(&other, &b);
 
-    /* 9. Exact sub-page route guard: page 3 + 0x100..0x104 rejected, page 3 + 0x200 allowed! */
+    /* 9. 4 KiB page-rounded route guard: any byte on page 3 (sharing route_site at +0x100)
+     * is rejected with FX_CAPABILITY; clean page 4 + 0x200 is allowed! */
     uint64_t d = 0, snor = 0;
     attach(&owner, &d); attach(&other, &snor);
     code_spec(3u * FX_NOR_CPU_PAGE + 0x100u, 16u, 0xaa);
     assert(invoke(&owner, &d, FX_NOR_REDIRECT_BEGIN, &spec, sizeof(spec)) == FX_CAPABILITY);
     code_spec(3u * FX_NOR_CPU_PAGE + 0x200u, 32u, 0xaa);
+    assert(invoke(&owner, &d, FX_NOR_REDIRECT_BEGIN, &spec, sizeof(spec)) == FX_CAPABILITY);
+    code_spec(4u * FX_NOR_CPU_PAGE + 0x200u, 32u, 0xaa);
     upload(&owner, &d); verified(&owner, &d);
     assert(invoke(&owner, &d, FX_NOR_REDIRECT_COMMIT, NULL, 0) == FX_OK);
-    assert(cpu_mapped_ram[3][0x200u] == (original[3u * FX_NOR_CPU_PAGE + 0x200u - 13u] ^ 0xaau));
+    assert(cpu_mapped_ram[4][0x200u] == (original[4u * FX_NOR_CPU_PAGE + 0x200u - 13u] ^ 0xaau));
     detach(&owner, &d);
-    assert(cpu_mapped_pa[3] == CODE_BASE + 3u * FX_NOR_CPU_PAGE);
+    assert(cpu_mapped_pa[4] == CODE_BASE + 4u * FX_NOR_CPU_PAGE);
 
     /* 10. Reject straddling SOLID/SNOR_USER boundary; allow SNOR_USER resource 9 with 0 MMU tx + latched CAS! */
     atomic_store(&latched_res9_ptr, (uintptr_t)res9_cache);

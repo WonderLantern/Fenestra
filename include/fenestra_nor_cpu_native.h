@@ -37,6 +37,8 @@ typedef struct {
     _Atomic uint32_t ran;
     FxResult result;
 } FxNorCpuNativeState;
+uint64_t fx_native_mmu_lock_enter(int32_t (*spin_try)(void *),FxNativeMmuContext *source,FxNativeMmuContext *view);
+int64_t fx_native_mmu_lock_leave(uint64_t token,int32_t (*spin_unlock)(void *),FxNativeMmuContext *source,const FxNativeMmuContext *view);
 uint64_t fx_native_nor_mmu_enter(const FxNorCpuNativeProfile *,FxNativeMmuContext *);
 int64_t fx_native_nor_mmu_leave(uint64_t,const FxNorCpuNativeProfile *,FxNativeMmuContext *);
 FxResult fx_native_nor_callback_request(void (*)(void),const FxNorCpuNativeProfile *);

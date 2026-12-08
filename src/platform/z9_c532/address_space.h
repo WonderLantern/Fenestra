@@ -17,5 +17,7 @@ typedef struct {
 FxResult fx_z9_space_init(FxZ9AddressSpace *,void *tables,uint32_t capacity,
                          void *context,int (*probe)(void *,uintptr_t,uint32_t));
 FxResult fx_z9_space_map(FxZ9AddressSpace *,uintptr_t,uint32_t bytes,uint32_t flags);
+FxResult fx_z9_space_map_resolved(FxZ9AddressSpace *,uintptr_t,uint32_t bytes,uint32_t flags,
+                                  int (*resolve)(void *,uintptr_t,uint32_t,uint64_t *));
 FxResult fx_z9_space_seal(FxZ9AddressSpace *,uintptr_t *root);
 #endif

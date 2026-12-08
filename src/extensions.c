@@ -127,10 +127,21 @@ FxResult fx_provider_publish(FxExtensionDomain *d, FxPlatformOwner *o, const FxP
     if (d->next == UINT64_MAX)
         r = FX_BUDGET;
     if (r == FX_OK) {
-        Provider *q = allocate(d, (uint32_t)sizeof(*q));
+        Provider *q = NULL;
+        for (Provider *reuse = d->providers; reuse; reuse = reuse->next) {
+            if (!atomic_load_explicit(&reuse->active, memory_order_acquire) &&
+                atomic_load_explicit(&reuse->calls, memory_order_acquire) == 0u) {
+                q = reuse;
+                break;
+            }
+        }
+        int reused = q != NULL;
+        if (!q) q = allocate(d, (uint32_t)sizeof(*q));
         if (!q)
             r = FX_BUDGET;
         else {
+            Provider *saved_next = reused ? q->next : d->providers;
+            memset(q, 0, sizeof(*q));
             q->owner = o;
             q->token = ++d->next;
             q->version = p->version;
@@ -142,8 +153,8 @@ FxResult fx_provider_publish(FxExtensionDomain *d, FxPlatformOwner *o, const FxP
                 q->name[i] = p->name[i];
                 ++i;
             }
-            q->next = d->providers;
-            d->providers = q;
+            q->next = saved_next;
+            if (!reused) d->providers = q;
             atomic_store_explicit(&q->active, 1u, memory_order_release);
             *token = q->token;
         }
@@ -327,6 +338,14 @@ static FxResult streams(Client *c, const FxServiceRequest *q, FxServiceReply *a)
         FxStreamInfo info;
         FxResult r = fx_extensions_stream(c->domain, q->arg[3], &info);
         if (r == FX_OK) {
+            const FxStream *live = (const FxStream *)(uintptr_t)info.address;
+            uint32_t calc_bytes = 0u, calc_stride = 0u;
+            if (!live || live->abi != FX_STREAM_ABI || live->epoch != info.epoch ||
+                live->slots != info.slots || live->payload != info.payload ||
+                live->bytes != info.bytes ||
+                fx_stream_layout(live->slots, live->payload, &calc_bytes, &calc_stride) != FX_OK ||
+                calc_bytes != info.bytes || live->stride != calc_stride)
+                return FX_INTEGRITY;
             memcpy(a->data, &info, sizeof(info));
             a->bytes = sizeof(info);
         }

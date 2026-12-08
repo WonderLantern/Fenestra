@@ -23,6 +23,7 @@
 #include "fenestra_shared_accounts.h"
 #include "fenestra_memory.h"
 #include "fenestra_simd.h"
+#include "../../native_translation_impl.h"
 #include "fenestra_ptp.h"
 #include "fenestra_worker_wait.h"
 #include "fenestra_worker_pace.h"
@@ -208,13 +209,15 @@ static FxResult private_checked(FxC110Demo *d,int (*operation)(FxC110Demo *)) {
 static uint64_t now(void) {
     uint64_t n,f;
     __asm__ volatile("mrs %0,cntpct_el0; mrs %1,cntfrq_el0":"=r"(n),"=r"(f));
-    return f?n*1000u/f:0u;
+    return f?(n/f)*1000u+((n%f)*1000u)/f:0u;
 }
 static uintptr_t align(uintptr_t n,uintptr_t boundary) { return (n+boundary-1u)&~(boundary-1u); }
-static int identity(uintptr_t va) {
-    uint64_t par;
-    __asm__ volatile("at s1e1r,%1; isb; mrs %0,par_el1":"=r"(par):"r"(va):"memory");
-    return !(par&1u) && (par&FX_EXEC_PA_MASK)==(va&FX_EXEC_PA_MASK);
+static int probe_pa(uintptr_t va,int allow_code,uint64_t *out_pa) {
+    uint64_t par=fx_translation_probe(va,FX_TRANSLATE_EL1_READ);
+    if((par&1u) || (par>>56)!=255u)return 0;
+    uint64_t pa=par&FX_EXEC_PA_MASK,page=va&FX_EXEC_PA_MASK;
+    if(pa!=page && !(allow_code && pa>=UINT64_C(0xa00000000) && pa<UINT64_C(0xa80000000)))return 0;
+    *out_pa=pa;return 1;
 }
 static volatile uint64_t *leaf_in(uint64_t (*tables)[512],uint32_t *count,uint32_t tables_capacity,uintptr_t va) {
     uint64_t *table=tables[0];
@@ -232,30 +235,32 @@ static volatile uint64_t *leaf_in(uint64_t (*tables)[512],uint32_t *count,uint32
 static volatile uint64_t *leaf(FxC110Demo *d,uintptr_t va) {
     return leaf_in(d->table,&d->table_count,d->layout.tables,va);
 }
-static int map(FxC110Demo *d,uintptr_t start,uintptr_t end,uint64_t permission) {
+static int map(FxC110Demo *d,uintptr_t start,uintptr_t end,uint64_t permission,int allow_code) {
     for(uintptr_t va=start;va<end;va+=4096u) {
-        if(!identity(va)) return 0;
+        uint64_t pa=0u;
+        if(!probe_pa(va,allow_code,&pa)) return 0;
         volatile uint64_t *p=leaf(d,va);
-        if(!p || (*p && *p!=(va|permission))) return 0;
-        *p=va|permission;
+        if(!p || (*p && *p!=(pa|permission))) return 0;
+        *p=pa|permission;
     }
     return 1;
 }
 static int private_view(FxC110Demo *d) {
     d->table_count=1u;
     memset(d->table,0,d->layout.tables*4096u);
-    if(!map(d,d->base,d->end,PTE_RW) || !map(d,0x401a0000u,
-       align((uintptr_t)__fx_c110_code_end,4096u),
-       PTE_RX)) return 0;
+    if(!map(d,d->base,(uintptr_t)d->stack-4096u,PTE_RW,0) ||
+       !map(d,(uintptr_t)d->stack,d->end,PTE_RW,0) ||
+       !map(d,0x401a0000u,align((uintptr_t)__fx_c110_code_end,4096u),PTE_RX,1)) return 0;
     d->image_leaf=leaf(d,(uintptr_t)d->image);
     return d->image_leaf!=0;
 }
-static int user_map(FxC110Demo *d,uintptr_t start,uintptr_t end,uint64_t flags) {
+static int user_map(FxC110Demo *d,uintptr_t start,uintptr_t end,uint64_t flags,int allow_code) {
     for(uintptr_t va=start;va<end;va+=4096u) {
-        if(!identity(va)) return 0;
+        uint64_t pa=0u;
+        if(!probe_pa(va,allow_code,&pa)) return 0;
         volatile uint64_t *p=leaf_in(d->user_table,&d->user_table_count,d->layout.tables,va);
         if(!p) return 0;
-        *p=va|flags;
+        *p=pa|flags;
     }
     return 1;
 }
@@ -264,11 +269,10 @@ static int user_view(FxC110Demo *d) {
     memset(d->user_table,0,d->layout.tables*4096u);
     /* Published image holes are deliberately unmapped even at EL1. Do not
      * identity-probe those holes while creating the otherwise private view. */
-    if(!user_map(d,d->base,(uintptr_t)d->image,PTE_RW) ||
-       !user_map(d,(uintptr_t)d->image+d->layout.image_bytes,d->end,PTE_RW) ||
-       !user_map(d,0x401a0000u,
-       align((uintptr_t)__fx_c110_code_end,4096u),
-       PTE_RX)) return 0;
+    if(!user_map(d,d->base,(uintptr_t)d->stack-4096u,PTE_RW,0) ||
+       !user_map(d,(uintptr_t)d->stack,(uintptr_t)d->image,PTE_RW,0) ||
+       !user_map(d,(uintptr_t)d->image+d->layout.image_bytes,d->end,PTE_RW,0) ||
+       !user_map(d,0x401a0000u,align((uintptr_t)__fx_c110_code_end,4096u),PTE_RX,1)) return 0;
     for(uint32_t i=0u;i<d->arena.pages;++i) {
         volatile uint64_t *p=leaf_in(d->user_table,&d->user_table_count,d->layout.tables,(uintptr_t)d->image+i*4096u);
         if(!p) return 0;
@@ -285,13 +289,13 @@ static int user_view(FxC110Demo *d) {
     const uint64_t rw=PTE_RW|(UINT64_C(1)<<6),ro=rw|(UINT64_C(1)<<7);
     uintptr_t trampoline=(uintptr_t)fx_c110_user_return;
     if(trampoline&4095u) return 0;
-    if(!user_map(d,(uintptr_t)d->user_services,(uintptr_t)d->user_services+4096u,ro) ||
-       !user_map(d,(uintptr_t)d->exchange,(uintptr_t)d->exchange+4096u,rw) ||
-       !user_map(d,(uintptr_t)d->user_stack,(uintptr_t)d->user_stack+d->layout.user_stack_bytes,rw) ||
-       !user_map(d,trampoline,trampoline+4096u,(ro|FX_EXEC_PXN)&~FX_EXEC_UXN))return 0;
+    if(!user_map(d,(uintptr_t)d->user_services,(uintptr_t)d->user_services+4096u,ro,0) ||
+       !user_map(d,(uintptr_t)d->exchange,(uintptr_t)d->exchange+4096u,rw,0) ||
+       !user_map(d,(uintptr_t)d->user_stack,(uintptr_t)d->user_stack+d->layout.user_stack_bytes,rw,0) ||
+       !user_map(d,trampoline,trampoline+4096u,(ro|FX_EXEC_PXN)&~FX_EXEC_UXN,1))return 0;
 #ifdef FX_C110_FAULT_TEST
-    if(!d->generic)return user_map(d,(uintptr_t)d->user_scene,(uintptr_t)d->user_scene+4096u,rw) &&
-        user_map(d,(uintptr_t)d->user_commands,align((uintptr_t)d->user_commands+sizeof(d->draw_commands[0]),4096u),rw);
+    if(!d->generic)return user_map(d,(uintptr_t)d->user_scene,(uintptr_t)d->user_scene+4096u,rw,0) &&
+        user_map(d,(uintptr_t)d->user_commands,align((uintptr_t)d->user_commands+sizeof(d->draw_commands[0]),4096u),rw,0);
 #endif
     return 1;
 }
@@ -1006,10 +1010,10 @@ static FxResult start_module(FxSettings *settings,FxC110Demo **out,void *page,vo
     fx_allocation_observe(controller,layout.bytes+4096u,FX_ALLOC_PUBLISHED);
     int32_t id=FN(UINT64_C(0x4018507c),int32_t (*)(const NativeTask *))(&task);
     d->public.task_id=id;
-    if(id<=0) { fail(d,FX_CAPABILITY);*out=d;return FX_CAPABILITY; }
+    if(id<=0) { atomic_store_explicit(&d->stopped,1u,memory_order_release);fail(d,FX_CAPABILITY);*out=d;return FX_CAPABILITY; }
     *out=d;
     int32_t started=FN(UINT64_C(0x401855f8),int32_t (*)(int32_t))(id);
-    if(started<0) { fail(d,FX_STATE);return FX_STATE; }
+    if(started<0) { atomic_store_explicit(&d->stopped,1u,memory_order_release);fail(d,FX_STATE);return FX_STATE; }
     return FX_OK;
 }
 FxResult fx_c110_demo_start(FxSettings *s,FxC110Demo **out,void *page,void *text,uint32_t selection) {

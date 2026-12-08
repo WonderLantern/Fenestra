@@ -53,10 +53,25 @@ static inline char fx_port_active_drive(void) {
 #endif
 }
 
+static inline char fx_port_ascii_lower(char c) {
+    return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+}
+
+static inline int fx_port_is_fenestra_path(const char *path) {
+    static const char dir[] = "fenestra";
+    if (!path || (path[0] != 'A' && path[0] != 'a') || path[1] != ':') return 0;
+    if (path[2] != '\\' && path[2] != '/') return 0;
+    for (size_t i = 0u; i < 8u; ++i) {
+        if (fx_port_ascii_lower(path[3u + i]) != dir[i]) return 0;
+    }
+    char next = path[11u];
+    return next == '\0' || next == '\\' || next == '/';
+}
+
 static inline const char *fx_port_rewrite_drive(const char *path, char *buf, size_t cap) {
     if (!path || !buf || cap < 3u) return path;
     char drv = fx_port_active_drive();
-    if (drv == 'A' || path[0] != 'A' || path[1] != ':') return path;
+    if (drv == 'A' || !fx_port_is_fenestra_path(path)) return path;
     size_t i = 0u;
     for (; path[i]; ++i) {
         if (i + 1u >= cap) return path;
@@ -65,10 +80,6 @@ static inline const char *fx_port_rewrite_drive(const char *path, char *buf, siz
     buf[i] = '\0';
     buf[0] = drv;
     return buf;
-}
-
-static inline char fx_port_ascii_lower(char c) {
-    return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
 }
 
 static inline int fx_port_disabled_to_off(const char *path, char *out, size_t cap) {
@@ -130,6 +141,7 @@ static inline uint32_t fx_port_card_dir_next(int32_t fd, void *entry) {
     uint32_t r = FX_PORT_SHIM_RAW_DIR_NEXT(fd, entry);
     if (r != 0u || !entry) return r;
     uint8_t *d = (uint8_t *)entry;
+    static const char suffix[] = ".wlm.disabled";
     if (d[14] == 0u && d[15] == 0u) {
         size_t n = 0u;
         for (; n < 13u && d[n]; ++n) {
@@ -137,7 +149,6 @@ static inline uint32_t fx_port_card_dir_next(int32_t fd, void *entry) {
         }
         if (n >= 5u && n <= 12u &&
             d[n - 4u] == '.' && d[n - 3u] == 'o' && d[n - 2u] == 'f' && d[n - 1u] == 'f') {
-            static const char suffix[] = ".wlm.disabled";
             size_t stem = n - 4u;
             size_t pos = 0u;
             for (size_t i = 0u; i < stem; ++i, ++pos) {
@@ -150,6 +161,32 @@ static inline uint32_t fx_port_card_dir_next(int32_t fd, void *entry) {
             }
             d[14u + pos * 2u] = 0u;
             d[15u + pos * 2u] = 0u;
+        }
+    } else {
+        /* Also translate UTF-16LE LFN "<stem>.off" -> "<stem>.wlm.disabled" (stem <= 15). */
+        size_t n = 0u;
+        int ascii = 1;
+        while (n < 24u) {
+            uint16_t ch = (uint16_t)((uint16_t)d[14u + n * 2u] | ((uint16_t)d[15u + n * 2u] << 8u));
+            if (!ch) break;
+            if (ch > 127u) { ascii = 0; break; }
+            ++n;
+        }
+        if (ascii && n >= 5u && n <= 19u &&
+            d[14u + n * 2u] == 0u && d[15u + n * 2u] == 0u &&
+            fx_port_ascii_lower((char)d[14u + (n - 4u) * 2u]) == '.' &&
+            fx_port_ascii_lower((char)d[14u + (n - 3u) * 2u]) == 'o' &&
+            fx_port_ascii_lower((char)d[14u + (n - 2u) * 2u]) == 'f' &&
+            fx_port_ascii_lower((char)d[14u + (n - 1u) * 2u]) == 'f') {
+            size_t stem = n - 4u;
+            for (size_t i = 0u; i < stem; ++i)
+                d[14u + i * 2u] = (uint8_t)fx_port_ascii_lower((char)d[14u + i * 2u]);
+            for (size_t i = 0u; i < 13u; ++i) {
+                d[14u + (stem + i) * 2u] = (uint8_t)suffix[i];
+                d[15u + (stem + i) * 2u] = 0u;
+            }
+            d[14u + (stem + 13u) * 2u] = 0u;
+            d[15u + (stem + 13u) * 2u] = 0u;
         }
     }
     return r;

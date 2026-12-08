@@ -16,7 +16,8 @@ typedef struct {
     _Alignas(64) _Atomic uint64_t written;
     _Atomic uint64_t read, dropped;
     _Atomic uint32_t producer, consumer, closed, fault;
-    uint64_t epoch, producer_nonce, consumer_nonce;
+    uint64_t epoch;
+    _Atomic uint64_t producer_nonce, consumer_nonce;
 } FxStream;
 typedef struct {
     uint64_t sequence, timestamp;
@@ -38,6 +39,12 @@ FxResult fx_stream_commit(FxStream *, const FxStreamSpan *, uint32_t bytes, uint
 FxResult fx_stream_cancel(FxStream *, const FxStreamSpan *);
 FxResult fx_stream_consume(FxStream *, FxStreamSpan *);
 FxResult fx_stream_release(FxStream *, const FxStreamSpan *);
+FxResult fx_stream_produce_bounded(FxStream *, uint32_t max_bytes, FxStreamSpan *);
+FxResult fx_stream_commit_bounded(FxStream *, uint32_t max_bytes, const FxStreamSpan *,
+                                  uint32_t bytes, uint32_t flags, uint64_t timestamp);
+FxResult fx_stream_cancel_bounded(FxStream *, uint32_t max_bytes, const FxStreamSpan *);
+FxResult fx_stream_consume_bounded(FxStream *, uint32_t max_bytes, FxStreamSpan *);
+FxResult fx_stream_release_bounded(FxStream *, uint32_t max_bytes, const FxStreamSpan *);
 FxResult fx_stream_set_clock(FxStream *, uint32_t clock_id, uint32_t frequency);
 void fx_stream_close(FxStream *);
 int fx_stream_quiesced(const FxStream *);

@@ -66,7 +66,8 @@ def main():
     nor_diff.add_argument('--original', type=Path, required=True)
     nor_diff.add_argument('--patched', type=Path, required=True)
     nor_diff.add_argument('--target', choices=('zr-c110', 'z9-c532'), help='pin target application_sha256 when diffing standalone SNOR_USER or slice files')
-    nor_diff.add_argument('--base-offset', type=lambda v: int(v, 0), default=0)
+    nor_diff.add_argument('--base-offset', type=lambda v: int(v, 0), default=None,
+                          help='NOR partition base offset (auto-defaults to 0x160000 for EG/MAIN images)')
     nor_diff.add_argument('--merge-gap', type=int, default=64)
     nor_diff.add_argument('--no-orig-sha', action='store_true',
                           help='omit per-span original NOR readback SHA-256 for large SNOR_USER data overlays')
@@ -111,13 +112,37 @@ def main():
         return
     if args.command == 'nor-diff':
         from file_io import atomic_new
+        from inspect_nor_layout import decode_layout
         from nor_file import diff_to_nor, parse_nor
-        from platform_profiles import PROFILES
+        from platform_profiles import BASE, PROFILES
         orig = args.original.resolve(strict=True).read_bytes()
         patched = args.patched.resolve(strict=True).read_bytes()
         target_sha = bytes.fromhex(PROFILES[args.target]['sha256']) if args.target else None
-        data = diff_to_nor(orig, patched, base_offset=args.base_offset, merge_gap=args.merge_gap,
-                           target_sha256=target_sha, include_orig_sha=not args.no_orig_sha)
+        base_offset = args.base_offset
+        split_offsets = ()
+        matched_target = args.target
+        if not matched_target:
+            for tname, tprof in PROFILES.items():
+                if len(orig) == tprof['bytes']:
+                    matched_target = tname
+                    break
+        if matched_target and len(orig) == PROFILES[matched_target]['bytes']:
+            if base_offset is None:
+                base_offset = 0x160000
+            elif base_offset == 0:
+                raise ValueError(
+                    f'MAIN/EG image for {matched_target} starts at NOR offset 0x160000 (not 0); '
+                    'omit --base-offset or pass --base-offset 0x160000'
+                )
+            layout = decode_layout(orig, PROFILES[matched_target]['nor_layout_offset'], BASE)
+            solid_ends = [row['mapped_end'] - BASE for row in layout if row['name'] == 'SOLID']
+            if solid_ends:
+                split_offsets = tuple(solid_ends)
+        if base_offset is None:
+            base_offset = 0
+        data = diff_to_nor(orig, patched, base_offset=base_offset, merge_gap=args.merge_gap,
+                           target_sha256=target_sha, include_orig_sha=not args.no_orig_sha,
+                           split_offsets=split_offsets)
         atomic_new(args.output, data)
         info = parse_nor(data)
         info['path'] = str(args.output)
@@ -129,10 +154,8 @@ def main():
         return
     if args.command == 'locate-profile':
         from file_io import atomic_new
-        from locate_profile import _hex_json, compare_against_target, locate_profile
-        raw = args.firmware.resolve(strict=True).read_bytes()
-        if len(raw) == 0x8000000:
-            raw = raw[0x160000:]
+        from locate_profile import _hex_json, compare_against_target, locate_profile, normalize_locate_firmware
+        raw = normalize_locate_firmware(args.firmware.resolve(strict=True).read_bytes(), args.compare_target)
         located = locate_profile(raw)
         if args.compare_target:
             located['comparison'] = compare_against_target(located, args.compare_target)

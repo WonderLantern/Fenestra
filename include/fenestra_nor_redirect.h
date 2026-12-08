@@ -109,8 +109,10 @@ typedef struct {
     _Atomic(FxNorShadowPage *) shadow_head[FX_NOR_SHADOW_BUCKETS];
     _Atomic(FxNorResourceOverride *) res_override[FX_NOR_MAX_RESOURCES];
     _Atomic uint32_t writer;
+    _Atomic uint32_t active_copiers;
     _Atomic uint64_t used;
     _Atomic uint64_t revision;
+    uint64_t split_blocks[4];
 } FxNorRedirectRegistry;
 
 typedef struct FxNorCopyPort FxNorCopyPort;
@@ -125,6 +127,7 @@ typedef struct {
     uint32_t (*submit)(uint32_t, uint64_t, uint64_t, uint32_t, void *);
     FxNorCopyPort base;
     uint64_t solid_begin, solid_end;
+    uint32_t (*xlate)(uint32_t, uint32_t, uint64_t);
 } FxNorCopySubmitPort;
 
 uint32_t fx_nor_redirect_copy_submit(FxNorRedirectRegistry *, const FxNorCopySubmitPort *,

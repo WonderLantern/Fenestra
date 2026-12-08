@@ -58,7 +58,7 @@ FxResult fx_exec_layout_stacks(uint32_t metadata,uint32_t package,uint32_t image
     p.native_stack_bytes=stacks.native_bytes;p.user_stack_bytes=stacks.user_bytes;
     for(uint32_t attempt=0;attempt<16u;++attempt) {
         uint32_t at=page_up(metadata);
-        p.private_tables=at;at+=p.tables*4096u;p.user_tables=at;at+=p.tables*4096u;
+        p.private_tables=at;at+=p.tables*4096u;p.user_tables=at;at+=p.tables*4096u+4096u;
         p.native_stack=at;at+=stacks.native_bytes;p.api=at;at+=4096u;p.exchange=at;at+=exchange;
         p.extra=at;at+=extra+4096u;p.user_stack=at;at+=stacks.user_bytes+4096u;
         /* Package/file scratch is temporary and never part of either owned view. */
@@ -73,6 +73,7 @@ FxResult fx_exec_layout_stacks(uint32_t metadata,uint32_t package,uint32_t image
 }
 
 #if defined(__aarch64__)
+#include "native_translation_impl.h"
 static FxResult context(uint64_t *root, uint64_t *tcr, uint64_t *mair) {
     uint64_t el, control;
     __asm__ volatile("mrs %0, CurrentEL" : "=r"(el));
@@ -87,8 +88,7 @@ static FxResult context(uint64_t *root, uint64_t *tcr, uint64_t *mair) {
 /* Probe using the CPU, before dereferencing a physical table address. Device
  * memory and non-identity aliases are not admissible table access backends. */
 static int translated(uint64_t va, uint64_t pa) {
-    uint64_t par;
-    __asm__ volatile("at s1e1r, %0; isb; mrs %1, par_el1" : "+r"(va), "=r"(par) : : "memory");
+    uint64_t par = fx_translation_probe(va, FX_TRANSLATE_EL1_READ);
     return !(par & 1u) && (par & FX_EXEC_PA_MASK) == pa && (par >> 56) == 255u;
 }
 static int table_readable(uint64_t pa) { return translated(pa, pa); }

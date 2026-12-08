@@ -3,6 +3,7 @@
 #include "fenestra_mmu_context.h"
 #include "fenestra_native_mapping.h"
 #include "fenestra_native_ui_callbacks.h"
+#include "fenestra_nor_cpu_native.h"
 #include "fenestra_resident.h"
 static uintptr_t function(const FxPlatform *p, const char *name) {
     for (uint32_t i = 0u; i < p->count; ++i) {
@@ -45,7 +46,9 @@ FxResult fx_native_resident_protect(void *context, FxPlatformOwner *o, uint8_t *
     uintptr_t protect = function(o->platform, "rtos.mmu.context.protect"),
               attributes = function(o->platform, "rtos.mmu.context.attributes"),
               translate = function(o->platform, "rtos.mmu.context.translate"),
-              invalidate = function(o->platform, "rtos.mmu.invalidate-all");
+              invalidate = function(o->platform, "rtos.mmu.invalidate-all"),
+              spin_try = function(o->platform, "rtos.spinlock.try-lock"),
+              spin_unlock = function(o->platform, "rtos.spinlock.unlock");
     FxNativeMappingRegistry *registry = fx_native_mappings();
     if (!binding || binding->kind != FX_BIND_TABLE || binding->bytes < sizeof(FxNativeMmuContext) ||
         !protect || !attributes || !translate || !invalidate || !registry || !o->platform->io.cache)
@@ -100,16 +103,33 @@ FxResult fx_native_resident_protect(void *context, FxPlatformOwner *o, uint8_t *
             }
             first_pa = pa;
             uint32_t wanted = (old & ~3u) | ((flags & FX_WRITE) ? 0u : 1u) | ((flags & FX_EXECUTE) ? 2u : 0u);
+            uint64_t tok = 0u;
+#if defined(__aarch64__)
+            if (spin_try && spin_unlock)
+                tok = fx_native_mmu_lock_enter((int32_t (*)(void *))spin_try, source, &view);
+#endif
             uint8_t before_alloc[sizeof(source->allocated)];
             memcpy(before_alloc, view.allocated, sizeof(before_alloc));
-            int32_t status = ((int32_t (*)(void *, uint64_t, uint64_t, uint32_t, uint32_t, int32_t))protect)(
-                &view, (uintptr_t)memory + at, 4096u, wanted, 0u, -1);
-            /* Only OR newly allocated table bits back into source->allocated so
-             * concurrent MMU writers or NOR overlay splits are never clobbered. */
+            int32_t status = (tok >> 63) ? (int32_t)(int64_t)tok
+                : ((int32_t (*)(void *, uint64_t, uint64_t, uint32_t, uint32_t, int32_t))protect)(
+                      &view, (uintptr_t)memory + at, 4096u, wanted, 0u, -1);
+#if defined(__aarch64__)
+            if (tok && !(tok >> 63)) {
+                int64_t ur = fx_native_mmu_lock_leave(tok, (int32_t (*)(void *))spin_unlock, source, &view);
+                if (!status && ur) status = (int32_t)ur;
+            } else if (!tok) {
+                for (uint32_t k = 0u; k < sizeof(source->allocated); ++k) {
+                    uint8_t added = (uint8_t)(view.allocated[k] & ~before_alloc[k]);
+                    if (added) source->allocated[k] |= added;
+                }
+            }
+#else
+            (void)spin_try; (void)spin_unlock; (void)tok;
             for (uint32_t k = 0u; k < sizeof(source->allocated); ++k) {
                 uint8_t added = (uint8_t)(view.allocated[k] & ~before_alloc[k]);
                 if (added) source->allocated[k] |= added;
             }
+#endif
             uint32_t actual = 0u;
             if (status ||
                 ((int32_t (*)(void *, uint64_t, uint32_t *, int32_t))attributes)(

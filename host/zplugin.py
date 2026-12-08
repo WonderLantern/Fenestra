@@ -263,7 +263,7 @@ def inspect_zplugin(
         cursor = data_off
         units: set[int] = set()
         eff_base = base_offset if region_id == 1 else 0
-        eff_unit = unit_bytes if region_id == 1 else 2048
+        eff_unit = unit_bytes if region_id == 1 else (0x20000 if region_id == 2 else 2048)
 
         for i in range(count):
             rec_reg, size, start, data_at, orig_crc, res_crc = RECORD_V6.unpack_from(
@@ -347,9 +347,19 @@ def inspect_zplugin(
             reg_id, e_flags, m_off, m_bytes = ENTRY_V7.unpack_from(view, ENVELOPE_V7.size + idx * ENTRY_V7.size)
             if e_flags != 0 or reg_id <= prev_region or m_off != cursor or m_bytes < HEADER_V6.size or m_off + m_bytes > total_len:
                 raise ValueError(f'bundle entry {idx}: invalid region ordering, flags, or bounds')
+            reg_name = REGION_NAMES.get(reg_id)
+            if isinstance(original, dict):
+                member_orig = original.get(reg_name, original.get(reg_id))
+            else:
+                member_orig = original if (original is not None and member_count == 1) else None
+            if isinstance(expected_patched, dict):
+                member_patched = expected_patched.get(reg_name, expected_patched.get(reg_id))
+            else:
+                member_patched = expected_patched if (expected_patched is not None and member_count == 1) else None
             m_info = inspect_zplugin(
                 view[m_off:m_off + m_bytes],
-                original=original if (original is not None and member_count == 1) else None,
+                original=member_orig,
+                expected_patched=member_patched,
                 base_offset=base_offset,
                 unit_bytes=unit_bytes,
             )
@@ -411,6 +421,7 @@ def build_zplugin(
     spans: list[tuple[int, int]] | None = None,
     base_offset: int = 0x160000,
     unit_bytes: int = 0x20000,
+    allow_empty: bool = False,
 ) -> dict:
     """Build, write atomically, and self-verify an AnyZCam SAPLUGIN v6 .zplugin file."""
     payload = serialize_v6(
@@ -422,6 +433,8 @@ def build_zplugin(
         patched=patched,
         spans=spans,
     )
+    if not allow_empty and len(payload) == HEADER_V6.size:
+        raise ValueError('refusing to write a 0-record .zplugin (original and patched images are identical)')
     return _atomic_write_verified(
         Path(out_path),
         payload,

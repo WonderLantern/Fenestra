@@ -82,6 +82,21 @@ int main(void) {
     assert(fx_stream_consume(stream, &c) == FX_EMPTY);
     assert(fx_stream_quiesced(stream));
     free(storage);
+    /* Bounded APIs reject in-place EL0 geometry inflation beyond max_bytes. */
+    create(2u, 64u);
+    assert(fx_stream_layout(2u, 64u, &bytes, &stride) == FX_OK);
+    assert(fx_stream_produce_bounded(stream, bytes, &a) == FX_OK);
+    assert(fx_stream_commit_bounded(stream, bytes, &a, 16u, 1u, 77u) == FX_OK);
+    stream->slots = 1024u;
+    assert(fx_stream_consume_bounded(stream, bytes, &c) == FX_ARGUMENT);
+    assert(fx_stream_produce_bounded(stream, bytes, &b) == FX_ARGUMENT);
+    stream->slots = 2u;
+    stream->payload = 65536u;
+    assert(fx_stream_consume_bounded(stream, bytes, &c) == FX_ARGUMENT);
+    stream->payload = 64u;
+    assert(fx_stream_consume_bounded(stream, bytes, &c) == FX_OK && c.bytes == 16u && c.timestamp == 77u);
+    assert(fx_stream_release_bounded(stream, bytes, &c) == FX_OK);
+    free(storage);
 #ifdef FX_TEST_PTHREAD
     create(64u, 64u);
     pthread_t p, q;

@@ -960,6 +960,8 @@ static int attach(void) {
     if(atomic_load_explicit(&s->accounting.ready,memory_order_acquire))
         fx_retained_account(fx_shared_text_account(&s->accounting),&bank->accounted,bank->bytes);
 #endif
+    uintptr_t prev_font_root=*(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT;
+    uintptr_t prev_attr_root=*(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT;
     __asm__ volatile("dmb ish":::"memory");
     *(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT=(uintptr_t)bank->fonts;
     *(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT=(uintptr_t)bank->attributes;
@@ -967,6 +969,12 @@ static int attach(void) {
     uint64_t expected=FX_PORT_SETUP_DESCRIPTOR;
     if(!atomic_compare_exchange_strong_explicit((_Atomic uint64_t *)&p->descriptor,&expected,(uintptr_t)s,
         memory_order_release,memory_order_acquire)) {
+        if(!fx_c110_menu_ui_ready()) {
+            *(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT=prev_font_root;
+            *(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT=prev_attr_root;
+            __asm__ volatile("dmb ish":::"memory");
+            atomic_store_explicit(&s->menu_claiming,0u,memory_order_release);
+        }
         return fx_c110_menu_ui_ready();
     }
     atomic_store_explicit(&s->menu_attached,1u,memory_order_release);
@@ -1216,12 +1224,13 @@ static void fx_c110_menu_text_impl(int32_t language,int32_t id,const uint16_t **
         *text=v;*bytes=n;++s->text_requests;return;
     }
     /* Exact original getter: initialized language roots, bounded native ID. */
+    if((uint32_t)language>=STOCK_LANGUAGE_COUNT)language=0;
     int32_t count=*(volatile int32_t *)(uintptr_t)FX_PORT_TEXT_COUNT_ADDR;
-    int32_t index=count>id?id:0;
+    uint32_t index=(count>0 && (uint32_t)id<(uint32_t)count)?(uint32_t)id:0u;
     const uint32_t *offsets=((const uint32_t *const *)(uintptr_t)(*(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_OFFSETS_ROOT))[language];
     const uint8_t *pool=((const uint8_t *const *)(uintptr_t)(*(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_POOL_ROOT))[language];
     *text=(const uint16_t *)(const void *)(pool+(int32_t)offsets[index]);
-    *bytes=offsets[index+1]-offsets[index];
+    *bytes=offsets[index+1u]-offsets[index];
 }
 const uint32_t fx_native_font_index_metadata[]={0x46584649u,1u,
     offsetof(State,text_regions),offsetof(State,font_scope),sizeof(FxTextRegions),
@@ -1231,7 +1240,7 @@ const uint32_t fx_native_font_index_metadata[]={0x46584649u,1u,
 const FxNativeFontProfile fx_c110_font_profile={FX_PORT_FONT_LOCK_FN,FX_PORT_FONT_UNLOCK_FN,FX_PORT_FONT_ENGINE_PTR,FX_PORT_FONT_SELECT_FN,FX_PORT_FONT_PREPARE_FN,FX_PORT_FONT_FALLBACK_DATA,FX_PORT_FONT_FALLBACK_BYTES,FX_PORT_FONT_MEASURE_FN,FX_PORT_FONT_SET_LAYOUT_FN};
 void fx_c110_font_enter(const void *request) {
     State *s=state();
-    int enabled=s && atomic_load_explicit(&s->menu_attached,memory_order_acquire) && (atomic_load(&s->demo)!=0);
+    int enabled=s && atomic_load_explicit(&s->menu_attached,memory_order_acquire);
     fx_native_font_enter(enabled?&s->font_scope:0,&fx_c110_font_profile,enabled?&s->text_regions:0,request);
 }
 uint32_t fx_c110_font_line_metrics(uintptr_t engine,uintptr_t layout,int32_t dimensions[2]) {

@@ -240,13 +240,14 @@ static FxResult load_and_bind(const char *wlm_path, const uint8_t mod_fw[32],
     uint8_t *pkg = read_file_all(wlm_path, &pkg_bytes);
     uint8_t pkg_sha[32];
     fx_sha256(pkg, pkg_bytes, pkg_sha);
-    assert(fx_module_inspect(pkg, pkg_bytes, mod_fw, 0u, FX_MODULE_MEMORY_LIMIT, mod) == FX_OK);
+    assert(fx_module_inspect(pkg, pkg_bytes, mod_fw, FX_SDK_CAPS, FX_MODULE_MEMORY_LIMIT, mod) == FX_OK);
+    assert((mod->required_capabilities & FX_SDK_QUERY) == FX_SDK_QUERY);
     uint8_t *raw = calloc(1u, mod->bytes + 4096u);
     assert(raw != NULL);
     uint8_t *img = (uint8_t *)(((uintptr_t)raw + 4095u) & ~(uintptr_t)4095u);
-    assert(fx_module_prepare(pkg, pkg_bytes, pkg_sha, mod_fw, 0u, img, mod->bytes, mod) == FX_OK);
+    assert(fx_module_prepare(pkg, pkg_bytes, pkg_sha, mod_fw, FX_SDK_CAPS, img, mod->bytes, mod) == FX_OK);
     free(pkg);
-    assert(fx_platform_init(owner, &plat, owner_id, 1u, 0u) == FX_OK);
+    assert(fx_platform_init(owner, &plat, owner_id, 1u, FX_SDK_CAPS) == FX_OK);
     FxResult r = fx_platform_bind_module(owner, mod, img, mod->bytes);
     *image_out = raw;
     return r;

@@ -57,10 +57,12 @@ def _emit_package(segments, relocations, entry: int, firmware: bytes, capabiliti
     return result
 
 
-def pack_nor_module(firmware: bytes, nor_decls, capabilities: int = 0) -> bytes:
+def pack_nor_module(firmware: bytes, nor_decls, capabilities: int = 0x10000) -> bytes:
     """Pack external .nor declaration(s) into a tiny zero-polling services .wlm."""
     if len(firmware) != 32 or not 0 <= capabilities <= 0xffffffffffffffff:
         raise ValueError("invalid target or capability mask")
+    # NOR_STUB_WORDS sends FX_S_LIFECYCLE (FX_LIFE_FINISH), which requires FX_SDK_QUERY (0x10000).
+    capabilities |= 0x10000
     decl_blob = build_nor_decl(nor_decls)
     code = struct.pack(f"<{len(NOR_STUB_WORDS)}I", *NOR_STUB_WORDS)
     decl_addr = 4096

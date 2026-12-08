@@ -112,12 +112,14 @@ static FxResult extended_file_call(FxPlatformOwner *o, Resources *s, const FxSer
             return r;
         int32_t fd = -1;
         uint32_t result = ((uint32_t (*)(const char *, int32_t *))fn)(dir_path, &fd);
+        FxCapacityClaim claim = fx_capacity_file_open(
+            fx_capacity_find(o->capacity, "camera.card.streams.a"), result ? -1 : fd);
         if (result || fd < 0) {
             (void)fx_slot_pool_release(&s->file, handle);
             a->value[3] = result;
             return result == UINT32_C(0x80000010) ? FX_EMPTY : FX_IO;
         }
-        *(File *)item = (File){.fd = fd, .directory = 1u, .id = handle};
+        *(File *)item = (File){.fd = fd, .directory = 1u, .id = handle, .claim = claim};
         acquired(s->files, 0u);
         a->value[0] = handle;
         return FX_OK;

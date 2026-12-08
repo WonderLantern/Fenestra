@@ -7,48 +7,96 @@
 static inline void cpu_yield(void){__asm__ volatile("yield":::"memory");}
 static inline void cpu_dmb(void){__asm__ volatile("dmb sy":::"memory");}
 static inline void cpu_dsb(void){__asm__ volatile("dsb sy":::"memory");}
+static inline void cpu_dsb_ishst(void){__asm__ volatile("dsb ishst":::"memory");}
 static inline void cpu_ic_sync(void){__asm__ volatile("ic ialluis; dsb ish; isb":::"memory");}
 static inline uint64_t cpu_ctr(void){uint64_t c;__asm__ volatile("mrs %0,ctr_el0":"=r"(c));return c;}
 static inline void cpu_dc_cvac(uintptr_t at){__asm__ volatile("dc cvac,%0"::"r"(at):"memory");}
+static inline uint64_t cpu_irq_fiq_save(void){
+    uint64_t daif;
+    __asm__ volatile("mrs %0,daif; msr daifset,#3":"=r"(daif)::"memory");
+    return daif;
+}
+static inline void cpu_daif_restore(uint64_t daif){
+    __asm__ volatile("msr daif,%0"::"r"(daif):"memory");
+}
 #else
 static inline void cpu_yield(void){}
 static inline void cpu_dmb(void){}
 static inline void cpu_dsb(void){}
+static inline void cpu_dsb_ishst(void){}
 static inline void cpu_ic_sync(void){}
 static inline uint64_t cpu_ctr(void){return 0x40000u;}
 static inline void cpu_dc_cvac(uintptr_t at){(void)at;}
+static inline uint64_t cpu_irq_fiq_save(void){return 0u;}
+static inline void cpu_daif_restore(uint64_t daif){(void)daif;}
 #endif
 
 static FxNorCpuNativeState *state(void) {
     FxHookRegistry *r=fx_native_hooks();return r?&r->nor_cpu:NULL;
 }
-uint64_t fx_native_nor_mmu_enter(const FxNorCpuNativeProfile *p,FxNativeMmuContext *ctx) {
-    FxNorCpuNativeState *s=state();if(!s || !p || !p->spin_try)return 0u;
-    atomic_fetch_add_explicit(&s->writers,1u,memory_order_acq_rel);
-    if(!atomic_load_explicit(&s->enabled,memory_order_acquire)) {
-        if(ctx && p->mmu && ctx!=p->mmu && ctx->pool==p->mmu->pool)
-            memcpy(ctx->allocated,p->mmu->allocated,sizeof(ctx->allocated));
-        return (uintptr_t)s;
+static void ensure_spinlock_ready(FxNorCpuNativeState *s) {
+    if(atomic_load_explicit(&s->enabled,memory_order_acquire)==2u)return;
+    uint64_t saved=cpu_irq_fiq_save();
+    uint32_t expected=0u;
+    if(atomic_compare_exchange_strong_explicit(&s->enabled,&expected,1u,
+            memory_order_acq_rel,memory_order_acquire)) {
+        /* Initialize Nikon's 16-byte recursive spinlock using general registers
+         * only (owner=0xff unlocked, depth=0, saved_daif=0), avoiding stock
+         * spin_init's SIMD movi d0 instruction in non-SIMD contexts. */
+        uint64_t lo=UINT64_C(0xff),hi=0u;
+        memcpy(s->lock,&lo,sizeof(lo));
+        memcpy(s->lock+8u,&hi,sizeof(hi));
+        cpu_dsb();
+        atomic_store_explicit(&s->enabled,2u,memory_order_release);
+    } else {
+        while(atomic_load_explicit(&s->enabled,memory_order_acquire)!=2u)cpu_yield();
     }
+    cpu_daif_restore(saved);
+}
+uint64_t fx_native_mmu_lock_enter(int32_t (*spin_try)(void *),FxNativeMmuContext *source,FxNativeMmuContext *view) {
+    FxNorCpuNativeState *s=state();if(!s || !spin_try)return 0u;
+    ensure_spinlock_ready(s);
+    atomic_fetch_add_explicit(&s->writers,1u,memory_order_acq_rel);
+    uint64_t saved=0u;
     int32_t result;
-    do {result=p->spin_try(s->lock);if(result==-1009)cpu_yield();} while(result==-1009);
+    for(;;) {
+        saved=cpu_irq_fiq_save();
+        result=spin_try(s->lock);
+        if(result!=-1009)break;
+        cpu_daif_restore(saved);
+        cpu_yield();
+    }
     if(result) {
+        cpu_daif_restore(saved);
         atomic_fetch_sub_explicit(&s->writers,1u,memory_order_release);
         return (uint64_t)(int64_t)result;
     }
-    /* Refresh view-copy pool bitmap under the MMU spinlock so concurrent NOR
-     * or resident page-table splits can never double-allocate an L3 table. */
-    if(ctx && p->mmu && ctx!=p->mmu && ctx->pool==p->mmu->pool)
-        memcpy(ctx->allocated,p->mmu->allocated,sizeof(ctx->allocated));
-    return (uintptr_t)s|1u;
+    /* Refresh view-copy pool bitmap under the unified MMU spinlock so
+     * concurrent NOR, hook-page, resident, or mapping splits never double-allocate. */
+    if(view && source && view!=source && view->pool==source->pool)
+        memcpy(view->allocated,source->allocated,sizeof(view->allocated));
+    return 1u|(saved&UINT64_C(0x3c0));
+}
+int64_t fx_native_mmu_lock_leave(uint64_t token,int32_t (*spin_unlock)(void *),FxNativeMmuContext *source,const FxNativeMmuContext *view) {
+    if(!token)return 0;
+    FxNorCpuNativeState *s=state();
+    if(view && source && view!=source && view->pool==source->pool) {
+        memcpy(source->allocated,view->allocated,sizeof(source->allocated));
+        cpu_dsb_ishst();
+    }
+    int32_t result=0;
+    if((token&1u) && s && spin_unlock)result=spin_unlock(s->lock);
+    cpu_daif_restore(token&UINT64_C(0x3c0));
+    if(s)atomic_fetch_sub_explicit(&s->writers,1u,memory_order_release);
+    return result;
+}
+uint64_t fx_native_nor_mmu_enter(const FxNorCpuNativeProfile *p,FxNativeMmuContext *ctx) {
+    if(!p)return 0u;
+    return fx_native_mmu_lock_enter(p->spin_try,p->mmu,ctx);
 }
 int64_t fx_native_nor_mmu_leave(uint64_t token,const FxNorCpuNativeProfile *p,FxNativeMmuContext *ctx) {
     if(!token)return 0;
-    FxNorCpuNativeState *s=(void *)(uintptr_t)(token&~UINT64_C(1));
-    if(p && p->mmu && ctx && ctx!=p->mmu && ctx->pool==p->mmu->pool)
-        memcpy(p->mmu->allocated,ctx->allocated,sizeof(ctx->allocated));
-    int32_t result=0;if((token&1u) && p && p->spin_unlock)result=p->spin_unlock(s->lock);
-    atomic_fetch_sub_explicit(&s->writers,1u,memory_order_release);return result;
+    return fx_native_mmu_lock_leave(token,p?p->spin_unlock:NULL,p?p->mmu:NULL,ctx);
 }
 static FxResult callback_submit(void (*cb)(void),const FxNorCpuNativeProfile *p,int32_t *native_error) {
     if(native_error)*native_error=-17;
@@ -62,7 +110,12 @@ static FxResult callback_submit(void (*cb)(void),const FxNorCpuNativeProfile *p,
      * creating an overwrite race. All routed callers now store under mutex. */
     *p->callback=cb;cpu_dmb();
     err=p->post(event,0x4000u);
-    if(err){if(native_error)*native_error=err;return FX_CLOSE;}
+    if(err){
+        *p->callback=NULL;cpu_dmb();
+        (void)p->mutex_unlock(mutex);
+        if(native_error)*native_error=err;
+        return FX_IO;
+    }
     uint32_t received=0u;
     err=p->wait(event,0x8000u,1u,&received);
     if(err || !(received&0x8000u)){if(native_error)*native_error=err?err:-1;return FX_CLOSE;}
@@ -85,19 +138,16 @@ int32_t fx_native_nor_callback_wrapper(void (*cb)(void),const FxNorCpuNativeProf
 static void callback(void) {
     FxNorCpuNativeState *s=state();if(!s || !s->body || !s->profile)return;
     const FxNorCpuNativeProfile *p=s->profile;
-    if(!atomic_load_explicit(&s->enabled,memory_order_acquire)) {
-        /* Peer CPUs are parked by the original worker. Any pre-init native
-         * writer still inside a mutator must finish before lock activation. */
-        if(atomic_load_explicit(&s->writers,memory_order_acquire))s->result=FX_BUSY;
-        else {p->spin_init(s->lock);atomic_store_explicit(&s->enabled,1u,memory_order_release);s->result=FX_OK;}
-    } else s->result=FX_OK;
-    if(s->result==FX_OK) {
-        int32_t acquired=p->spin_try(s->lock);
-        if(acquired)s->result=acquired==-1009?FX_BUSY:FX_IO;
-        else {
-            s->result=s->body(s->argument);
-            if(p->spin_unlock(s->lock))s->result=FX_CLOSE;
-        }
+    ensure_spinlock_ready(s);
+    uint64_t saved=cpu_irq_fiq_save();
+    int32_t acquired=p->spin_try(s->lock);
+    if(acquired) {
+        cpu_daif_restore(saved);
+        s->result=acquired==-1009?FX_BUSY:FX_IO;
+    } else {
+        s->result=s->body(s->argument);
+        if(p->spin_unlock(s->lock))s->result=FX_CLOSE;
+        cpu_daif_restore(saved);
     }
     atomic_store_explicit(&s->ran,1u,memory_order_release);
 }
@@ -114,26 +164,25 @@ static FxResult native_transaction(void *context,FxResult (*body)(void *),void *
     if(result!=FX_CLOSE) {s->body=NULL;s->argument=NULL;atomic_store_explicit(&s->request,0u,memory_order_release);}
     return result;
 }
-static FxResult init_only_body(void *unused){(void)unused;return FX_OK;}
 static FxResult native_snapshot(void *context,FxResult (*body)(void *),void *argument) {
     const FxNorCpuNativeProfile *p=context;FxNorCpuNativeState *s=state();
     if(!s || !p || !body || !p->mutex || !p->mutex_try_lock || !p->mutex_unlock || !p->spin_try || !p->spin_unlock)return FX_STATE;
-    if(!atomic_load_explicit(&s->enabled,memory_order_acquire)) {
-        FxResult init=native_transaction(context,init_only_body,NULL);
-        if(init!=FX_OK)return init;
-    }
+    ensure_spinlock_ready(s);
     int32_t mutex=*p->mutex;
     if(mutex<=0)return FX_STATE;
     /* Strict canonical lock order matching NOR worker: NOR mutex -> MMU spinlock. */
     int32_t mres=p->mutex_try_lock(mutex);
     if(mres)return mres==-50?FX_BUSY:FX_STATE;
+    uint64_t saved=cpu_irq_fiq_save();
     int32_t sres=p->spin_try(s->lock);
     if(sres) {
+        cpu_daif_restore(saved);
         if(p->mutex_unlock(mutex))return FX_CLOSE;
         return sres==-1009?FX_BUSY:FX_IO;
     }
     FxResult result=body(argument);
     int32_t su=p->spin_unlock(s->lock);
+    cpu_daif_restore(saved);
     int32_t mu=p->mutex_unlock(mutex);
     if(su || mu)return FX_CLOSE;
     return result;
@@ -208,8 +257,8 @@ static FxResult map(void *context,uint64_t root,uint64_t va,uint64_t pa,uint32_t
 static FxResult unmap(void *context,uint64_t root,uint64_t va) {
     const FxNorCpuNativeProfile *p=context;FxNativeMmuContext v;
     FxResult result=view(p,root,&v);if(result!=FX_OK)return result;
-    int32_t code=p->unmap(&v,va,FX_NOR_CPU_PAGE,0u,-1);
-    memcpy(p->mmu->allocated,v.allocated,sizeof(v.allocated));return code?FX_IO:FX_OK;
+    int32_t code=p->unmap(&v,va,FX_NOR_CPU_PAGE,1u,-1);
+    memcpy(p->mmu->allocated,v.allocated,sizeof(v.allocated));cpu_dsb_ishst();return code?FX_IO:FX_OK;
 }
 static FxResult sync(void *context,uintptr_t ram,uint32_t bytes,uint32_t instructions) {
     const FxNorCpuNativeProfile *p=context;
@@ -229,14 +278,14 @@ static FxResult target(void *context,uint64_t va,uint32_t bytes) {
     const FxNorCpuNativeProfile *p=context;
     if(!p || !bytes || va>UINT64_MAX-bytes)return FX_CAPABILITY;
     if(va<p->code_begin || p->code_end<=p->code_begin || va+bytes>p->code_end)return FX_CAPABILITY;
-    for(uint32_t i=0u;i<p->protected_count;++i) {
-        const FxNorCpuRange *r=p->protected_ranges+i;
-        if(r->end>r->begin && overlaps(va,bytes,r->begin,r->end-r->begin))return FX_CAPABILITY;
-    }
     uint64_t first=va&~UINT64_C(4095);
     uint64_t end=(va+bytes+4095u)&~UINT64_C(4095);
     if(end<first || end-first>UINT32_MAX)return FX_CAPABILITY;
     uint32_t page_span=(uint32_t)(end-first);
+    for(uint32_t i=0u;i<p->protected_count;++i) {
+        const FxNorCpuRange *r=p->protected_ranges+i;
+        if(r->end>r->begin && overlaps(first,page_span,r->begin,r->end-r->begin))return FX_CAPABILITY;
+    }
     uint64_t stack_page=((uint64_t)(uintptr_t)&va)&~UINT64_C(4095);
     if(overlaps(first,page_span,stack_page,FX_NOR_CPU_PAGE))return FX_CAPABILITY;
     if(overlaps(first,page_span,(uint64_t)(uintptr_t)p,sizeof(*p)))return FX_CAPABILITY;

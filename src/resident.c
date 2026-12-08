@@ -134,7 +134,9 @@ FxResult fx_resident_start(FxResident **out, const FxPlatform *platform, const F
     if (result == FX_OK)
         result = fx_module_inspect(source, bytes, platform->module_identity, FX_SDK_CAPS, entry->image_bytes,
                                    &module);
-    if (result == FX_OK && (module.entry_abi != FX_MODULE_ENTRY_NATIVE || module.bytes != entry->image_bytes))
+    if (result == FX_OK &&
+        (module.entry_abi != FX_MODULE_ENTRY_NATIVE || module.bytes != entry->image_bytes ||
+         (module.required_capabilities & ~(uint64_t)FX_SDK_CAPS) != 0u))
         result = FX_INTEGRITY;
     FxResident *r = 0;
     if (result == FX_OK) {

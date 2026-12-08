@@ -1,5 +1,6 @@
 #include "card_boot_native.h"
 #include "card_boot_profile.h"
+#include "fenestra_memory.h"
 #include "native_translation_impl.h"
 #include <stdatomic.h>
 
@@ -100,6 +101,43 @@ static int32_t unmap(uintptr_t alias) {
     return result;
 }
 
+static int is_ddr_pa(uint64_t pa) {
+    return pa>=UINT64_C(0xa00000000) && pa<UINT64_C(0xa80000000);
+}
+
+FxResult fx_card_boot_ensure_ddr(uintptr_t address,uint32_t bytes,uint32_t executable) {
+    if(!bytes || ((address|bytes)&(FX_BOOT_PAGE-1u)))return FX_ARGUMENT;
+    if(*(const volatile uint8_t *)(uintptr_t)(FX_BOOT_MMU_CONTEXT+0x38u))return FX_CAPABILITY;
+    int all_ddr=1;
+    for(uint32_t off=0u;off<bytes;off+=FX_BOOT_PAGE) {
+        uint64_t r=fx_translation_probe(address+off,FX_TRANSLATE_EL1_READ);
+        if((r&1u) || !is_ddr_pa(r&PHYS_MASK)){all_ddr=0;break;}
+    }
+    if(all_ddr)return FX_OK;
+    uint32_t attr=0u;
+    if(NATIVE(FX_BOOT_ATTRIBUTES,int32_t (*)(uintptr_t,uint32_t *))(address,&attr))return FX_CAPABILITY;
+    void *raw=fx_card_boot_allocate(0,bytes+FX_BOOT_PAGE-1u);
+    if(!raw)return FX_BUDGET;
+    uintptr_t ddr=((uintptr_t)raw+(FX_BOOT_PAGE-1u))&~(uintptr_t)(FX_BOOT_PAGE-1u);
+    for(uint32_t off=0u;off<bytes;off+=FX_BOOT_PAGE) {
+        uint64_t w=fx_translation_probe(ddr+off,FX_TRANSLATE_EL1_WRITE);
+        if((w&1u) || !is_ddr_pa(w&PHYS_MASK)){fx_card_boot_release(0,raw);return FX_CAPABILITY;}
+    }
+    memset((void *)ddr,0,bytes);
+    fx_card_boot_clean(ddr,bytes);
+    if(NATIVE(FX_BOOT_UNMAP,int32_t (*)(uintptr_t,uint64_t))(address,bytes))return FX_IO;
+    NATIVE(FX_BOOT_INVALIDATE_ALL,void (*)(void))();
+    uint32_t perm=(attr&~3u)|(executable?3u:1u);
+    for(uint32_t off=0u;off<bytes;off+=FX_BOOT_PAGE) {
+        uint64_t pa=fx_translation_probe(ddr+off,FX_TRANSLATE_EL1_READ)&PHYS_MASK;
+        if(NATIVE(FX_BOOT_MAP,int32_t (*)(uintptr_t,uint64_t,uint64_t,uint32_t))
+            (address+off,FX_BOOT_PAGE,pa,perm))return FX_IO;
+    }
+    NATIVE(FX_BOOT_INVALIDATE_ALL,void (*)(void))();
+    if(executable)fx_card_boot_sync_instructions();
+    return FX_OK;
+}
+
 FxResult fx_card_boot_map_alias(uintptr_t address,uintptr_t alias) {
     if((address|alias)&(FX_BOOT_PAGE-1u))return FX_ARGUMENT;
     if(*(const volatile uint8_t *)(uintptr_t)(FX_BOOT_MMU_CONTEXT+0x38u))
@@ -108,14 +146,14 @@ FxResult fx_card_boot_map_alias(uintptr_t address,uintptr_t alias) {
     uint64_t physical=read&PHYS_MASK;
     /* Physical application DDR, independently verified on the supported
      * memory layout. No identity address, device/ROM or flash destination. */
-    if((read&1u) || physical<UINT64_C(0xa00000000) || physical>=UINT64_C(0xa80000000) ||
+    if((read&1u) || !is_ddr_pa(physical) ||
        !(fx_translation_probe(address,FX_TRANSLATE_EL1_WRITE)&1u))return FX_CAPABILITY;
     if(!(fx_translation_probe(alias,FX_TRANSLATE_EL1_READ)&1u))return FX_BUSY;
     uint32_t attributes=0u;
     if(NATIVE(FX_BOOT_ATTRIBUTES,int32_t (*)(uintptr_t,uint32_t *))
-        (FX_BOOT_MMU_CONTEXT,&attributes))return FX_CAPABILITY;
+        (address,&attributes))return FX_CAPABILITY;
     if(NATIVE(FX_BOOT_MAP,int32_t (*)(uintptr_t,uint64_t,uint64_t,uint32_t))
-        (alias,FX_BOOT_PAGE,physical,attributes))return FX_IO;
+        (alias,FX_BOOT_PAGE,physical,attributes&~3u))return FX_IO;
     NATIVE(FX_BOOT_INVALIDATE_ALL,void (*)(void))();
     uint64_t writable=fx_translation_probe(alias,FX_TRANSLATE_EL1_WRITE);
     if(!(writable&1u) && (writable&PHYS_MASK)==physical)return FX_OK;

@@ -44,6 +44,7 @@ static FxResult next_directory(void *ctx,FxModuleDirectoryEntry *out) {
         /* Unrelated long/non-ASCII names are ignored, never truncated into
          * a valid module name. Complete native enumeration still advances. */
         if(ch>127u || i>=31u){out->name[0]=0;return FX_OK;}
+        if(ch>='A' && ch<='Z')ch+=32u;
         out->name[i]=(char)ch;
     }
     out->name[0]=0;return FX_OK;
@@ -87,8 +88,9 @@ static FxResult rename_module(void *ctx,const char *from,const char *to) {
         if(closed){m->poisoned=1u;return FX_CLOSE;}
         return FX_INTEGRITY; /* Never replace an existing destination. */
     }
-    if((uint32_t)fd!=UINT32_C(0x80000010))return FX_IO;
+    if((uint32_t)fd!=UINT32_C(0x80000010) && (uint32_t)fd!=UINT32_C(0x80001001))return FX_IO;
     uint32_t r=((uint32_t (*)(const char *,const char *))rn)(a,b);
+    if(r==UINT32_C(0x80001001))return FX_ARGUMENT;
     if(r){m->poisoned=1u;return FX_CLOSE;}
     /* Verify the on-card metadata, not just the native return code. */
     fd=((int32_t (*)(const char *,uint32_t,uint32_t))op)(a,0u,0u);

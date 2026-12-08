@@ -698,13 +698,30 @@ def _hex_json(obj):
     return obj
 
 
+def normalize_locate_firmware(raw: bytes, compare_target: str | None = None) -> bytes:
+    """Normalize raw EG, EG+CRC16, or 128 MiB P0 NOR dump into an EG slice starting at 0x40160000."""
+    from binascii import crc_hqx
+    if compare_target and compare_target in PROFILES:
+        target_bytes = PROFILES[compare_target]['bytes']
+        if len(raw) >= 0x160000 + target_bytes and raw[0x160000 + 0x8140:0x160000 + 0x8148] == struct.pack('<Q', 3):
+            return raw[0x160000:0x160000 + target_bytes]
+        if len(raw) == target_bytes + 2 and crc_hqx(raw, 0) == 0:
+            return raw[:-2]
+        return raw
+    if len(raw) >= 0x4000000 and raw[0x160000 + 0x8140:0x160000 + 0x8148] == struct.pack('<Q', 3):
+        raw = raw[0x160000:]
+    if len(raw) > 0x8160 and raw[0x8140:0x8148] == struct.pack('<Q', 3) and (len(raw) & 1) == 1 and crc_hqx(raw, 0) == 0:
+        raw = raw[:-2]
+    return raw
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--firmware', type=Path, required=True, help='EXPEED 7 MAIN binary starting at 0x40160000')
+    parser.add_argument('--firmware', type=Path, required=True, help='EXPEED 7 MAIN binary, EG+CRC16, or 128 MiB P0 NOR dump')
     parser.add_argument('--compare-target', choices=tuple(PROFILES), help='cross-check every located address against an existing target profile')
     parser.add_argument('--output', type=Path, help='optional JSON output path')
     args = parser.parse_args(argv)
-    data = args.firmware.resolve(strict=True).read_bytes()
+    data = normalize_locate_firmware(args.firmware.resolve(strict=True).read_bytes(), args.compare_target)
     located = locate_profile(data)
     if args.compare_target:
         located['comparison'] = compare_against_target(located, args.compare_target)

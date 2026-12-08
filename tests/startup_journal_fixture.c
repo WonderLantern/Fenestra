@@ -214,10 +214,69 @@ static void test_startup_service_abnormal_and_auto_clear(void) {
     assert(atomic_load(&svc2.phase) == FX_STARTUP_RUNNING);
 }
 
+static FxResult failing_create_config(void *ctx, uint32_t slot, const uint8_t *data, uint32_t bytes) {
+    if (slot == FX_STARTUP_CFG0 || slot == FX_STARTUP_CFG1) return FX_IO;
+    return card_create(ctx, slot, data, bytes);
+}
+
+static void test_torn_inactive_config_slot_recovers_cleanly(void) {
+    FakeCard card;
+    memset(&card, 0, sizeof(card));
+    FxStartupIO io = {&card, card_read, card_create, card_remove};
+    FxStartup s;
+
+    /* Establish valid config in slot 0 (FX_STARTUP_CFG0). */
+    fx_startup_init(&s, 0x00090532u);
+    assert(fx_startup_inspect(&s, &io) == FX_OK);
+    assert(fx_startup_configure(&s, &io, FX_STARTUP_DEMO) == FX_OK);
+    assert(s.slot == 0u);
+
+    /* Simulate a torn/corrupt write left in inactive slot 1 (FX_STARTUP_CFG1). */
+    memcpy(card.files[FX_STARTUP_CFG1], "TORN", 4u);
+    card.sizes[FX_STARTUP_CFG1] = 4u;
+    card.present[FX_STARTUP_CFG1] = 1;
+
+    /* Re-inspect sees valid slot 0 and ignores torn slot 1; configure must overwrite torn slot 1. */
+    FxStartup next;
+    fx_startup_init(&next, 0x00090532u);
+    assert(fx_startup_inspect(&next, &io) == FX_OK);
+    assert(next.slot == 0u);
+    assert(fx_startup_configure(&next, &io, FX_STARTUP_DEMO | FX_STARTUP_AUTO) == FX_OK);
+    assert(next.slot == 1u);
+    assert((next.desired & FX_STARTUP_AUTO) != 0u);
+}
+
+static void test_configure_failed_slot_write_preserves_boot_flag(void) {
+    FakeCard card;
+    memset(&card, 0, sizeof(card));
+    FxStartupIO io = {&card, card_read, card_create, card_remove};
+    FxStartup s;
+
+    fx_startup_init(&s, 0x00090532u);
+    assert(fx_startup_inspect(&s, &io) == FX_OK);
+    assert(fx_startup_configure(&s, &io, FX_STARTUP_DEMO | FX_STARTUP_AUTO) == FX_OK);
+    assert(fx_startup_arm(&s, &io, 0x11223344ULL) == FX_OK);
+    assert(card.present[FX_STARTUP_FLAG] == 1);
+
+    /* Next boot sees stale boot.flag. */
+    FxStartup next;
+    fx_startup_init(&next, 0x00090532u);
+    assert(fx_startup_inspect(&next, &io) == FX_OK);
+    assert(next.abnormal_flag == 1u);
+
+    /* If persisting a changed config slot fails with FX_IO, boot.flag MUST remain intact! */
+    FxStartupIO fail_io = {&card, card_read, failing_create_config, card_remove};
+    assert(fx_startup_configure(&next, &fail_io, FX_STARTUP_AUTO) == FX_IO);
+    assert(card.present[FX_STARTUP_FLAG] == 1);
+    assert(next.abnormal_flag == 1u);
+}
+
 int main(void) {
     test_clean_boot_and_shutdown();
     test_boot_flag_only_suppresses_auto_and_auto_activate_clears_it();
     test_corrupt_boot_flag_allows_immediate_manual_activate();
     test_startup_service_abnormal_and_auto_clear();
+    test_torn_inactive_config_slot_recovers_cleanly();
+    test_configure_failed_slot_write_preserves_boot_flag();
     return 0;
 }

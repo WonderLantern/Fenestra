@@ -22,20 +22,22 @@ static void observe(FxFrameSample *s,FxSensorTraceFrame *f,uint64_t pc) {
     if((s->flags&FX_FS_WAIT_REC) && !atomic_load(&s->rec_started))return;
     uint32_t empty=0;
     if(!atomic_compare_exchange_strong(&s->input_state,&empty,1u))return;
-    uint8_t pointer[8],descriptor[72],token[16],outer[40],input[32];
+    uint8_t pointer[8]={0},descriptor[72]={0},token[16]={0},outer[40]={0},input[32]={0};
     FxFrameInput item={0};item.job=f->x[20];
-    (void)read(item.job+0x100u,8u,pointer);item.descriptor=fx_ptp_get64(pointer);
-    (void)read(item.descriptor,72u,descriptor);
-    (void)read(fx_ptp_get64(descriptor+8u),16u,token);
+    if(!item.job || !read(item.job+0x100u,8u,pointer)){atomic_store(&s->input_state,0u);return;}
+    item.descriptor=fx_ptp_get64(pointer);
+    if(!item.descriptor || !read(item.descriptor,72u,descriptor)){atomic_store(&s->input_state,0u);return;}
+    uint64_t tok_ptr=fx_ptp_get64(descriptor+8u);
+    if(!tok_ptr || !read(tok_ptr,16u,token)){atomic_store(&s->input_state,0u);return;}
     item.base=fx_ptp_get64(token);item.capacity=fx_ptp_get64(token+8u);
     item.native_type=fx_ptp_get32(descriptor+48u);item.format=fx_ptp_get32(descriptor+52u);
     item.width=(uint32_t)descriptor[56]|(uint32_t)descriptor[57]<<8;
     item.height=(uint32_t)descriptor[58]|(uint32_t)descriptor[59]<<8;
-    (void)read(f->x[0],40u,outer);uint64_t raw=fx_ptp_get64(outer+16u);
+    if(!f->x[0] || !read(f->x[0],40u,outer)){atomic_store(&s->input_state,0u);return;}
+    uint64_t raw=fx_ptp_get64(outer+16u);
     uint64_t image=fx_ptp_get64(outer+8u);
     item.source_type=raw?FX_FS_PACKET:FX_FS_NATIVE_ROWS;
-    if(item.source_type!=s->source){atomic_store(&s->input_state,0u);return;}
-    (void)read(raw?raw:image,32u,input);
+    if(item.source_type!=s->source || !(raw?raw:image) || !read(raw?raw:image,32u,input)){atomic_store(&s->input_state,0u);return;}
     if(raw)item.data=fx_ptp_get64(input+16u);
     else {
         item.data=fx_ptp_get64(input+24u);item.input_word0=fx_ptp_get32(input);item.input_word1=fx_ptp_get32(input+4u);

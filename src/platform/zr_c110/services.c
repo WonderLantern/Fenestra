@@ -2,6 +2,7 @@
 #include "fenestra_c110_display.h"
 #include "fenestra_extension_services.h"
 #include "fenestra_memory.h"
+#include "../../native_translation_impl.h"
 #include "fenestra_accounting_service.h"
 #include "fenestra_shared_accounts.h"
 #ifdef FX_PLATFORM_PROFILE
@@ -296,8 +297,7 @@ FxResult fx_c110_service_call(void *context,const FxServiceRequest *q,FxServiceR
             memcpy(a->data,text,sizeof(text));a->bytes=sizeof(text);a->value[0]=1u;return FX_OK;
         }
         if(q->arg[0]!=1u)return FX_CAPABILITY;
-        uint64_t par;
-        __asm__ volatile("at s1e1r,%1; isb; mrs %0,par_el1":"=r"(par):"r"(UINT64_C(0xa02c54178)):"memory");
+        uint64_t par=fx_translation_probe(UINT64_C(0xa02c54178),FX_TRANSLATE_EL1_READ);
         if(par&1u)return FX_CAPABILITY;
         a->value[0]=*(volatile uint16_t *)(uintptr_t)UINT64_C(0xa02c54178);
         a->value[1]=*(volatile uint16_t *)(uintptr_t)UINT64_C(0xa02c5417a);
@@ -317,7 +317,11 @@ FxResult fx_c110_service_call(void *context,const FxServiceRequest *q,FxServiceR
             memcpy(a->data,data,n);a->bytes=n;return FX_OK;
         }
         char p[96];if(!path(p,file) || q->bytes==32u)return FX_ARGUMENT;
+#ifdef FX_PLATFORM_PROFILE
+        int32_t fd=fx_port_card_open(p,0x101u,0u);
+#else
         int32_t fd=FN(UINT64_C(0x402e883c),int32_t (*)(const char *,uint32_t,uint32_t))(p,0x101u,0u);
+#endif
         FxFileObserver observer=file_observer();FxCapacityClaim claim=fx_file_observe_open(observer,fd);
         if(fd<0){s->last_native_error=(uint32_t)fd;return FX_IO;}
         uint32_t n=q->bytes-32u,done=0;

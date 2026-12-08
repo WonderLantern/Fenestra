@@ -12,11 +12,33 @@ FxResult fx_stream_layout(uint32_t slots, uint32_t payload, uint32_t *bytes, uin
     *bytes = FX_STREAM_HEADER + slots * step;
     return FX_OK;
 }
+typedef struct {
+    uint32_t bytes, slots, stride, payload;
+    uint64_t epoch;
+} StreamGeom;
+static int snapshot_geometry(const FxStream *s, uint32_t max_bytes, StreamGeom *g) {
+    if (!s || ((uintptr_t)s & 63u))
+        return 0;
+    const volatile FxStream *vs = s;
+    uint32_t abi = vs->abi;
+    uint32_t bytes = vs->bytes;
+    uint32_t slots = vs->slots;
+    uint32_t stride = vs->stride;
+    uint32_t payload = vs->payload;
+    uint64_t epoch = vs->epoch;
+    atomic_signal_fence(memory_order_acquire);
+    uint32_t calc_bytes = 0u, calc_stride = 0u;
+    if (abi != FX_STREAM_ABI || !epoch ||
+        fx_stream_layout(slots, payload, &calc_bytes, &calc_stride) != FX_OK ||
+        bytes != calc_bytes || stride != calc_stride)
+        return 0;
+    if (max_bytes && bytes > max_bytes)
+        return 0;
+    if (g) *g = (StreamGeom){bytes, slots, stride, payload, epoch};
+    return 1;
+}
 static int valid(const FxStream *s) {
-    uint32_t bytes, stride;
-    return s && !((uintptr_t)s & 63u) && s->abi == FX_STREAM_ABI && s->epoch &&
-           fx_stream_layout(s->slots, s->payload, &bytes, &stride) == FX_OK && s->bytes == bytes &&
-           s->stride == stride;
+    return snapshot_geometry(s, 0u, NULL);
 }
 FxResult fx_stream_init(void *memory, uint32_t capacity, uint32_t slots, uint32_t payload, uint64_t epoch) {
     uint32_t bytes, stride;
@@ -43,17 +65,20 @@ FxResult fx_stream_init(void *memory, uint32_t capacity, uint32_t slots, uint32_
     atomic_init(&s->consumer, 0u);
     atomic_init(&s->closed, 0u);
     atomic_init(&s->fault, 0u);
+    atomic_init(&s->producer_nonce, 0u);
+    atomic_init(&s->consumer_nonce, 0u);
     return FX_OK;
 }
-static FxStreamFrame *frame(FxStream *s, uint64_t position) {
-    return (void *)((uint8_t *)s + FX_STREAM_HEADER + (position & (s->slots - 1u)) * s->stride);
+static FxStreamFrame *frame_at(FxStream *s, const StreamGeom *g, uint64_t position) {
+    return (void *)((uint8_t *)s + FX_STREAM_HEADER + (position & (g->slots - 1u)) * g->stride);
 }
 static FxResult fail(FxStream *s, FxResult r) {
     atomic_store_explicit(&s->fault, (uint32_t)r, memory_order_release);
     return r;
 }
-FxResult fx_stream_produce(FxStream *s, FxStreamSpan *out) {
-    if (!valid(s) || !out)
+FxResult fx_stream_produce_bounded(FxStream *s, uint32_t max_bytes, FxStreamSpan *out) {
+    StreamGeom g;
+    if (!snapshot_geometry(s, max_bytes, &g) || !out)
         return FX_ARGUMENT;
     if (atomic_load_explicit(&s->closed, memory_order_acquire))
         return FX_STATE;
@@ -63,14 +88,15 @@ FxResult fx_stream_produce(FxStream *s, FxStreamSpan *out) {
         return FX_BUSY;
     uint64_t w = atomic_load_explicit(&s->written, memory_order_relaxed),
              r = atomic_load_explicit(&s->read, memory_order_acquire);
+    uint64_t pnonce = atomic_load_explicit(&s->producer_nonce, memory_order_relaxed);
     FxResult result = FX_OK;
     if (atomic_load_explicit(&s->closed, memory_order_acquire))
         result = FX_STATE;
-    else if (w < r || w - r > s->slots)
+    else if (w < r || w - r > g.slots)
         result = fail(s, FX_INTEGRITY);
-    else if (w == UINT64_MAX || s->producer_nonce == UINT64_MAX)
+    else if (w == UINT64_MAX || pnonce == UINT64_MAX)
         result = fail(s, FX_BUDGET);
-    else if (w - r == s->slots) {
+    else if (w - r == g.slots) {
         atomic_fetch_add_explicit(&s->dropped, 1u, memory_order_relaxed);
         result = FX_BUSY;
     }
@@ -78,42 +104,57 @@ FxResult fx_stream_produce(FxStream *s, FxStreamSpan *out) {
         atomic_store_explicit(&s->producer, 0u, memory_order_release);
         return result;
     }
-    *out = (FxStreamSpan){.data = frame(s, w) + 1,
-                          .capacity = s->payload,
+    uint64_t next_nonce = pnonce + 1u;
+    atomic_store_explicit(&s->producer_nonce, next_nonce, memory_order_relaxed);
+    *out = (FxStreamSpan){.data = frame_at(s, &g, w) + 1,
+                          .capacity = g.payload,
                           .position = w,
-                          .epoch = s->epoch,
-                          .nonce = ++s->producer_nonce};
+                          .epoch = g.epoch,
+                          .nonce = next_nonce};
     return FX_OK;
 }
-static int matches(FxStream *s, const FxStreamSpan *p, uint32_t producer) {
-    return valid(s) && p && p->epoch == s->epoch && p->data == frame(s, p->position) + 1 &&
-           p->capacity == s->payload &&
+FxResult fx_stream_produce(FxStream *s, FxStreamSpan *out) {
+    return fx_stream_produce_bounded(s, 0u, out);
+}
+static int matches_geom(FxStream *s, uint32_t max_bytes, const FxStreamSpan *p, uint32_t producer, StreamGeom *g) {
+    return snapshot_geometry(s, max_bytes, g) && p && p->epoch == g->epoch &&
+           p->data == frame_at(s, g, p->position) + 1 && p->capacity == g->payload &&
            atomic_load_explicit(producer ? &s->producer : &s->consumer, memory_order_acquire) == 1u &&
-           p->nonce == (producer ? s->producer_nonce : s->consumer_nonce) &&
+           p->nonce == atomic_load_explicit(producer ? &s->producer_nonce : &s->consumer_nonce, memory_order_relaxed) &&
            p->position == atomic_load_explicit(producer ? &s->written : &s->read, memory_order_relaxed);
 }
-FxResult fx_stream_commit(FxStream *s, const FxStreamSpan *p, uint32_t bytes, uint32_t flags,
-                          uint64_t timestamp) {
-    if (!matches(s, p, 1u))
+FxResult fx_stream_commit_bounded(FxStream *s, uint32_t max_bytes, const FxStreamSpan *p, uint32_t bytes,
+                                  uint32_t flags, uint64_t timestamp) {
+    StreamGeom g;
+    if (!matches_geom(s, max_bytes, p, 1u, &g))
         return FX_STALE;
-    if (bytes > s->payload)
+    if (bytes > g.payload)
         return FX_BOUNDS; /* Claim remains available for cancel/retry. */
     if (atomic_load_explicit(&s->closed, memory_order_acquire))
-        return fx_stream_cancel(s, p) == FX_OK ? FX_STATE : FX_STALE;
-    FxStreamFrame *f = frame(s, p->position);
+        return fx_stream_cancel_bounded(s, max_bytes, p) == FX_OK ? FX_STATE : FX_STALE;
+    FxStreamFrame *f = frame_at(s, &g, p->position);
     *f = (FxStreamFrame){p->position, timestamp, bytes, flags, 0u};
     atomic_store_explicit(&s->written, p->position + 1u, memory_order_release);
     atomic_store_explicit(&s->producer, 0u, memory_order_release);
     return FX_OK;
 }
-FxResult fx_stream_cancel(FxStream *s, const FxStreamSpan *p) {
-    if (!matches(s, p, 1u))
+FxResult fx_stream_commit(FxStream *s, const FxStreamSpan *p, uint32_t bytes, uint32_t flags,
+                          uint64_t timestamp) {
+    return fx_stream_commit_bounded(s, 0u, p, bytes, flags, timestamp);
+}
+FxResult fx_stream_cancel_bounded(FxStream *s, uint32_t max_bytes, const FxStreamSpan *p) {
+    StreamGeom g;
+    if (!matches_geom(s, max_bytes, p, 1u, &g))
         return FX_STALE;
     atomic_store_explicit(&s->producer, 0u, memory_order_release);
     return FX_OK;
 }
-FxResult fx_stream_consume(FxStream *s, FxStreamSpan *out) {
-    if (!valid(s) || !out)
+FxResult fx_stream_cancel(FxStream *s, const FxStreamSpan *p) {
+    return fx_stream_cancel_bounded(s, 0u, p);
+}
+FxResult fx_stream_consume_bounded(FxStream *s, uint32_t max_bytes, FxStreamSpan *out) {
+    StreamGeom g;
+    if (!snapshot_geometry(s, max_bytes, &g) || !out)
         return FX_ARGUMENT;
     uint32_t zero = 0u;
     if (!atomic_compare_exchange_strong_explicit(&s->consumer, &zero, 1u, memory_order_acquire,
@@ -121,36 +162,46 @@ FxResult fx_stream_consume(FxStream *s, FxStreamSpan *out) {
         return FX_BUSY;
     uint64_t r = atomic_load_explicit(&s->read, memory_order_relaxed),
              w = atomic_load_explicit(&s->written, memory_order_acquire);
+    uint64_t cnonce = atomic_load_explicit(&s->consumer_nonce, memory_order_relaxed);
+    FxStreamFrame *f = frame_at(s, &g, r);
     FxResult result = FX_OK;
-    if (w < r || w - r > s->slots)
+    if (w < r || w - r > g.slots)
         result = fail(s, FX_INTEGRITY);
     else if (w == r)
         result = FX_EMPTY;
-    else if (s->consumer_nonce == UINT64_MAX)
+    else if (cnonce == UINT64_MAX)
         result = fail(s, FX_BUDGET);
-    else if (frame(s, r)->sequence != r || frame(s, r)->bytes > s->payload)
+    else if (f->sequence != r || f->bytes > g.payload)
         result = fail(s, FX_INTEGRITY);
     if (result != FX_OK) {
         atomic_store_explicit(&s->consumer, 0u, memory_order_release);
         return result;
     }
-    FxStreamFrame *f = frame(s, r);
+    uint64_t next_nonce = cnonce + 1u;
+    atomic_store_explicit(&s->consumer_nonce, next_nonce, memory_order_relaxed);
     *out = (FxStreamSpan){.data = f + 1,
-                          .capacity = s->payload,
+                          .capacity = g.payload,
                           .bytes = f->bytes,
                           .flags = f->flags,
                           .position = r,
-                          .epoch = s->epoch,
+                          .epoch = g.epoch,
                           .timestamp = f->timestamp,
-                          .nonce = ++s->consumer_nonce};
+                          .nonce = next_nonce};
     return FX_OK;
 }
-FxResult fx_stream_release(FxStream *s, const FxStreamSpan *p) {
-    if (!matches(s, p, 0u))
+FxResult fx_stream_consume(FxStream *s, FxStreamSpan *out) {
+    return fx_stream_consume_bounded(s, 0u, out);
+}
+FxResult fx_stream_release_bounded(FxStream *s, uint32_t max_bytes, const FxStreamSpan *p) {
+    StreamGeom g;
+    if (!matches_geom(s, max_bytes, p, 0u, &g))
         return FX_STALE;
     atomic_store_explicit(&s->read, p->position + 1u, memory_order_release);
     atomic_store_explicit(&s->consumer, 0u, memory_order_release);
     return FX_OK;
+}
+FxResult fx_stream_release(FxStream *s, const FxStreamSpan *p) {
+    return fx_stream_release_bounded(s, 0u, p);
 }
 FxResult fx_stream_set_clock(FxStream *s, uint32_t clock_id, uint32_t frequency) {
     if (!valid(s) || !clock_id || !frequency)

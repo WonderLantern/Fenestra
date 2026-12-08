@@ -2,6 +2,9 @@
  * claim until RECLAIM. The registry lock also serializes shared pool bitmaps
  * used by selected-root views; original writers still need caller exclusion. */
 #include "fenestra_mmu_context.h"
+#if defined(__aarch64__)
+#include "fenestra_nor_cpu_native.h"
+#endif
 static uintptr_t mapping_state(FxPlatformOwner *o) {
     const FxNamedBinding *b=fx_platform_find(o,"rtos.mmu.context");
     return b && b->kind==FX_BIND_TABLE && b->bytes>=0x39u?(uintptr_t)b->address:0;
@@ -69,9 +72,28 @@ static int32_t mapping_mutate(const MappingBackend *b,uint32_t op,uint64_t va,ui
     if(b->root || mapping_root_capable(b->owner)) {
         FxNativeMmuContext before;
         mapping_view(b,&view);before=view;
+        uint64_t tok=0u;
+#if defined(__aarch64__)
+        FxNativeMmuContext *source=(void *)b->state;
+        uintptr_t spin_try=native(b->owner,"rtos.spinlock.try-lock");
+        uintptr_t spin_unlock=native(b->owner,"rtos.spinlock.unlock");
+        if(spin_try && spin_unlock) {
+            tok=fx_native_mmu_lock_enter((int32_t (*)(void *))spin_try,source,&view);
+            if(tok>>63)return (int32_t)(int64_t)tok;
+        }
+#endif
         if(op==FX_MAPPING_MAP)code=((int32_t (*)(void *,uint64_t,uint64_t,uint64_t,uint32_t,uint32_t,int32_t))native(b->owner,"rtos.mmu.context.map"))(&view,va,bytes,pa,attributes&0x9fffffffu,0u,-1);
         else if(op==FX_MAPPING_PROTECT)code=((int32_t (*)(void *,uint64_t,uint64_t,uint32_t,uint32_t,int32_t))native(b->owner,"rtos.mmu.context.protect"))(&view,va,bytes,mapping_protection_attributes(attributes),0u,-1);
         else code=((int32_t (*)(void *,uint64_t,uint64_t,uint32_t,int32_t))native(b->owner,"rtos.mmu.context.unmap"))(&view,va,bytes,0u,-1);
+#if defined(__aarch64__)
+        if(tok) {
+            int64_t ur=fx_native_mmu_lock_leave(tok,(int32_t (*)(void *))spin_unlock,source,&view);
+            if(!code && ur)code=(int32_t)ur;
+            return code;
+        }
+#else
+        (void)tok;
+#endif
         mapping_commit(b,&before,&view);return code;
     }
     if(op==FX_MAPPING_MAP)return ((int32_t (*)(uint64_t,uint64_t,uint64_t,uint32_t))native(b->owner,"rtos.mmu.map"))(va,bytes,pa,attributes&0x9fffffffu);

@@ -14,6 +14,8 @@ typedef struct {
 extern const _Atomic uint32_t fx_card_port_phase;
 
 FxResult fx_card_port_install(void) {
+    if(atomic_load_explicit((const _Atomic uint32_t *)(uintptr_t)(FX_BOOT_CONTROL_ADDRESS+4u),
+                            memory_order_acquire)&FX_BOOT_GATE_ABORT)return FX_INTERRUPTED;
     const uintptr_t phase=(uintptr_t)&fx_card_port_phase;
     const uintptr_t phase_page=phase&~(uintptr_t)(FX_BOOT_PAGE-1u);
     if(atomic_load_explicit(&fx_card_port_phase,memory_order_acquire))return FX_STATE;

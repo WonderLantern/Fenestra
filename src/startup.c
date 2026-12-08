@@ -49,8 +49,13 @@ static FxResult write_config_slot(FxStartup *s,const FxStartupIO *io,uint32_t de
     uint32_t slot=s->slot==0u?1u:0u,bytes=0;uint8_t old[65],next[64];
     FxResult r=io->read(io->context,FX_STARTUP_CFG0+slot,old,65u,&bytes);
     if(r==FX_OK) {
-        /* Never overwrite a foreign or corrupt record. Preserve it for review. */
-        if(!valid(old,bytes,0,s->record_identity))return failure(s,FX_INTEGRITY);
+        int foreign=(bytes==FX_STARTUP_RECORD && !memcmp(old,"FXCONF1\0",8u) &&
+                     u32(old+60)==crc(old) && u32(old+8)!=s->record_identity);
+        /* Preserve valid foreign-identity records and unverified sole slots,
+         * but recover cleanly from a torn/corrupt inactive slot when an active
+         * slot (s->slot != UINT32_MAX) is already validated. */
+        if(foreign || (s->slot==UINT32_MAX && !valid(old,bytes,0,s->record_identity)))
+            return failure(s,FX_INTEGRITY);
         r=io->remove(io->context,FX_STARTUP_CFG0+slot);if(r!=FX_OK)return failure(s,r);
     } else if(r!=FX_EMPTY)return failure(s,r);
     record(next,0,s->generation+1u,desired,0,s->record_identity);
@@ -95,7 +100,12 @@ FxResult fx_startup_inspect(FxStartup *s,const FxStartupIO *io) {
 FxResult fx_startup_configure(FxStartup *s,const FxStartupIO *io,uint32_t desired) {
     if(!s || !io_valid(io) || desired&~3u || s->phase==FX_STARTUP_UNCHECKED ||
        s->phase==FX_STARTUP_IO_ERROR || s->phase==FX_STARTUP_STOPPED)return FX_STATE;
-    /* Enabling Auto activate automatically clears any stale abnormal boot.flag. */
+    /* Persist any config slot change BEFORE unlinking stale boot.flag so a
+     * failed slot write never strips crash protection. */
+    if(desired!=s->persisted_desired) {
+        FxResult r=write_config_slot(s,io,desired);
+        if(r!=FX_OK)return r;
+    }
     if((desired&FX_STARTUP_AUTO) && s->abnormal_flag) {
         if(!s->owned) {
             FxResult cleared=remove_flag_if_present(io);
@@ -103,12 +113,7 @@ FxResult fx_startup_configure(FxStartup *s,const FxStartupIO *io,uint32_t desire
         }
         s->abnormal_flag=0u;
     }
-    if(desired==s->desired && desired==s->persisted_desired) {
-        s->error=FX_OK;
-        return FX_OK;
-    }
-    FxResult r=write_config_slot(s,io,desired);
-    if(r!=FX_OK)return r;
+    s->desired=desired;
     s->error=FX_OK;return FX_OK;
 }
 FxResult fx_startup_arm(FxStartup *s,const FxStartupIO *io,uint64_t token) {

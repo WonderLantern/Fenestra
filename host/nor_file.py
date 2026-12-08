@@ -55,8 +55,11 @@ def pack_nor(target_sha256: bytes, entries) -> bytes:
         else:
             raise ValueError("each entry must be (nor_offset, replacement[, original])")
         replacement = bytes(replacement)
-        if not isinstance(nor_offset, int) or nor_offset < 0 or not replacement:
-            raise ValueError("invalid NOR span offset or empty replacement")
+        if (not isinstance(nor_offset, int) or isinstance(nor_offset, bool) or
+                nor_offset < 0 or not replacement or
+                len(replacement) > 0xFFFFFFFF or
+                nor_offset > 0xFFFFFFFFFFFFFFFF - len(replacement)):
+            raise ValueError("invalid NOR span offset or replacement length")
         orig_sha = b"\x00" * 32
         flags = 0
         if original is not None:
@@ -100,13 +103,16 @@ def pack_nor(target_sha256: bytes, entries) -> bytes:
 
 def diff_to_nor(original_fw: bytes, patched_fw: bytes, *, base_offset: int = 0,
                 merge_gap: int = 64, target_sha256: bytes = None,
-                include_orig_sha: bool = True) -> bytes:
+                include_orig_sha: bool = True, split_offsets=()) -> bytes:
     """Generate a verified FNOR v1 .nor file from original vs patched firmware images."""
     if len(original_fw) != len(patched_fw):
         raise ValueError("original and patched firmware lengths must match")
+    if merge_gap < 0:
+        raise ValueError("merge_gap must be >= 0")
     if target_sha256 is None:
         target_sha256 = hashlib.sha256(original_fw).digest()
     n = len(original_fw)
+    boundaries = sorted({off for off in split_offsets if 0 < off < n})
     spans = []
     i = 0
     while i < n:
@@ -119,17 +125,24 @@ def diff_to_nor(original_fw: bytes, patched_fw: bytes, *, base_offset: int = 0,
             if original_fw[end] != patched_fw[end]:
                 end += 1
                 continue
-            # Look ahead up to merge_gap bytes to coalesce nearby patches.
+            # Look ahead up to merge_gap unchanged bytes to coalesce nearby patches.
             probe = end + 1
-            limit = min(n, end + merge_gap)
+            limit = min(n, end + 1 + merge_gap)
             while probe < limit and original_fw[probe] == patched_fw[probe]:
                 probe += 1
             if probe < limit:
                 end = probe + 1
             else:
                 break
-        orig_slice = original_fw[start:end] if include_orig_sha else None
-        spans.append((base_offset + start, patched_fw[start:end], orig_slice))
+        # Never allow a single span to straddle a partition boundary (e.g. SOLID/SNOR_USER).
+        seg_start = start
+        for b in boundaries:
+            if seg_start < b < end:
+                orig_slice = original_fw[seg_start:b] if include_orig_sha else None
+                spans.append((base_offset + seg_start, patched_fw[seg_start:b], orig_slice))
+                seg_start = b
+        orig_slice = original_fw[seg_start:end] if include_orig_sha else None
+        spans.append((base_offset + seg_start, patched_fw[seg_start:end], orig_slice))
         i = end
     if not spans:
         raise ValueError("no differences found between original and patched firmware")
@@ -156,9 +169,11 @@ def parse_nor(data: bytes) -> dict:
         nor_off, pay_off, length, eflags, orig_sha, eres = FNOR_ENTRY.unpack_from(data, hdr_bytes + i * FNOR_ENTRY.size)
         if not length or eres or (eflags & ~FNOR_ENTRY_HAS_ORIG_SHA):
             raise ValueError("invalid FNOR manifest entry")
+        if nor_off > 0xFFFFFFFFFFFFFFFF - length:
+            raise ValueError("FNOR manifest entry offset overflow")
         if i and nor_off < prev_nor_end:
             raise ValueError("unsorted or overlapping FNOR manifest entries")
-        if pay_off < cursor or pay_off + length > file_bytes:
+        if pay_off < cursor or pay_off > file_bytes or length > file_bytes - pay_off:
             raise ValueError("invalid FNOR payload offset/length")
         entries.append(dict(
             nor_offset=nor_off,

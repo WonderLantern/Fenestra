@@ -223,6 +223,7 @@ def make_port_source(out,plan,core,original,boot_site):
     routes=[*routes,
             dict(site=resource['site'],symbol='fx_card_nor_pointer_gate',link=False,before=resource['before']),
             dict(site=resource['site2'],symbol='fx_card_nor_pointer_gate',link=False,before=resource['before2']),
+            dict(site=resource['site3'],symbol='fx_card_nor_rom_pointer_gate',link=False,before=resource['before3']),
             dict(site=resource['copy_submit'],symbol='fx_card_nor_copy_submit_gate',link=False,before=resource['copy_submit_before']),
             dict(site=nor_cpu['callback_wrapper'],symbol='fx_card_nor_callback_gate',link=False,before=nor_cpu['callback_wrapper_before']),
             dict(site=nor_cpu['mmu_unmap'],symbol='fx_card_nor_mmu_unmap_gate',link=False,before=nor_cpu['mmu_unmap_before']),
@@ -243,24 +244,30 @@ def make_port_source(out,plan,core,original,boot_site):
         return name
     loader=absolute('fx_card_port_loader_fallback',LOADER)
     reader=absolute('fx_card_nor_original_reader',resource['inner'])
+    rom_reader=absolute('fx_card_nor_original_rom_reader',resource['getter2_rom'])
     # The displaced instruction is a tail B: LR is still the original caller.
     # Preserve it, get the unmodified pointer, then run a lock-free lookup.
     # Preserve the original reader's volatile register/flags results too:
     # whole-program native callers may rely on more than baseline AAPCS64.
     # Core/Port compile with -mgeneral-regs-only, so this lookup does not touch SIMD.
-    assembly.extend(('.p2align 2','.global fx_card_nor_pointer_gate','fx_card_nor_pointer_gate:',
-        'stp x19,x30,[sp,#-16]!','mov w19,w0',f'bl {reader}',
-        'sub sp,sp,#160'))
-    for register in range(1,19,2):
-        assembly.append(f'stp x{register},x{register+1},[sp,#{(register-1)*8}]')
-    assembly.extend(('mrs x16,nzcv','str x16,[sp,#144]',
-        'mov x1,x0','mov w0,w19','bl fx_native_nor_redirect_pointer',
-        'ldr x16,[sp,#144]','msr nzcv,x16'))
-    for register in range(1,19,2):
-        assembly.append(f'ldp x{register},x{register+1},[sp,#{(register-1)*8}]')
-    assembly.extend(('add sp,sp,#160',
-        'ldp x19,x30,[sp],#16','ret'))
+    for gate_name,target_reader in (
+        ('fx_card_nor_pointer_gate',reader),
+        ('fx_card_nor_rom_pointer_gate',rom_reader),
+    ):
+        assembly.extend(('.p2align 2',f'.global {gate_name}',f'{gate_name}:',
+            'stp x19,x30,[sp,#-16]!','mov w19,w0',f'bl {target_reader}',
+            'sub sp,sp,#160'))
+        for register in range(1,19,2):
+            assembly.append(f'stp x{register},x{register+1},[sp,#{(register-1)*8}]')
+        assembly.extend(('mrs x16,nzcv','str x16,[sp,#144]',
+            'mov x1,x0','mov w0,w19','bl fx_native_nor_redirect_pointer',
+            'ldr x16,[sp,#144]','msr nzcv,x16'))
+        for register in range(1,19,2):
+            assembly.append(f'ldp x{register},x{register+1},[sp,#{(register-1)*8}]')
+        assembly.extend(('add sp,sp,#160',
+            'ldp x19,x30,[sp],#16','ret'))
     copy_submit_tail=absolute('fx_card_nor_copy_submit_tail',resource['copy_submit']+4)
+    copy_xlate=absolute('fx_card_nor_copy_xlate',resource['copy_xlate'])
     copy_alloc=absolute('fx_card_nor_copy_alloc',functions['rtos.memory.allocate'])
     copy_free=absolute('fx_card_nor_copy_free',functions['rtos.memory.release'])
     ram_quads=','.join(hex(x) for x in (*resource['copy_ram'],*resource['copy_alt_ram']))
@@ -271,7 +278,7 @@ def make_port_source(out,plan,core,original,boot_site):
         '.section .rodata.card_nor_copy,"a",%progbits','.p2align 3',
         'fx_card_nor_copy_submit_profile:',
         f'.quad fx_card_nor_copy_submit_original,{copy_alloc},{copy_free},fx_native_nor_source,fx_native_nor_destination',
-        f'.quad {ram_quads},{nor_cpu["code_begin"]:#x},{nor_end:#x}',
+        f'.quad {ram_quads},{nor_cpu["code_begin"]:#x},{nor_end:#x},{copy_xlate}',
         '.section .text.card_port_routes,"ax",%progbits'))
     assembly.extend(('.p2align 2','.global fx_card_nor_callback_gate','fx_card_nor_callback_gate:',
         'adrp x1,fx_card_nor_cpu_profile','add x1,x1,:lo12:fx_card_nor_cpu_profile',

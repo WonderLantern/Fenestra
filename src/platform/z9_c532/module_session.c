@@ -3,6 +3,7 @@
 #include "fenestra_services.h"
 #include "fenestra_memory.h"
 #include "fenestra_module_load_buffer.h"
+#include "../../native_translation_impl.h"
 #define FN(a,t) ((t)(uintptr_t)(a))
 #define PACKAGE FX_NATIVE_MODULE_PACKAGE_LIMIT
 #define IMAGE FX_NATIVE_MODULE_IMAGE_LIMIT
@@ -47,14 +48,22 @@ static FxResult fail(FxZ9ModuleSession *s,FxResult error) {
     (void)fx_panic(&s->stage.loader.runtime,error,s->exec.diagnostics.elr);
     return error;
 }
+static int resolve_page(void *context,uintptr_t va,uint32_t flags,uint64_t *out_pa) {
+    FxZ9ModuleSession *s=context;
+    int is_heap=(va>=s->base && va<=s->end-4096u);
+    int is_code=(!(flags&FX_Z9_MAP_WRITE) && va>=CODE_BEGIN && va<CODE_END);
+    if(!is_heap && !is_code)return 0;
+    uint64_t par=fx_translation_probe(va,(flags&FX_Z9_MAP_WRITE)?FX_TRANSLATE_EL1_WRITE:FX_TRANSLATE_EL1_READ);
+    if((par&1u) || (par>>56)!=255u)return 0;
+    uint64_t pa=par&FX_EXEC_PA_MASK;
+    if(is_heap && pa!=va)return 0;
+    if(is_code && pa!=va && !(pa>=UINT64_C(0xa00000000) && pa<UINT64_C(0xa80000000)))return 0;
+    if(out_pa)*out_pa=pa;
+    return 1;
+}
 static int identity(void *context,uintptr_t va,uint32_t flags) {
-    FxZ9ModuleSession *s=context;uint64_t par;
-    if(!((va>=s->base && va<=s->end-4096u) ||
-         (!(flags&FX_Z9_MAP_WRITE) && va>=CODE_BEGIN && va<CODE_END)))return 0;
-    if(flags&FX_Z9_MAP_WRITE)
-        __asm__ volatile("at s1e1w,%1; isb; mrs %0,par_el1":"=r"(par):"r"(va):"memory");
-    else __asm__ volatile("at s1e1r,%1; isb; mrs %0,par_el1":"=r"(par):"r"(va):"memory");
-    return !(par&1u) && (par&FX_EXEC_PA_MASK)==va && (par>>56)==255u;
+    uint64_t pa=0u;
+    return resolve_page(context,va,flags,&pa) && pa==va;
 }
 static volatile uint64_t *image_leaf(FxZ9ModuleSession *s) {
     uint64_t *table=s->private_tables[0];uintptr_t va=(uintptr_t)s->image;
@@ -113,7 +122,9 @@ static FxResult user_view(FxZ9ModuleSession *s) {
     if((trampoline&4095u) || trampoline<CODE_BEGIN || trampoline>CODE_END-4096u)return FX_CAPABILITY;
     for(uintptr_t va=s->base;va<s->end;va+=4096u) {
         uint32_t flags=FX_Z9_MAP_READ|FX_Z9_MAP_WRITE;
-        if(va==(uintptr_t)s->user_stack-4096u || va==(uintptr_t)s->user_stack+s->layout.user_stack_bytes)continue;
+        if(va==(uintptr_t)s->native_stack-4096u ||
+           va==(uintptr_t)s->user_stack-4096u ||
+           va==(uintptr_t)s->user_stack+s->layout.user_stack_bytes)continue;
         if(va==(uintptr_t)s->api)flags=FX_Z9_MAP_READ|FX_Z9_MAP_USER;
         else if((va>=(uintptr_t)s->exchange && va<(uintptr_t)s->exchange+EXCHANGE) ||
                 (va>=(uintptr_t)s->user_stack && va<(uintptr_t)s->user_stack+s->layout.user_stack_bytes))flags|=FX_Z9_MAP_USER;
@@ -128,7 +139,7 @@ static FxResult user_view(FxZ9ModuleSession *s) {
     for(uintptr_t va=CODE_BEGIN;va<CODE_END;va+=4096u) {
         uint32_t flags=FX_Z9_MAP_READ|FX_Z9_MAP_EXECUTE;
         if(va==trampoline)flags|=FX_Z9_MAP_USER;
-        r=fx_z9_space_map(&s->user_space,va,4096u,flags);if(r!=FX_OK)return r;
+        r=fx_z9_space_map_resolved(&s->user_space,va,4096u,flags,resolve_page);if(r!=FX_OK)return r;
     }
     return fx_z9_space_seal(&s->user_space,&s->user_root);
 }
@@ -184,8 +195,9 @@ FxResult fx_z9_session_load(FxZ9ModuleSession *s,const char *native_path,const c
     if(r==FX_OK && (s->stage.loader.module.stacks.native_bytes!=s->layout.native_stack_bytes ||
                    s->stage.loader.module.stacks.user_bytes!=s->layout.user_stack_bytes))r=FX_INTEGRITY;
     if(r==FX_OK)r=fx_z9_space_init(&s->private_space,s->private_tables,s->layout.tables,s,identity);
-    if(r==FX_OK)r=fx_z9_space_map(&s->private_space,s->base,s->layout.bytes,FX_Z9_MAP_READ|FX_Z9_MAP_WRITE);
-    if(r==FX_OK)r=fx_z9_space_map(&s->private_space,CODE_BEGIN,(uint32_t)(CODE_END-CODE_BEGIN),FX_Z9_MAP_READ|FX_Z9_MAP_EXECUTE);
+    if(r==FX_OK)r=fx_z9_space_map(&s->private_space,s->base,(uint32_t)((uintptr_t)s->native_stack-4096u-s->base),FX_Z9_MAP_READ|FX_Z9_MAP_WRITE);
+    if(r==FX_OK)r=fx_z9_space_map(&s->private_space,(uintptr_t)s->native_stack,(uint32_t)(s->end-(uintptr_t)s->native_stack),FX_Z9_MAP_READ|FX_Z9_MAP_WRITE);
+    if(r==FX_OK)r=fx_z9_space_map_resolved(&s->private_space,CODE_BEGIN,(uint32_t)(CODE_END-CODE_BEGIN),FX_Z9_MAP_READ|FX_Z9_MAP_EXECUTE,resolve_page);
     if(r==FX_OK) {s->image_leaf=image_leaf(s);if(!s->image_leaf)r=FX_CAPABILITY;}
     if(r==FX_OK)r=fx_z9_space_seal(&s->private_space,&s->private_root);
     s->exec.simd_enabled=(s->stage.loader.module.required_capabilities&FX_SDK_SIMD)?1u:0u;
