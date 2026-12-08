@@ -15,6 +15,8 @@ from export_sdk import export
 from module_header import PORTABLE_IDENTITY, validate_package
 from pack_module import _emit_package
 from platform_profiles import (
+    FENESTRA_RELEASE,
+    FENESTRA_VERSION,
     PORTABLE_MODULE_IDENTITY,
     PROFILES,
     boot_filename,
@@ -169,6 +171,7 @@ class MultiCameraCardTests(unittest.TestCase):
             d = Path(tmp)
             src = d / 'shim_test.c'
             src.write_text(
+                '#define _CRT_SECURE_NO_WARNINGS\n'
                 '#define FX_PORT_SHIM_TEST 1\n'
                 '#include "fenestra_port_card_shim.h"\n'
                 '#include <stdio.h>\n'
@@ -259,6 +262,26 @@ class MultiCameraCardTests(unittest.TestCase):
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_v1_0_cli_version_and_export_sdk(self):
+        self.assertEqual(FENESTRA_VERSION, '1.0.0')
+        self.assertEqual(FENESTRA_RELEASE, 'v1.0')
+        ver = subprocess.run(
+            [sys.executable, '-B', str(ROOT / 'fenestra.py'), '--version'],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(ver.returncode, 0, ver.stdout + ver.stderr)
+        self.assertIn('Fenestra 1.0.0 (v1.0)', ver.stdout + ver.stderr)
+        with tempfile.TemporaryDirectory(prefix='fenestra-sdk-cli-') as tmp:
+            out = Path(tmp) / 'sdk'
+            res = subprocess.run(
+                [sys.executable, '-B', str(ROOT / 'fenestra.py'), 'export-sdk', '--output', str(out)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertTrue((out / 'include' / 'fenestra_version.h').is_file())
+            inv = __import__('json').loads((out / 'SDK-INVENTORY.json').read_text(encoding='utf-8'))
+            self.assertEqual(inv['version'], '1.0.0')
 
 
 if __name__ == '__main__':

@@ -94,12 +94,14 @@ def build(firmware,output,*,card_port_inputs=False):
         identity_inputs,dependency_graph,identity_header,debug_identity,write_debug_identity,
         lambda source:run(compilations[source]))
     elf=out/'core.elf';binary=out/'core.bin'
+    obj_rsp=out/'objects.rsp'
+    obj_rsp.write_text('\n'.join('"'+Path(o).as_posix()+'"' for o in objects)+'\n',encoding='utf-8')
     run([ld,'-m','aarch64elf','-T','emulation/z9_core.ld','--gc-sections',
          *(['--undefined=fx_z9_card_port_attach','--defsym=fx_card_nor_cpu_profile=0',
             '--defsym=fx_card_port_wait_boot=0','--defsym=fx_card_port_notify_shutdown=0',
             '--defsym=fx_card_port_boot_aborted=0','--defsym=fx_card_port_card_mounted=0',
             '--defsym=fx_card_port_state_get=0','--defsym=fx_card_port_state_publish=0'] if card_port_inputs else []),
-         *['--undefined='+name for name in [*HOOKS.values(),'fx_z9_menu_metadata','fx_z9_startup_metadata','fx_z9_ptp_metadata','fx_native_rtos_metadata','fx_native_modules_metadata','fx_native_scene_metadata','fx_native_load_buffer_metadata','fx_native_load_owner_metadata','fx_worker_wait_metadata','fx_native_font_index_metadata','fx_native_ui_dispatch_metadata','fx_native_ui_topology_metadata','fx_native_ui_editor_metadata','fx_native_ui_reader_metadata','fx_ui_controls_metadata','fx_native_ui_pager_metadata']],*objects,'-o',str(elf)])
+         *['--undefined='+name for name in [*HOOKS.values(),'fx_z9_menu_metadata','fx_z9_startup_metadata','fx_z9_ptp_metadata','fx_native_rtos_metadata','fx_native_modules_metadata','fx_native_scene_metadata','fx_native_load_buffer_metadata','fx_native_load_owner_metadata','fx_worker_wait_metadata','fx_native_font_index_metadata','fx_native_ui_dispatch_metadata','fx_native_ui_topology_metadata','fx_native_ui_editor_metadata','fx_native_ui_reader_metadata','fx_ui_controls_metadata','fx_native_ui_pager_metadata']],f'@{obj_rsp}','-o',str(elf)])
     run([objcopy,'-O','binary',str(elf),str(binary)])
     symbols={p[2]:int(p[0],16) for line in subprocess.check_output([nm,'--defined-only',str(elf)],text=True).splitlines() if len(p:=line.split())==3}
     link=commands[-2]

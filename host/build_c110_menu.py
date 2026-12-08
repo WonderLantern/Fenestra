@@ -215,6 +215,8 @@ def main():
         lambda source:run(compilations[source]))
     compiled_inputs=sorted({name for group in dependency_graph.values() for name in group})
     elf=out / "menu.elf"
+    obj_rsp=out / "objects.rsp"
+    obj_rsp.write_text("\n".join('"' + Path(o).as_posix() + '"' for o in objects) + "\n", encoding="utf-8")
     run([linker,"-m","aarch64elf","-T","emulation/c110_menu.ld","--gc-sections",
          "--undefined=fx_c110_menu_page",
          "--undefined=fx_c110_rtos_printf","--undefined=fx_native_rtos_metadata",
@@ -252,7 +254,7 @@ def main():
             '--defsym=fx_card_port_state_publish=0'] if args.card_port_inputs else []),
          "--undefined=fx_c110_menu_text","--undefined=fx_c110_menu_metadata",
          '--undefined=fx_native_modules_metadata','--undefined=fx_c110_menu_ui_metadata','--undefined=fx_c110_manager_ui_metadata',
-         '--undefined=fx_native_load_buffer_metadata','--undefined=fx_native_load_owner_metadata','--undefined=fx_worker_wait_metadata','--undefined=fx_native_font_index_metadata','--undefined=fx_native_ui_dispatch_metadata','--undefined=fx_native_ui_topology_metadata','--undefined=fx_native_ui_editor_metadata','--undefined=fx_native_ui_reader_metadata','--undefined=fx_ui_controls_metadata','--undefined=fx_native_ui_pager_metadata',*objects,"-o",str(elf)])
+         '--undefined=fx_native_load_buffer_metadata','--undefined=fx_native_load_owner_metadata','--undefined=fx_worker_wait_metadata','--undefined=fx_native_font_index_metadata','--undefined=fx_native_ui_dispatch_metadata','--undefined=fx_native_ui_topology_metadata','--undefined=fx_native_ui_editor_metadata','--undefined=fx_native_ui_reader_metadata','--undefined=fx_ui_controls_metadata','--undefined=fx_native_ui_pager_metadata',f"@{obj_rsp}","-o",str(elf)])
     link=commands[-1]
     binary=out / "menu.bin"
     run([objcopy,"-O","binary","--only-section=.text","--only-section=.rodata",str(elf),str(binary)])

@@ -7,7 +7,7 @@ import subprocess
 from card_payload import ADDRESS, CAPACITY
 from displaced import SITES
 from file_io import sha
-from platform_profiles import BASE, ROOT, boot_filename, load, port_target_tag
+from platform_profiles import BASE, FENESTRA_VERSION, ROOT, boot_filename, load, port_target_tag
 from zplugin import build_target_zplugin
 
 LOADER = ADDRESS+CAPACITY
@@ -151,7 +151,7 @@ def build(target, firmware, output, *, emit_main=False):
     spans = sorted([(start, start+len(loader)), (offset, offset+4)])
     zplugin_name = profile['zplugin']['loader_name']
     zp = build_target_zplugin(target, original, candidate, out/zplugin_name, spans=spans)
-    report = dict(target=target, loader_abi=2, boot_file='FENESTRA/'+boot_filename(profile['sha256']),
+    report = dict(fenestra_version=FENESTRA_VERSION, target=target, loader_abi=2, boot_file='FENESTRA/'+boot_filename(profile['sha256']),
                   original_sha256=profile['sha256'], candidate_sha256=sha(candidate),
                   loader_address=LOADER, loader_bytes=len(loader), loader_sha256=sha(loader),
                   branch_site=site, branch_word=instruction.hex(),

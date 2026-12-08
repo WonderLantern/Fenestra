@@ -96,7 +96,7 @@ coexist on the same multi-camera memory card. Native v4 packages need a core
 supporting this ABI; older cores reject them. See [module format](module-format.md)
 for limits and [module services](module-services.md) for ordinary/native interoperability.
 
-`host/export_sdk.py --output <new-directory>` exports standalone public SDK
+`python fenestra.py export-sdk --output <new-directory>` (or `host/export_sdk.py --output <new-directory>`) exports standalone public SDK
 sources. External projects, additional C translation units, include directories
 and static `.a` libraries are supported. There is no runtime shared-library
 linker, TLS loader or C++ runtime. `--debug` keeps a local ELF for

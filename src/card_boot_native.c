@@ -25,8 +25,8 @@ FxCardMountState fx_card_boot_mount_state(void *context) {
         char letter=((const FxCardBootDrive *)context)->drive;
         if(letter=='A' || letter=='B')return single_drive_state(letter);
     }
-    uint32_t active=atomic_load_explicit(DRIVE_R,memory_order_acquire);
-    if(active=='A' || active=='B')return single_drive_state((char)active);
+    char active=fx_boot_drive_unpack(atomic_load_explicit(DRIVE_R,memory_order_acquire));
+    if(active)return single_drive_state(active);
     const char *drives=FX_BOOT_DRIVES;
     int pending=0;
     for(size_t i=0u;drives[i];++i) {
@@ -65,8 +65,8 @@ int32_t fx_card_boot_open(void *context,const char *path,uint32_t mode) {
     char drive=0;
     if(context)drive=((const FxCardBootDrive *)context)->drive;
     if(drive!='A' && drive!='B') {
-        uint32_t active=atomic_load_explicit(DRIVE_R,memory_order_acquire);
-        if(active=='A' || active=='B')drive=(char)active;
+        char active=fx_boot_drive_unpack(atomic_load_explicit(DRIVE_R,memory_order_acquire));
+        if(active)drive=active;
     }
     if(drive && drive!='A' && path[0]=='A' && path[1]==':') {
         char rewritten[128];

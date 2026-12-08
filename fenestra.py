@@ -27,14 +27,18 @@ def main():
     if sys.argv[1:2] == ['module']:
         from build_sdk_module import main as build_module
         return build_module(sys.argv[2:])
+    from platform_profiles import FENESTRA_RELEASE, FENESTRA_VERSION
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('-V', '--version', action='version', version=f'Fenestra {FENESTRA_VERSION} ({FENESTRA_RELEASE})')
     commands = p.add_subparsers(dest='command', required=True)
 
     build = commands.add_parser('build', help='compile, verify, and emit an embedded AnyZCam .zplugin from a stock MAIN/NOR image')
     loader = commands.add_parser('card-loader', help='build a card-boot loader and emit its AnyZCam .zplugin')
     payload = commands.add_parser('card-payload', help='wrap a flat AArch64 image for the card loader')
-    core = commands.add_parser('card-core', help='build one shared Fenestra BOOT.BIN without firmware inputs')
+    core = commands.add_parser('card-core', help='build the shared camera-agnostic Fenestra Core payload without firmware inputs')
     port = commands.add_parser('card-port', help='build a camera Port for a shared card Core')
+    sdk_cmd = commands.add_parser('export-sdk', help='export the standalone firmware-free C module SDK')
+    sdk_cmd.add_argument('--output', type=Path, required=True)
 
     dist = commands.add_parser('dist', help='build a complete keyless AnyZCam deliverable bundle (plugins/*.zplugin + shared card/FENESTRA/)')
     dist.add_argument('--firmware', action='append', required=True, metavar='TARGET=PATH',
@@ -210,6 +214,11 @@ def main():
                                   sensor_trace=args.sensor_trace,
                                   event_trace=args.event_trace))
         print(json.dumps(report, indent=2))
+        return
+    if args.command == 'export-sdk':
+        from export_sdk import export as export_sdk
+        res = export_sdk(args.output)
+        print(json.dumps({'version': FENESTRA_VERSION, 'files': len(res['files']), 'output': str(args.output)}, indent=2))
         return
     if args.command == 'build':
         from build_dist import build_embedded

@@ -1,3 +1,4 @@
+#define _CRT_SECURE_NO_WARNINGS
 #include "fenestra_module.h"
 #include "fenestra_services.h"
 #include <assert.h>

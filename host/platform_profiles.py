@@ -11,6 +11,8 @@ from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
 BASE=0x40160000
+FENESTRA_VERSION='1.0.0'
+FENESTRA_RELEASE='v1.0'
 PORTABLE_MODULE_IDENTITY='291935340688d84ad805ade415ed1e13c18f760129bf3d2f228a91183d4281c7'
 
 def firmware_tag(sha256_hex:str)->str:

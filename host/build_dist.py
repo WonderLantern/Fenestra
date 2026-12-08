@@ -10,7 +10,7 @@ import sys
 from build_card_fenestra import build_core as build_card_core, build_port as build_card_port
 from build_card_loader import build as build_loader
 from file_io import atomic_new, sha
-from platform_profiles import PROFILES, ROOT, load
+from platform_profiles import FENESTRA_VERSION, PROFILES, ROOT, load
 from zplugin import build_target_zplugin
 
 
@@ -47,6 +47,7 @@ def build_embedded(target: str, firmware: Path | str, output: Path | str) -> dic
     zp = build_target_zplugin(target, original, candidate, out / zplugin_name)
     receipt = dict(
         schema='fenestra.anyzcam-embedded/v1',
+        fenestra_version=FENESTRA_VERSION,
         target=target,
         model=zp['model'],
         firmware=zp['firmware_label'],
@@ -157,6 +158,7 @@ def build_dist(
 
     manifest = dict(
         schema='fenestra.anyzcam-dist/v1',
+        fenestra_version=FENESTRA_VERSION,
         installer='https://github.com/AnyZcam',
         targets=sorted(targets_firmwares.keys()),
         core_sha256=core_report['core_sha256'],

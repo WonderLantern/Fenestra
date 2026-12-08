@@ -1,6 +1,6 @@
-# Fenestra
+# Fenestra v1.0
 
-> **Early development:** Fenestra is still at an early stage. Major changes, including breaking changes to interfaces and behavior, are likely as the project evolves. Backward compatibility is not yet guaranteed.
+> **Fenestra v1.0 (`1.0.0`):** Next-generation card-boot architecture with keyless [AnyZCam](https://github.com/AnyZcam) `.zplugin` installation, unified `SOLID + SNOR_USER` `.nor` overlays, dual-slot FAT32/exFAT multi-camera card support, and frozen Core / unrestricted Port separation. Hardware qualification is still ongoing; interfaces may continue to evolve.
 
 **DO NOT FLASH CURRENT VERSION AS WE DISCOVERED POTENTIAL RISK OF BRICKING YOUR DEVICE**
 
@@ -39,7 +39,7 @@ python fenestra.py dist \
   --output build/dist
 ```
 
-Developing standalone `.wlm` modules requires neither original firmware nor keys. See [AnyZCam installation and `.zplugin` deliverables](docs/anyzcam.md) and [Getting started](docs/getting-started.md) for setup and commands.
+Developing standalone `.wlm` modules requires neither original firmware nor keys (export the standalone C SDK with `python fenestra.py export-sdk --output build/sdk`). See [AnyZCam installation and `.zplugin` deliverables](docs/anyzcam.md) and [Getting started](docs/getting-started.md) for setup and commands.
 
 ## Porting quick start
 

@@ -7,13 +7,14 @@ Start with `examples/hello/module.c`. It creates a native PAGE and ACTION and re
 Place sources under `modules/<name>/` or `examples/<name>/`. The builder currently requires the main source, additional C files and output to reside within the source tree so it can record the complete dependency set. The tree can be copied to any working directory.
 
 ```sh
-python host/build_sdk_module.py examples/hello/module.c --id hello --target zr-c110 --output-dir build/hello-zr
-python host/build_sdk_module.py examples/hello/module.c --id hello --target z9-c532 --output-dir build/hello-z9
-python host/build_sdk_module.py modules/demo/sdk.c --id demo --target zr-c110 --output-dir build/demo-zr
-python host/build_sdk_module.py modules/demo/sdk.c --id demo --target z9-c532 --output-dir build/demo-z9
+python fenestra.py module examples/hello/module.c --id hello --portable --output-dir build/hello-portable
+python fenestra.py module examples/hello/module.c --id hello --target zr-c110 --output-dir build/hello-zr
+python fenestra.py module examples/hello/module.c --id hello --target z9-c532 --output-dir build/hello-z9
+python fenestra.py module modules/demo/sdk.c --id demo --target zr-c110 --output-dir build/demo-zr
+python fenestra.py module modules/demo/sdk.c --id demo --target z9-c532 --output-dir build/demo-z9
 ```
 
-Each output directory must be new. Outputs include `.wlm`, an intermediate ELF and `module.json`. The JSON file records the build; it is not a runtime module catalog. The camera discovers modules from the card directory without that file.
+Pass `--nor <relpath.nor>` (repeatable) to declare external `.nor` substitution files alongside a target-pinned module. Each output directory must be new. Outputs include `.wlm`, an intermediate ELF and `module.json`. The JSON file records the build; it is not a runtime module catalog. The camera discovers modules from the card directory without that file.
 
 ## Entry contract
 
@@ -66,7 +67,7 @@ Store large data in allocated buffers or card files and access it through block 
 
 ## Distribution
 
-Copy `build/<name>/<id>.wlm` to `FENESTRA/` on the card. IDs are at most 15 characters and use lowercase letters, digits, underscores and hyphens. Enable or disable through module management or the `.wlm` / `.wlm.disabled` suffix. No additional discovery catalog is required.
+Copy `build/<name>/<id>.wlm` to `FENESTRA/` on the card (Slot 1 `"A:"` or Slot 2 `"B:"`). IDs are at most 15 characters and use lowercase letters, digits, underscores and hyphens; keep IDs `<= 8` characters if the card is formatted as FAT32 (`8.3` short names). Enable or disable through module management or the `.wlm` / `.wlm.disabled` suffix (on FAT32 cards, the Port card shim transparently maps disabled modules to `<id>.off`). No additional discovery catalog is required.
 
 Document the SDK version, target profile, capabilities, memory requirements, license and supported features. Supply module source as part of the project distribution workflow. Firmware tables and external weights must be provided separately by users where required; do not bundle vendor resources, device logs or serial numbers in public source.
 

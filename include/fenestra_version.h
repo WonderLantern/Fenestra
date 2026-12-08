@@ -1,0 +1,10 @@
+#ifndef FENESTRA_VERSION_H
+#define FENESTRA_VERSION_H
+
+#define FX_VERSION_MAJOR  1
+#define FX_VERSION_MINOR  0
+#define FX_VERSION_PATCH  0
+#define FX_VERSION_STRING "1.0.0"
+#define FX_RELEASE_TAG    "v1.0"
+
+#endif

@@ -48,7 +48,8 @@ static inline char fx_port_active_drive(void) {
     uint32_t v = atomic_load_explicit(
         (const _Atomic uint32_t *)(uintptr_t)UINT64_C(0x401ff010),
         memory_order_acquire);
-    return (v == (uint32_t)'B') ? 'B' : 'A';
+    return ((v & UINT32_C(0xffffff00)) == UINT32_C(0x46584400) &&
+            (v & 0xffu) == (uint32_t)'B') ? 'B' : 'A';
 #endif
 }
 
@@ -71,7 +72,7 @@ static inline char fx_port_ascii_lower(char c) {
 }
 
 static inline int fx_port_disabled_to_off(const char *path, char *out, size_t cap) {
-    static const char suffix[13] = ".wlm.disabled";
+    static const char suffix[] = ".wlm.disabled";
     if (!path || !out) return 0;
     size_t len = 0u;
     while (path[len]) {
@@ -136,7 +137,7 @@ static inline uint32_t fx_port_card_dir_next(int32_t fd, void *entry) {
         }
         if (n >= 5u && n <= 12u &&
             d[n - 4u] == '.' && d[n - 3u] == 'o' && d[n - 2u] == 'f' && d[n - 1u] == 'f') {
-            static const char suffix[13] = ".wlm.disabled";
+            static const char suffix[] = ".wlm.disabled";
             size_t stem = n - 4u;
             size_t pos = 0u;
             for (size_t i = 0u; i < stem; ++i, ++pos) {

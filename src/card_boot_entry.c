@@ -104,7 +104,7 @@ static void worker(void *unused) {
         result = fx_card_boot_read(&io, FX_BOOT_PAYLOAD_PATH, FX_CARD_PAYLOAD_HEADER_BYTES + 4u,
             FX_CARD_PAYLOAD_CAPACITY + FX_CARD_PAYLOAD_HEADER_BYTES, MOUNT_MS, LOAD_MS, stage, &header);
         if (result == FX_OK) {
-            atomic_store_explicit(DRIVE_W, (uint32_t)(uint8_t)drive_ctx.drive, memory_order_release);
+            atomic_store_explicit(DRIVE_W, FX_BOOT_DRIVE_MAGIC | (uint32_t)(uint8_t)drive_ctx.drive, memory_order_release);
             break;
         }
     }

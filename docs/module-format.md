@@ -7,11 +7,11 @@ This specification accompanies `include/fenestra_module.h`, `host/module_header.
 | Offset | Bytes | Field |
 | ---: | ---: | --- |
 | 0 | 8 | ASCII `FENESTRA` |
-| 8 | 4 | Format version: 1, 2 or 3 |
+| 8 | 4 | Format version: 1, 2, 3 or 4 |
 | 12 | 4 | Header length: must be 128 |
 | 16 | 4 | ABI: currently 1 |
 | 20 | 4 | ISA: currently 1 (AArch64) |
-| 24 | 32 | Target firmware SHA-256 from the profile's `module_identity` |
+| 24 | 32 | Target firmware SHA-256 (`module_identity`), or `PORTABLE_MODULE_IDENTITY` (`SHA256("fenestra.portable-sdk/v1")`) for `--portable` EL0 SDK modules |
 | 56 | 32 | SHA-256 of `[128, end of file)` |
 | 88 | 4 | Total package bytes |
 | 92 | 4 | Total loaded-image bytes |
@@ -19,13 +19,13 @@ This specification accompanies `include/fenestra_module.h`, `host/module_header.
 | 100 | 4 | Segment count: 1–8 |
 | 104 | 4 | Relocation count: 0–128 |
 | 108 | 8 | Required capability bitmap |
-| 116 | 4 | v2/v3 entry ABI: 1 (copied services); reserved zero in v1 |
-| 120 | 4 | v3 native task stack bytes; reserved zero in v1/v2 |
-| 124 | 4 | v3 user stack bytes; reserved zero in v1/v2 |
+| 116 | 4 | v2/v3/v4 entry ABI: 1 (copied EL0 services) or 2 (v4 native resident EL1 `fenestra_native_entry`); reserved zero in v1 |
+| 120 | 4 | v3/v4 native task stack bytes; reserved zero in v1/v2 |
+| 124 | 4 | v3/v4 user stack bytes; reserved zero in v1/v2 |
 
-Legacy v1 service-entry inference uses capability bits for compatibility. New packers should explicitly emit v2 or v3: bytes 116–127 are not all reserved in those formats.
+Legacy v1 service-entry inference uses capability bits for compatibility. New packers should explicitly emit v2, v3, or v4: bytes 116–127 are not all reserved in those formats. In v4 packages, an optional trailing `FND1` external `.nor` declaration block may follow the relocation table to auto-activate card `.nor` overlays alongside the module.
 
-ZR uses the complete original update-package digest for `module_identity`; Z9 uses the original MAIN application digest. Read the identity from the matching profile rather than applying one convention to both targets.
+ZR uses the complete original update-package digest for target-pinned `module_identity`; Z9 uses the original MAIN application digest. Pure EL0 SDK modules (`entry_abi = 1`, without `FX_SDK_NATIVE` or embedded target-offset `FND1` `.nor` segments) may use `PORTABLE_MODULE_IDENTITY` (`291935340688d84ad805ade415ed1e13c18f760129bf3d2f228a91183d4281c7`) so one `.wlm` runs across all supported cameras. Read the identity from the matching profile rather than applying one convention to both targets.
 
 ## Segment table
 
