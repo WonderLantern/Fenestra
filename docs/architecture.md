@@ -8,7 +8,7 @@
 | Common native adapters | Binding registry, native calls, UI, display, tasks, memory | `src/platform_native.c`, `src/native_*.c` |
 | Platform profile | Firmware ABI, addresses, event identifiers, page layouts, entry points | `host/platform_profiles.py`, `src/platform/` |
 | Modules | Feature policy, settings, state machines, algorithms | `modules/demo/`, `examples/hello/` |
-| Host tools | Compilation, validation, PTP, container encoding, patch application | `host/`, `fenestra.py`, `patcher.py` |
+| Host tools | Compilation, validation, PTP, AnyZCam `.zplugin` packaging, card bundle assembly | `host/`, `fenestra.py` |
 
 Addresses belong to profiles. Modules request named services and versions rather than embedding a camera's addresses in shared algorithms. The core exposes capability queries, resource allocation and described native interfaces. Sensor, codec and accelerator capabilities depend on the selected profile.
 
@@ -16,7 +16,7 @@ Addresses belong to profiles. Modules request named services and versions rather
 
 The firmware contains menu and event hooks that execute before activation. These hooks check extension state and preserve stock behavior while inactive. Menu registration and the startup guard also require extension code. Build checks validate patch locations and branch targets; startup behavior requires a separate comparison with stock firmware.
 
-Auto activate defaults to Off. Activation creates a startup flag on the memory card. The normal shutdown path clears it after resources and tasks meet their completion conditions. A flag left over at the next boot prevents automatic loading. This card file is separate from internal firmware Flash. Existing card settings remain effective after a firmware update.
+Auto activate defaults to Off. Activation creates a per-firmware startup flag (`boot_<TAG6>.flag`) on the memory card. The normal shutdown path clears it after resources and tasks meet their completion conditions. A flag left over at the next boot suppresses automatic activation for that boot while leaving manual activation available; re-enabling Auto activate clears the abnormal flag. This card file is separate from internal firmware Flash. Existing card settings remain effective across updates.
 
 ## Module entry and messages
 

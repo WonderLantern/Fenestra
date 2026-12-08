@@ -10,7 +10,7 @@ import sys
 from build_card_loader import LOADER, RESERVATION_END, branch, native_inputs
 from card_payload import ADDRESS, pack
 from card_port_inputs import LINK_ROOT, SYMBOL
-from cipher_patch import sha
+from file_io import sha
 from platform_profiles import BASE, PROFILES as TARGETS, ROOT, boot_filename, firmware_tag, load, port_target_tag
 
 PAGE = 4096

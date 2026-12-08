@@ -20,15 +20,15 @@ The entry uses AAPCS64 and has signature `void entry(const FxCardPayloadBoot *bo
 
 The worker calls one entry per boot and cancels a pending handoff on normal shutdown. Once a payload has started, its shutdown behavior is its responsibility. A payload executes in the loader's native context. ABI checks establish file shape and memory bounds. Use a card containing a payload you prepared or trust.
 
-## Local builds
+## Local builds and AnyZCam `.zplugin` output
 
-Build the loader from the target's original application component. The build produces a loader, a one-word branch description, and an identity receipt. Use `--emit-main` to additionally write an application candidate. These are developer artifacts for separate boot qualification. The current release patch workflow remains available for the embedded Fenestra core.
+Build the card-boot loader from the target's unencrypted stock `MAIN`/`EG` image (or `128 MiB` `P0` SPI NOR dump). `card-loader` compiles the loader, replay-verifies and writes the AnyZCam `.zplugin` installer (`zr-fenestra-c110-loader.zplugin` or `z9-fenestra-c532-loader.zplugin`, touching only 2 × `128 KiB` NOR units), and records all digests in `build.json`. Pass `--emit-main` to additionally write the full patched `bootstrap.main` image, or use `python fenestra.py dist` to package both the loader `.zplugin` files and `card/FENESTRA/` in one command.
 
 ```sh
-python fenestra.py card-loader --target z9-c532 --firmware inputs/original-main.bin --output build/z9-card-loader --emit-main
+python fenestra.py card-loader --target z9-c532 --firmware inputs/original-main.bin --output build/z9-card-loader
 clang --target=aarch64-none-elf -c examples/card_payload/return.S -o build/return.o
 llvm-objcopy -O binary -j .text build/return.o build/return.raw
-python fenestra.py card-payload --image build/return.raw --output build/BOOT.BIN
+python fenestra.py card-payload --image build/return.raw --output build/BOOT_6380DE.BIN
 ```
 
 The example's `ret` instruction is position-independent and exercises the entry/return convention. A C payload or a multi-section assembly payload should link first. For a linked flat image, pass the entry offset to `card-payload` as `--entry-offset`.

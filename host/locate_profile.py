@@ -627,7 +627,7 @@ def main(argv=None) -> int:
         located['comparison'] = compare_against_target(located, args.compare_target)
     rendered = json.dumps(_hex_json(located), indent=2)
     if args.output:
-        from cipher_patch import atomic_new
+        from file_io import atomic_new
         atomic_new(args.output, (rendered + '\n').encode('utf-8'))
     print(rendered)
     return 0

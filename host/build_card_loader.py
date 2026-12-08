@@ -5,9 +5,10 @@ import struct
 import subprocess
 
 from card_payload import ADDRESS, CAPACITY
-from cipher_patch import sha
 from displaced import SITES
+from file_io import sha
 from platform_profiles import BASE, ROOT, boot_filename, load, port_target_tag
+from zplugin import build_target_zplugin
 
 LOADER = ADDRESS+CAPACITY
 CONTROL = 0x401ff000
@@ -131,10 +132,16 @@ def build(target, firmware, output, *, emit_main=False):
     candidate = bytearray(original)
     candidate[start:start+len(loader)] = loader
     candidate[offset:offset+4] = instruction
+    spans = sorted([(start, start+len(loader)), (offset, offset+4)])
+    zplugin_name = profile['zplugin']['loader_name']
+    zp = build_target_zplugin(target, original, candidate, out/zplugin_name, spans=spans)
     report = dict(target=target, loader_abi=2, boot_file='FENESTRA/'+boot_filename(profile['sha256']),
                   original_sha256=profile['sha256'], candidate_sha256=sha(candidate),
                   loader_address=LOADER, loader_bytes=len(loader), loader_sha256=sha(loader),
-                  branch_site=site, branch_word=instruction.hex(), flashable=False)
+                  branch_site=site, branch_word=instruction.hex(),
+                  zplugin_file=zplugin_name, zplugin_bytes=zp['file_bytes'],
+                  zplugin_sha256=zp['file_sha256'], zplugin_records=zp['records'],
+                  zplugin_touched_units=zp['touched_units'], flashable=False)
     if emit_main:
         (out/'bootstrap.main').write_bytes(candidate)
     (out/'build.json').write_text(json.dumps(report,indent=2)+'\n', encoding='ascii')

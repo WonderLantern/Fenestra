@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import re
 
-from cipher_patch import sha
+from file_io import sha
 from platform_profiles import BASE
 
 SYMBOL = r'[A-Za-z_]\w*'

@@ -1,0 +1,112 @@
+# AnyZCam installation and `.zplugin` deliverables
+
+Fenestra installs through **[AnyZCam](https://github.com/AnyZcam)** ([anyz.cam](https://anyz.cam)) — **ZFlashKit** (desktop GUI) or **ZFlashCli** (command-line utility) paired with **ZFlashCore** (`SAPPLED.BIN`).
+
+Firmware update-package repacking, container decryption/encryption, `.fxpatch` ciphertext patches, and secret keys have been completely removed. Every Fenestra build and installation deliverable is produced directly from an unencrypted stock `MAIN`/`EG` image (or a `128 MiB` `P0` SPI NOR dump) with **zero keys**.
+
+## 1. Deliverable modes
+
+Running `python fenestra.py dist` produces two AnyZCam installation modes under `<output>/`:
+
+### A. Card-boot mode (recommended)
+
+- **NOR plugin** (`plugins/<model>-fenestra-<ver>-loader.zplugin`):
+  - `zr-fenestra-c110-loader.zplugin` (`Nikon ZR`, `C 1.10`)
+  - `z9-fenestra-c532-loader.zplugin` (`Nikon Z9`, `C 5.32`)
+- **Card runtime directory** (`card/FENESTRA/`):
+  - `FENESTRA/BOOT_606D61.BIN` and `FENESTRA/PORTS/ZR-C110_606D61.BIN` (`zr-c110`)
+  - `FENESTRA/BOOT_6380DE.BIN` and `FENESTRA/PORTS/Z9-C532_6380DE.BIN` (`z9-c532`)
+  - Optional `.wlm` modules (target-pinned or `--portable` EL0 modules) and `.nor` overlays
+
+Why card-boot mode is recommended:
+
+1. **Minimal NOR footprint**: touches only **2 × 128 KiB SPI NOR erase units** inside `MAIN` (`0x401fe000` loader reservation + one 4-byte branch at `system_dispatch`), with **zero modifications** to Nikon's `LOADER` partition (`[0x40000000, 0x40160000)`).
+2. **Card-only upgrades**: updating Fenestra Core, camera Ports, `.wlm` modules, or `.nor` overlays only requires copying files to `FENESTRA/` on the memory card—no re-flashing required.
+3. **Single-card multi-camera coexistence**: firmware-tagged filenames (`<TAG6>` = first 6 uppercase hex digits of `application_sha256`) allow one memory card to boot and run Fenestra across multiple camera bodies and firmware versions without collisions.
+4. **Fail-safe stock fallback**: booting without a card (or without `FENESTRA/BOOT_<TAG6>.BIN`) bypasses the loader barrier cleanly and runs stock firmware.
+
+### B. Standalone embedded mode
+
+- **NOR plugin** (`plugins/<model>-fenestra-<ver>.zplugin`):
+  - `zr-fenestra-c110.zplugin` (`Nikon ZR`, `C 1.10`)
+  - `z9-fenestra-c532.zplugin` (`Nikon Z9`, `C 5.32`)
+
+Embeds the compiled Fenestra core directly into the stock `MAIN` RX reservation (`0x401a0000`) and patches the declared native hook sites. `.wlm` modules, `.nor` overlays, and startup settings (`boot_<TAG6>.flag`, `startup_<TAG6>.0/1`) still reside in `FENESTRA/` on the memory card.
+
+## 2. Memory card requirements for AnyZCam service boot
+
+To boot AnyZCam `ZFlashCore` (`SAPPLED.BIN`) on Nikon EXPEED 7 bodies:
+
+- **Partition scheme**: **MBR** (Master Boot Record), `<= 2 TB`, 512–2048 B logical sector size, formatted as **FAT32** or **exFAT**. If a card uses GPT, **ZFlashKit** (`Prepare Card`) or [`cardtool add-mbr`](https://github.com/AnyZcam/cardtool) converts GPT to MBR non-destructively without reformatting.
+- **CFexpress generation (Z9 / Z8 / Z6III / ZR)**: use a **CFexpress 2.0 (PCIe 3.0)** Type B card (`<= 2 TB`). Nikon's early service boot ROM does **not** enumerate CFexpress 4.0 (PCIe 4.0) cards or 4 TB cards.
+- **Card slot**: insert the prepared card into **Slot 1** (primary CFexpress Type B slot).
+
+Once the loader `.zplugin` is installed, normal daily Fenestra card-boot operation uses Nikon's standard RTOS filesystem driver (`A:\FENESTRA\...`) and works with any card supported by stock camera firmware.
+
+## 3. Installing and reverting with AnyZCam
+
+### Using ZFlashKit (GUI)
+
+1. Download **ZFlashKit** from [github.com/AnyZcam/ZFlashKit](https://github.com/AnyZcam/ZFlashKit) or [anyz.cam](https://anyz.cam).
+2. Use a fully charged battery. Insert a compatible MBR memory card into your computer and click **Prepare Card** in ZFlashKit to write `SAPPLED.BIN`.
+3. Insert the card into the camera, connect the camera to the computer via USB, and follow ZFlashKit's on-screen prompt to enter AnyZCam service mode (`USB VID:PID 1209:0001`).
+4. Select **Install Plugin** and choose `zr-fenestra-c110-loader.zplugin` (or `z9-fenestra-c532-loader.zplugin`), or the standalone embedded `.zplugin`.
+5. Power off the camera, copy the `FENESTRA/` folder (`card/FENESTRA/*`) to the root of your memory card, and power on normally.
+
+### Using ZFlashCli (CLI)
+
+```sh
+# Inspect camera identity and NAND rollback history
+ZFlashCli info
+
+# Install the Fenestra card-boot loader (or standalone .zplugin)
+ZFlashCli install dist/plugins/zr-fenestra-c110-loader.zplugin
+```
+
+### One-click atomic Revert
+
+Before erasing or programming any SPI NOR sector, `ZFlashCore` verifies every preimage CRC-32 against live flash and records an exact inverse archive of all touched `128 KiB` NOR erase units inside a dedicated 24 MiB NAND journal (`SAPHIST2`). To restore 100% stock firmware bytes without keys or external backups:
+
+- **ZFlashKit**: boot into AnyZCam service mode and click **Revert**.
+- **ZFlashCli**: run `ZFlashCli revert`.
+
+## 4. Building and verifying `.zplugin` deliverables locally
+
+All build commands accept any of three unencrypted stock application inputs as `--firmware`:
+
+1. Raw `MAIN` / `EG` application image (`88,157,349` bytes for `zr-c110`, `81,823,629` bytes for `z9-c532`)
+2. Full `128 MiB` (`134,217,728` bytes) `P0` SPI NOR dump (automatically slices `PATCH_EG` at `0x00160000`, e.g. from `ZFlashCli dump P0`)
+3. `EG + 2-byte` big-endian CCITT CRC-16 member
+
+### Build the full multi-camera AnyZCam distribution
+
+```sh
+python fenestra.py dist \
+  --firmware zr-c110=inputs/zr-c110-main.bin \
+  --firmware z9-c532=inputs/z9-c532-main.bin \
+  --output build/dist
+```
+
+Pass `--no-embedded` to emit only the lightweight `*-loader.zplugin` files plus the shared `card/FENESTRA/` directory.
+
+### Inspect and replay-verify a `.zplugin` offline
+
+```sh
+python fenestra.py zplugin-inspect build/dist/plugins/zr-fenestra-c110-loader.zplugin \
+  --target zr-c110 \
+  --original inputs/zr-c110-main.bin
+```
+
+`zplugin-inspect` validates the `ZPLUGIN\0` wire header, body SHA-256, maximal non-overlapping changed-byte runs, per-record preimage and replacement IEEE CRC-32 values, touched `128 KiB` SPI NOR erase units, and full post-patch image SHA-256 reconstruction.
+
+### Pack custom SAPLUGIN v6 or v7 multi-region bundles
+
+`host/zplugin.py` implements the complete AnyZCam [SAPLUGIN v6 / v7 specification](https://github.com/AnyZcam/zplugin-examples/blob/main/docs/SAPLUGIN-SCHEMA.md):
+
+- **SAPLUGIN v6** (`version = 6`): 256-byte header (`ZPLUGIN\0`), `count * 32-byte` CRC-32 diff records (`nor-eg` region `1` or `nand-nisi` region `2`), contiguous replacement literals, and streaming body SHA-256.
+- **SAPLUGIN v7** (`version = 7`): 128-byte bundle envelope + `24-byte` region-sorted directory combining 1–3 standalone v6 members for atomic multi-region installation:
+
+```sh
+python fenestra.py zplugin --target zr-c110 --original inputs/zr-c110-main.bin --patched build/custom-main.bin --output build/zr-custom-c110.zplugin
+python fenestra.py zplugin --bundle build/zr-eg-c110.zplugin build/zr-nisi-c110.zplugin --output build/zr-bundle-c110.zplugin
+```

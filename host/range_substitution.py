@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import struct
 
-from cipher_patch import atomic_new
+from file_io import atomic_new
 
 HEADER = struct.Struct('<4sIII')
 VERSION = struct.Struct('<32s32s32sQIIII')

@@ -1,7 +1,7 @@
 """Package a flat, locally supplied AArch64 boot image for the memory card."""
 import struct
 
-from cipher_patch import atomic_new, read_bounded
+from file_io import atomic_new, read_bounded
 
 MAGIC = b'FNB1'
 HEADER = struct.Struct('<4sIII')

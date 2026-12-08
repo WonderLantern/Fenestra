@@ -2,13 +2,13 @@
 
 ## Target definition and prerequisites
 
-A port targets a camera model, exact firmware version and original application identity. ZR and Z9 share the core, but have separately validated startup events, menu namespaces, function ABIs, MMU/task interfaces and update containers. A shared processor or similar firmware version is not evidence of identical bindings.
+A port targets a camera model, exact firmware version and original application identity. ZR and Z9 share the core, but have separately validated startup events, menu namespaces, function ABIs, and MMU/task interfaces. A shared processor or similar firmware version is not evidence of identical bindings.
 
-Prepare the original update package and application component, their hashes, instruction-analysis tools and a target test environment. Keep firmware, disassembly, device dumps, keys and vendor tables in local input directories. Profiles contain the required addresses, offsets, lengths, digests, ABI descriptions and structure semantics. Builds extract required original instructions from user-provided firmware.
+Prepare the unencrypted stock `MAIN`/`EG` application image (or `128 MiB` `P0` SPI NOR dump via AnyZCam), its SHA-256 digest, instruction-analysis tools and a target test environment. Keep firmware dumps, disassembly and vendor tables in local input directories. Profiles contain the required addresses, offsets, lengths, digests, ABI descriptions and structure semantics. Builds extract required original instructions from user-provided firmware with zero repacking or secret keys.
 
-## 1. Define identities and container boundaries
+## 1. Define identities and AnyZCam `.zplugin` metadata
 
-Add a profile to `host/platform_profiles.py` with target ID, model, version, application size, SHA-256, module identity, `functions`, `tables`, `native_pages`, and centralized `port` constants (emitted automatically into `bindings/platform_port_profile.h` as `FX_PORT_*` alongside per-firmware `<TAG6>` card paths `BOOT_<TAG6>.BIN`, `PORTS/<TARGET>_<TAG6>.BIN`, `boot_<TAG6>.flag`, and `startup_<TAG6>.0/1`). Add the outer-package identity and codec integration to `host/repack.py`.
+Add a profile to `host/platform_profiles.py` with target ID, model, version, application size, SHA-256, module identity, `functions`, `tables`, `native_pages`, centralized `port` constants (emitted automatically into `bindings/platform_port_profile.h` as `FX_PORT_*` alongside per-firmware `<TAG6>` card paths `BOOT_<TAG6>.BIN`, `PORTS/<TARGET>_<TAG6>.BIN`, `boot_<TAG6>.flag`, and `startup_<TAG6>.0/1`), and `zplugin` metadata (`vendor`, `model`, `firmware`, `region='nor-eg'`, `base=0x160000`, `unit_bytes=0x20000`, `name`, and `loader_name`).
 
 For EXPEED 7 `MAIN` images starting at `SOLID` (`0x40160000`), run the structural signature locator first to bootstrap and cross-check candidate offsets and bindings without manual hex-hunting:
 
@@ -17,8 +17,6 @@ python fenestra.py locate-profile --firmware inputs/new-main.bin --output build/
 ```
 
 `host/locate_profile.py` locates the NOR partition table (`LOADER`/`SOLID`/`SNOR_USER`), `0x401a0000..0x40200000` RX reservation status, `system_dispatch` and all `eSyscCommandId_*` IDs, the 96-byte native page descriptor array, card FCB/drive readiness gates, NOR resource getters and `copy_submit` DMA chain, RTOS MMU/heap/task/locale/menu globals, the 5 main UI dispatch loops, and the 9 paired font-mutex request sites. Pass `--compare-target zr-c110` or `--compare-target z9-c532` to verify 100% agreement against an existing profile. Always verify every new target's displaced instruction windows and call ABIs independently before qualification.
-
-Distinguish the encrypted update package, decoded body and application component. Preserve other components and directory layout. If the outer format is not yet implemented, provide an application-only build path and label its output accordingly.
 
 Relocate and describe every required native binding for the new version. Changing an old profile's expected hash does not validate its addresses or ABI against another firmware.
 
@@ -69,7 +67,7 @@ Successful address translation does not establish DMA readiness. Pixel leases an
 
 ## 7. Integrate build and independent validation
 
-The common sequence is `profile → original identity check → binding generation → compilation → independent validation → container reconstruction → ciphertext patch`. Extend CLI target choices and builder dispatch without depending on historical development directories.
+The common sequence is `profile → original identity check → binding generation → compilation → independent validation → SAPLUGIN v6 .zplugin + card bundle packaging`. Extend CLI target choices and builder dispatch without depending on historical development directories.
 
 Independent checks should cover:
 
@@ -78,7 +76,7 @@ Independent checks should cover:
 3. Byte-for-byte reconstruction of the original application when declared patches are reversed, rejecting undeclared changes.
 4. Complete compiler dependency identity and consistent embedded identity copies.
 5. Stock page slots, empty slots and special navigation values, with no new-page conflicts.
-6. Container length, directory, CRC/digest rules and unchanged non-application components.
+6. AnyZCam SAPLUGIN v6 maximal changed-run coalescing, IEEE CRC-32 preimage and replacement verification, touched `128 KiB` NOR unit bounds, and full post-patch SHA-256 replay (`zplugin-inspect`).
 
 ## 8. Emulator and hardware testing
 
@@ -90,4 +88,4 @@ Hardware tests must identify the exact build and begin with limited observations
 
 ## Port deliverables
 
-Provide the profile, project-owned adapters, API differences, build commands and compatibility information. Supply original-package hashes and explicit input formats for local patch generation. Exclude vendor disassembly/tables, keys, card contents and identifying device logs. Run shared regressions for existing profiles as well as the new target.
+Provide the profile, project-owned adapters, API differences, build commands and compatibility information. Supply stock `MAIN`/`EG` SHA-256 hashes and explicit input formats for local keyless `.zplugin` and card-bundle generation. Exclude vendor disassembly/tables, firmware binaries, card contents and identifying device logs. Run shared regressions for existing profiles as well as the new target.

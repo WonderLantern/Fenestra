@@ -16,7 +16,7 @@ Update headers, packers, tests, and tutorials together when changing an interfac
 
 ## Repository contents
 
-Include project source, the SDK, module examples, maintained documentation, and necessary compatibility metadata. Keep original update packages, components, dumps, models, keys, device credentials, and generated original-instruction files local. Remove absolute workstation paths, device serial numbers, and private network details before submission. Camera paths such as `A:\FENESTRA` and operating-system API paths are interface definitions and must remain accurate.
+Include project source, the SDK, module examples, maintained documentation, and necessary compatibility metadata. Keep original camera firmware images, NOR dumps, disassembly, device credentials, and generated original-instruction files local. Remove absolute workstation paths, device serial numbers, and private network details before submission. Camera paths such as `A:\FENESTRA` and operating-system API paths are interface definitions and must remain accurate.
 
 ## Preparing a release
 
@@ -25,6 +25,6 @@ Include project source, the SDK, module examples, maintained documentation, and 
 3. Include LICENSE, EXCEPTIONS.md, NOTICE, and user documentation. Update SOURCE-INVENTORY.json.
 4. Run `python -B verify_source.py --distribution`, then create the ZIP and SHA-256 file.
 5. Read the archive back and compare its file list and bytes with the source tree.
-6. Publish patches separately with matching original-firmware identities, usage instructions, and compatibility limits. Include the corresponding project source alongside executable release artifacts as part of the project release process.
+6. Build and replay-verify AnyZCam `.zplugin` deliverables and `card/FENESTRA/` runtime bundles via `python fenestra.py dist` and `python fenestra.py zplugin-inspect`, then publish them with matching original-firmware SHA-256 identities, [AnyZCam installation instructions](anyzcam.md), and compatibility limits. Include the corresponding project source alongside executable release artifacts as part of the project release process.
 
 Release notes should explain supported models, feature changes, downloads, usage, and compatibility limits. Keep development journals and internal test records outside release materials. A later license change does not automatically revoke permissions already granted for earlier copies.

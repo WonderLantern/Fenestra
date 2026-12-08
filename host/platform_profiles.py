@@ -112,6 +112,8 @@ PROFILES={
    FONT_SELECT_FN=0x408d72b8,FONT_PREPARE_FN=0x408d67e8,
    FONT_FALLBACK_DATA=0x42ea7481,FONT_FALLBACK_BYTES=170765,
    FONT_MEASURE_FN=0x408e2050,FONT_SET_LAYOUT_FN=0x408e17dc),
+  zplugin=dict(vendor='Nikon',model='ZR',firmware=(1<<16)|10,region='nor-eg',region_id=1,
+   base=0x160000,unit_bytes=0x20000,name='zr-fenestra-c110.zplugin',loader_name='zr-fenestra-c110-loader.zplugin'),
   abi_evidence=['docs/porting.md','host/verify_platform_build.py','host/verify_native_namespace.py']),
  'z9-c532':dict(model='Nikon Z9',version='C 5.32',bytes=81823629,
   nor_layout_offset=0x4db9d80,
@@ -183,6 +185,8 @@ PROFILES={
    FONT_SELECT_FN=0x40884508,FONT_PREPARE_FN=0x40883a38,
    FONT_FALLBACK_DATA=0x42271338,FONT_FALLBACK_BYTES=170765,
    FONT_MEASURE_FN=0x4088f2a0,FONT_SET_LAYOUT_FN=0x4088ea2c),
+  zplugin=dict(vendor='Nikon',model='Z9',firmware=(5<<16)|32,region='nor-eg',region_id=1,
+   base=0x160000,unit_bytes=0x20000,name='z9-fenestra-c532.zplugin',loader_name='z9-fenestra-c532-loader.zplugin'),
   abi_evidence=['docs/porting.md','host/verify_platform_build.py','host/verify_native_namespace.py'])}
 
 # Independently observed original dispatcher ABI. These are mid-function
@@ -239,11 +243,33 @@ def verify_card_capacity(target,data):
         call_chain=[dict(call=hex(a),target=hex(b)) for a,b in chain],loop=hex(loop),error=hex(error),
         coverage='partial; original callers and raw native calls untracked',free_capacity_known=False)
 
+def read_stock_application(profile,firmware):
+    """Read an installed EG/MAIN image, a 128 MiB P0 NOR dump, or an EG+CRC16 member."""
+    path=Path(firmware)
+    size=path.stat().st_size
+    expected_len=profile['bytes']
+    chip_base=BASE-0x40000000
+    with path.open('rb') as f:
+        if size==0x8000000:
+            f.seek(chip_base)
+            data=f.read(expected_len)
+        elif size==expected_len:
+            data=f.read(expected_len)
+        elif size==expected_len+2:
+            from binascii import crc_hqx
+            data=f.read(expected_len)
+            tail=f.read(2)
+            if len(tail)!=2 or crc_hqx(tail,crc_hqx(data,0))!=0:
+                raise ValueError('application CRC16 member check failed')
+        else:
+            raise ValueError('wrong original application length')
+    if len(data)!=expected_len:raise ValueError('wrong original application length')
+    return data
+
 def load(target,firmware):
     if target not in PROFILES:raise ValueError('unknown platform profile')
-    p=PROFILES[target];path=Path(firmware)
-    if path.stat().st_size!=p['bytes']:raise ValueError('wrong original application length')
-    data=path.read_bytes()
+    p=PROFILES[target]
+    data=read_stock_application(p,firmware)
     if hashlib.sha256(data).hexdigest()!=p['sha256']:raise ValueError('wrong original firmware identity')
     verify_page_namespace(p,data)
     verify_ui_condition_abi(target,data)

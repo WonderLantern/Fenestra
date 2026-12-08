@@ -11,18 +11,22 @@ python -B verify_source.py
 
 Unit tests cover patch round trips, input identity, truncation, overlapping and out-of-bounds ranges, content digests, file protection, and host protocols. `verify_source.py` compares files with the distribution inventory. In a freshly extracted tree without local outputs, add `--distribution` to reject unlisted files as well.
 
-## Core builds
+## Core and AnyZCam `.zplugin` builds
 
-Install LLVM and the Python dependencies, then supply the original application component matching each target profile:
+Install LLVM and the Python dependencies, then supply the unencrypted stock `MAIN`/`EG` application image (or `128 MiB` `P0` SPI NOR dump) matching each target profile:
 
 ```sh
-python fenestra.py build --target zr-c110 --firmware inputs/zr-original-application.bin --output build/verify-zr
-python fenestra.py build --target z9-c532 --firmware inputs/z9-original-application.bin --output build/verify-z9
+python fenestra.py dist \
+  --firmware zr-c110=inputs/zr-original-application.bin \
+  --firmware z9-c532=inputs/z9-original-application.bin \
+  --output build/verify-dist
+python fenestra.py zplugin-inspect build/verify-dist/plugins/zr-fenestra-c110-loader.zplugin \
+  --target zr-c110 --original inputs/zr-original-application.bin
+python fenestra.py zplugin-inspect build/verify-dist/plugins/z9-fenestra-c532-loader.zplugin \
+  --target z9-c532 --original inputs/z9-original-application.bin
 ```
 
-The builder checks input identity, binding windows, branch targets, linked-region sizes, and dependencies. Output directories must not already exist. The r3 reproduction toolchain is LLVM 19.1.1 targeting AArch64 bare-metal. Other toolchains may produce different machine code.
-
-For `make-patch`, the default `--release r3` requires the complete application and update package to match fixed digests. Use `--release custom` for modified code, and test the affected startup paths, interfaces, modules, and resource lifetimes. Expected update-package identities are documented in [Repacker](repacker.md).
+You can also run standalone embedded builds directly via `python fenestra.py build --target <target> --firmware <path> --output <dir>`. The builder checks input identity, binding windows, branch targets, linked-region sizes, compiler dependencies, Unicorn page/navigation execution, and full SAPLUGIN v6 CRC-32 / SHA-256 replay. Output directories must not already exist. Different LLVM versions may emit different machine code while still satisfying all ABI and reconstruction checks. See [AnyZCam installation and `.zplugin` deliverables](anyzcam.md) for installation and rollback verification.
 
 ## Platform tests
 
