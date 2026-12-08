@@ -37,12 +37,12 @@ python fenestra.py dist \
   --output build/dist
 ```
 
-`build/dist` must not already exist. The packager verifies each stock input's complete SHA-256, compiles and verifies the card-boot loaders, shared `B_<TAG6>.BIN` Core, per-camera `PORTS/P_<TAG6>.BIN` Ports, and standalone embedded cores, replay-verifies every `.zplugin` against the stock image, and writes:
+`build/dist` must not already exist. The packager builds inside a sibling temporary staging directory and publishes atomically only after every target and `manifest.json` succeed (deleting the staging directory on any failure so no partial bundle is left behind). It verifies each stock input's complete SHA-256, checks 24-bit `<TAG6>` uniqueness across profiles, compiles and verifies the card-boot loaders, the single shared `FNB2` `BOOT.BIN` Core, per-camera `PORTS/P_<TAG6>.BIN` Ports, and standalone embedded cores, replay-verifies every `.zplugin` against the stock image, and writes:
 
 - `build/dist/plugins/zr-fenestra-c110-loader.zplugin` and `z9-fenestra-c532-loader.zplugin` (recommended card-boot hooks)
 - `build/dist/plugins/zr-fenestra-c110.zplugin` and `z9-fenestra-c532.zplugin` (standalone embedded builds; omit with `--no-embedded`)
-- `build/dist/card/FENESTRA/` (`B_606D61.BIN`, `B_6380DE.BIN`, `PORTS/P_606D61.BIN`, `PORTS/P_6380DE.BIN`)
-- `build/dist/manifest.json`
+- `build/dist/card/FENESTRA/` (single shared `BOOT.BIN`, plus `PORTS/P_606D61.BIN` and `PORTS/P_6380DE.BIN`)
+- `build/dist/manifest.json` (records `requires_card_files`, full `fenestra_install_files`, and per-target `arena_budget` sizes & headroom)
 
 ## 4. Build individual targets
 
@@ -53,7 +53,7 @@ python fenestra.py card-loader --target zr-c110 --firmware inputs/zr-c110-main.b
 python fenestra.py card-loader --target z9-c532 --firmware inputs/z9-c532-main.bin --output build/z9-loader
 ```
 
-Build the shared card Core once and per-camera card Ports separately (`zr-c110` also accepts `--no-native-capture`, `--sensor-trace`, and `--event-trace`; `fenestra.py dist` enables capture, sensor trace, and event trace on `zr-c110` automatically):
+Build the shared card Core once and per-camera card Ports separately (`zr-c110` also accepts `--no-native-capture`, and opt-in `--sensor-trace` / `--event-trace`; default `fenestra.py dist` enables native capture and omits legacy hardcoded trace hooks to keep ~30 KiB of Port headroom, using the USB Debug `op=9` binary loader for custom on-demand diagnostics):
 
 ```sh
 python fenestra.py card-core --output build/card-core
@@ -80,11 +80,11 @@ python fenestra.py zplugin-inspect build/dist/plugins/zr-fenestra-c110-loader.zp
 
 ## 6. Camera controls and modules
 
-The Fenestra menu provides `Activate`, `Auto activate`, module management (`Modules`), and `USB Debug`. WonderLantern hosts module pages. `Auto activate` defaults to `Off`; existing strict-`8.3` per-firmware card settings (`S_<TAG6>.0/1`) remain effective across updates on both `"A:"` and `"B:"` card slots.
+The Fenestra menu provides `Activate`, `Auto activate`, `Safe format` (`On` by default in card-boot mode), module management (`Modules`), and `USB Debug`. WonderLantern hosts module pages. `Auto activate` defaults to `Off`; existing strict-`8.3` per-firmware card settings (`S_<TAG6>.0/1`) live on physical slot 0 (`"A:"`) and remain effective across updates.
 
 If an abnormal shutdown leaves `FENESTRA\B_<TAG6>.FLG` on the card, Fenestra suppresses automatic activation on the next boot only; manual `Activate` remains available, and enabling `Auto activate` automatically clears the abnormal-boot flag. Reboot the camera to unload active hooks or return to a clean stock state.
 
-Place `.wlm` modules (keep stems `<= 8` chars for FAT32 cards; FAT32 SFN-mangled `~` `.wlm` names are skipped during discovery) and `.nor` overlays in `FENESTRA/` on the card. Disabled modules use `.wlm.disabled` on exFAT (or `.off` on FAT32, translated transparently across both ASCII SFNs and UTF-16LE LFNs by the Port card shim, which scopes `"A:"` → `"B:"` drive rewriting strictly to `A:\FENESTRA` without affecting `DCIM`). On a shared multi-camera card, each camera loads matching target-pinned `.wlm` files and cross-camera `--portable` EL0 `.wlm` files while marking foreign-target `.wlm` packages as `Incompatible`.
+Place `.wlm` modules (keep stems `<= 8` chars for FAT32 cards; FAT32 SFN-mangled `~` `.wlm` names are skipped during discovery) and `.nor` overlays in `A:\FENESTRA\` on your slot 0 memory card. Disabled modules use `.wlm.disabled` on exFAT (or `.off` on FAT32, mapped transparently across both ASCII SFNs and UTF-16LE LFNs strictly for direct children of `A:\FENESTRA\` without affecting ordinary `.off` files in `card.files`). On a shared multi-camera card, each camera loads matching target-pinned `.wlm` files and cross-camera `--portable` EL0 `.wlm` files while marking foreign-target `.wlm` packages as `Incompatible`. If both `<id>.wlm` and `<id>.wlm.disabled` exist simultaneously, only that entry is isolated as conflicted (`FX_INTEGRITY`).
 
 ## 7. Troubleshooting
 

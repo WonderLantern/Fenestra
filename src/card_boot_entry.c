@@ -9,9 +9,8 @@
 #define GATE_R ((const _Atomic uint32_t *)(uintptr_t)(FX_BOOT_CONTROL_ADDRESS + 4u))
 #define GATE_W ((_Atomic uint32_t *)(uintptr_t)(FX_BOOT_ALIAS_ADDRESS + 4u))
 #define DRIVE_W ((_Atomic uint32_t *)(uintptr_t)(FX_BOOT_ALIAS_ADDRESS + 16u))
-#ifndef FX_BOOT_DRIVES
-#define FX_BOOT_DRIVES "AB"
-#endif
+#define STAGE_W ((_Atomic uint32_t *)(uintptr_t)(FX_BOOT_ALIAS_ADDRESS + 20u))
+#define RESULT_W ((_Atomic uint32_t *)(uintptr_t)(FX_BOOT_ALIAS_ADDRESS + 24u))
 #ifndef FX_BOOT_PAYLOAD_PATH
 #define FX_BOOT_PAYLOAD_PATH FX_CARD_PAYLOAD_PATH
 #endif
@@ -37,7 +36,10 @@ enum {
     STACK_BYTES = 16384u,
     MOUNT_MS = 5000u,
     LOAD_MS = 5000u,
-    BARRIER_MS = MOUNT_MS + LOAD_MS
+    BARRIER_MS = MOUNT_MS + LOAD_MS,
+    BARRIER_POLL_MS = 5u,
+    BARRIER_MAX_ITERS = (BARRIER_MS / BARRIER_POLL_MS) + 1u,
+    COMMIT_WAIT_MAX_ITERS = 400u
 };
 typedef struct {
     uint32_t attributes, reserved;
@@ -87,9 +89,33 @@ static FxResult stage(void *context, const void *data, uint32_t bytes) {
     return copy_at(0u, (const uint8_t *)data + sizeof(*header), header->image_bytes);
 }
 
+/* Linearize abort against fx_card_port_install()'s FX_BOOT_GATE_COMMITTING section.
+ * If the worker is actively writing Port routes, wait (bounded) for commit/rollback
+ * to finish before releasing Stage-4 or recording FX_BOOT_GATE_ABORT. */
+static void request_abort(int force_after_commit) {
+    for (uint32_t i = 0u; i < COMMIT_WAIT_MAX_ITERS; ++i) {
+        uint32_t g = atomic_load_explicit(GATE_R, memory_order_acquire);
+        if (g & FX_BOOT_GATE_ABORT) return;
+        if (g & FX_BOOT_GATE_COMMITTED) {
+            if (force_after_commit)
+                atomic_fetch_or_explicit(GATE_W, FX_BOOT_GATE_ABORT, memory_order_release);
+            return;
+        }
+        if (g & FX_BOOT_GATE_COMMITTING) {
+            if (fx_card_boot_wait_ms(0, BARRIER_POLL_MS) != FX_OK) break;
+            continue;
+        }
+        if (atomic_compare_exchange_strong_explicit(
+                GATE_W, &g, g | FX_BOOT_GATE_ABORT,
+                memory_order_acq_rel, memory_order_acquire))
+            return;
+    }
+    atomic_fetch_or_explicit(GATE_W, FX_BOOT_GATE_ABORT, memory_order_release);
+}
+
 static void worker(void *unused) {
     (void)unused;
-    FxCardBootDrive drive_ctx = {'A'};
+    FxCardBootDrive drive_ctx = {(char)FX_BOOT_DRIVE};
     const FxCardBootIO io = {
         .context = &drive_ctx,
         .mount_state = fx_card_boot_mount_state, .clock_ms = fx_card_boot_clock_ms,
@@ -98,16 +124,12 @@ static void worker(void *unused) {
         .missing_file_error = UINT32_C(0x80000010)
     };
     FxCardPayloadHeader header;
-    FxResult result = FX_EMPTY;
-    const char *drives = FX_BOOT_DRIVES;
-    for (size_t i = 0u; drives[i]; ++i) {
-        drive_ctx.drive = drives[i];
-        result = fx_card_boot_read(&io, FX_BOOT_PAYLOAD_PATH, FX_CARD_PAYLOAD_HEADER_BYTES + 4u,
-            FX_CARD_PAYLOAD_CAPACITY + FX_CARD_PAYLOAD_HEADER_BYTES, MOUNT_MS, LOAD_MS, stage, &header);
-        if (result == FX_OK) {
-            atomic_store_explicit(DRIVE_W, FX_BOOT_DRIVE_MAGIC | (uint32_t)(uint8_t)drive_ctx.drive, memory_order_release);
-            break;
-        }
+    atomic_store_explicit(STAGE_W, FX_BOOT_STAGE_LOADER_READ, memory_order_release);
+    FxResult result = fx_card_boot_read(&io, FX_BOOT_PAYLOAD_PATH, FX_CARD_PAYLOAD_HEADER_BYTES + 4u,
+        FX_CARD_PAYLOAD_CAPACITY + FX_CARD_PAYLOAD_HEADER_BYTES, MOUNT_MS, LOAD_MS, stage, &header);
+    atomic_store_explicit(RESULT_W, (uint32_t)result, memory_order_release);
+    if (result == FX_OK) {
+        atomic_store_explicit(DRIVE_W, FX_BOOT_DRIVE_MAGIC | (uint32_t)(uint8_t)FX_BOOT_DRIVE, memory_order_release);
     }
     uint32_t expected = STARTED;
     if (result != FX_OK) {
@@ -115,6 +137,7 @@ static void worker(void *unused) {
         return;
     }
     if (atomic_load_explicit(GATE_R, memory_order_acquire) & FX_BOOT_GATE_ABORT) {
+        atomic_store_explicit(RESULT_W, (uint32_t)FX_INTERRUPTED, memory_order_release);
         (void)atomic_compare_exchange_strong(PHASE_W, &expected, SKIPPED);
         return;
     }
@@ -122,6 +145,10 @@ static void worker(void *unused) {
         memory_order_release, memory_order_relaxed))
         return;
 
+    /* Reset Core stage/result so standalone non-Fenestra payloads read as STAGE_NONE / FX_OK
+     * while Fenestra Core records exact Port validation/install/attach diagnostics. */
+    atomic_store_explicit(STAGE_W, FX_BOOT_STAGE_NONE, memory_order_release);
+    atomic_store_explicit(RESULT_W, (uint32_t)FX_OK, memory_order_release);
     const FxCardPayloadBoot boot = {
         .abi = FX_CARD_PAYLOAD_ABI, .bytes = sizeof(boot), .io = &io, .target = FX_BOOT_TARGET,
         .application = fx_boot_application_sha, .image_bytes = header.image_bytes,
@@ -164,30 +191,33 @@ static int is_non_card_boot_stage(uint32_t event) {
 static void barrier_wait(void) {
     uint32_t phase = atomic_load_explicit(PHASE_R, memory_order_acquire);
     if (phase != STARTED && phase != HANDED_OFF) return;
-    const uint64_t deadline = fx_card_boot_clock_ms(0) + BARRIER_MS;
-    for (;;) {
+    const uint64_t began = fx_card_boot_clock_ms(0);
+    /* Independent iteration cap bounds the wait even if cntfrq_el0 == 0 or clock stalls. */
+    for (uint32_t iter = 0u; iter < BARRIER_MAX_ITERS; ++iter) {
         phase = atomic_load_explicit(PHASE_R, memory_order_acquire);
         if (phase != STARTED && phase != HANDED_OFF) return;
-        if (atomic_load_explicit(GATE_R, memory_order_acquire) & FX_BOOT_GATE_ABORT) return;
+        uint32_t gate = atomic_load_explicit(GATE_R, memory_order_acquire);
+        if (gate & FX_BOOT_GATE_ABORT) return;
         if (phase == STARTED && fx_card_boot_mount_state(0) == FX_CARD_MOUNT_FAILED) {
-            atomic_fetch_or_explicit(GATE_W, FX_BOOT_GATE_ABORT, memory_order_release);
+            request_abort(0);
             uint32_t expected = STARTED;
             (void)atomic_compare_exchange_strong(PHASE_W, &expected, SKIPPED);
             return;
         }
-        if (fx_card_boot_clock_ms(0) >= deadline || fx_card_boot_wait_ms(0, 5u) != FX_OK) {
-            atomic_fetch_or_explicit(GATE_W, FX_BOOT_GATE_ABORT, memory_order_release);
-            uint32_t expected = STARTED;
-            (void)atomic_compare_exchange_strong(PHASE_W, &expected, SKIPPED);
-            return;
+        if ((fx_card_boot_clock_ms(0) - began) >= BARRIER_MS ||
+            fx_card_boot_wait_ms(0, BARRIER_POLL_MS) != FX_OK) {
+            break;
         }
     }
+    request_abort(0);
+    uint32_t expected = STARTED;
+    (void)atomic_compare_exchange_strong(PHASE_W, &expected, SKIPPED);
 }
 
 uint64_t fx_card_boot_dispatch(void *message, uint32_t synchronous) {
     const uint32_t event = message ? *(const uint32_t *)((const uint8_t *)message + 32u) : UINT32_MAX;
     if (event == FX_BOOT_SHUTDOWN && atomic_load_explicit(PHASE_R, memory_order_acquire) != 0u) {
-        atomic_fetch_or_explicit(GATE_W, FX_BOOT_GATE_ABORT, memory_order_release);
+        request_abort(1);
         uint32_t expected = STARTED;
         (void)atomic_compare_exchange_strong(PHASE_W, &expected, SKIPPED);
     } else if (is_non_card_boot_stage(event)) {

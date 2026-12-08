@@ -3,6 +3,16 @@
 
 enum { POLL_MS=25u, READ_CHUNK=65536u };
 
+uint32_t fx_card_payload_crc32(const void *data,uint32_t bytes) {
+    const uint8_t *p=(const uint8_t *)data;
+    uint32_t crc=UINT32_C(0xffffffff);
+    for(uint32_t i=0u;i<bytes;++i) {
+        crc^=p[i];
+        for(uint32_t b=0u;b<8u;++b)crc=(crc>>1u)^((crc&1u)?UINT32_C(0xedb88320):0u);
+    }
+    return ~crc;
+}
+
 FxResult fx_card_payload_parse(const void *file,uint32_t bytes,uint32_t capacity,FxCardPayloadHeader *out) {
     if(!file || !out || bytes<sizeof(*out))return FX_ARGUMENT;
     FxCardPayloadHeader header;
@@ -11,6 +21,8 @@ FxResult fx_card_payload_parse(const void *file,uint32_t bytes,uint32_t capacity
     if(header.image_bytes!=bytes-sizeof(header) || header.image_bytes<4u ||
        header.image_bytes>capacity || (header.entry_offset&3u) || header.entry_offset>header.image_bytes-4u)
         return FX_BOUNDS;
+    if(fx_card_payload_crc32((const uint8_t *)file+sizeof(header),header.image_bytes)!=header.crc32)
+        return FX_INTEGRITY;
     *out=header;
     return FX_OK;
 }

@@ -27,6 +27,9 @@ void fx_startup_init(FxStartup *,int default_auto);
 void fx_startup_init_profile(FxStartup *,int default_auto,uint32_t record_identity);
 FxResult fx_startup_inspect(FxStartup *,const FxStartupIO *);
 FxResult fx_startup_configure(FxStartup *,const FxStartupIO *,uint32_t desired);
+/* Explicit recovery when all present journal slots are corrupt (never overwrites
+ * a valid foreign-identity record). Transitions FX_STARTUP_IO_ERROR -> READY. */
+FxResult fx_startup_reset(FxStartup *,const FxStartupIO *,uint32_t desired);
 FxResult fx_startup_arm(FxStartup *,const FxStartupIO *,uint64_t token);
 void fx_startup_running(FxStartup *);
 FxResult fx_startup_clean_shutdown(FxStartup *,const FxStartupIO *,int quiesced);

@@ -1,6 +1,6 @@
 # Fenestra v1.0
 
-> **Fenestra v1.0 (`1.0.0`):** Card-boot camera firmware extension runtime with keyless [AnyZCam](https://github.com/AnyZcam) `.zplugin` installation, unified `SOLID + SNOR_USER` `.nor` overlays, dual-slot FAT32/exFAT multi-camera card support, and frozen Core / unrestricted Port separation. Physical-device hardware qualification is ongoing.
+> **Fenestra v1.0 (`1.0.0`):** Card-boot camera firmware extension runtime with keyless [AnyZCam](https://github.com/AnyZcam) `.zplugin` installation, unified `SOLID + SNOR_USER` `.nor` overlays, slot 0 (`A:`) exclusive multi-camera single-card support (one shared `FNB2` CRC-32 `BOOT.BIN` + per-firmware Ports), in-camera Safe Format card protection, programmable USB Debug binary loading (`op=9`), and frozen Core / unrestricted Port separation. Physical-device hardware qualification is ongoing.
 
 **Bricking risk is still there, but we found ways to unbrick your brick😋.**
 
@@ -16,8 +16,8 @@ USB Debugging is designed to provide authorized entities with full access to the
 
 | Profile | Original firmware | Source support | AnyZCam deliverables |
 | --- | --- | --- | --- |
-| `zr-c110` | Nikon ZR C1.10 | Core, card-boot loader/Port, SDK, `.nor` overlays, native menus, and PTP debugging | `zr-fenestra-c110-loader.zplugin` + `FENESTRA/B_606D61.BIN` + `PORTS/P_606D61.BIN`, `zr-fenestra-c110.zplugin` |
-| `z9-c532` | Nikon Z9 C5.32 | Core, card-boot loader/Port, SDK, `.nor` overlays, native menus, and PTP debugging | `z9-fenestra-c532-loader.zplugin` + `FENESTRA/B_6380DE.BIN` + `PORTS/P_6380DE.BIN`, `z9-fenestra-c532.zplugin` |
+| `zr-c110` | Nikon ZR C1.10 | Core, card-boot loader/Port, SDK, `.nor` overlays, Safe Format, native menus, and PTP debugging | `zr-fenestra-c110-loader.zplugin` + shared `FENESTRA/BOOT.BIN` + `PORTS/P_606D61.BIN`, `zr-fenestra-c110.zplugin` |
+| `z9-c532` | Nikon Z9 C5.32 | Core, card-boot loader/Port, SDK, `.nor` overlays, Safe Format, native menus, and PTP debugging | `z9-fenestra-c532-loader.zplugin` + shared `FENESTRA/BOOT.BIN` + `PORTS/P_6380DE.BIN`, `z9-fenestra-c532.zplugin` |
 
 Other firmware versions require their own validated profiles. Full physical-device hardware qualification is ongoing across camera subsystems. Auto activate defaults to off; existing card settings remain effective.
 
@@ -26,7 +26,7 @@ Other firmware versions require their own validated profiles. Full physical-devi
 Fenestra installs via **[AnyZCam](https://github.com/AnyZcam)** ([ZFlashKit](https://github.com/AnyZcam/ZFlashKit) GUI or [ZFlashCli](https://github.com/AnyZcam/ZFlashCli) CLI), which flashes verified SAPLUGIN `.zplugin` diffs directly to the application NOR partition (`PATCH_EG`) and maintains an automatic NAND rollback journal (`Revert`).
 
 1. Install `zr-fenestra-c110-loader.zplugin` or `z9-fenestra-c532-loader.zplugin` onto the camera with **ZFlashKit** or **ZFlashCli** (or install the standalone embedded `*-fenestra-*.zplugin`).
-2. Copy the `FENESTRA/` folder (`B_<TAG6>.BIN`, `PORTS/P_<TAG6>.BIN`, and any `.wlm` / `.nor` modules) to the root of your memory card (exFAT or FAT32, Slot 1 `"A:"` or Slot 2 `"B:"`). One shared memory card supports both ZR C1.10 and Z9 C5.32 simultaneously.
+2. Copy the `FENESTRA/` folder (single shared `BOOT.BIN`, per-firmware `PORTS/P_<TAG6>.BIN`, and any `.wlm` / `.nor` modules) to the root of your **slot 0 (`"A:"`, primary slot)** memory card (exFAT or FAT32). One shared memory card supports both ZR C1.10 and Z9 C5.32 simultaneously; Fenestra boots exclusively from slot 0 (`"A:"`) without scanning slot 1 (`"B:"`), while ordinary dual-card shooting and explicit `"B:"` I/O remain unaffected.
 
 To build the complete AnyZCam deliverable bundle locally from unencrypted stock `MAIN`/`EG` images or `128 MiB` `P0` NOR dumps (for example from `ZFlashCli dump P0`) with **zero keys**:
 

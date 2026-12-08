@@ -218,7 +218,13 @@ static FxResult scan_locked(FxModuleManager *m) {
             else if(found!=FX_OK){r=found;break;}
             next=next_index.records;count=next_index.count;
             FxManagedModule *e=&next[slot];
-            if(e->present){r=FX_INTEGRITY;break;} /* .wlm + .wlm.disabled conflict */
+            if(e->present){
+                /* Isolate .wlm + .wlm.disabled name conflict to this entry so
+                 * unrelated modules remain discoverable and neither file is chosen. */
+                e->valid=0u;e->enabled=0u;e->error=(uint32_t)FX_INTEGRITY;
+                if(!m->activated)e->current=0u;
+                continue;
+            }
             uint32_t current=e->current;
             memset(e,0,sizeof(*e));memcpy(e->id,id,16u);memcpy(e->file,item.name,32u);
             e->present=1u;e->enabled=enabled;

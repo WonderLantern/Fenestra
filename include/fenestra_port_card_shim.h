@@ -7,16 +7,15 @@
 #include <stdatomic.h>
 #endif
 
-/* Port-layer card I/O shim:
- * 1. Rewrites "A:..." paths to the active boot drive stored by card-loader at
- *    FX_BOOT_CONTROL_ADDRESS + 16 (0x401ff010; defaults to 'A' when 0).
- * 2. Translates FAT32 8.3 short names (<stem>.OFF <-> <stem>.wlm.disabled) and
- *    lowercases uppercase SFN entries so frozen Core code sees the same
- *    logical module names on both exFAT and FAT32 cards without modifying Core.
+/* Port-layer module catalog card I/O shim (slot 0 'A:' exclusive):
+ * Translates FAT32 8.3 short names (<stem>.OFF <-> <stem>.wlm.disabled) and
+ * lowercases uppercase SFN entries strictly for Fenestra module paths under
+ * A:\FENESTRA\ across open, rename, unlink, and directory enumeration.
+ * Public camera.card.* bindings stay bound to raw unmodified firmware calls so
+ * general filesystem APIs never rewrite ordinary .off files (FS-01/02/03).
  */
 
 #ifdef FX_PORT_SHIM_TEST
-extern char fx_port_shim_test_active_drive(void);
 extern int32_t fx_port_shim_test_open(const char *, uint32_t, uint32_t);
 extern uint32_t fx_port_shim_test_unlink(const char *);
 extern uint32_t fx_port_shim_test_dir_open(const char *, int32_t *);
@@ -41,16 +40,8 @@ extern uint32_t fx_port_shim_test_rename(const char *, const char *);
 #endif
 
 static inline char fx_port_active_drive(void) {
-#ifdef FX_PORT_SHIM_TEST
-    char d = fx_port_shim_test_active_drive();
-    return (d == 'B') ? 'B' : 'A';
-#else
-    uint32_t v = atomic_load_explicit(
-        (const _Atomic uint32_t *)(uintptr_t)UINT64_C(0x401ff010),
-        memory_order_acquire);
-    return ((v & UINT32_C(0xffffff00)) == UINT32_C(0x46584400) &&
-            (v & 0xffu) == (uint32_t)'B') ? 'B' : 'A';
-#endif
+    /* Compatibility helper: Fenestra boots exclusively from physical slot 0 ('A'). */
+    return 'A';
 }
 
 static inline char fx_port_ascii_lower(char c) {
@@ -68,23 +59,9 @@ static inline int fx_port_is_fenestra_path(const char *path) {
     return next == '\0' || next == '\\' || next == '/';
 }
 
-static inline const char *fx_port_rewrite_drive(const char *path, char *buf, size_t cap) {
-    if (!path || !buf || cap < 3u) return path;
-    char drv = fx_port_active_drive();
-    if (drv == 'A' || !fx_port_is_fenestra_path(path)) return path;
-    size_t i = 0u;
-    for (; path[i]; ++i) {
-        if (i + 1u >= cap) return path;
-        buf[i] = path[i];
-    }
-    buf[i] = '\0';
-    buf[0] = drv;
-    return buf;
-}
-
 static inline int fx_port_disabled_to_off(const char *path, char *out, size_t cap) {
     static const char suffix[] = ".wlm.disabled";
-    if (!path || !out) return 0;
+    if (!path || !out || !fx_port_is_fenestra_path(path)) return 0;
     size_t len = 0u;
     while (path[len]) {
         if (len >= 255u) return 0;
@@ -94,6 +71,10 @@ static inline int fx_port_disabled_to_off(const char *path, char *out, size_t ca
     size_t stem_end = len - 13u;
     char prev = path[stem_end - 1u];
     if (prev == '\\' || prev == '/' || prev == ':') return 0;
+    /* Only translate direct children of A:\FENESTRA\ (no subdirectories). */
+    for (size_t i = 12u; i < stem_end; ++i) {
+        if (path[i] == '\\' || path[i] == '/') return 0;
+    }
     for (size_t i = 0u; i < 13u; ++i) {
         if (fx_port_ascii_lower(path[stem_end + i]) != suffix[i]) return 0;
     }
@@ -107,39 +88,8 @@ static inline int fx_port_disabled_to_off(const char *path, char *out, size_t ca
     return 1;
 }
 
-#if defined(FX_PORT_SHIM_TEST) || defined(FX_PORT_CARD_OPEN)
-static inline int32_t fx_port_card_open(const char *path, uint32_t flags, uint32_t attr) {
-    char pbuf[256];
-    const char *p = fx_port_rewrite_drive(path, pbuf, sizeof(pbuf));
-    int32_t fd = FX_PORT_SHIM_RAW_OPEN(p, flags, attr);
-    if (fd < 0 && flags == 0u) {
-        uint32_t err = (uint32_t)fd;
-        if (err == UINT32_C(0x80001001) || err == UINT32_C(0x80000010)) {
-            char alt[256];
-            if (fx_port_disabled_to_off(p, alt, sizeof(alt))) {
-                int32_t fd2 = FX_PORT_SHIM_RAW_OPEN(alt, flags, attr);
-                if (fd2 >= 0 || err == UINT32_C(0x80001001)) return fd2;
-            }
-        }
-    }
-    return fd;
-}
-
-static inline uint32_t fx_port_card_unlink(const char *path) {
-    char pbuf[256];
-    const char *p = fx_port_rewrite_drive(path, pbuf, sizeof(pbuf));
-    return FX_PORT_SHIM_RAW_UNLINK(p);
-}
-
-static inline uint32_t fx_port_card_dir_open(const char *path, int32_t *fd) {
-    char pbuf[256];
-    const char *p = fx_port_rewrite_drive(path, pbuf, sizeof(pbuf));
-    return FX_PORT_SHIM_RAW_DIR_OPEN(p, fd);
-}
-
-static inline uint32_t fx_port_card_dir_next(int32_t fd, void *entry) {
-    uint32_t r = FX_PORT_SHIM_RAW_DIR_NEXT(fd, entry);
-    if (r != 0u || !entry) return r;
+static inline void fx_port_translate_module_dirent(void *entry) {
+    if (!entry) return;
     uint8_t *d = (uint8_t *)entry;
     static const char suffix[] = ".wlm.disabled";
     if (d[14] == 0u && d[15] == 0u) {
@@ -189,21 +139,55 @@ static inline uint32_t fx_port_card_dir_next(int32_t fd, void *entry) {
             d[15u + (stem + 13u) * 2u] = 0u;
         }
     }
+}
+
+#if defined(FX_PORT_SHIM_TEST) || defined(FX_PORT_CARD_OPEN)
+static inline int32_t fx_port_card_open(const char *path, uint32_t flags, uint32_t attr) {
+    int32_t fd = FX_PORT_SHIM_RAW_OPEN(path, flags, attr);
+    if (fd < 0 && flags == 0u) {
+        uint32_t err = (uint32_t)fd;
+        if (err == UINT32_C(0x80001001) || err == UINT32_C(0x80000010)) {
+            char alt[256];
+            if (fx_port_disabled_to_off(path, alt, sizeof(alt))) {
+                int32_t fd2 = FX_PORT_SHIM_RAW_OPEN(alt, flags, attr);
+                if (fd2 >= 0 || err == UINT32_C(0x80001001)) return fd2;
+            }
+        }
+    }
+    return fd;
+}
+
+static inline uint32_t fx_port_card_unlink(const char *path) {
+    uint32_t r = FX_PORT_SHIM_RAW_UNLINK(path);
+    if (r == UINT32_C(0x80001001) || r == UINT32_C(0x80000010)) {
+        char alt[256];
+        if (fx_port_disabled_to_off(path, alt, sizeof(alt))) {
+            uint32_t r2 = FX_PORT_SHIM_RAW_UNLINK(alt);
+            if (r2 == 0u || r == UINT32_C(0x80001001)) return r2;
+        }
+    }
+    return r;
+}
+
+static inline uint32_t fx_port_card_dir_open(const char *path, int32_t *fd) {
+    return FX_PORT_SHIM_RAW_DIR_OPEN(path, fd);
+}
+
+static inline uint32_t fx_port_card_dir_next(int32_t fd, void *entry) {
+    uint32_t r = FX_PORT_SHIM_RAW_DIR_NEXT(fd, entry);
+    if (r == 0u) fx_port_translate_module_dirent(entry);
     return r;
 }
 
 static inline uint32_t fx_port_card_rename(const char *from, const char *to) {
-    char fbuf[256], tbuf[256];
-    const char *f = fx_port_rewrite_drive(from, fbuf, sizeof(fbuf));
-    const char *t = fx_port_rewrite_drive(to, tbuf, sizeof(tbuf));
-    uint32_t r = FX_PORT_SHIM_RAW_RENAME(f, t);
+    uint32_t r = FX_PORT_SHIM_RAW_RENAME(from, to);
     if (r == 0u) return 0u;
     char falt[256], talt[256];
-    int f_off = fx_port_disabled_to_off(f, falt, sizeof(falt));
-    int t_off = fx_port_disabled_to_off(t, talt, sizeof(talt));
+    int f_off = fx_port_disabled_to_off(from, falt, sizeof(falt));
+    int t_off = fx_port_disabled_to_off(to, talt, sizeof(talt));
     if ((f_off || t_off) &&
         (r == UINT32_C(0x80001001) || (r == UINT32_C(0x80000010) && f_off))) {
-        return FX_PORT_SHIM_RAW_RENAME(f_off ? falt : f, t_off ? talt : t);
+        return FX_PORT_SHIM_RAW_RENAME(f_off ? falt : from, t_off ? talt : to);
     }
     return r;
 }

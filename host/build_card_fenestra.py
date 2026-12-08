@@ -205,12 +205,14 @@ def make_port_source(out,plan,core,original,boot_site):
     from inspect_nor_resource import verify_nor_resource
     from inspect_nor_cpu import merge_byte_ranges, verify_nor_cpu
     from inspect_nor_layout import decode_layout
+    from inspect_card_format import inspect_card_format
     from displaced import SITES as DISPLACED_SITES
     decode=Cs(CS_ARCH_ARM64,CS_MODE_ARM)
     routes=plan['routes']
     target=plan['target']
     resource=verify_nor_resource(target,original)
     nor_cpu=verify_nor_cpu(target,original)
+    card_fmt=inspect_card_format(target,original)
     nor_layout=decode_layout(original,TARGETS[target]['nor_layout_offset'],BASE)
     [code_end]=[row['mapped_end'] for row in nor_layout if row['name']=='SOLID']
     nor_end=nor_layout[-1]['mapped_end']
@@ -228,7 +230,9 @@ def make_port_source(out,plan,core,original,boot_site):
             dict(site=nor_cpu['callback_wrapper'],symbol='fx_card_nor_callback_gate',link=False,before=nor_cpu['callback_wrapper_before']),
             dict(site=nor_cpu['mmu_unmap'],symbol='fx_card_nor_mmu_unmap_gate',link=False,before=nor_cpu['mmu_unmap_before']),
             dict(site=nor_cpu['mmu_map'],symbol='fx_card_nor_mmu_map_gate',link=False,before=nor_cpu['mmu_map_before']),
-            dict(site=nor_cpu['mmu_protect'],symbol='fx_card_nor_mmu_protect_gate',link=False,before=nor_cpu['mmu_protect_before'])]
+            dict(site=nor_cpu['mmu_protect'],symbol='fx_card_nor_mmu_protect_gate',link=False,before=nor_cpu['mmu_protect_before']),
+            dict(site=card_fmt['format_site'],symbol='fx_card_safe_format_gate',link=False,before=card_fmt['format_before']),
+            dict(site=card_fmt['format_mbr_site'],symbol='fx_card_safe_format_mbr_gate',link=False,before=card_fmt['format_mbr_before'])]
     routes.sort(key=lambda row:row['site'])
     [dispatch]=[row['symbol'] for row in routes if row['site']==boot_site]
     assembly=['.section .fx_card_header,"a",%progbits','.p2align 3',
@@ -307,6 +311,47 @@ def make_port_source(out,plan,core,original,boot_site):
             'mov x0,x19','ldp x19,x20,[sp,#16]','ldp x29,x30,[sp],#96','ret',
             '.p2align 2',f'{orig}:',
             f'.inst {int.from_bytes(bytes.fromhex(before_hex),"little"):#x}',f'b {tail}'))
+    for gate,site_addr,before_hex in (
+        ('fx_card_safe_format_gate',card_fmt['format_site'],card_fmt['format_before']),
+        ('fx_card_safe_format_mbr_gate',card_fmt['format_mbr_site'],card_fmt['format_mbr_before']),
+    ):
+        tail=absolute(f'{gate}_tail',site_addr+4)
+        assembly.extend(('.p2align 2',f'.global {gate}',f'{gate}:',
+            'stp x29,x30,[sp,#-80]!',
+            'stp x0,x1,[sp,#16]','stp x2,x3,[sp,#32]','stp x4,x5,[sp,#48]',
+            'str wzr,[sp,#64]','add x1,sp,#64',
+            'bl fx_card_port_safe_format',
+            f'cbz w0,{gate}_pass',
+            'ldr w0,[sp,#64]','ldp x29,x30,[sp],#80','ret',
+            f'{gate}_pass:',
+            'ldp x0,x1,[sp,#16]','ldp x2,x3,[sp,#32]','ldp x4,x5,[sp,#48]',
+            'ldp x29,x30,[sp],#80',
+            f'.inst {int.from_bytes(bytes.fromhex(before_hex),"little"):#x}',f'b {tail}'))
+    port_cfg=TARGETS[target]['port']
+    media_literals=','.join(json.dumps(d) for d in card_fmt['media_dirs'])
+    (out/'card_safe_format_port.c').write_text(
+        '#include "fenestra_safe_format.h"\n'
+        'extern int fx_port_safe_format_enabled(void);\n'
+        f'static const char *const fx_port_media_dirs[] = {{{media_literals}}};\n'
+        'static const FxSafeFormatIO fx_port_safe_format_io = {\n'
+        '    .enabled = fx_port_safe_format_enabled,\n'
+        f'    .allocate = (void *(*)(uint32_t, uint32_t))(uintptr_t)UINT64_C({port_cfg["HEAP_ALLOCATE"]:#x}),\n'
+        f'    .release = (void (*)(void *))(uintptr_t)UINT64_C({port_cfg["HEAP_RELEASE"]:#x}),\n'
+        f'    .dir_open = (uint32_t (*)(const char *, int32_t *))(uintptr_t)UINT64_C({port_cfg["CARD_DIR_OPEN"]:#x}),\n'
+        f'    .dir_next = (uint32_t (*)(int32_t, void *))(uintptr_t)UINT64_C({port_cfg["CARD_DIR_NEXT"]:#x}),\n'
+        f'    .dir_close = (uint32_t (*)(int32_t))(uintptr_t)UINT64_C({port_cfg["CARD_DIR_CLOSE"]:#x}),\n'
+        f'    .unlink = (uint32_t (*)(const char *))(uintptr_t)UINT64_C({port_cfg["CARD_UNLINK"]:#x}),\n'
+        f'    .rmdir = (uint32_t (*)(const char *))(uintptr_t)UINT64_C({card_fmt["rmdir"]:#x}),\n'
+        f'    .mkdir = (uint32_t (*)(const char *))(uintptr_t)UINT64_C({card_fmt["mkdir"]:#x}),\n'
+        f'    .setattr = (uint32_t (*)(const char *, uint32_t))(uintptr_t)UINT64_C({card_fmt["setattr"]:#x}),\n'
+        '    .media_dirs = fx_port_media_dirs,\n'
+        f'    .media_dir_count = {len(card_fmt["media_dirs"])}u,\n'
+        '};\n'
+        'int fx_card_port_safe_format(const char *drive, uint32_t *status_out) {\n'
+        '    return fx_safe_format_handle(&fx_port_safe_format_io, drive, status_out);\n'
+        '}\n',
+        encoding='ascii',
+    )
     route_ranges=[(row['site'],row['site']+(16 if row['site'] in displaced_16 else 4)) for row in routes]
     resource_ranges=[
         (resource['getter'],resource['getter']+20),
@@ -405,7 +450,8 @@ def build_port(target,firmware,core_dir,destination,*,native_capture=True,sensor
     objects=native_objects(native,plan)
     source,imports,dispatch,definitions=make_port_source(out,plan,core,original,site)
     at=core['port_address']
-    image,table=link(out,'port',(source,imports,'src/card_boot_native.c','src/card_port_install.c'),
+    safe_fmt_port=(out/'card_safe_format_port.c').relative_to(ROOT).as_posix()
+    image,table=link(out,'port',(source,imports,'src/card_boot_native.c','src/card_port_install.c','src/card_safe_format.c',safe_fmt_port),
         at,'fx_card_port_install',objects=objects,defines=(f'FX_BOOT_ZR={int(target=="zr-c110")}',),
         flags=('--gc-sections',*plan['roots'],*definitions,f'--defsym=__fx_core_code_begin={ADDRESS:#x}'),
         tail='__fx_core_code_end = .; __fx_c110_code_end = .;')
@@ -429,7 +475,8 @@ def build_port(target,firmware,core_dir,destination,*,native_capture=True,sensor
     report=dict(target=target,firmware_tag=tag,core_sha256=core['core_sha256'],boot_sha256=sha(payload),
                 boot_file=boot_path.relative_to(out).as_posix(),
                 application_sha256=profile['sha256'],port_sha256=sha(image),port_bytes=len(image),
-                port_address=at,port_file=path.relative_to(out).as_posix(),routes=len(plan['routes'])+8,
-                nor_pointer_redirect=True,nor_copy_redirect=True,nor_cpu_xip=True,nor_global_solid=True)
+                port_address=at,port_file=path.relative_to(out).as_posix(),routes=len(plan['routes'])+10,
+                nor_pointer_redirect=True,nor_copy_redirect=True,nor_cpu_xip=True,nor_global_solid=True,
+                safe_format_protection=True)
     (out/'build.json').write_text(json.dumps(report,indent=2)+'\n',encoding='ascii')
     return report

@@ -1,8 +1,9 @@
-"""Native RTOS register, translation and DRAM monitor over Fenestra PTP.
+"""Native RTOS register, translation, DRAM monitor, and binary loader over Fenestra PTP.
 
-Native command and eight-integer-argument call jobs use the target's original
-parser and a dedicated task. Cancellation does not kill arbitrary native code. Memory and function-call
-addresses are passed directly to the native debugger without region policy.
+Native command, eight-integer-argument call, and uploaded custom AArch64 binary
+jobs (op=9) run on a dedicated RTOS task. Custom debug/trace binaries replace
+hardcoded firmware trace hooks when needed. Cancellation does not kill arbitrary
+native code.
 """
 import argparse
 import hashlib
@@ -10,7 +11,10 @@ import json
 from pathlib import Path
 import struct
 import time
+import zlib
 from ptp_client import Client
+
+BIN_MAX_BYTES = 1024 * 1024
 
 
 class RtosDebug:
@@ -19,9 +23,13 @@ class RtosDebug:
     def registers(self):
         raw=self.request(0)
         if len(raw)!=96 or raw[:8]!=b'FXT1\x01\0\0\0':raise ValueError('RTOS monitor schema')
+        caps,=struct.unpack_from('<I',raw,8)
         names=('CurrentEL','DAIF','TTBR0_EL1','TTBR1_EL1','TCR_EL1','MAIR_EL1','VBAR_EL1',
                'TPIDRRO_EL0','CNTPCT_EL0','CNTFRQ_EL0')
-        return dict(zip(names,(f'0x{x:x}' for x in struct.unpack_from('<10Q',raw,16))))
+        out=dict(zip(names,(f'0x{x:x}' for x in struct.unpack_from('<10Q',raw,16))))
+        out['capabilities']=caps
+        out['binary_loader']=bool(caps&64)
+        return out
     def translate(self,address,write=False):
         par=struct.unpack('<Q',self.request(1,struct.pack('<QI',address,int(write))))[0]
         return dict(par=f'0x{par:016x}',fault=bool(par&1),physical=None if par&1 else
@@ -98,6 +106,74 @@ class RtosDebug:
         if not 0<job<1<<32:raise ValueError('RTOS job identifier')
         if self.request(8,struct.pack('<I',job)):raise ValueError('RTOS cancel schema')
 
+    def bin_info(self):
+        raw=self.request(9,struct.pack('<I',0))
+        if len(raw)<16:raise ValueError('RTOS binary info schema')
+        max_slots,max_bytes,page_bytes,active=struct.unpack_from('<4I',raw,0)
+        if len(raw)!=16+max_slots*24:raise ValueError('RTOS binary slot table length')
+        states=('empty','rw','rx')
+        slots=[]
+        for i in range(max_slots):
+            addr,span,size,st,_=struct.unpack_from('<Q4I',raw,16+i*24)
+            slots.append(dict(slot=i,address=f'0x{addr:x}' if addr else None,
+                              span=span,bytes=size,state=states[st] if st<3 else str(st)))
+        return dict(max_slots=max_slots,max_bytes=max_bytes,page_bytes=page_bytes,
+                    active=active,slots=slots)
+
+    def bin_alloc(self,size):
+        if not 1<=size<=BIN_MAX_BYTES:raise ValueError(f'binary size must be 1..{BIN_MAX_BYTES}')
+        raw=self.request(9,struct.pack('<II',1,size))
+        if len(raw)!=16:raise ValueError('RTOS binary alloc schema')
+        slot,span,address=struct.unpack('<IIQ',raw)
+        return dict(slot=slot,span=span,address=address)
+
+    def bin_prepare(self,slot,crc32=None,writable=False):
+        if not 0<=slot<1<<32:raise ValueError('uint32 slot required')
+        flags=(1 if crc32 is not None else 0)|(2 if writable else 0)
+        want=0 if crc32 is None else (crc32&0xffffffff)
+        raw=self.request(9,struct.pack('<IIII',2,slot,flags,want))
+        if len(raw)!=16:raise ValueError('RTOS binary prepare schema')
+        address,size,actual_crc=struct.unpack('<QII',raw)
+        return dict(slot=slot,address=address,bytes=size,crc32=f'0x{actual_crc:08x}')
+
+    def bin_free(self,slot):
+        if not 0<=slot<1<<32:raise ValueError('uint32 slot required')
+        if self.request(9,struct.pack('<II',3,slot)):raise ValueError('RTOS binary free schema')
+
+    def load_exec(self,image,entry_offset=0,args=(),timeout_ms=5000,keep=False,writable=False,stream=None):
+        """Allocate executable DDR, upload raw AArch64 binary, verify CRC-32, run, optionally free."""
+        if not 4<=len(image)<=BIN_MAX_BYTES:
+            raise ValueError(f'binary image must be 4..{BIN_MAX_BYTES} bytes')
+        if entry_offset%4 or not 0<=entry_offset<=len(image)-4:
+            raise ValueError('invalid 4-byte-aligned entry offset')
+        alloc=self.bin_alloc(len(image))
+        slot,addr=alloc['slot'],alloc['address']
+        freed=False
+        try:
+            for off in range(0,len(image),1008):
+                self.write(addr+off,image[off:off+1008])
+            crc=zlib.crc32(image)&0xffffffff
+            prep=self.bin_prepare(slot,crc32=crc,writable=writable)
+            job=self.submit_call(addr+entry_offset,args,timeout_ms)
+            res=self.wait_job(job,timeout=timeout_ms/1000+2 if timeout_ms else 0,stream=stream)
+            if res['phase']==3:
+                self.acknowledge(job)
+                if not keep:
+                    self.bin_free(slot)
+                    freed=True
+            res['slot']=slot
+            res['address']=f'0x{addr:x}'
+            res['entry']=f'0x{addr+entry_offset:x}'
+            res['bytes']=len(image)
+            res['crc32']=prep['crc32']
+            res['retained']=not freed
+            return res
+        except Exception:
+            if not keep and not freed:
+                try:self.bin_free(slot)
+                except Exception:pass
+            raise
+
     def wait_job(self,job,timeout=32.0,stream=None):
         if timeout<0:raise ValueError('negative host wait')
         end=time.monotonic()+timeout if timeout else None;offset=0;output=bytearray()
@@ -118,10 +194,15 @@ class RtosDebug:
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('command',choices=['registers','translate','read','write','dump','status','execute','shell','call','ack','cancel'])
+    p.add_argument('command',choices=['registers','translate','read','write','dump','status','execute','shell','call','ack','cancel','load-exec','bin-list','bin-free'])
     p.add_argument('--address',type=lambda v:int(v,0))
     p.add_argument('--count',type=lambda v:int(v,0),default=256)
     p.add_argument('--hex')
+    p.add_argument('--binary',type=Path,help='flat position-independent AArch64 binary for load-exec')
+    p.add_argument('--entry-offset',type=lambda v:int(v,0),default=0)
+    p.add_argument('--keep',action='store_true',help='retain loaded binary slot after execution returns')
+    p.add_argument('--writable',action='store_true',help='map staged binary RWX instead of default RX')
+    p.add_argument('--slot',type=int,help='staged binary slot index for bin-free')
     p.add_argument('--output',type=Path)
     p.add_argument('--write-translation',action='store_true')
     p.add_argument('--line',help='native RTOS command, e.g. echo Fenestra')
@@ -132,6 +213,8 @@ def main():
     if a.command in ('translate','read','write','dump','call') and (a.address is None or not 0<=a.address<1<<64):p.error('uint64 --address required')
     if a.command=='execute' and not a.line:p.error('execute requires --line')
     if a.command in ('ack','cancel') and (a.job is None or not 0<a.job<1<<32):p.error('ack/cancel requires uint32 --job')
+    if a.command=='load-exec' and not a.binary:p.error('load-exec requires --binary')
+    if a.command=='bin-free' and a.slot is None:p.error('bin-free requires --slot')
     if not 0<=a.timeout_ms<1<<32:p.error('uint32 timeout required; 0 waits without a host deadline')
     if a.command=='write' and not a.hex:p.error('write requires --hex')
     if a.output and (a.output.exists() or a.output.is_symlink()):p.error('output already exists')
@@ -150,6 +233,14 @@ def main():
         client=Client(transport);client.hello();debug=RtosDebug(client)
         if a.command=='registers':result=debug.registers()
         elif a.command=='status':result=debug.job_status()
+        elif a.command=='bin-list':result=debug.bin_info()
+        elif a.command=='bin-free':debug.bin_free(a.slot);result=dict(freed=a.slot)
+        elif a.command=='load-exec':
+            image=a.binary.read_bytes()
+            result=debug.load_exec(image,entry_offset=a.entry_offset,args=a.arg,
+                timeout_ms=a.timeout_ms,keep=a.keep,writable=a.writable,
+                stream=lambda chunk:print(chunk.decode('utf-8',errors='replace'),end='',flush=True))
+            result.pop('output',None)
         elif a.command=='ack':debug.acknowledge(a.job);result=dict(acknowledged=a.job)
         elif a.command=='cancel':debug.cancel(a.job);result=debug.job_status()
         elif a.command in ('execute','call','shell'):

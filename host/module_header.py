@@ -97,7 +97,7 @@ def validate_package(data, identity, *, capabilities=0x7f0000):
         if (kind != 1 or at & 7 or at in seen or not inside(at, 8, 2)
                 or value > 0xffffffff or not inside(value, 1, 1)):
             raise ValueError('invalid module relocation')
-        if native and seen and at<=previous:raise ValueError("native relocations must be sorted")
+        if seen and at<=previous:raise ValueError("module relocations must be strictly ascending")
         previous=at
         seen.add(at)
     return dict(package_bytes=size, image_bytes=image, entry_offset=entry,

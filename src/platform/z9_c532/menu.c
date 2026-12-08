@@ -50,7 +50,7 @@ extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
 typedef struct {
     FxNativeDescriptor setup;
     uint32_t magic;
-    _Atomic uint32_t installed, menu_attached, menu_claiming;
+    _Atomic uint32_t installed, menu_attached, menu_claiming, safe_format_off;
     _Atomic uint32_t activation, phase, error, shutdown, retry;
     FxNativeRow rows[FX_PORT_SETUP_STOCK_ROW_COUNT + 2u];
     uintptr_t events[FX_PORT_SETUP_STOCK_ROW_COUNT + 2u];
@@ -356,6 +356,11 @@ static uint32_t page_opened(void *context) {
         } else if(row==0x7ff7u) {
             value=TEXT+(atomic_load(&s->ptp.enabled)?14u:15u);
             enabled=fx_z9_menu_ptp_active();
+#ifdef FX_CARD_PORT_INPUTS
+        } else if(row==0x7ff8u) {
+            value=TEXT+(!atomic_load(&s->safe_format_off)?14u:15u);
+            enabled=1;
+#endif
         }
         (void)fx_native_text_prepare(&ui_text_profile, page, row, rows[i].word[0], value, enabled,u);
     }
@@ -381,7 +386,7 @@ static void refresh_core(State *s) {
             void *row=FN(FX_PORT_GUI_FIND_ROW,void *(*)(uint32_t,void *))(rows[i].word[6],content);
             if(!row)continue;
             FN(FX_PORT_GUI_MARK_DIRTY,void (*)(void *,uint32_t))(row,1u);
-            if(rows[i].word[6]==0x7ff2u || rows[i].word[6]==0x7ff5u || rows[i].word[6]==0x7ff7u) {
+            if(rows[i].word[6]==0x7ff2u || rows[i].word[6]==0x7ff5u || rows[i].word[6]==0x7ff7u || rows[i].word[6]==0x7ff8u) {
                 void *value=FN(FX_PORT_GUI_ROW_CHILD,void *(*)(void *,uint32_t))(row,FX_PORT_GUI_VALUE_CHILD_ID);
                 if(value)FN(FX_PORT_GUI_MARK_DIRTY,void (*)(void *,uint32_t))(value,1u);
             }
@@ -834,6 +839,18 @@ static uint32_t usb_toggle(void *p) {
     if(!next)fx_linux_revoke();
     refresh_core(s);return 1u;
 }
+#ifdef FX_CARD_PORT_INPUTS
+int fx_port_safe_format_enabled(void) {
+    State *s=state();
+    return !s || !atomic_load_explicit(&s->safe_format_off,memory_order_acquire);
+}
+static uint32_t safe_format_toggle(void *p) {
+    (void)p;State *s=state();if(!s)return 1u;
+    uint32_t next=atomic_load_explicit(&s->safe_format_off,memory_order_acquire)?0u:1u;
+    atomic_store_explicit(&s->safe_format_off,next,memory_order_release);
+    refresh_core(s);return 1u;
+}
+#endif
 static uint32_t manage_modules(void *p) {
     (void)p;State *s=state();if(!s || atomic_load(&s->shutdown))return 0u;
     if(!s->management) {
@@ -939,10 +956,14 @@ static void try_install_menu(void) {
                             {TEXT + 11u, 0x7ff4u, 1, 0, (uintptr_t)manage_modules, FX_NATIVE_MANAGER_PAGE_BASE},
                             {TEXT + 12u, 0x7ff5u, 1, 1, (uintptr_t)noop, FX_NATIVE_STARTUP_AUTO_PAGE},
                             {TEXT + 20u, 0x7ff7u, 0, 1, (uintptr_t)usb_toggle, profile.stay},
+#ifdef FX_CARD_PORT_INPUTS
+                            {TEXT + 23u, 0x7ff8u, 0, 1, (uintptr_t)safe_format_toggle, profile.stay},
+#endif
                             {TEXT + 4u, 0x7ff3u, 0, 0, (uintptr_t)noop, profile.back}};
     FxNativeEntry wonder[] = {{TEXT + 5u, 0x7fc0u, 0, 0, (uintptr_t)noop, profile.stay},
                               {TEXT + 4u, 0x7ff3u, 0, 0, (uintptr_t)noop, profile.back}};
-    if (fx_native_menu_build(&s->core, &profile, FENESTRA, TEXT, core, 6u, callbacks) != FX_OK ||
+    if (fx_native_menu_build(&s->core, &profile, FENESTRA, TEXT, core,
+                             (uint32_t)(sizeof(core) / sizeof(core[0])), callbacks) != FX_OK ||
         fx_native_menu_build(&s->wonder, &profile, WONDER, TEXT + 1u, wonder, 2u, callbacks) != FX_OK) {
         atomic_store(&s->menu_claiming, 0u);
         return;
@@ -1073,6 +1094,9 @@ static void fx_z9_menu_text_impl(int32_t language, int32_t id, const uint16_t **
         case 20:LABEL("USB Debug");break;
         case 21:LABEL("Previous");break;
         case 22:LABEL("Next");break;
+#ifdef FX_CARD_PORT_INPUTS
+        case 23:LABEL("Safe format");break;
+#endif
         case 24:LABEL("UI resources unavailable");break;
         case 25:LABEL("Retry");break;
         case 10:

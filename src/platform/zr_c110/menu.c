@@ -99,9 +99,17 @@ extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
 #ifdef FX_PLATFORM_PROFILE
 #undef ROW_COUNT
 #ifdef FX_C110_FAULT_TEST
+#ifdef FX_CARD_PORT_INPUTS
+#define ROW_COUNT 7u
+#else
+#define ROW_COUNT 6u
+#endif
+#else
+#ifdef FX_CARD_PORT_INPUTS
 #define ROW_COUNT 6u
 #else
 #define ROW_COUNT 5u
+#endif
 #endif
 #endif
 #define MAGIC 0x46584331u
@@ -114,7 +122,7 @@ typedef FxNativePage Page;
 typedef struct {
     Descriptor setup;
     uint32_t magic;
-    _Atomic uint32_t installed,menu_attached,menu_claiming;
+    _Atomic uint32_t installed,menu_attached,menu_claiming,safe_format_off;
     uint32_t page_requests,text_requests,activation_requests;
     uint32_t last_action;
     FxSettings settings;
@@ -758,6 +766,21 @@ static uint32_t usb_toggle(void *context) {
     }
     return s?1u:0u;
 }
+#ifdef FX_CARD_PORT_INPUTS
+int fx_port_safe_format_enabled(void) {
+    State *s=state();
+    return !s || !atomic_load_explicit(&s->safe_format_off,memory_order_acquire);
+}
+static uint32_t safe_format_toggle(void *context) {
+    (void)context;State *s=state();
+    if(s) {
+        uint32_t next=atomic_load_explicit(&s->safe_format_off,memory_order_acquire)?0u:1u;
+        atomic_store_explicit(&s->safe_format_off,next,memory_order_release);
+        (void)fx_c110_display_refresh_text(&s->page,0x7ffau,GUARD_ID);
+    }
+    return s?1u:0u;
+}
+#endif
 
 static State *ensure_early_state(void) {
     State *existing=state();
@@ -855,6 +878,9 @@ static int attach(void) {
     s->descriptor.rows=(uintptr_t)s->rows;
     s->descriptor.events=(uintptr_t)s->events;
     const uint32_t ids[]={ACTIVATE_ID,USB_ID,AUTO_ID,
+#ifdef FX_CARD_PORT_INPUTS
+        GUARD_ID,
+#endif
 #ifdef FX_PLATFORM_PROFILE
         MANAGE_ID,
 #endif
@@ -873,7 +899,7 @@ static int attach(void) {
         if(ids[r]!=BACK_ID && ids[r]!=FAULT_ID)
             s->rows[r].word[4]|=1u; /* Original value child, independent of label. */
         s->rows[r].word[6]=ids[r]==ACTIVATE_ID?0x7ff1u:ids[r]==USB_ID?0x7ff3u:
-            ids[r]==AUTO_ID?0x7ff8u:ids[r]==FAULT_ID?0x7ff6u:0x7ff5u;
+            ids[r]==AUTO_ID?0x7ff8u:ids[r]==GUARD_ID?0x7ffau:ids[r]==FAULT_ID?0x7ff6u:0x7ff5u;
 #ifdef FX_PLATFORM_PROFILE
         if(ids[r]==MANAGE_ID){s->rows[r].word[4]|=0x40u;s->rows[r].word[4]&=~1u;s->rows[r].word[6]=0x7ffcu;}
 #endif
@@ -883,6 +909,9 @@ static int attach(void) {
             if(e==0x2b7u || e==0x2bcu || e==0x2d0u || e==0x2dfu) {
                 s->row_events[r][i].callback=ids[r]==ACTIVATE_ID?(uintptr_t)activate:ids[r]==USB_ID?(uintptr_t)usb_toggle:
                     ids[r]==AUTO_ID?(uintptr_t)auto_toggle:
+#ifdef FX_CARD_PORT_INPUTS
+                    ids[r]==GUARD_ID?(uintptr_t)safe_format_toggle:
+#endif
 #ifdef FX_PLATFORM_PROFILE
                     ids[r]==MANAGE_ID?(uintptr_t)manage_modules:
 #endif
@@ -1112,6 +1141,9 @@ uint32_t fx_c110_menu_row_state(uint32_t row_id,int *enabled) {
     case 0x7ff3u:*enabled=active;return VALUE_BASE+1u;
     case 0x7ff8u:return VALUE_BASE+2u;
     case 0x7ff9u:return VALUE_BASE+3u;
+#ifdef FX_CARD_PORT_INPUTS
+    case 0x7ffau:return VALUE_BASE+4u;
+#endif
     case 0x7ff4u:*enabled=active;return VALUE_BASE+5u;
     default:return 0;
     }
@@ -1185,6 +1217,9 @@ static void fx_c110_menu_text_impl(int32_t language,int32_t id,const uint16_t **
         case USB_ID:CHOOSE("USB Debug");break;
         case BACK_ID:CHOOSE("Back");break;
         case AUTO_ID:CHOOSE("Auto activate");break;
+#ifdef FX_CARD_PORT_INPUTS
+        case GUARD_ID:CHOOSE("Safe format");break;
+#endif
 #ifdef FX_PLATFORM_PROFILE
         case MANAGE_ID:CHOOSE("Modules");break;
         case APPS_PREVIOUS_ID:CHOOSE("Previous");break;
@@ -1208,6 +1243,10 @@ static void fx_c110_menu_text_impl(int32_t language,int32_t id,const uint16_t **
             if(fx_c110_menu_ptp_active() && atomic_load(&s->ptp.enabled)){CHOOSE("On");}else{CHOOSE("Off");}break;
         case VALUE_BASE+2u:
             if(desired&FX_STARTUP_AUTO){CHOOSE("On");}else{CHOOSE("Off");}break;
+#ifdef FX_CARD_PORT_INPUTS
+        case VALUE_BASE+4u:
+            if(!atomic_load_explicit(&s->safe_format_off,memory_order_acquire)){CHOOSE("On");}else{CHOOSE("Off");}break;
+#endif
 #ifdef FX_C110_FAULT_TEST
         case VALUE_BASE+3u:
             if((boot==FX_STARTUP_RUNNING || boot==FX_STARTUP_ARMED) && ((desired^current)&FX_STARTUP_DEMO)) {

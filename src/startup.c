@@ -116,6 +116,50 @@ FxResult fx_startup_configure(FxStartup *s,const FxStartupIO *io,uint32_t desire
     s->desired=desired;
     s->error=FX_OK;return FX_OK;
 }
+static int is_foreign_record(const uint8_t *p,uint32_t bytes,int flag,uint32_t identity) {
+    return bytes==FX_STARTUP_RECORD && !memcmp(p,flag?"FXBOOT1\0":"FXCONF1\0",8u) &&
+           u32(p+60)==crc(p) && u32(p+8)!=identity;
+}
+FxResult fx_startup_reset(FxStartup *s,const FxStartupIO *io,uint32_t desired) {
+    if(!s || !io_valid(io) || desired&~3u ||
+       (s->phase!=FX_STARTUP_IO_ERROR && s->phase!=FX_STARTUP_READY) || s->owned)
+        return FX_STATE;
+    uint8_t buf[65],next[64];uint32_t bytes=0u;
+    int present[2]={0,0};
+    /* First pass: verify no slot holds a valid foreign-identity record and no raw IO error occurs. */
+    for(uint32_t i=0u;i<2u;++i) {
+        FxResult r=io->read(io->context,FX_STARTUP_CFG0+i,buf,65u,&bytes);
+        if(r==FX_EMPTY)continue;
+        if(r!=FX_OK)return failure(s,r);
+        if(is_foreign_record(buf,bytes,0,s->record_identity))return failure(s,FX_INTEGRITY);
+        present[i]=1;
+    }
+    FxResult fr=io->read(io->context,FX_STARTUP_FLAG,buf,65u,&bytes);
+    if(fr!=FX_OK && fr!=FX_EMPTY)return failure(s,fr);
+    int flag_present=(fr==FX_OK);
+    if(flag_present && (desired&FX_STARTUP_AUTO) && is_foreign_record(buf,bytes,1,s->record_identity))
+        return failure(s,FX_INTEGRITY);
+    for(uint32_t i=0u;i<2u;++i) {
+        if(!present[i])continue;
+        FxResult r=io->remove(io->context,FX_STARTUP_CFG0+i);
+        if(r!=FX_OK)return failure(s,r);
+        r=io->read(io->context,FX_STARTUP_CFG0+i,buf,65u,&bytes);
+        if(r!=FX_EMPTY)return failure(s,r==FX_OK?FX_INTEGRITY:r);
+    }
+    record(next,0,1u,desired,0u,s->record_identity);
+    FxResult r=io->create(io->context,FX_STARTUP_CFG0,next,64u);
+    if(r!=FX_OK)return failure(s,r);
+    r=io->read(io->context,FX_STARTUP_CFG0,buf,65u,&bytes);
+    if(r!=FX_OK || bytes!=64u || memcmp(buf,next,64u))return failure(s,r==FX_OK?FX_INTEGRITY:r);
+    if(flag_present && (desired&FX_STARTUP_AUTO)) {
+        r=remove_flag_if_present(io);
+        if(r!=FX_OK)return failure(s,r);
+        flag_present=0;
+    }
+    s->slot=0u;s->generation=1u;s->desired=desired;s->persisted_desired=desired;
+    s->abnormal_flag=flag_present?1u:0u;s->phase=FX_STARTUP_READY;s->error=FX_OK;
+    return FX_OK;
+}
 FxResult fx_startup_arm(FxStartup *s,const FxStartupIO *io,uint64_t token) {
     if(!s || !io_valid(io) || s->phase!=FX_STARTUP_READY || !token)return FX_STATE;
     if(s->abnormal_flag) {

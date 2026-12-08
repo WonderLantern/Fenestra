@@ -1,43 +1,69 @@
 # Card boot loader, Core, and Port ABI
 
-Without modifying Nikon's `LOADER` partition (`[0x40000000, 0x40160000)`), the `MAIN` card-boot loader (`loader_abi = 2`, reserved at `0x401fd000..0x401ff000`, `<= 8 KiB`, currently `5,309` bytes on ZR C1.10 and Z9 C5.32, followed by the `0x401ff000..0x40200000` control page) intercepts `system_dispatch` (`0x40f760e4` ZR / `0x40d65a98` Z9) early in boot. Card-mount prerequisite phases (`FastBoot`, `1stBoot`, and the `Sysc` asynchronous mailbox worker's `PowerOnBoot`, `StartUpCardMountUnMount`, `CardFirstMountReqested`, `CardInsert`, `CardMountComplete`, and `CardMountError` events) run unimpeded, while non-card-mount-dependent Stage-4 phases (`Create2nd`, `Initialize2nd`, `AllAppReadySyncHook`, `AppFirstStartCompleteSyncHook`, and `AppFirstStartComplete`) wait for card mount readiness (immediately bypassing in `0–5 ms` if all configured `FX_BOOT_DRIVES` slots—`"A:"` then `"B:"` by default—report empty or mount error `0x88000105`). Before writing `FX_BOOT_CONTROL_ADDRESS` (`0x401ff000`) or staging payload bytes into `[0x401a0000, 0x401fd000)`, `fx_card_boot_ensure_ddr()` remaps any SPI NOR XIP (`PA == VA`) pages to 4 KiB-aligned DDR backing on real hardware (acting as a no-op when already RAM-mapped in QEMU). Once mounted, the worker scans `FX_BOOT_DRIVES` in order, opens the target's deterministic strict-`8.3` firmware-tagged boot payload `<DRV>:\FENESTRA\B_<TAG6>.BIN` read-only (`<TAG6>` = first 6 uppercase hex digits of `application_sha256`: `B_606D61.BIN` on ZR C1.10, `B_6380DE.BIN` on Z9 C5.32), publishes the winning drive letter (`'A'` or `'B'`) at `FX_BOOT_CONTROL_ADDRESS + 16` (`0x401ff010`), verifies the transport header and bounds, copies the image into reserved application DDR, and calls its entry before `Create2nd` proceeds (allowing Port to publish its early zero-`.bss` `State *` at `FX_BOOT_CONTROL_ADDRESS + 8` / `0x401ff008`, inspect `B_<TAG6>.FLG` and `S_<TAG6>.0/1`, and activate auto-enabled `.wlm` and `.nor` modules before Stage-4 subsystems such as CMOS cold-init, CEVA weight DMA, and video/menu tasks run; Setup Menu GUI pages bind lazily once `stock_page` and `font_map` initialize at `AllAppReadySyncHook` / `AppFirstStartComplete`). A failed mount, timeout, missing file, malformed header, or failed read or close atomically sets `FX_BOOT_GATE_ABORT` (fencing any late worker or `fx_card_port_install()` call with `FX_INTERRUPTED`), releases the boot barrier, and leaves original dispatch in effect.
+Without modifying Nikon's `LOADER` partition (`[0x40000000, 0x40160000)`), the `MAIN` card-boot loader (`loader_abi = 2`, reserved at `0x401fd000..0x401ff000`, `<= 8 KiB`, currently `5,142` bytes with `3,050` bytes headroom on both ZR C1.10 and Z9 C5.32, followed by the `0x401ff000..0x40200000` control page) intercepts `system_dispatch` (`0x40f760e4` ZR / `0x40d65a98` Z9) early in boot. Card-mount prerequisite phases (`FastBoot`, `1stBoot`, and the `Sysc` asynchronous mailbox worker's `PowerOnBoot`, `StartUpCardMountUnMount`, `CardFirstMountReqested`, `CardInsert`, `CardMountComplete`, and `CardMountError` events) run unimpeded, while non-card-mount-dependent Stage-4 phases (`Create2nd`, `Initialize2nd`, `AllAppReadySyncHook`, `AppFirstStartCompleteSyncHook`, and `AppFirstStartComplete`) wait on the slot 0 (`"A:"`) boot barrier (immediately bypassing in `0–5 ms` if `"A:"` reports empty or mount error `0x88000105`).
 
-The payload owns initialization, additional files, dependencies, runtime hooks, and cleanup. A Fenestra payload can use the reported target to select a model Port. An independent payload can return immediately or start tasks it owns. Replacing a payload on the card works with the same loader, within the ABI and arena below.
+**Slot 0 (`"A:"`) exclusive boot:** Fenestra boots exclusively from physical slot 0 (`"A:"` on ZR C1.10 and Z9 C5.32; new ports must independently verify their slot 0 drive mapping). The loader rejects `boot_drives` multi-slot configurations and never probes, opens, or waits on slot 1 (`"B:"`). If slot 0 is absent, unmounted, missing `BOOT.BIN`, corrupt, or missing a matching Port, the camera proceeds directly with stock boot without falling back to slot 1. Ordinary dual-card shooting and explicit `"B:"` file I/O remain unaffected.
 
-## Boot image ABI 1
+Before writing `FX_BOOT_CONTROL_ADDRESS` (`0x401ff000`) or staging payload bytes into `[0x401a0000, 0x401fd000)`, `fx_card_boot_ensure_ddr()` remaps any SPI NOR XIP (`PA == VA`) pages to 4 KiB-aligned DDR backing on real hardware (acting as a no-op when already RAM-mapped in QEMU). Once slot 0 is mounted, the worker opens `A:\FENESTRA\BOOT.BIN` read-only, validates the `FNB2` header, bounds, and IEEE CRC-32 checksum over the flat image, copies the image into reserved application DDR (with readback comparison), records the fixed slot 0 compatibility marker (`0x46584441`, `'A'`) at `FX_BOOT_CONTROL_ADDRESS + 16` (`0x401ff010`), transitions `phase` to `HANDED_OFF`, and invokes the entry before `Create2nd` proceeds. Fenestra Core (`fx_universal_core_start`) then reads `A:\FENESTRA\PORTS\P_<TAG6>.BIN`, validates identity and Core SHA-256, installs the Port routes, and runs early attach (publishing early zero-`.bss` `State *` at `+8`, inspecting `B_<TAG6>.FLG` and `S_<TAG6>.0/1`, and auto-activating enabled `.wlm` / `.nor` modules before Stage-4 subsystems start; Setup Menu GUI pages bind lazily once `stock_page` and `font_map` initialize).
+
+## Boot control page, failure semantics, and commit linearization
+
+`FX_BOOT_CONTROL_ADDRESS` (`0x401ff000`, read-only alias; writable alias at `0x70000000`) records exact lifecycle state so standalone payload return (`phase == READY`) is cleanly distinguished from Fenestra Port installation outcome:
+
+| Offset | Field | Semantics |
+| ---: | --- | --- |
+| `+0` | `phase` (`u32`) | `0` idle, `1` `STARTED`, `2` `SKIPPED`, `3` `HANDED_OFF`, `4` `READY` (payload `entry()` returned; does **not** by itself guarantee Fenestra Port installation) |
+| `+4` | `gate` (`u32`) | Bitmask: `1` `AFTER`, `2` `ATTACHED`, `4` `ABORT`, `8` `READY` (early attach complete), `16` `COMMITTING` (route patch critical section), `32` `COMMITTED` (`fx_card_port_phase == 1`), `64` `ROLLBACK_FAILED` (post-write cleanup failed and at least one route could not be reverted) |
+| `+8` | `port_state` (`u64`) | Early zero-`.bss` heap `State *` published by Port |
+| `+16` | `boot_drive` (`u32`) | Fixed slot 0 compatibility marker (`0x46584400 \| 'A'`) once `BOOT.BIN` loads; `0` before |
+| `+20` | `core_stage` (`u32`) | `0` `NONE` (standalone non-Fenestra payload), `1` `LOADER_READ`, `2` `CORE_ENTERED`, `3` `PORT_READ`, `4` `PORT_VALIDATE`, `5` `PORT_COPY`, `6` `PORT_INSTALL`, `7` `PORT_ATTACH`, `8` `COMPLETE` |
+| `+24` | `core_result` (`u32`) | `FxResult` recorded at `core_stage` (`0` = `FX_OK`, or `FX_EMPTY`, `FX_INTEGRITY`, `FX_BOUNDS`, `FX_INTERRUPTED`, `FX_CLOSE`, `FX_IO`, `FX_TIMEOUT`, `FX_ARGUMENT`) |
+
+Exact failure and cancellation transitions:
+
+- **No card before worker spawn** (`start()` sees `FX_CARD_MOUNT_FAILED`): returns immediately with `phase == 0` (stock boot, no `ABORT` bit needed).
+- **Worker read/header/CRC/close failure** (`fx_card_boot_read()` returns non-`FX_OK`): records `core_stage = LOADER_READ` and `core_result = result`, transitions `phase` `STARTED → SKIPPED` via CAS, and returns (no `ABORT` bit is forced on benign missing-file/empty paths).
+- **Barrier timeout, mount drop during `STARTED`, wait error, or `SHUTDOWN`**: invokes `request_abort()`, which linearizes against `FX_BOOT_GATE_COMMITTING` (bounded wait up to 400 × 5 ms) and atomically sets `FX_BOOT_GATE_ABORT` via CAS; transitions `STARTED → SKIPPED` if handoff has not occurred. Both `barrier_wait()` and `fx_card_port_wait_boot()` enforce an independent iteration cap (`BARRIER_MS / 5 + 1 = 2001` polls) so a stalled timer or `cntfrq_el0 == 0` still terminates cleanly.
+- **Port install commit & rollback (`fx_card_port_install()`)**: preflights all aliases, branch ranges, and `route->before` preimages before writing any instruction. Right before patching route 0, it atomically CAS-transitions `gate` to `FX_BOOT_GATE_COMMITTING` only if `FX_BOOT_GATE_ABORT` is clear (returning `FX_INTERRUPTED` with zero bytes modified if already aborted). If any post-write `unmap_alias()` fails, it reverts every patched route back to `route->before` (re-mapping already-closed page aliases if needed); if any site still differs from `route->before`, it sets `FX_BOOT_GATE_ROLLBACK_FAILED` instead of masquerading as clean stock state. Only when all routes are written and unmapped cleanly does it publish `fx_card_port_phase = 1` and clear `COMMITTING` while setting `COMMITTED`.
+- **Port missing / identity mismatch / install failure after handoff**: `fx_universal_core_start()` records the failing `core_stage` and `core_result` before returning, after which the loader publishes `phase = READY` (meaning `entry()` returned; inspect `core_stage == COMPLETE && core_result == FX_OK` and `gate & FX_BOOT_GATE_COMMITTED` to confirm active Fenestra installation).
+
+## Boot image ABI 1 (`FNB2` with IEEE CRC-32)
+
+The payload owns initialization, additional files, dependencies, runtime hooks, and cleanup. Independent custom payloads remain unrestricted (no signing or keys required); the `FNB2` header adds a lightweight 4-byte IEEE 802.3 CRC-32 (`0xedb88320`) solely to detect accidental file truncation, partial writes, or bit flips before execution:
 
 | File offset | Little-endian field |
 | --- | --- |
-| 0 | ASCII `FNB1` |
-| 4 | Header length, 16 |
+| 0 | ASCII `FNB2` (`0x32424e46`) |
+| 4 | Header length, 20 |
 | 8 | Flat image length, 4–380,928 bytes |
 | 12 | Four-byte-aligned entry offset from the start of the flat image |
-| 16 | Flat AArch64 image bytes |
+| 16 | IEEE 802.3 CRC-32 of `[20, 20 + image_bytes)` |
+| 20 | Flat AArch64 image bytes |
+
+Rejection behavior (covered by `tests/card_payload_fixture.c` and `tests/test_card_payload.py`):
+
+- Truncated or oversized file (`image_bytes != file_bytes - 20`, `< 4`, `> 380,928`, or misaligned/out-of-range `entry_offset`) → `FX_BOUNDS`.
+- Equal-length single-bit or multi-bit corruption in image bytes or CRC-32 header word → `FX_INTEGRITY`.
+- Wrong version / legacy `FNB1` magic (`0x31424e46`) or wrong `header_bytes` → `FX_INTEGRITY` (legacy `FNB1` is rejected in v1.0 so a single-byte header flip cannot downgrade out of CRC-32 verification; re-pack custom raw payloads with `python fenestra.py card-payload`).
 
 Link the image for `0x401a0000` or make it position-independent. The entry must point to a complete instruction within the image. Include initialized data in the image. The payload sets up any uninitialized storage, relocations, or runtime it needs. The loader strips the header before copying and releases the staging allocation before the call.
 
-The entry uses AAPCS64 and has signature `void entry(const FxCardPayloadBoot *boot)`. See [the C declarations](../include/fenestra_card_payload.h). The runtime argument carries an ABI number and struct size, image and arena sizes, a target name, and the original application SHA-256 as platform metadata. It also exposes read-only card I/O and a synchronous copy service for page-aligned offsets inside the arena. Call the copy service serially on the entry task. The argument, its services and its I/O table are borrowed for the duration of the call. The payload owns any retained copies or task state.
-
-The worker calls one entry per boot and cancels a pending handoff on normal shutdown. Once a payload has started, its shutdown behavior is its responsibility. A payload executes in the loader's native context. ABI checks establish file shape and memory bounds. Use a card containing a payload you prepared or trust.
+The entry uses AAPCS64 and has signature `void entry(const FxCardPayloadBoot *boot)`. See [the C declarations](../include/fenestra_card_payload.h). The runtime argument carries an ABI number and struct size, image and arena sizes, a target name, and the original application SHA-256 as platform metadata. It also exposes read-only card I/O (strictly restricted to slot 0 `"A:"`) and a synchronous copy service for page-aligned offsets inside the arena. Call the copy service serially on the entry task. The argument, its services and its I/O table are borrowed for the duration of the call. The payload owns any retained copies or task state.
 
 ## Local builds and AnyZCam `.zplugin` output
 
-Build the card-boot loader from the target's unencrypted stock `MAIN`/`EG` image (or `128 MiB` `P0` SPI NOR dump). `card-loader` compiles the loader, replay-verifies and writes the AnyZCam `.zplugin` installer (`zr-fenestra-c110-loader.zplugin` or `z9-fenestra-c532-loader.zplugin`, touching only 2 × `128 KiB` NOR units), and records all digests in `build.json`. Pass `--emit-main` to additionally write the full patched `bootstrap.main` image, or use `python fenestra.py dist` to package both the loader `.zplugin` files and `card/FENESTRA/` in one command.
+Build the card-boot loader from the target's unencrypted stock `MAIN`/`EG` image (or `128 MiB` `P0` SPI NOR dump). `card-loader` compiles the loader, replay-verifies and writes the AnyZCam `.zplugin` installer (`zr-fenestra-c110-loader.zplugin` or `z9-fenestra-c532-loader.zplugin`, touching only 2 × `128 KiB` NOR units), and records all digests and headroom in `build.json`. Pass `--emit-main` to additionally write the full patched `bootstrap.main` image, or use `python fenestra.py dist` to atomically package both loader `.zplugin` files and the shared `card/FENESTRA/` directory in one command.
 
 ```sh
 python fenestra.py card-loader --target z9-c532 --firmware inputs/original-main.bin --output build/z9-card-loader
 clang --target=aarch64-none-elf -c examples/card_payload/return.S -o build/return.o
 llvm-objcopy -O binary -j .text build/return.o build/return.raw
-python fenestra.py card-payload --image build/return.raw --output build/B_6380DE.BIN
+python fenestra.py card-payload --image build/return.raw --output build/BOOT.BIN
 ```
 
-The example's `ret` instruction is position-independent and exercises the entry/return convention. A C payload or a multi-section assembly payload should link first. For a linked flat image, pass the entry offset to `card-payload` as `--entry-offset`.
+## Fenestra Core and camera Ports (shared Core, multi-camera card)
 
-The public source tests exercise two unrelated instruction bodies, entry bounds, variable lengths, mount failure and timeout, missing files, and closing errors with synthetic I/O. Physical cold boot, card timing, and native multicore cache behavior require device qualification.
-
-## Fenestra Core and camera Ports (multi-camera single-card layout)
-
-Build the common Core once, then build the Port for each original application. Each `card-port` output emits per-firmware-tagged card files so multiple camera models and firmware versions coexist on a single memory card without overwriting each other's boot image, Port binary, or startup journal:
+Build the common Core once, then build the Port for each original application. All supported targets share **one** byte-identical `FENESTRA/BOOT.BIN` on the card alongside strict `8.3` per-firmware-tagged Port and journal files:
 
 ```sh
 python fenestra.py card-core --output build/fenestra-card-core
@@ -45,12 +71,32 @@ python fenestra.py card-port --target zr-c110 --firmware inputs/zr-c110-main.bin
 python fenestra.py card-port --target z9-c532 --firmware inputs/z9-c532-main.bin --core build/fenestra-card-core --output build/z9-card
 ```
 
-Merging the `FENESTRA/` directories onto one shared card produces strict FAT32 `8.3` filenames compatible with both exFAT and FAT32 cards in Slot 1 (`"A:"`) or Slot 2 (`"B:"`):
+Merging onto one shared card (inserted into **slot 0 `"A:"`**, exFAT or FAT32):
 
-- `FENESTRA/B_606D61.BIN` & `FENESTRA/PORTS/P_606D61.BIN` (plus `B_606D61.FLG`, `S_606D61.0/1`) for ZR C1.10
-- `FENESTRA/B_6380DE.BIN` & `FENESTRA/PORTS/P_6380DE.BIN` (plus `B_6380DE.FLG`, `S_6380DE.0/1`) for Z9 C5.32
-- Target-specific `.wlm` / `.nor` modules alongside cross-camera portable EL0 SDK `.wlm` modules (`python fenestra.py module ... --portable`; keep stems `<= 8` chars for FAT32 cards, as SFN-mangled `~` `.wlm` names are skipped during discovery). On FAT32 cards where Nikon's driver rejects long `.wlm.disabled` names (`0x80001001`), the Port card shim (`include/fenestra_port_card_shim.h`) scopes `"A:"` → `"B:"` rewriting strictly to `A:\FENESTRA` / `A:/FENESTRA` (leaving `DCIM` paths untouched), transparently stores disabled modules as `<stem>.off`, and surfaces them to Core as `<stem>.wlm.disabled` across both ASCII SFNs and UTF-16LE LFNs. During discovery, each camera loads its own target-pinned `.wlm` modules and portable EL0 `.wlm` modules while cleanly skipping foreign-target `.wlm` packages (and displaying them as `Incompatible` in the `Modules` UI rather than aborting directory enumeration).
+```text
+FENESTRA/
+  BOOT.BIN                 # Single shared FNB2 Core (244,396 B image / 244,416 B file)
+  PORTS/
+    P_606D61.BIN           # ZR C1.10 Port (104,936 B; 30,232 B headroom in 135,168 B)
+    P_6380DE.BIN           # Z9 C5.32 Port (75,400 B; 59,768 B headroom in 135,168 B)
+  B_606D61.FLG             # ZR C1.10 startup flag (created at activation)
+  S_606D61.0 / S_606D61.1  # ZR C1.10 dual-slot startup journal
+  B_6380DE.FLG             # Z9 C5.32 startup flag
+  S_6380DE.0 / S_6380DE.1  # Z9 C5.32 dual-slot startup journal
+```
 
-The Core reads the Port identified by the loader's target string. It checks the Port's original-application identity, the digest of the running Core, its ABI, callback addresses, and profile boundaries before copying it. The Port verifies displaced instructions, installs single-word RAM branches, and publishes its own state. A missing, unsuitable or uninstalled Port leaves the original dispatch active. With a valid Port, the Fenestra menu retains normal Activate and card startup settings.
+- Target-specific `.wlm` / `.nor` modules coexist with cross-camera portable EL0 SDK `.wlm` modules (`--portable`; keep stems `<= 8` chars for FAT32).
+- On FAT32 cards where Nikon's driver rejects `.wlm.disabled` (`0x80001001`), disabled modules are transparently mapped to `<stem>.off` **strictly inside direct children of `A:\FENESTRA\`** across `enumerate`, `open`, `rename`, and `unlink` (`src/native_modules.c` and `include/fenestra_port_card_shim.h`). Public `camera.card.*` bindings remain bound to raw stock firmware functions so ordinary `.off` files anywhere on `A:` or `B:` are never rewritten.
+- If both `<id>.wlm` and `<id>.wlm.disabled` exist simultaneously in `A:\FENESTRA\`, `fx_module_manager_scan()` isolates only that conflicting entry (`valid = 0`, `enabled = 0`, `error = FX_INTEGRITY`, refusing to enable or pick either copy) and continues discovering all remaining modules.
+- During build and `dist`, `validate_unique_firmware_tags()` rejects any colliding 24-bit `<TAG6>` across registered profiles.
 
-Port ABI 1 combines a native callback table with the shared Core's link addresses. A new compatible model supplies verified native bindings and a Port in the existing ABI, and uses the same Core build. A new Core binary needs corresponding Ports linked from that Core's new build receipt. Both updates happen on the card with the existing loader. Device boot, normal shutdown and multicore publication still require qualification.
+## In-camera Safe Format card protection
+
+Card Ports (`zr-c110` and `z9-c532`) install two preimage-pinned routes (`host/inspect_card_format.py`) on stock `PrFILE2` format entrypoints: logical partition format (`cmd 0x18`: `0x402e91e8` ZR / `0x402dd304` Z9) and MBR + partition format (`cmd 0x1e`: `0x402edf40` ZR / `0x402e19ac` Z9).
+
+- **Activation condition:** intercepts only when target drive is slot 0 (`"A:"`), the Fenestra Setup menu `Safe format` toggle is `On` (default `On`), and `A:\FENESTRA\` exists and opens as a directory.
+- **Behavior when intercepted (`src/card_safe_format.c`):** iteratively clears all files and subdirectories (clearing FAT `ATTR_READ_ONLY` `0x01` on locked/protected photos and videos via pinned `setattr`) inside the target's allowed media folders (`A:\DCIM`, `A:\CLIPDATA` on ZR, `A:\MISC`), holding at most one directory FCB open at a time, enforces an explicit deny list for `A:\FENESTRA`, `A:\SAPPLED.BIN`, `..` traversal, and non-media paths, ensures empty `A:\DCIM` exists, and returns `0` (`OK`). Once intercepted on a card containing `A:\FENESTRA\`, an error returns a non-zero FS status and **never** falls through to destructive stock format.
+- **Pass-through:** slot 1 (`"B:"`), `Safe format: Off` (for repairing a corrupt card via true format), and cards without `A:\FENESTRA\` pass straight through to the unmodified stock format routine.
+- **Boundary:** low-level formatting done on a PC or any separate hardware NVMe block-erase path executed outside `PrFILE2` `cmd 0x18`/`0x1e` requires physical-device qualification.
+
+Port ABI 1 combines a native callback table with the shared Core's link addresses (exact lockstep pairing via full Core SHA-256). Updating `BOOT.BIN` requires corresponding `PORTS/P_<TAG6>.BIN` binaries from the same build. Both updates happen on the card with the existing loader. Device boot, normal shutdown, Safe Format, and multicore publication still require physical hardware qualification.

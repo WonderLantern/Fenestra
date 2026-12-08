@@ -63,11 +63,11 @@ def native_inputs(target, profile, original, out):
         or original[probe-BASE:probe-BASE+4] != branch(probe, lookup, True)
         or original[probe+16-BASE:probe+20-BASE] != branch(probe+16, status, True)):
         raise ValueError('original application startup or reservation differs')
-    boot_drives = profile.get('boot_drives', 'AB')
-    if (not isinstance(boot_drives, str) or not boot_drives
-        or any(ch not in 'AB' for ch in boot_drives)
-        or len(set(boot_drives)) != len(boot_drives)):
-        raise ValueError('invalid profile boot_drives')
+    if 'boot_drives' in profile:
+        raise ValueError('multi-drive boot_drives is unsupported; Fenestra boots exclusively from slot 0 (boot_drive)')
+    boot_drive = profile.get('boot_drive', 'A')
+    if boot_drive != 'A':
+        raise ValueError(f'unsupported slot 0 boot_drive {boot_drive!r}; expected \'A\'')
     fields = {key: profile['functions'][name] for key,name in NATIVE.items()}
     fields.update(CREATE_2ND=create_2nd, INIT_2ND=init_2nd, ALL_APP_READY=all_ready,
                   APP_READY_SYNC=ready_sync, APP_READY=ready, SHUTDOWN=shutdown, CARD_MOUNT=card_mount,
@@ -78,9 +78,9 @@ def native_inputs(target, profile, original, out):
     port_tag = port_target_tag(target, profile['sha256'])
     macros = ''.join(f'#define FX_BOOT_{name} {value:#x}\n' for name,value in fields.items())
     (out/'card_boot_profile.h').write_text(
-        macros+f'#define FX_BOOT_DRIVES "{boot_drives}"\n'
+        macros+f"#define FX_BOOT_DRIVE '{boot_drive}'\n"
         f'#define FX_BOOT_TARGET "{port_tag}"\n'
-        f'#define FX_BOOT_PAYLOAD_PATH "A:\\\\FENESTRA\\\\{boot_name}"\n'
+        f'#define FX_BOOT_PAYLOAD_PATH "{boot_drive}:\\\\FENESTRA\\\\{boot_name}"\n'
         f'static const uint8_t fx_boot_application_sha[32]={{{identity}}};\n', encoding='ascii')
     trampoline = out/'boot_trampoline.S'
     trampoline.write_text(
@@ -151,9 +151,12 @@ def build(target, firmware, output, *, emit_main=False):
     spans = sorted([(start, start+len(loader)), (offset, offset+4)])
     zplugin_name = profile['zplugin']['loader_name']
     zp = build_target_zplugin(target, original, candidate, out/zplugin_name, spans=spans)
-    report = dict(fenestra_version=FENESTRA_VERSION, target=target, loader_abi=2, boot_file='FENESTRA/'+boot_filename(profile['sha256']),
+    report = dict(fenestra_version=FENESTRA_VERSION, target=target, loader_abi=2,
+                  boot_drive='A', boot_file='FENESTRA/'+boot_filename(profile['sha256']),
                   original_sha256=profile['sha256'], candidate_sha256=sha(candidate),
-                  loader_address=LOADER, loader_bytes=len(loader), loader_sha256=sha(loader),
+                  loader_address=LOADER, loader_bytes=len(loader),
+                  loader_capacity=CONTROL-LOADER, loader_headroom_bytes=(CONTROL-LOADER)-len(loader),
+                  loader_sha256=sha(loader),
                   branch_site=site, branch_word=instruction.hex(),
                   zplugin_file=zplugin_name, zplugin_bytes=zp['file_bytes'],
                   zplugin_sha256=zp['file_sha256'], zplugin_records=zp['records'],

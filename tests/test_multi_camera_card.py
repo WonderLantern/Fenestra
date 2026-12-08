@@ -22,6 +22,7 @@ from platform_profiles import (
     boot_filename,
     firmware_tag,
     port_target_tag,
+    validate_unique_firmware_tags,
 )
 
 FX_SDK_NATIVE = 1 << 19
@@ -46,14 +47,21 @@ class MultiCameraCardTests(unittest.TestCase):
         z9_sha = PROFILES['z9-c532']['sha256']
         self.assertEqual(firmware_tag(zr_sha), '606D61')
         self.assertEqual(firmware_tag(z9_sha), '6380DE')
-        self.assertEqual(boot_filename(zr_sha), 'B_606D61.BIN')
-        self.assertEqual(boot_filename(z9_sha), 'B_6380DE.BIN')
-        self.assertNotEqual(boot_filename(zr_sha), boot_filename(z9_sha))
+        # Single shared byte-identical Core on slot 0 (BOOT-03).
+        self.assertEqual(boot_filename(zr_sha), 'BOOT.BIN')
+        self.assertEqual(boot_filename(z9_sha), 'BOOT.BIN')
         self.assertEqual(port_target_tag('zr-c110', zr_sha), 'P_606D61')
         self.assertEqual(port_target_tag('z9-c532', z9_sha), 'P_6380DE')
+        # Tag uniqueness validation across profiles (DIST-03).
+        tags = validate_unique_firmware_tags()
+        self.assertEqual(set(tags.keys()), {'606D61', '6380DE'})
+        with self.assertRaises(ValueError):
+            validate_unique_firmware_tags({
+                'cam-a': {'sha256': 'abcdef' + '0' * 58},
+                'cam-b': {'sha256': 'abcdef' + '1' * 58},
+            })
         for name in (
             boot_filename(zr_sha),
-            boot_filename(z9_sha),
             port_target_tag('zr-c110', zr_sha) + '.BIN',
             port_target_tag('z9-c532', z9_sha) + '.BIN',
         ):
@@ -176,7 +184,6 @@ class MultiCameraCardTests(unittest.TestCase):
                 '#include "fenestra_port_card_shim.h"\n'
                 '#include <stdio.h>\n'
                 '#include <string.h>\n'
-                'static char g_drive = \'A\';\n'
                 'static char g_last_open[128];\n'
                 'static char g_last_unlink[128];\n'
                 'static char g_last_dir[128];\n'
@@ -184,7 +191,6 @@ class MultiCameraCardTests(unittest.TestCase):
                 'static char g_last_ren_to[128];\n'
                 'static int g_fat32 = 0;\n'
                 'static uint8_t g_next_entry[0x220];\n'
-                'char fx_port_shim_test_active_drive(void) { return g_drive; }\n'
                 'int32_t fx_port_shim_test_open(const char *p, uint32_t f, uint32_t a) {\n'
                 '    (void)f; (void)a;\n'
                 '    snprintf(g_last_open, sizeof(g_last_open), "%s", p);\n'
@@ -195,6 +201,8 @@ class MultiCameraCardTests(unittest.TestCase):
                 '}\n'
                 'uint32_t fx_port_shim_test_unlink(const char *p) {\n'
                 '    snprintf(g_last_unlink, sizeof(g_last_unlink), "%s", p);\n'
+                '    if (g_fat32 && strstr(p, ".wlm.disabled")) return UINT32_C(0x80001001);\n'
+                '    if (!g_fat32 && strstr(p, ".wlm.disabled")) return UINT32_C(0x80000010);\n'
                 '    return 0u;\n'
                 '}\n'
                 'uint32_t fx_port_shim_test_dir_open(const char *p, int32_t *fd) {\n'
@@ -217,26 +225,40 @@ class MultiCameraCardTests(unittest.TestCase):
                 '}\n'
                 'int main(void) {\n'
                 '    int32_t fd = -1;\n'
-                '    g_drive = \'A\';\n'
-                '    if (fx_port_card_open("A:\\\\FENESTRA\\\\demo.wlm", 0u, 0u) != 3) return 1;\n'
-                '    if (strcmp(g_last_open, "A:\\\\FENESTRA\\\\demo.wlm") != 0) return 2;\n'
-                '    g_drive = \'B\';\n'
-                '    if (fx_port_card_open("A:\\\\FENESTRA\\\\demo.wlm", 0u, 0u) != 3) return 3;\n'
-                '    if (strcmp(g_last_open, "B:\\\\FENESTRA\\\\demo.wlm") != 0) return 4;\n'
-                '    if (fx_port_card_unlink("A:\\\\FENESTRA\\\\B_606D61.FLG") != 0u) return 5;\n'
-                '    if (strcmp(g_last_unlink, "B:\\\\FENESTRA\\\\B_606D61.FLG") != 0) return 6;\n'
-                '    if (fx_port_card_dir_open("A:\\\\FENESTRA", &fd) != 0u || fd != 5) return 7;\n'
-                '    if (strcmp(g_last_dir, "B:\\\\FENESTRA") != 0) return 8;\n'
+                '    /* Slot 0 exclusive (FS-03): active drive is fixed to A:. */\n'
+                '    if (fx_port_active_drive() != \'A\') return 1;\n'
+                '    if (fx_port_card_open("A:\\\\FENESTRA\\\\demo.wlm", 0u, 0u) != 3) return 2;\n'
+                '    if (strcmp(g_last_open, "A:\\\\FENESTRA\\\\demo.wlm") != 0) return 3;\n'
+                '    if (fx_port_card_unlink("A:\\\\FENESTRA\\\\B_606D61.FLG") != 0u) return 4;\n'
+                '    if (strcmp(g_last_unlink, "A:\\\\FENESTRA\\\\B_606D61.FLG") != 0) return 5;\n'
+                '    if (fx_port_card_dir_open("A:\\\\FENESTRA", &fd) != 0u || fd != 5) return 6;\n'
+                '    if (strcmp(g_last_dir, "A:\\\\FENESTRA") != 0) return 7;\n'
+                '    /* Explicit B: stays B: (ordinary dual-card I/O never rewritten). */\n'
+                '    (void)fx_port_card_open("B:\\\\DCIM\\\\100NIKON\\\\DSC_0001.NEF", 0u, 0u);\n'
+                '    if (strcmp(g_last_open, "B:\\\\DCIM\\\\100NIKON\\\\DSC_0001.NEF") != 0) return 8;\n'
+                '    /* FAT32 .wlm.disabled <-> .off symmetry across open, rename, AND unlink (FS-02). */\n'
                 '    g_fat32 = 1;\n'
                 '    if (fx_port_card_open("A:\\\\FENESTRA\\\\demo.wlm.disabled", 0u, 0u) != 7) return 9;\n'
-                '    if (strcmp(g_last_open, "B:\\\\FENESTRA\\\\demo.off") != 0) return 10;\n'
+                '    if (strcmp(g_last_open, "A:\\\\FENESTRA\\\\demo.off") != 0) return 10;\n'
                 '    if (fx_port_card_rename("A:\\\\FENESTRA\\\\demo.wlm", "A:\\\\FENESTRA\\\\demo.wlm.disabled") != 0u) return 11;\n'
-                '    if (strcmp(g_last_ren_from, "B:\\\\FENESTRA\\\\demo.wlm") != 0 ||\n'
-                '        strcmp(g_last_ren_to, "B:\\\\FENESTRA\\\\demo.off") != 0) return 12;\n'
+                '    if (strcmp(g_last_ren_from, "A:\\\\FENESTRA\\\\demo.wlm") != 0 ||\n'
+                '        strcmp(g_last_ren_to, "A:\\\\FENESTRA\\\\demo.off") != 0) return 12;\n'
+                '    if (fx_port_card_unlink("A:\\\\FENESTRA\\\\demo.wlm.disabled") != 0u) return 22;\n'
+                '    if (strcmp(g_last_unlink, "A:\\\\FENESTRA\\\\demo.off") != 0) return 23;\n'
                 '    g_fat32 = 0;\n'
                 '    if (fx_port_card_rename("A:\\\\FENESTRA\\\\demo.wlm.disabled", "A:\\\\FENESTRA\\\\demo.wlm") != 0u) return 13;\n'
-                '    if (strcmp(g_last_ren_from, "B:\\\\FENESTRA\\\\demo.off") != 0 ||\n'
-                '        strcmp(g_last_ren_to, "B:\\\\FENESTRA\\\\demo.wlm") != 0) return 14;\n'
+                '    if (strcmp(g_last_ren_from, "A:\\\\FENESTRA\\\\demo.off") != 0 ||\n'
+                '        strcmp(g_last_ren_to, "A:\\\\FENESTRA\\\\demo.wlm") != 0) return 14;\n'
+                '    if (fx_port_card_unlink("A:\\\\FENESTRA\\\\demo.wlm.disabled") != 0u) return 24;\n'
+                '    if (strcmp(g_last_unlink, "A:\\\\FENESTRA\\\\demo.off") != 0) return 25;\n'
+                '    /* Non-A:\\FENESTRA paths and subdirectories never rewrite .wlm.disabled -> .off (FS-01). */\n'
+                '    g_fat32 = 1;\n'
+                '    (void)fx_port_card_open("A:\\\\DATA\\\\foo.wlm.disabled", 0u, 0u);\n'
+                '    if (strcmp(g_last_open, "A:\\\\DATA\\\\foo.wlm.disabled") != 0) return 26;\n'
+                '    (void)fx_port_card_open("A:\\\\FENESTRA\\\\SUB\\\\foo.wlm.disabled", 0u, 0u);\n'
+                '    if (strcmp(g_last_open, "A:\\\\FENESTRA\\\\SUB\\\\foo.wlm.disabled") != 0) return 27;\n'
+                '    (void)fx_port_card_unlink("B:\\\\FENESTRA\\\\foo.wlm.disabled");\n'
+                '    if (strcmp(g_last_unlink, "B:\\\\FENESTRA\\\\foo.wlm.disabled") != 0) return 28;\n'
                 '    memset(g_next_entry, 0, sizeof(g_next_entry));\n'
                 '    strcpy((char *)g_next_entry, "DEMO.WLM");\n'
                 '    uint8_t out[0x220];\n'
@@ -249,8 +271,6 @@ class MultiCameraCardTests(unittest.TestCase):
                 '    for (size_t i = 0; i <= strlen(exp); ++i) {\n'
                 '        if (out[14u + i * 2u] != (uint8_t)exp[i] || out[15u + i * 2u] != 0u) return 18;\n'
                 '    }\n'
-                '    /* Non-FENESTRA paths must stay on A: even when active boot drive is B:. */\n'
-                '    g_drive = \'B\';\n'
                 '    (void)fx_port_card_open("A:\\\\DCIM\\\\100NIKON\\\\DSC_0001.NEF", 0u, 0u);\n'
                 '    if (strcmp(g_last_open, "A:\\\\DCIM\\\\100NIKON\\\\DSC_0001.NEF") != 0) return 19;\n'
                 '    /* UTF-16LE LFN foo.off must also translate to foo.wlm.disabled. */\n'

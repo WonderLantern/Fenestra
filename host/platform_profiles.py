@@ -15,16 +15,32 @@ FENESTRA_VERSION='1.0.0'
 FENESTRA_RELEASE='v1.0'
 PORTABLE_MODULE_IDENTITY='291935340688d84ad805ade415ed1e13c18f760129bf3d2f228a91183d4281c7'
 
+SHARED_BOOT_FILENAME='BOOT.BIN'
+
 def firmware_tag(sha256_hex:str)->str:
     if not isinstance(sha256_hex,str) or len(sha256_hex)!=64:raise ValueError('expected 64-hex SHA-256')
     bytes.fromhex(sha256_hex)
     return sha256_hex[:6].upper()
 
-def boot_filename(sha256_hex:str)->str:
-    return f'B_{firmware_tag(sha256_hex)}.BIN'
+def boot_filename(sha256_hex:str='')->str:
+    """Single shared byte-identical Core filename on slot 0 (FENESTRA/BOOT.BIN)."""
+    if sha256_hex:
+        firmware_tag(sha256_hex)
+    return SHARED_BOOT_FILENAME
 
 def port_target_tag(target:str,sha256_hex:str)->str:
     return f'P_{firmware_tag(sha256_hex)}'
+
+def validate_unique_firmware_tags(profiles=None)->dict:
+    """Reject colliding 24-bit per-firmware card tags across profiles (DIST-03)."""
+    table=PROFILES if profiles is None else profiles
+    seen={}
+    for name,cfg in sorted(table.items()):
+        tag=firmware_tag(cfg['sha256'])
+        if tag in seen and table[seen[tag]]['sha256']!=cfg['sha256']:
+            raise ValueError(f'24-bit firmware tag collision {tag}: {seen[tag]} vs {name}')
+        seen[tag]=name
+    return seen
 def native_optimization(source):
     """Shared size policy for cold control/UI code; native hot paths stay O2."""
     cold=('src/platform.c','src/platform_native.c','src/binding_store.c','src/native_ui.c',
@@ -344,22 +360,12 @@ def generate(target,firmware,output):
         native_provider=True,conditional='FX_CARD_NOR_REDIRECT',origin='src/nor_redirect.c',
         scope='unified rootless global SOLID + SNOR_USER NOR substitution (CPU XIP, DMA copy_submit, resource cache + latched pointers, external .nor)'))
     lines.insert(1, '#include "platform_port_profile.h"\n#include "fenestra_port_card_shim.h"')
-    card_shims = {
-        'camera.card.open': 'fx_port_card_open',
-        'camera.card.directory.open': 'fx_port_card_dir_open',
-        'camera.card.directory.next': 'fx_port_card_dir_next',
-        'camera.card.rename': 'fx_port_card_rename',
-    }
     for name,address in p['functions'].items():
         at=address-BASE;original=data[at:at+16]
         if at<0 or len(original)!=16 or not any(original):raise ValueError('missing native function '+name)
         records.append(dict(name=name,kind='function',abi='aapcs64-u64x8',address=hex(address),original=original.hex(),version=1))
-        if name in card_shims:
-            lines.append('{'+json.dumps(name)+',FX_BIND_FUNCTION,FX_CALL_U64_8,1,FX_BIND_ESCAPE,FX_SDK_NATIVE,0,(uintptr_t)'+
-                         card_shims[name]+',{0}},')
-        else:
-            lines.append('{'+json.dumps(name)+',FX_BIND_FUNCTION,FX_CALL_U64_8,1,FX_BIND_ESCAPE,FX_SDK_NATIVE,0,'+
-                         hex(address)+'ull,{'+','.join(map(str,original))+'}},')
+        lines.append('{'+json.dumps(name)+',FX_BIND_FUNCTION,FX_CALL_U64_8,1,FX_BIND_ESCAPE,FX_SDK_NATIVE,0,'+
+                     hex(address)+'ull,{'+','.join(map(str,original))+'}},')
     for name,(address,size) in p['tables'].items():
         records.append(dict(name=name,kind='table',abi='bytes',address=hex(address),bytes=size,version=1,
                             original=None,note='original keyboard page; geometry only, business callbacks must be replaced' if name=='camera.ui.editor.template' else 'original native correction records' if name=='camera.video.correction.records' else 'BSS pointer storage; populated by original initialization'))

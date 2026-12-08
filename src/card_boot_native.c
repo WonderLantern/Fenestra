@@ -5,10 +5,6 @@
 #include <stdatomic.h>
 
 #define NATIVE(address,type) ((type)(uintptr_t)(address))
-#define DRIVE_R ((const _Atomic uint32_t *)(uintptr_t)FX_BOOT_DRIVE_ADDRESS)
-#ifndef FX_BOOT_DRIVES
-#define FX_BOOT_DRIVES "AB"
-#endif
 
 static FxCardMountState single_drive_state(char letter) {
     const char spec[3]={letter,':','\0'};
@@ -21,21 +17,10 @@ static FxCardMountState single_drive_state(char letter) {
     return FX_CARD_MOUNT_FAILED;
 }
 
+/* Slot 0 exclusive boot: only query FX_BOOT_DRIVE ('A'); never probe or wait on slot 1 ('B'). */
 FxCardMountState fx_card_boot_mount_state(void *context) {
-    if(context) {
-        char letter=((const FxCardBootDrive *)context)->drive;
-        if(letter=='A' || letter=='B')return single_drive_state(letter);
-    }
-    char active=fx_boot_drive_unpack(atomic_load_explicit(DRIVE_R,memory_order_acquire));
-    if(active)return single_drive_state(active);
-    const char *drives=FX_BOOT_DRIVES;
-    int pending=0;
-    for(size_t i=0u;drives[i];++i) {
-        FxCardMountState s=single_drive_state(drives[i]);
-        if(s==FX_CARD_MOUNT_READY)return FX_CARD_MOUNT_READY;
-        if(s==FX_CARD_MOUNT_PENDING)pending=1;
-    }
-    return pending?FX_CARD_MOUNT_PENDING:FX_CARD_MOUNT_FAILED;
+    (void)context;
+    return single_drive_state((char)FX_BOOT_DRIVE);
 }
 
 uint64_t fx_card_boot_clock_ms(void *unused) {
@@ -62,24 +47,10 @@ void fx_card_boot_release(void *unused,void *memory) {
 }
 
 int32_t fx_card_boot_open(void *context,const char *path,uint32_t mode) {
+    (void)context;
     if(mode!=FX_TEXT_READ || !path)return -1;
-    char drive=0;
-    if(context)drive=((const FxCardBootDrive *)context)->drive;
-    if(drive!='A' && drive!='B') {
-        char active=fx_boot_drive_unpack(atomic_load_explicit(DRIVE_R,memory_order_acquire));
-        if(active)drive=active;
-    }
-    if(drive && drive!='A' && path[0]=='A' && path[1]==':') {
-        char rewritten[128];
-        size_t i=0u;
-        for(;path[i];++i) {
-            if(i+1u>=sizeof(rewritten))return -1;
-            rewritten[i]=path[i];
-        }
-        rewritten[i]='\0';
-        rewritten[0]=drive;
-        return NATIVE(FX_BOOT_OPEN,int32_t (*)(const char *,uint32_t,uint32_t))(rewritten,0u,0u);
-    }
+    /* Reject any non-slot-0 boot path during loader/Core bootstrap. */
+    if(path[0]!=(char)FX_BOOT_DRIVE || path[1]!=':')return -1;
     return NATIVE(FX_BOOT_OPEN,int32_t (*)(const char *,uint32_t,uint32_t))(path,0u,0u);
 }
 

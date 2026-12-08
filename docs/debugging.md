@@ -28,7 +28,21 @@ A disconnect or mismatched reply can leave execution status unknown. Query retai
 python host/ptp_rtos.py registers
 python host/ptp_rtos.py status
 python host/ptp_rtos.py execute --line "echo Fenestra"
+python host/ptp_rtos.py load-exec --binary build/my_probe.bin --arg 0x1 --arg 0x2
+python host/ptp_rtos.py bin-list
+python host/ptp_rtos.py bin-free --slot 0
 ```
+
+### Programmable USB Debug binary loader (`op = 9`)
+
+To keep default camera Ports compact (~30 KiB headroom on `zr-c110` instead of embedding redundant hardcoded trace hooks), legacy `--sensor-trace` and `--event-trace` hooks are **off by default** in `fenestra.py dist` (still opt-in for custom `card-port` / `build_c110_menu.py` builds). Instead, PTP query `7` (`FX_PTP_RTOS_MONITOR`) exposes a lightweight 4-slot executable binary loader (`op = 9`, advertised by capability bit `6` / `0x40` in `FXT1`, `max_bytes = 1 MiB` per slot) on **both** `zr-c110` and `z9-c532`:
+
+- `subop = 0` (`INFO`): returns slot count, max size, page size, active count, and per-slot address/span/bytes/state.
+- `subop = 1` (`ALLOC`): allocates 4 KiB-aligned RW DDR (`bytes <= 1 MiB`) and records original heap MMU attributes. Upload binary chunks with standard `op = 3` (`write`).
+- `subop = 2` (`PREPARE`): optionally verifies IEEE CRC-32 (`flags & 1`), updates all SMP MMU roots under `fx_native_mmu_lock` to RX (default) or RWX (`flags & 2`), invalidates TLBs, cleans D-cache (`dc cvau`), and executes `dsb ish; ic ialluis; dsb ish; isb`.
+- `subop = 3` (`FREE`): refuses with `FX_PTP_BUSY` while any debug job is running or revoked/closed, restores original MMU attributes before returning memory to the heap, and retains the slot if attribute restoration fails.
+
+`host/ptp_rtos.py load-exec` wraps `ALLOC` → chunked upload → `PREPARE` (with mandatory CRC-32 check) → `submit_call` on the dedicated RTOS worker task (capturing `printf` output) → `acknowledge` → `FREE` (pass `--keep` to leave a resident helper loaded across repeated `call` invocations, or `--writable` for self-contained RWX globals).
 
 MMIO reads can have device side effects. Native calls require the correct ABI, execution context, locks and object lifetime. Debug privileges do not establish a boundary that prevents Flash writes. Turning `USB Debug` to `Off` in the Setup menu immediately revokes active USB/Linux debug sessions on both ZR and Z9.
 

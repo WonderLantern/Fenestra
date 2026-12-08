@@ -2,23 +2,41 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import uuid
 
 from build_card_fenestra import build_core as build_card_core, build_port as build_card_port
-from build_card_loader import build as build_loader
+from build_card_loader import CONTROL, LOADER, build as build_loader
+from card_payload import ADDRESS, CAPACITY
 from file_io import atomic_new, sha
-from platform_profiles import FENESTRA_VERSION, PROFILES, ROOT, load
+from platform_profiles import (
+    FENESTRA_VERSION,
+    PROFILES,
+    ROOT,
+    SHARED_BOOT_FILENAME,
+    load,
+    validate_unique_firmware_tags,
+)
 from zplugin import build_target_zplugin
 
 
-def build_embedded(target: str, firmware: Path | str, output: Path | str) -> dict:
+def build_embedded(
+    target: str,
+    firmware: Path | str,
+    output: Path | str,
+    *,
+    sensor_trace: bool = False,
+    event_trace: bool = False,
+) -> dict:
     """Compile, verify, and package a standalone embedded Fenestra .zplugin (zero keys)."""
     out = Path(output).resolve()
     if not out.is_relative_to(ROOT / 'build') or out == ROOT / 'build' or out.exists():
         raise ValueError('choose a new output directory beneath build/')
+    validate_unique_firmware_tags()
     profile, original = load(target, firmware)
     # Stage the normalized stock application image inside a sibling temp or pass directly if size==bytes;
     # all underlying builders call platform_profiles.load() which handles EG, 128 MiB P0, and EG+CRC16.
@@ -26,8 +44,12 @@ def build_embedded(target: str, firmware: Path | str, output: Path | str) -> dic
     if target == 'zr-c110':
         command = [
             'build_c110_menu.py', '--firmware', fw_arg, '--output-dir', str(out),
-            '--native-capture', '--sensor-trace', '--event-trace',
+            '--native-capture',
         ]
+        if sensor_trace:
+            command.append('--sensor-trace')
+        if event_trace:
+            command.append('--event-trace')
         candidate_path = out / 'c110-menu.snapshot'
     elif target == 'z9-c532':
         command = ['build_z9_core.py', '--firmware', fw_arg, '--output-dir', str(out)]
@@ -71,10 +93,13 @@ def build_dist(
     output: Path | str,
     *,
     include_embedded: bool = True,
+    sensor_trace: bool = False,
+    event_trace: bool = False,
 ) -> dict:
-    """Produce a clean AnyZCam installation bundle: plugins/*.zplugin + shared card/FENESTRA/."""
+    """Atomically produce an AnyZCam installation bundle: plugins/*.zplugin + shared card/FENESTRA/."""
     if not targets_firmwares:
         raise ValueError('at least one target firmware is required')
+    validate_unique_firmware_tags()
     for target in targets_firmwares:
         if target not in PROFILES:
             raise ValueError(f'unknown target {target!r}')
@@ -82,65 +107,101 @@ def build_dist(
     if not out.is_relative_to(ROOT / 'build') or out == ROOT / 'build' or out.exists():
         raise ValueError('choose a new output directory beneath build/')
 
-    out.mkdir(parents=True)
-    plugins_dir = out / 'plugins'
-    card_fenestra = out / 'card' / 'FENESTRA'
+    out.parent.mkdir(parents=True, exist_ok=True)
+    staging = out.parent / f'.{out.name}.staging-{os.getpid()}-{uuid.uuid4().hex[:8]}'
+    staging.mkdir(parents=False, exist_ok=False)
+    plugins_dir = staging / 'plugins'
+    card_fenestra = staging / 'card' / 'FENESTRA'
     (card_fenestra / 'PORTS').mkdir(parents=True)
     plugins_dir.mkdir(parents=True)
-    work = out / '_work'
+    work = staging / '_work'
     work.mkdir(parents=True)
 
+    published = False
     try:
         core_dir = work / 'card-core'
         core_report = build_card_core(core_dir)
+        shared_boot_rel = f'FENESTRA/{SHARED_BOOT_FILENAME}'
+        shared_boot_bytes = (core_dir / shared_boot_rel).read_bytes()
+        atomic_new(staging / 'card' / shared_boot_rel, shared_boot_bytes)
+        shared_boot_sha = sha(shared_boot_bytes)
+
         plugin_entries = []
-        card_entries = []
+        card_entries = [dict(
+            kind='shared-core',
+            targets=sorted(targets_firmwares.keys()),
+            file=f'card/{shared_boot_rel}',
+            bytes=len(shared_boot_bytes),
+            sha256=shared_boot_sha,
+        )]
+        port_capacity = LOADER - core_report['port_address']
+        target_budgets = {}
 
         for target, fw_path in sorted(targets_firmwares.items()):
             fw_resolved = Path(fw_path).resolve(strict=True)
 
-            # 1. Card-boot loader .zplugin (recommended lightweight NOR hook).
+            # 1. Card-boot loader .zplugin (slot 0 'A:' exclusive, lightweight NOR hook).
             loader_dir = work / f'loader-{target}'
             loader_report = build_loader(target, fw_resolved, loader_dir)
             loader_zp_src = loader_dir / loader_report['zplugin_file']
             loader_zp_dst = plugins_dir / loader_report['zplugin_file']
             atomic_new(loader_zp_dst, loader_zp_src.read_bytes())
+
+            # 2. Per-firmware Port (FENESTRA/PORTS/P_<TAG6>.BIN) linked against the single shared Core.
+            port_dir = work / f'port-{target}'
+            port_report = build_card_port(
+                target, fw_resolved, core_dir, port_dir,
+                native_capture=True,
+                sensor_trace=(sensor_trace and target == 'zr-c110'),
+                event_trace=(event_trace and target == 'zr-c110'),
+            )
+            if port_report['boot_file'] != shared_boot_rel or port_report['boot_sha256'] != shared_boot_sha:
+                raise ValueError(f'shared BOOT.BIN mismatch for {target}')
+            port_rel = port_report['port_file']
+            port_raw = (port_dir / port_rel).read_bytes()
+            atomic_new(staging / 'card' / port_rel, port_raw)
+            card_entries.append(dict(
+                kind='port',
+                target=target,
+                firmware_tag=port_report['firmware_tag'],
+                file=f'card/{port_rel}',
+                bytes=len(port_raw),
+                sha256=sha(port_raw),
+            ))
+
             plugin_entries.append(dict(
                 kind='card-loader',
                 target=target,
+                boot_drive=loader_report['boot_drive'],
                 file=f'plugins/{loader_zp_dst.name}',
                 bytes=loader_report['zplugin_bytes'],
                 sha256=loader_report['zplugin_sha256'],
                 records=loader_report['zplugin_records'],
                 touched_units=loader_report['zplugin_touched_units'],
+                loader_bytes=loader_report['loader_bytes'],
+                loader_capacity=loader_report['loader_capacity'],
+                loader_headroom_bytes=loader_report['loader_headroom_bytes'],
                 requires_card_files=[loader_report['boot_file']],
+                fenestra_install_files=[shared_boot_rel, port_rel],
             ))
-
-            # 2. Shared Core + per-firmware Port card files (FENESTRA/B_<TAG6>.BIN + PORTS/P_<TAG6>.BIN).
-            port_dir = work / f'port-{target}'
-            port_report = build_card_port(
-                target, fw_resolved, core_dir, port_dir,
-                native_capture=True,
-                sensor_trace=(target == 'zr-c110'),
-                event_trace=(target == 'zr-c110'),
+            target_budgets[target] = dict(
+                firmware_tag=port_report['firmware_tag'],
+                port_bytes=port_report['port_bytes'],
+                port_capacity=port_capacity,
+                port_headroom_bytes=port_capacity - port_report['port_bytes'],
+                loader_bytes=loader_report['loader_bytes'],
+                loader_capacity=loader_report['loader_capacity'],
+                loader_headroom_bytes=loader_report['loader_headroom_bytes'],
+                routes=port_report['routes'],
             )
-            for rel_card in (port_report['boot_file'], port_report['port_file']):
-                src_file = port_dir / rel_card
-                dst_file = out / 'card' / rel_card
-                raw = src_file.read_bytes()
-                atomic_new(dst_file, raw)
-                card_entries.append(dict(
-                    target=target,
-                    firmware_tag=port_report['firmware_tag'],
-                    file=f'card/{rel_card}',
-                    bytes=len(raw),
-                    sha256=sha(raw),
-                ))
 
             # 3. Optional standalone embedded Fenestra .zplugin.
             if include_embedded:
                 emb_dir = work / f'embedded-{target}'
-                emb_report = build_embedded(target, fw_resolved, emb_dir)
+                emb_report = build_embedded(
+                    target, fw_resolved, emb_dir,
+                    sensor_trace=sensor_trace, event_trace=event_trace,
+                )
                 emb_zp_src = emb_dir / emb_report['zplugin_file']
                 emb_zp_dst = plugins_dir / emb_report['zplugin_file']
                 atomic_new(emb_zp_dst, emb_zp_src.read_bytes())
@@ -153,20 +214,42 @@ def build_dist(
                     records=emb_report['zplugin_records'],
                     touched_units=emb_report['zplugin_touched_units'],
                 ))
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
 
-    manifest = dict(
-        schema='fenestra.anyzcam-dist/v1',
-        fenestra_version=FENESTRA_VERSION,
-        installer='https://github.com/AnyZcam',
-        targets=sorted(targets_firmwares.keys()),
-        core_sha256=core_report['core_sha256'],
-        core_bytes=core_report['core_bytes'],
-        plugins=plugin_entries,
-        card_files=card_entries,
-        keys_required=False,
-        flashable=False,
-    )
-    atomic_new(out / 'manifest.json', (json.dumps(manifest, indent=2) + '\n').encode('utf-8'))
-    return manifest
+        shutil.rmtree(work)
+        core_aligned = core_report['port_address'] - ADDRESS
+        manifest = dict(
+            schema='fenestra.anyzcam-dist/v1',
+            fenestra_version=FENESTRA_VERSION,
+            installer='https://github.com/AnyZcam',
+            boot_drive='A',
+            payload_format='FNB2',
+            shared_boot_file=shared_boot_rel,
+            targets=sorted(targets_firmwares.keys()),
+            core_sha256=core_report['core_sha256'],
+            core_bytes=core_report['core_bytes'],
+            arena_budget=dict(
+                address=ADDRESS,
+                capacity=CAPACITY,
+                loader_address=LOADER,
+                loader_capacity=CONTROL - LOADER,
+                core_bytes=core_report['core_bytes'],
+                core_aligned_bytes=core_aligned,
+                core_alignment_padding_bytes=core_aligned - core_report['core_bytes'],
+                port_address=core_report['port_address'],
+                port_capacity=port_capacity,
+                targets=target_budgets,
+            ),
+            plugins=plugin_entries,
+            card_files=card_entries,
+            keys_required=False,
+            flashable=False,
+        )
+        atomic_new(staging / 'manifest.json', (json.dumps(manifest, indent=2) + '\n').encode('utf-8'))
+        if out.exists():
+            raise FileExistsError(f'output directory already exists: {out}')
+        staging.rename(out)
+        published = True
+        return manifest
+    finally:
+        if not published:
+            shutil.rmtree(staging, ignore_errors=True)

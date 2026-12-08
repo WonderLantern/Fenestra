@@ -108,9 +108,14 @@ Both `"A:"` and `"B:"` file opens as well as `DIRECTORY_OPEN` handles share the
 RTOS FCBs.
 
 OPEN also accepts `FxFileOriginalOpen` for original flags/attributes; these are
-not POSIX flags. DIRECTORY_OPEN/NEXT/CLOSE enumerate the active boot drive's
-`FENESTRA` directory with UTF-16 names (including transparent `.off` →
-`.wlm.disabled` translation on FAT32), 64-bit sizes and original attributes. RENAME uses two validated card
+not POSIX flags. DIRECTORY_OPEN/NEXT/CLOSE enumerate the requested card directory
+(defaulting to `A:\FENESTRA` when the path is empty) using raw unmodified
+`camera.card.*` firmware bindings, returning real on-disk UTF-16/SFN names,
+64-bit sizes, and original attributes—ordinary `.off` files are **never**
+rewritten by general `card.files` calls (`.off` ↔ `.wlm.disabled` translation
+is scoped strictly to Fenestra's module catalog). Relative paths resolve under
+slot 0 `A:\FENESTRA\`, while explicit `A:/` and `B:/` paths address their real
+physical card slots with no dynamic drive remapping. RENAME uses two validated card
 names. Original rename semantics do not promise atomic replacement or
 power-loss durability. Uncertain closes retain their resource and cannot be
 blindly repeated. These adapters do not add stat, delete, fsync or internal

@@ -3,8 +3,17 @@
 #include "fenestra_ptp.h"
 #include <stddef.h>
 #define FX_RTOS_OUTPUT 8192u
+#define FX_RTOS_BIN_SLOTS 4u
+#define FX_RTOS_BIN_MAX_BYTES (1024u * 1024u)
 enum { FX_RTOS_IDLE,FX_RTOS_QUEUED,FX_RTOS_RUNNING,FX_RTOS_DONE,
        FX_RTOS_EXPIRED,FX_RTOS_REVOKED };
+enum { FX_RTOS_BIN_EMPTY=0u,FX_RTOS_BIN_RW=1u,FX_RTOS_BIN_RX=2u };
+enum { FX_RTOS_BIN_INFO=0u,FX_RTOS_BIN_ALLOC=1u,FX_RTOS_BIN_PREPARE=2u,FX_RTOS_BIN_FREE=3u };
+typedef struct {
+    void *raw;
+    uint64_t address;
+    uint32_t span,bytes,orig_attr,state;
+} FxRtosBinary;
 typedef struct {
     _Atomic uint32_t phase,closed,output_lock,output_bytes,dropped;
     uint32_t job,generation,timeout_ms,kind;
@@ -12,6 +21,7 @@ typedef struct {
     uint64_t session,deadline,result,address,args[8];
     char command[512];
     uint8_t output[FX_RTOS_OUTPUT];
+    FxRtosBinary binaries[FX_RTOS_BIN_SLOTS];
     uint8_t stack[32768] __attribute__((aligned(16)));
 } FxRtos;
 typedef struct {
@@ -29,6 +39,12 @@ typedef struct {
     int32_t (*create)(const FxRtosNativeTask *);
     int32_t (*resume)(int32_t);
     int32_t (*delay)(uint32_t);
+    /* Optional programmable USB debug binary-staging callbacks (op = 9). */
+    void *(*allocate)(uint32_t,uint32_t);
+    void (*release)(void *);
+    int32_t (*mmu_attributes)(uint64_t,uint32_t *);
+    int32_t (*mmu_protect)(uint64_t,uint64_t,uint32_t);
+    void (*mmu_invalidate)(void);
 } FxNativeRtosProfile;
 extern const FxNativeRtosProfile fx_native_rtos_profile;
 uint32_t fx_rtos_debug(const uint8_t *,uint32_t,uint8_t *,uint32_t *);

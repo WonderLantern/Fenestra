@@ -53,7 +53,7 @@ For a new platform capability, define a general data structure and operation con
 
 ## Large modules, memory and tasks
 
-The current native worker accepts packages up to 1 MiB, loaded images up to 4 MiB, at most 8 segments and 128 relocations. Discovery can enumerate many modules, but active instances also consume owners, stacks, heap, stock tasks and retained resources.
+The format and parser ceilings (`include/fenestra_module.h`) accept packages up to 64 MiB, loaded images up to 64 MiB (EL0) or 128 MiB (EL1 v4), at most 32 segments, and at most 65,536 strictly ascending relocations. Practical size is still bounded by available camera RAM at runtime. Discovery can enumerate many modules, but active instances also consume owners, stacks, heap, stock tasks and retained resources.
 
 Request a v3 package when explicit stack sizes are needed:
 
@@ -61,13 +61,13 @@ Request a v3 package when explicit stack sizes are needed:
 python fenestra.py module examples/hello/module.c --id hello --target zr-c110 --native-stack-bytes 131072 --user-stack-bytes 131072 --output-dir build/hello-large-stack
 ```
 
-Native stacks range from 32 KiB to 1 MiB (with an unmapped 4 KiB guard page separating `user_tables` and `native_stack`); user stacks range from 4 KiB to 1 MiB. Both use 4 KiB alignment (`host/build_sdk_module.py` and the exported standalone `build_module.py` accept the exact same flags). v1/v2 default to 64 KiB for each stack. Use `--simd` for code that requires full SIMD context preservation; the capability requirement lets incompatible cores reject it.
+Native stacks range from 32 KiB to 8 MiB (with an unmapped 4 KiB guard page separating `user_tables` and `native_stack`); user stacks range from 4 KiB to 8 MiB (`FX_MODULE_STACK_MAX`). Both use 4 KiB alignment (`host/build_sdk_module.py` and the exported standalone `build_module.py` accept the exact same flags). v1/v2 default to 64 KiB for each stack; v4 native resident packages must leave both stack fields `0`. Use `--simd` for code that requires full SIMD context preservation; the capability requirement lets incompatible cores reject it.
 
 Store large data in allocated buffers or card files and access it through block reads or mapping services. Model weights need not occupy static `.wlm` segments. Keep asynchronous task data alive until the task completes. Closing a page does not permit reclamation of resources retained by an owner.
 
 ## Distribution
 
-Copy `build/<name>/<id>.wlm` to `FENESTRA/` on the card (Slot 1 `"A:"` or Slot 2 `"B:"`). IDs are at most 15 characters and use lowercase letters, digits, underscores and hyphens; keep IDs `<= 8` characters if the card is formatted as FAT32 (`8.3` short names). Enable or disable through module management or the `.wlm` / `.wlm.disabled` suffix (on FAT32 cards, the Port card shim transparently maps disabled modules to `<id>.off`). No additional discovery catalog is required.
+Copy `build/<name>/<id>.wlm` to `FENESTRA/` on your **slot 0 (`"A:"`)** memory card. IDs are at most 15 characters and use lowercase letters, digits, underscores and hyphens; keep IDs `<= 8` characters if the card is formatted as FAT32 (`8.3` short names). Enable or disable through module management or the `.wlm` / `.wlm.disabled` suffix (on FAT32 cards, the module catalog transparently maps direct children of `A:\FENESTRA\` to `<id>.off` across enumerate/open/rename/unlink without affecting ordinary `.off` files in `card.files`). If both `<id>.wlm` and `<id>.wlm.disabled` are present simultaneously, only that entry is marked conflicted (`FX_INTEGRITY`) while all other modules remain discoverable. No additional discovery catalog is required.
 
 Document the SDK version, target profile, capabilities, memory requirements, license and supported features. Supply module source as part of the project distribution workflow. Firmware tables and external weights must be provided separately by users where required; do not bundle vendor resources, device logs or serial numbers in public source.
 
