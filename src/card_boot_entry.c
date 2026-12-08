@@ -8,6 +8,10 @@
 #define PHASE_W ((_Atomic uint32_t *)(uintptr_t)FX_BOOT_ALIAS_ADDRESS)
 #define GATE_R ((const _Atomic uint32_t *)(uintptr_t)(FX_BOOT_CONTROL_ADDRESS + 4u))
 #define GATE_W ((_Atomic uint32_t *)(uintptr_t)(FX_BOOT_ALIAS_ADDRESS + 4u))
+#define DRIVE_W ((_Atomic uint32_t *)(uintptr_t)(FX_BOOT_ALIAS_ADDRESS + 16u))
+#ifndef FX_BOOT_DRIVES
+#define FX_BOOT_DRIVES "AB"
+#endif
 #ifndef FX_BOOT_PAYLOAD_PATH
 #define FX_BOOT_PAYLOAD_PATH FX_CARD_PAYLOAD_PATH
 #endif
@@ -84,15 +88,26 @@ static FxResult stage(void *context, const void *data, uint32_t bytes) {
 
 static void worker(void *unused) {
     (void)unused;
+    FxCardBootDrive drive_ctx = {'A'};
     const FxCardBootIO io = {
+        .context = &drive_ctx,
         .mount_state = fx_card_boot_mount_state, .clock_ms = fx_card_boot_clock_ms,
         .wait_ms = fx_card_boot_wait_ms, .allocate = fx_card_boot_allocate, .release = fx_card_boot_release,
-        .files = {.open = fx_card_boot_open, .read = fx_card_boot_read_native, .close = fx_card_boot_close},
+        .files = {.context = &drive_ctx, .open = fx_card_boot_open, .read = fx_card_boot_read_native, .close = fx_card_boot_close},
         .missing_file_error = UINT32_C(0x80000010)
     };
     FxCardPayloadHeader header;
-    FxResult result = fx_card_boot_read(&io, FX_BOOT_PAYLOAD_PATH, FX_CARD_PAYLOAD_HEADER_BYTES + 4u,
-        FX_CARD_PAYLOAD_CAPACITY + FX_CARD_PAYLOAD_HEADER_BYTES, MOUNT_MS, LOAD_MS, stage, &header);
+    FxResult result = FX_EMPTY;
+    const char *drives = FX_BOOT_DRIVES;
+    for (size_t i = 0u; drives[i]; ++i) {
+        drive_ctx.drive = drives[i];
+        result = fx_card_boot_read(&io, FX_BOOT_PAYLOAD_PATH, FX_CARD_PAYLOAD_HEADER_BYTES + 4u,
+            FX_CARD_PAYLOAD_CAPACITY + FX_CARD_PAYLOAD_HEADER_BYTES, MOUNT_MS, LOAD_MS, stage, &header);
+        if (result == FX_OK) {
+            atomic_store_explicit(DRIVE_W, (uint32_t)(uint8_t)drive_ctx.drive, memory_order_release);
+            break;
+        }
+    }
     uint32_t expected = STARTED;
     if (result != FX_OK) {
         (void)atomic_compare_exchange_strong(PHASE_W, &expected, SKIPPED);

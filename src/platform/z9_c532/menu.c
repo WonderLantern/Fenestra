@@ -34,6 +34,7 @@ extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
 #include "fenestra_native_linux.h"
 #include "fenestra_native_display.h"
 #include "platform_port_profile.h"
+#include "fenestra_port_card_shim.h"
 #define FN(a, t) ((t)(uintptr_t)(a))
 #define SETUP FX_PORT_SETUP_PAGE_ID
 #define FENESTRA FX_NATIVE_FENESTRA_PAGE
@@ -517,7 +518,7 @@ typedef struct {
 static FxResult dir_open(void *context) {
     Directory *d = context;
     d->fd = -1;
-    uint32_t r = FN(FX_PORT_CARD_DIR_OPEN, uint32_t (*)(const char *, int32_t *))("A:\\FENESTRA", &d->fd);
+    uint32_t r = fx_port_card_dir_open("A:\\FENESTRA", &d->fd);
     return r == UINT32_C(0x80000010) ? FX_EMPTY : r || d->fd < 0 ? FX_IO : FX_OK;
 }
 static uint32_t u32(const uint8_t *p) {
@@ -526,7 +527,7 @@ static uint32_t u32(const uint8_t *p) {
 static FxResult dir_next(void *context, FxModuleDirectoryEntry *out) {
     Directory *d = context;
     uint8_t data[0x220] __attribute__((aligned(8))) = {0};
-    uint32_t r = FN(FX_PORT_CARD_DIR_NEXT, uint32_t (*)(int32_t, void *))(d->fd, data);
+    uint32_t r = fx_port_card_dir_next(d->fd, data);
     if (r == UINT32_C(0x80000030))
         return FX_EMPTY;
     if (r)
@@ -567,7 +568,7 @@ static FxResult module_read(void *context, const char *file, uint8_t *out, uint3
     while (n < 32u && file[n])
         ++n;
     memcpy(path + 12u, file, n + 1u);
-    int32_t fd = FN(FX_PORT_CARD_OPEN, int32_t (*)(const char *, uint32_t, uint32_t))(path, 0, 0);
+    int32_t fd = fx_port_card_open(path, 0, 0);
     FxCapacityClaim claim=fx_file_observe_open(directory->observer,fd);
     if (fd < 0)
         return FX_IO;

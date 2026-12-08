@@ -3,6 +3,7 @@
  * perform their normal locking and short-read handling. */
 #include "card.h"
 #include "platform_port_profile.h"
+#include "fenestra_port_card_shim.h"
 #define FN(a,t) ((t)(uintptr_t)(a))
 #define MAGIC UINT32_C(0x465a3943)
 #define DENIED UINT32_C(0x80000001)
@@ -22,7 +23,7 @@ static int module_path(const char *p) {
 static int32_t open_file(void *context,const char *path,uint32_t mode) {
     FxZ9CardScope *s=context;
     if(!s || s->magic!=MAGIC || s->uncertain || s->fd>=0 || mode!=FX_TEXT_READ || !module_path(path))return -1;
-    int32_t fd=FN(FX_PORT_CARD_OPEN,int32_t (*)(const char *,uint32_t,uint32_t))(path,0u,0u);
+    int32_t fd=fx_port_card_open(path,0u,0u);
     if(fd<0)s->native_error=(uint32_t)fd;
     else s->fd=fd;
     return fd;

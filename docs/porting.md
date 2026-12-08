@@ -6,9 +6,17 @@ A port targets a camera model, exact firmware version and original application i
 
 Prepare the unencrypted stock `MAIN`/`EG` application image (or `128 MiB` `P0` SPI NOR dump via AnyZCam), its SHA-256 digest, instruction-analysis tools and a target test environment. Keep firmware dumps, disassembly and vendor tables in local input directories. Profiles contain the required addresses, offsets, lengths, digests, ABI descriptions and structure semantics. Builds extract required original instructions from user-provided firmware with zero repacking or secret keys.
 
+## Architectural boundary rules (Loader / Core / Port)
+
+When adding a new camera model or firmware version, respect the strict responsibility split between the three runtime layers:
+
+- **Loader (`card-loader`, `src/card_boot_*`, `host/build_card_loader.py`) — per-model customization permitted**: each target builds its own `<= 4 KiB` loader (`0x401fe000`) and may customize target-specific details such as `boot_drives` scan order (`"A"`, `"B"`, or `"AB"`), displaced `system_dispatch` prologue forms, or target memory-arena/MMU checks, while preserving the `FxCardPayloadBoot` (`loader_abi = 2`) handoff and publishing the active boot drive (`'A'` or `'B'`) at `FX_BOOT_CONTROL_ADDRESS + 16` (`0x401ff010`).
+- **Core (`card-core`, `SHARED` sources in `host/build_card_fenestra.py` + `src/core_port.c`) — frozen and camera-agnostic**: avoid modifying Core for new camera ports. Every supported target executes the exact same byte-identical compiled Core payload (`FENESTRA/B_<TAG6>.BIN` wraps the shared Core binary); never add model-specific branches, hardcoded addresses, drive letters, or filesystem workarounds to Core.
+- **Port (`card-port`, `src/platform/<target>/`, `bindings/`, `include/fenestra_port_card_shim.h`, `host/platform_profiles.py`) — unrestricted per-target customization**: absorb all camera, firmware, and filesystem differences inside Port—including native symbol bindings, active-drive (`"A:"` → `"B:"`) path forwarding, FAT32 `8.3` short-name translation (`<stem>.OFF` ↔ `<stem>.wlm.disabled`), UI/menu geometry, font locks, NOR resource tables, and hardware services.
+
 ## 1. Define identities and AnyZCam `.zplugin` metadata
 
-Add a profile to `host/platform_profiles.py` with target ID, model, version, application size, SHA-256, module identity, `functions`, `tables`, `native_pages`, centralized `port` constants (emitted automatically into `bindings/platform_port_profile.h` as `FX_PORT_*` alongside per-firmware `<TAG6>` card paths `BOOT_<TAG6>.BIN`, `PORTS/<TARGET>_<TAG6>.BIN`, `boot_<TAG6>.flag`, and `startup_<TAG6>.0/1`), and `zplugin` metadata (`vendor`, `model`, `firmware`, `region='nor-eg'`, `base=0x160000`, `unit_bytes=0x20000`, `name`, and `loader_name`).
+Add a profile to `host/platform_profiles.py` with target ID, model, version, application size, SHA-256, module identity, `functions`, `tables`, `native_pages`, optional `boot_drives` (defaults to `"AB"` for dual-slot `"A:"`/`"B:"` boot), centralized `port` constants (emitted automatically into `bindings/platform_port_profile.h` as `FX_PORT_*` alongside strict FAT32 `8.3` per-firmware `<TAG6>` card paths `B_<TAG6>.BIN`, `PORTS/P_<TAG6>.BIN`, `B_<TAG6>.FLG`, and `S_<TAG6>.0/1`), and `zplugin` metadata (`vendor`, `model`, `firmware`, `region='nor-eg'`, `base=0x160000`, `unit_bytes=0x20000`, `name`, and `loader_name`).
 
 For EXPEED 7 `MAIN` images starting at `SOLID` (`0x40160000`), run the structural signature locator first to bootstrap and cross-check candidate offsets and bindings without manual hex-hunting:
 

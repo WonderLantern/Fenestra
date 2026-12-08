@@ -1,6 +1,10 @@
 /* Independently inspected C1.10 filesystem wrappers, native RTOS view only.
  * No raw sectors, host filesystem, QEMU register or physical camera command. */
 #include "fenestra_text.h"
+#if defined(FX_PLATFORM_PROFILE) && !defined(FX_C110_FILE_POLICY_TEST)
+#include "platform_port_profile.h"
+#include "fenestra_port_card_shim.h"
+#endif
 #ifdef FX_C110_FILE_POLICY_TEST
 extern uintptr_t fx_file_policy_native(uintptr_t);
 #define FN(a,t) ((t)fx_file_policy_native((uintptr_t)(a)))
@@ -38,8 +42,12 @@ static int32_t open_file(void *context,const char *path,uint32_t mode) {
     /* 0x101 = native write + exclusive create. 40904fac..40904ffc rejects
      * existing entries with 0x80000002. No truncate/append flags are set.
      * ASCII drive-qualified backslash paths are parsed by 409136fc. */
+#if defined(FX_PLATFORM_PROFILE) && !defined(FX_C110_FILE_POLICY_TEST)
+    int32_t fd=fx_port_card_open(path,mode==FX_TEXT_CREATE?0x101u:0u,0u);
+#else
     int32_t fd=FN(UINT64_C(0x402e883c),int32_t (*)(const char *,uint32_t,uint32_t))
         (path,mode==FX_TEXT_CREATE?0x101u:0u,0u);
+#endif
     if(fd>=0) { s->fd=fd;s->mode=mode; }
     return fd;
 }

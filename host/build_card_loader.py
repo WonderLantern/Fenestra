@@ -41,6 +41,16 @@ def branch(site, destination, link=False):
     return struct.pack('<I', (0x94000000 if link else 0x14000000) | ((delta//4) & 0x3ffffff))
 
 
+def _is_pc_independent_sp_stp(word: int) -> bool:
+    """Match 64-bit pre-indexed `stp Xt1, Xt2, [sp, #-imm]!` prologues (Xt1/Xt2 != xzr/sp)."""
+    return (
+        (word & 0xffc003e0) == 0xa98003e0
+        and (word & 0x00200000) != 0
+        and (word & 0x1f) != 31
+        and ((word >> 10) & 0x1f) != 31
+    )
+
+
 def native_inputs(target, profile, original, out):
     probe, lookup, status = BOOT_DRIVE[target]
     port_cfg = profile['port']
@@ -49,10 +59,15 @@ def native_inputs(target, profile, original, out):
     shutdown, card_mount = port_cfg['EVT_SHUTDOWN'], port_cfg['EVT_CARD_MOUNT']
     [site] = [address for symbol, address in SITES[target].items() if symbol.endswith('_system_original')]
     first, = struct.unpack_from('<I', original, site-BASE)
-    if (any(original[ADDRESS-BASE:RESERVATION_END-BASE]) or first != 0xa9bc63f9
+    if (any(original[ADDRESS-BASE:RESERVATION_END-BASE]) or not _is_pc_independent_sp_stp(first)
         or original[probe-BASE:probe-BASE+4] != branch(probe, lookup, True)
         or original[probe+16-BASE:probe+20-BASE] != branch(probe+16, status, True)):
         raise ValueError('original application startup or reservation differs')
+    boot_drives = profile.get('boot_drives', 'AB')
+    if (not isinstance(boot_drives, str) or not boot_drives
+        or any(ch not in 'AB' for ch in boot_drives)
+        or len(set(boot_drives)) != len(boot_drives)):
+        raise ValueError('invalid profile boot_drives')
     fields = {key: profile['functions'][name] for key,name in NATIVE.items()}
     fields.update(CREATE_2ND=create_2nd, INIT_2ND=init_2nd, ALL_APP_READY=all_ready,
                   APP_READY_SYNC=ready_sync, APP_READY=ready, SHUTDOWN=shutdown, CARD_MOUNT=card_mount,
@@ -63,7 +78,8 @@ def native_inputs(target, profile, original, out):
     port_tag = port_target_tag(target, profile['sha256'])
     macros = ''.join(f'#define FX_BOOT_{name} {value:#x}\n' for name,value in fields.items())
     (out/'card_boot_profile.h').write_text(
-        macros+f'#define FX_BOOT_TARGET "{port_tag}"\n'
+        macros+f'#define FX_BOOT_DRIVES "{boot_drives}"\n'
+        f'#define FX_BOOT_TARGET "{port_tag}"\n'
         f'#define FX_BOOT_PAYLOAD_PATH "A:\\\\FENESTRA\\\\{boot_name}"\n'
         f'static const uint8_t fx_boot_application_sha[32]={{{identity}}};\n', encoding='ascii')
     trampoline = out/'boot_trampoline.S'

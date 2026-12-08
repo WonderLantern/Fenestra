@@ -18,8 +18,8 @@ USB Debugging is designed to provide authorized entities with full access to the
 
 | Profile | Original firmware | Source support | AnyZCam deliverables |
 | --- | --- | --- | --- |
-| `zr-c110` | Nikon ZR C1.10 | Core, card-boot loader/Port, SDK, `.nor` overlays, native menus, and PTP debugging | `zr-fenestra-c110-loader.zplugin` + `FENESTRA/BOOT_606D61.BIN`, `zr-fenestra-c110.zplugin` |
-| `z9-c532` | Nikon Z9 C5.32 | Core, card-boot loader/Port, SDK, `.nor` overlays, native menus, and PTP debugging | `z9-fenestra-c532-loader.zplugin` + `FENESTRA/BOOT_6380DE.BIN`, `z9-fenestra-c532.zplugin` |
+| `zr-c110` | Nikon ZR C1.10 | Core, card-boot loader/Port, SDK, `.nor` overlays, native menus, and PTP debugging | `zr-fenestra-c110-loader.zplugin` + `FENESTRA/B_606D61.BIN`, `zr-fenestra-c110.zplugin` |
+| `z9-c532` | Nikon Z9 C5.32 | Core, card-boot loader/Port, SDK, `.nor` overlays, native menus, and PTP debugging | `z9-fenestra-c532-loader.zplugin` + `FENESTRA/B_6380DE.BIN`, `z9-fenestra-c532.zplugin` |
 
 Other firmware versions require their own validated profiles. Fenestra is experimental and has not completed full hardware qualification. Auto activate defaults to off; existing card settings remain effective.
 
@@ -28,7 +28,7 @@ Other firmware versions require their own validated profiles. Fenestra is experi
 Fenestra installs via **[AnyZCam](https://github.com/AnyZcam)** ([ZFlashKit](https://github.com/AnyZcam/ZFlashKit) GUI or [ZFlashCli](https://github.com/AnyZcam/ZFlashCli) CLI), which flashes verified SAPLUGIN `.zplugin` diffs directly to the application NOR partition (`PATCH_EG`) and maintains an automatic NAND rollback journal (`Revert`).
 
 1. Install `zr-fenestra-c110-loader.zplugin` or `z9-fenestra-c532-loader.zplugin` onto the camera with **ZFlashKit** or **ZFlashCli** (or install the standalone embedded `*-fenestra-*.zplugin`).
-2. Copy the `FENESTRA/` folder (`BOOT_<TAG6>.BIN`, `PORTS/<TARGET>_<TAG6>.BIN`, and any `.wlm` / `.nor` modules) to the root of your memory card. One shared memory card supports both ZR C1.10 and Z9 C5.32 simultaneously.
+2. Copy the `FENESTRA/` folder (`B_<TAG6>.BIN`, `PORTS/P_<TAG6>.BIN`, and any `.wlm` / `.nor` modules) to the root of your memory card (exFAT or FAT32, Slot 1 `"A:"` or Slot 2 `"B:"`). One shared memory card supports both ZR C1.10 and Z9 C5.32 simultaneously.
 
 To build the complete AnyZCam deliverable bundle locally from unencrypted stock `MAIN`/`EG` images or `128 MiB` `P0` NOR dumps (for example from `ZFlashCli dump P0`) with **zero keys**:
 

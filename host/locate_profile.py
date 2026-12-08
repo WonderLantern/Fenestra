@@ -107,6 +107,86 @@ def locate_nor_layout(data: bytes, base: int = BASE) -> dict:
     return dict(nor_layout_offset=off, partitions=rows)
 
 
+def _is_sp_stp_prologue(word: int) -> bool:
+    return (
+        (word & 0xffc003e0) == 0xa98003e0
+        and (word & 0x00200000) != 0
+        and (word & 0x1f) != 31
+        and ((word >> 10) & 0x1f) != 31
+    )
+
+
+def _locate_sysc_dispatch_via_table(data: bytes, base: int) -> tuple[int, int, int]:
+    str_off = data.find(b'eSyscCommandId_Create2nd\x00')
+    if str_off < 0:
+        raise ValueError('expected eSyscCommandId_Create2nd string')
+    str_va = base + str_off
+    needle = struct.pack('<Q', str_va)
+    tables: set[int] = set()
+    pos = data.find(needle)
+    while pos != -1:
+        if (pos & 7) == 0 and pos >= 8:
+            rec_off = pos - 8
+            ev_id = _u32(data, rec_off)
+            if ev_id < 0x100:
+                t_off = rec_off
+                while t_off >= 0x58:
+                    prev_name = _read_cstring(data, struct.unpack_from('<Q', data, t_off - 0x58 + 8)[0], base)
+                    if not prev_name or not prev_name.startswith('eSyscCommandId_'):
+                        break
+                    t_off -= 0x58
+                tables.add(base + t_off)
+        pos = data.find(needle, pos + 8)
+    if len(tables) != 1:
+        raise ValueError(f'expected unique Sysc event table, found {len(tables)}')
+    table_va = next(iter(tables))
+    low16 = table_va & 0xffff
+    mid16 = (table_va >> 16) & 0xffff
+    # Find mov w<r>, #0x58 (0x52800b00..0x52800b1e) referencing table_va after ldrsw [x?, #0x20] + cmp #max_id.
+    candidates: list[tuple[int, int]] = []
+    pos = data.find(b'\x0b\x80\x52')
+    while pos != -1:
+        scan = pos - 1
+        if scan >= 0x38 and (scan & 3) == 0 and scan + 0x40 <= len(data):
+            w = _u32(data, scan)
+            if (w & 0xffffffe0) == 0x52800b00:
+                win = list(struct.unpack_from('<20I', data, scan - 0x10))
+                has_table = False
+                for reg in range(31):
+                    if any((x & 0xffe0001f) == (0x52800000 | reg) or (x & 0xffe0001f) == (0xd2800000 | reg) for x in win):
+                        if _decode_mov64(win, reg) == table_va:
+                            has_table = True
+                            break
+                if not has_table:
+                    for reg in range(31):
+                        lo = any((x & 0xffffffe0) == (0x52800000 | (low16 << 5)) and (x & 0x1f) == reg for x in win)
+                        hi = any((x & 0xffffffe0) == (0x72a00000 | (mid16 << 5)) and (x & 0x1f) == reg for x in win)
+                        if lo and hi:
+                            has_table = True
+                            break
+                if has_table:
+                    ldr_off = None
+                    max_id = None
+                    for back in range(4, 0x34, 4):
+                        bw = _u32(data, scan - back)
+                        if max_id is None and (bw & 0xffc0001f) == 0x7100001f:
+                            max_id = (bw >> 10) & 0xfff
+                        if (bw & 0xfffffc00) == 0xb9802000:
+                            ldr_off = scan - back
+                            break
+                    if ldr_off is not None and max_id is not None and max_id >= len(SYSC_EVENT_NAMES):
+                        for back in range(4, 0x34, 4):
+                            p_off = ldr_off - back
+                            if p_off >= 0 and _is_sp_stp_prologue(_u32(data, p_off)):
+                                candidates.append((p_off, max_id))
+                                break
+        pos = data.find(b'\x0b\x80\x52', pos + 1)
+    if len(candidates) != 1:
+        raise ValueError(f'expected unique system_dispatch via Sysc table, found {len(candidates)}')
+    p_off, max_id = candidates[0]
+    return base + p_off, table_va, max_id
+
+
 def locate_sysc_dispatch(data: bytes, base: int = BASE) -> dict:
     sig = struct.pack(
         '<7I',
@@ -119,19 +199,22 @@ def locate_sysc_dispatch(data: bytes, base: int = BASE) -> dict:
         0xb9802268,  # ldrsw x8, [x19, #0x20]
     )
     hits = _find_4aligned(data, sig)
-    if len(hits) != 1:
+    if len(hits) == 1:
+        off = hits[0]
+        pc = base + off
+        cmp_w = _u32(data, off + 0x1c)
+        stride_w = _u32(data, off + 0x24)
+        if (cmp_w & 0xffc003ff) != 0x7100011f or stride_w != 0x52800b09:
+            raise ValueError('system_dispatch table bound/stride encoding differs')
+        max_id = (cmp_w >> 10) & 0xfff
+        words = list(struct.unpack_from('<8I', data, off + 0x24))
+        table_va = _decode_mov64(words, 21)
+        if table_va is None:
+            raise ValueError('unable to decode Sysc table base x21')
+    elif len(hits) == 0:
+        pc, table_va, max_id = _locate_sysc_dispatch_via_table(data, base)
+    else:
         raise ValueError(f'expected unique system_dispatch prologue, found {len(hits)}')
-    off = hits[0]
-    pc = base + off
-    cmp_w = _u32(data, off + 0x1c)
-    stride_w = _u32(data, off + 0x24)
-    if (cmp_w & 0xffc003ff) != 0x7100011f or stride_w != 0x52800b09:
-        raise ValueError('system_dispatch table bound/stride encoding differs')
-    max_id = (cmp_w >> 10) & 0xfff
-    words = list(struct.unpack_from('<8I', data, off + 0x24))
-    table_va = _decode_mov64(words, 21)
-    if table_va is None:
-        raise ValueError('unable to decode Sysc table base x21')
     events: dict[str, int] = {}
     all_events: list[dict] = []
     for idx in range(max_id + 1):
@@ -451,7 +534,7 @@ def locate_ui_dispatch_and_fonts(data: bytes, base: int = BASE) -> dict:
         if _u32(data, enter_off + 20) != 0x321f03e0:
             continue
         prev = struct.unpack_from('<12I', data, enter_off - 48)
-        if 0x72a841a8 not in prev:  # movk w8, #0x420d, lsl #16
+        if 0x72a841a8 not in prev and 0x72a84028 not in prev:  # movk w8, #0x420d / #0x4201, lsl #16
             continue
         low_reqs = [(w >> 5) & 0xffff for w in prev if (w & 0xffe0001f) == 0x52800008]
         if not low_reqs or not (0x32 <= low_reqs[-1] <= 0x3a):

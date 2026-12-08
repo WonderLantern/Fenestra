@@ -1,5 +1,6 @@
 #include "fenestra_native_ui_editor.h"
 #include "platform_port_profile.h"
+#include "fenestra_port_card_shim.h"
 extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
 #include "fenestra_native_ui_reader.h"
 #include "fenestra_native_font.h"
@@ -586,8 +587,7 @@ static FxResult start_core(void *context,uint32_t selection) {
     /* The retained demo bridge predates generic workers. Respect its normal
      * module filename state too; never interpret a disabled file as missing
      * mandatory code and Panic during activation. */
-    int32_t fd=FN(FX_PORT_CARD_OPEN,int32_t (*)(const char *,uint32_t,uint32_t))
-        ("A:\\FENESTRA\\demo.wlm.disabled",0u,0u);
+    int32_t fd=fx_port_card_open("A:\\FENESTRA\\demo.wlm.disabled",0u,0u);
     FxFileObserver observer=fx_capacity_file_observer(&s->capacity_registry);FxCapacityClaim claim=fx_file_observe_open(observer,fd);
     if(fd>=0) {
         uint32_t closed=FN(FX_PORT_CARD_CLOSE,uint32_t (*)(int32_t))(fd);

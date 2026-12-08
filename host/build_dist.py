@@ -115,7 +115,7 @@ def build_dist(
                 requires_card_files=[loader_report['boot_file']],
             ))
 
-            # 2. Shared Core + per-firmware Port card files (FENESTRA/BOOT_<TAG6>.BIN + PORTS/<TARGET>_<TAG6>.BIN).
+            # 2. Shared Core + per-firmware Port card files (FENESTRA/B_<TAG6>.BIN + PORTS/P_<TAG6>.BIN).
             port_dir = work / f'port-{target}'
             port_report = build_card_port(
                 target, fw_resolved, core_dir, port_dir,

@@ -7,6 +7,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'host'))
 
+from build_card_loader import _is_pc_independent_sp_stp
 from locate_profile import BASE, SYSC_EVENT_NAMES, compare_against_target, locate_profile
 
 
@@ -22,7 +23,7 @@ def _mov64_words(val: int, reg: int) -> list[int]:
     ]
 
 
-def _build_synthetic_expeed7_main() -> tuple[bytes, dict]:
+def _build_synthetic_expeed7_main(*, font_hi: int = 0x72a841a8, sysc_first: int = 0xa9bc63f9) -> tuple[bytes, dict]:
     # Build a compact 1.25 MiB synthetic EXPEED 7 MAIN image starting at 0x40160000.
     # Keep [0x401a0000, 0x40200000) (offset 0x40000..0xa0000) strictly zeroed!
     size = 0x140000
@@ -66,7 +67,7 @@ def _build_synthetic_expeed7_main() -> tuple[bytes, dict]:
     m21 = _mov64_words(sysc_tbl, 21)
     put_u32(
         sysc_fn,
-        0xa9bc63f9, 0xa9015bf7, 0xa90253f5, 0xa9037bf3,
+        sysc_first, 0xa9015bf7, 0xa90253f5, 0xa9037bf3,
         0xaa0003f3, 0x2a0103f4, 0xb9802268,
         0x7100011f | (max_id << 10),
         0x540005ac,
@@ -177,7 +178,7 @@ def _build_synthetic_expeed7_main() -> tuple[bytes, dict]:
     expected_fonts = []
     for i, req_low in enumerate(range(0x32, 0x3b)):
         enter = 0x40219040 + i * 0x80
-        put_u32(enter - 24, 0x52800008 | (req_low << 5), 0x72a841a8)
+        put_u32(enter - 24, 0x52800008 | (req_low << 5), font_hi)
         put_u32(enter, _bl(enter, f_lock), 0x321f03e0)
         put_u32(enter + 20, 0x321f03e0, 0xd503201f, _bl(enter + 28, f_unlock))
         expected_fonts.append(enter)
@@ -234,6 +235,18 @@ class LocateProfileTests(unittest.TestCase):
         self.assertEqual(loc['rtos_and_menu']['page_roots'], exp['page_roots'])
         self.assertEqual(loc['ui_dispatch']['loops'], exp['loops'])
         self.assertEqual(loc['font_locks']['enter'], exp['font_enter'])
+
+    def test_synthetic_cross_model_variants(self):
+        # Z8/Z5II 0x4201 font-mutex high halfword + Z6III stp x30, x25, [sp, #-0x40]! prologue
+        image, exp = _build_synthetic_expeed7_main(font_hi=0x72a84028, sysc_first=0xa9bc67fe)
+        loc = locate_profile(image)
+        self.assertEqual(loc['sysc_dispatch']['system_dispatch'], exp['system_dispatch'])
+        self.assertEqual(loc['font_locks']['enter'], exp['font_enter'])
+        self.assertTrue(_is_pc_independent_sp_stp(0xa9bc63f9))
+        self.assertTrue(_is_pc_independent_sp_stp(0xa9bc67fe))
+        self.assertFalse(_is_pc_independent_sp_stp(0xd503201f))
+        self.assertFalse(_is_pc_independent_sp_stp(0xa98463f9))  # positive offset
+        self.assertFalse(_is_pc_independent_sp_stp(0xa9bc7fff))  # sp/xzr register
 
     def test_pinned_local_firmwares_if_present(self):
         candidates = [

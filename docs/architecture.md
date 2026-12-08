@@ -4,19 +4,20 @@
 
 | Layer | Responsibilities | Main sources |
 | --- | --- | --- |
-| Core | Module format, state machines, accounting, messages, scheduling | `src/module.c`, `src/services.c`, `src/module_manager.c` |
+| Card loader | Early-boot card-mount barrier, `"A:"`/`"B:"` slot scan, payload staging (per-model customization allowed) | `src/card_boot_*.c`, `host/build_card_loader.py` |
+| Core | Camera-agnostic module format, state machines, accounting, messages, scheduling (kept frozen across ports) | `src/module.c`, `src/services.c`, `src/module_manager.c`, `src/core_port.c` |
 | Common native adapters | Binding registry, native calls, UI, display, tasks, memory | `src/platform_native.c`, `src/native_*.c` |
-| Platform profile | Firmware ABI, addresses, event identifiers, page layouts, entry points | `host/platform_profiles.py`, `src/platform/` |
+| Platform Port | Unrestricted per-target ABI, addresses, event IDs, page layouts, active-drive & FAT32 `8.3` card shims | `host/platform_profiles.py`, `src/platform/`, `include/fenestra_port_card_shim.h` |
 | Modules | Feature policy, settings, state machines, algorithms | `modules/demo/`, `examples/hello/` |
 | Host tools | Compilation, validation, PTP, AnyZCam `.zplugin` packaging, card bundle assembly | `host/`, `fenestra.py` |
 
-Addresses belong to profiles. Modules request named services and versions rather than embedding a camera's addresses in shared algorithms. The core exposes capability queries, resource allocation and described native interfaces. Sensor, codec and accelerator capabilities depend on the selected profile.
+Addresses and filesystem quirks belong to Ports (and per-model loaders where early boot requires it), never to Core. Core stays camera-agnostic and byte-identical across all targets; Ports absorb hardware and filesystem differences—such as active-drive `"A:"` → `"B:"` remapping and FAT32 `8.3` `<stem>.OFF` ↔ `<stem>.wlm.disabled` translation—behind named bindings (`camera.card.*`). Modules request named services and versions rather than embedding a camera's addresses in shared algorithms. The core exposes capability queries, resource allocation and described native interfaces. Sensor, codec and accelerator capabilities depend on the selected profile.
 
 ## Startup and activation
 
 The firmware contains menu and event hooks that execute before activation. These hooks check extension state and preserve stock behavior while inactive. Menu registration and the startup guard also require extension code. Build checks validate patch locations and branch targets; startup behavior requires a separate comparison with stock firmware.
 
-Auto activate defaults to Off. Activation creates a per-firmware startup flag (`boot_<TAG6>.flag`) on the memory card. The normal shutdown path clears it after resources and tasks meet their completion conditions. A flag left over at the next boot suppresses automatic activation for that boot while leaving manual activation available; re-enabling Auto activate clears the abnormal flag. This card file is separate from internal firmware Flash. Existing card settings remain effective across updates.
+Auto activate defaults to Off. Activation creates a strict `8.3` per-firmware startup flag (`B_<TAG6>.FLG`) and journal slots (`S_<TAG6>.0` / `S_<TAG6>.1`) on the active memory card (`"A:"` Slot 1 or `"B:"` Slot 2). The normal shutdown path clears the flag after resources and tasks meet their completion conditions. A flag left over at the next boot suppresses automatic activation for that boot while leaving manual activation available; re-enabling Auto activate clears the abnormal flag. These card files are separate from internal firmware Flash. Existing card settings remain effective across updates.
 
 ## Module entry and messages
 

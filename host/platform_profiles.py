@@ -19,10 +19,10 @@ def firmware_tag(sha256_hex:str)->str:
     return sha256_hex[:6].upper()
 
 def boot_filename(sha256_hex:str)->str:
-    return f'BOOT_{firmware_tag(sha256_hex)}.BIN'
+    return f'B_{firmware_tag(sha256_hex)}.BIN'
 
 def port_target_tag(target:str,sha256_hex:str)->str:
-    return f'{target.upper()}_{firmware_tag(sha256_hex)}'
+    return f'P_{firmware_tag(sha256_hex)}'
 def native_optimization(source):
     """Shared size policy for cold control/UI code; native hot paths stay O2."""
     cold=('src/platform.c','src/platform_native.c','src/binding_store.c','src/native_ui.c',
@@ -339,12 +339,23 @@ def generate(target,firmware,output):
     records.append(dict(name='camera.nor.redirect',kind='device',abi='device',version=1,
         native_provider=True,conditional='FX_CARD_NOR_REDIRECT',origin='src/nor_redirect.c',
         scope='unified rootless global SOLID + SNOR_USER NOR substitution (CPU XIP, DMA copy_submit, resource cache + latched pointers, external .nor)'))
+    lines.insert(1, '#include "platform_port_profile.h"\n#include "fenestra_port_card_shim.h"')
+    card_shims = {
+        'camera.card.open': 'fx_port_card_open',
+        'camera.card.directory.open': 'fx_port_card_dir_open',
+        'camera.card.directory.next': 'fx_port_card_dir_next',
+        'camera.card.rename': 'fx_port_card_rename',
+    }
     for name,address in p['functions'].items():
         at=address-BASE;original=data[at:at+16]
         if at<0 or len(original)!=16 or not any(original):raise ValueError('missing native function '+name)
         records.append(dict(name=name,kind='function',abi='aapcs64-u64x8',address=hex(address),original=original.hex(),version=1))
-        lines.append('{'+json.dumps(name)+',FX_BIND_FUNCTION,FX_CALL_U64_8,1,FX_BIND_ESCAPE,FX_SDK_NATIVE,0,'+
-                     hex(address)+'ull,{'+','.join(map(str,original))+'}},')
+        if name in card_shims:
+            lines.append('{'+json.dumps(name)+',FX_BIND_FUNCTION,FX_CALL_U64_8,1,FX_BIND_ESCAPE,FX_SDK_NATIVE,0,(uintptr_t)'+
+                         card_shims[name]+',{0}},')
+        else:
+            lines.append('{'+json.dumps(name)+',FX_BIND_FUNCTION,FX_CALL_U64_8,1,FX_BIND_ESCAPE,FX_SDK_NATIVE,0,'+
+                         hex(address)+'ull,{'+','.join(map(str,original))+'}},')
     for name,(address,size) in p['tables'].items():
         records.append(dict(name=name,kind='table',abi='bytes',address=hex(address),bytes=size,version=1,
                             original=None,note='original keyboard page; geometry only, business callbacks must be replaced' if name=='camera.ui.editor.template' else 'original native correction records' if name=='camera.video.correction.records' else 'BSS pointer storage; populated by original initialization'))
@@ -422,9 +433,9 @@ def generate(target,firmware,output):
             '#define FX_TARGET_MODULE_IDENTITY {'+','.join(map(str,bytes.fromhex(p['module_identity'])))+'}',
             '#define FX_TARGET_MODEL '+json.dumps(p['model']), '#define FX_TARGET_VERSION '+json.dumps(p['version']),
             '#define FX_TARGET_TAG '+json.dumps(tag),
-            f'#define FX_TARGET_BOOT_FLAG_PATH "A:\\\\FENESTRA\\\\boot_{tag}.flag"',
-            f'#define FX_TARGET_STARTUP_SLOT0_PATH "A:\\\\FENESTRA\\\\startup_{tag}.0"',
-            f'#define FX_TARGET_STARTUP_SLOT1_PATH "A:\\\\FENESTRA\\\\startup_{tag}.1"',
+            f'#define FX_TARGET_BOOT_FLAG_PATH "A:\\\\FENESTRA\\\\B_{tag}.FLG"',
+            f'#define FX_TARGET_STARTUP_SLOT0_PATH "A:\\\\FENESTRA\\\\S_{tag}.0"',
+            f'#define FX_TARGET_STARTUP_SLOT1_PATH "A:\\\\FENESTRA\\\\S_{tag}.1"',
             '#define FX_TARGET_CARD_STREAM_LIMIT 30u','#define FX_TARGET_CARD_STREAM_EXHAUSTED UINT32_C(0x80000901)']
     (out/'platform_bindings.h').write_text('\n'.join(lines)+'\n')
     port_header=[
@@ -432,11 +443,12 @@ def generate(target,firmware,output):
         '#ifndef FX_PLATFORM_PORT_PROFILE_H',
         '#define FX_PLATFORM_PORT_PROFILE_H',
         '#define FX_TARGET_TAG '+json.dumps(tag),
-        f'#define FX_TARGET_BOOT_FILE "FENESTRA/BOOT_{tag}.BIN"',
+        f'#define FX_TARGET_BOOT_FILE "FENESTRA/{boot_filename(p["sha256"])}"',
         f'#define FX_TARGET_PORT_FILE "FENESTRA/PORTS/{port_target_tag(target,p["sha256"])}.BIN"',
-        f'#define FX_TARGET_BOOT_FLAG_PATH "A:\\\\FENESTRA\\\\boot_{tag}.flag"',
-        f'#define FX_TARGET_STARTUP_SLOT0_PATH "A:\\\\FENESTRA\\\\startup_{tag}.0"',
-        f'#define FX_TARGET_STARTUP_SLOT1_PATH "A:\\\\FENESTRA\\\\startup_{tag}.1"',
+        f'#define FX_TARGET_BOOT_FLAG_PATH "A:\\\\FENESTRA\\\\B_{tag}.FLG"',
+        f'#define FX_TARGET_STARTUP_SLOT0_PATH "A:\\\\FENESTRA\\\\S_{tag}.0"',
+        f'#define FX_TARGET_STARTUP_SLOT1_PATH "A:\\\\FENESTRA\\\\S_{tag}.1"',
+        f'#define FX_PORT_CARD_RENAME UINT64_C({p["functions"]["camera.card.rename"]:#x})',
     ]
     for k,v in sorted(p.get('port',{}).items()):
         if v>=0x40000000:

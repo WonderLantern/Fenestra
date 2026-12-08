@@ -44,11 +44,20 @@ class MultiCameraCardTests(unittest.TestCase):
         z9_sha = PROFILES['z9-c532']['sha256']
         self.assertEqual(firmware_tag(zr_sha), '606D61')
         self.assertEqual(firmware_tag(z9_sha), '6380DE')
-        self.assertEqual(boot_filename(zr_sha), 'BOOT_606D61.BIN')
-        self.assertEqual(boot_filename(z9_sha), 'BOOT_6380DE.BIN')
+        self.assertEqual(boot_filename(zr_sha), 'B_606D61.BIN')
+        self.assertEqual(boot_filename(z9_sha), 'B_6380DE.BIN')
         self.assertNotEqual(boot_filename(zr_sha), boot_filename(z9_sha))
-        self.assertEqual(port_target_tag('zr-c110', zr_sha), 'ZR-C110_606D61')
-        self.assertEqual(port_target_tag('z9-c532', z9_sha), 'Z9-C532_6380DE')
+        self.assertEqual(port_target_tag('zr-c110', zr_sha), 'P_606D61')
+        self.assertEqual(port_target_tag('z9-c532', z9_sha), 'P_6380DE')
+        for name in (
+            boot_filename(zr_sha),
+            boot_filename(z9_sha),
+            port_target_tag('zr-c110', zr_sha) + '.BIN',
+            port_target_tag('z9-c532', z9_sha) + '.BIN',
+        ):
+            stem, ext = name.split('.')
+            self.assertLessEqual(len(stem), 8, name)
+            self.assertLessEqual(len(ext), 3, name)
         self.assertEqual(
             hashlib.sha256(b'fenestra.portable-sdk/v1').hexdigest(),
             PORTABLE_MODULE_IDENTITY,
@@ -150,6 +159,105 @@ class MultiCameraCardTests(unittest.TestCase):
                  str(portable_wlm), str(forged_wlm), str(corrupt_wlm)],
                 capture_output=True, text=True, timeout=15,
             )
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_port_card_shim_drive_and_fat32_83_translation(self):
+        compiler = shutil.which('clang') or shutil.which('gcc')
+        self.assertIsNotNone(compiler)
+        (ROOT / 'build').mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / 'build', prefix='port-card-shim-') as tmp:
+            d = Path(tmp)
+            src = d / 'shim_test.c'
+            src.write_text(
+                '#define FX_PORT_SHIM_TEST 1\n'
+                '#include "fenestra_port_card_shim.h"\n'
+                '#include <stdio.h>\n'
+                '#include <string.h>\n'
+                'static char g_drive = \'A\';\n'
+                'static char g_last_open[128];\n'
+                'static char g_last_unlink[128];\n'
+                'static char g_last_dir[128];\n'
+                'static char g_last_ren_from[128];\n'
+                'static char g_last_ren_to[128];\n'
+                'static int g_fat32 = 0;\n'
+                'static uint8_t g_next_entry[0x220];\n'
+                'char fx_port_shim_test_active_drive(void) { return g_drive; }\n'
+                'int32_t fx_port_shim_test_open(const char *p, uint32_t f, uint32_t a) {\n'
+                '    (void)f; (void)a;\n'
+                '    snprintf(g_last_open, sizeof(g_last_open), "%s", p);\n'
+                '    if (g_fat32 && strstr(p, ".wlm.disabled")) return (int32_t)UINT32_C(0x80001001);\n'
+                '    if (strstr(p, "demo.off")) return 7;\n'
+                '    if (strstr(p, "demo.wlm")) return 3;\n'
+                '    return (int32_t)UINT32_C(0x80000010);\n'
+                '}\n'
+                'uint32_t fx_port_shim_test_unlink(const char *p) {\n'
+                '    snprintf(g_last_unlink, sizeof(g_last_unlink), "%s", p);\n'
+                '    return 0u;\n'
+                '}\n'
+                'uint32_t fx_port_shim_test_dir_open(const char *p, int32_t *fd) {\n'
+                '    snprintf(g_last_dir, sizeof(g_last_dir), "%s", p);\n'
+                '    *fd = 5;\n'
+                '    return 0u;\n'
+                '}\n'
+                'uint32_t fx_port_shim_test_dir_next(int32_t fd, void *buf) {\n'
+                '    (void)fd;\n'
+                '    memcpy(buf, g_next_entry, sizeof(g_next_entry));\n'
+                '    return 0u;\n'
+                '}\n'
+                'uint32_t fx_port_shim_test_rename(const char *a, const char *b) {\n'
+                '    snprintf(g_last_ren_from, sizeof(g_last_ren_from), "%s", a);\n'
+                '    snprintf(g_last_ren_to, sizeof(g_last_ren_to), "%s", b);\n'
+                '    if (g_fat32 && (strstr(a, ".wlm.disabled") || strstr(b, ".wlm.disabled")))\n'
+                '        return UINT32_C(0x80001001);\n'
+                '    if (!g_fat32 && strstr(a, ".wlm.disabled")) return UINT32_C(0x80000010);\n'
+                '    return 0u;\n'
+                '}\n'
+                'int main(void) {\n'
+                '    int32_t fd = -1;\n'
+                '    g_drive = \'A\';\n'
+                '    if (fx_port_card_open("A:\\\\FENESTRA\\\\demo.wlm", 0u, 0u) != 3) return 1;\n'
+                '    if (strcmp(g_last_open, "A:\\\\FENESTRA\\\\demo.wlm") != 0) return 2;\n'
+                '    g_drive = \'B\';\n'
+                '    if (fx_port_card_open("A:\\\\FENESTRA\\\\demo.wlm", 0u, 0u) != 3) return 3;\n'
+                '    if (strcmp(g_last_open, "B:\\\\FENESTRA\\\\demo.wlm") != 0) return 4;\n'
+                '    if (fx_port_card_unlink("A:\\\\FENESTRA\\\\B_606D61.FLG") != 0u) return 5;\n'
+                '    if (strcmp(g_last_unlink, "B:\\\\FENESTRA\\\\B_606D61.FLG") != 0) return 6;\n'
+                '    if (fx_port_card_dir_open("A:\\\\FENESTRA", &fd) != 0u || fd != 5) return 7;\n'
+                '    if (strcmp(g_last_dir, "B:\\\\FENESTRA") != 0) return 8;\n'
+                '    g_fat32 = 1;\n'
+                '    if (fx_port_card_open("A:\\\\FENESTRA\\\\demo.wlm.disabled", 0u, 0u) != 7) return 9;\n'
+                '    if (strcmp(g_last_open, "B:\\\\FENESTRA\\\\demo.off") != 0) return 10;\n'
+                '    if (fx_port_card_rename("A:\\\\FENESTRA\\\\demo.wlm", "A:\\\\FENESTRA\\\\demo.wlm.disabled") != 0u) return 11;\n'
+                '    if (strcmp(g_last_ren_from, "B:\\\\FENESTRA\\\\demo.wlm") != 0 ||\n'
+                '        strcmp(g_last_ren_to, "B:\\\\FENESTRA\\\\demo.off") != 0) return 12;\n'
+                '    g_fat32 = 0;\n'
+                '    if (fx_port_card_rename("A:\\\\FENESTRA\\\\demo.wlm.disabled", "A:\\\\FENESTRA\\\\demo.wlm") != 0u) return 13;\n'
+                '    if (strcmp(g_last_ren_from, "B:\\\\FENESTRA\\\\demo.off") != 0 ||\n'
+                '        strcmp(g_last_ren_to, "B:\\\\FENESTRA\\\\demo.wlm") != 0) return 14;\n'
+                '    memset(g_next_entry, 0, sizeof(g_next_entry));\n'
+                '    strcpy((char *)g_next_entry, "DEMO.WLM");\n'
+                '    uint8_t out[0x220];\n'
+                '    if (fx_port_card_dir_next(5, out) != 0u) return 15;\n'
+                '    if (strcmp((char *)out, "demo.wlm") != 0 || out[14] != 0u) return 16;\n'
+                '    memset(g_next_entry, 0, sizeof(g_next_entry));\n'
+                '    strcpy((char *)g_next_entry, "DEMO.OFF");\n'
+                '    if (fx_port_card_dir_next(5, out) != 0u) return 17;\n'
+                '    const char *exp = "demo.wlm.disabled";\n'
+                '    for (size_t i = 0; i <= strlen(exp); ++i) {\n'
+                '        if (out[14u + i * 2u] != (uint8_t)exp[i] || out[15u + i * 2u] != 0u) return 18;\n'
+                '    }\n'
+                '    return 0;\n'
+                '}\n',
+                encoding='utf-8',
+            )
+            exe = d / 'shim_test.exe'
+            cmd = [
+                compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                '-I', 'include', str(src), '-o', str(exe),
+            ]
+            built = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=60)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
 

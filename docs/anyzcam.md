@@ -14,16 +14,16 @@ Running `python fenestra.py dist` produces two AnyZCam installation modes under 
   - `zr-fenestra-c110-loader.zplugin` (`Nikon ZR`, `C 1.10`)
   - `z9-fenestra-c532-loader.zplugin` (`Nikon Z9`, `C 5.32`)
 - **Card runtime directory** (`card/FENESTRA/`):
-  - `FENESTRA/BOOT_606D61.BIN` and `FENESTRA/PORTS/ZR-C110_606D61.BIN` (`zr-c110`)
-  - `FENESTRA/BOOT_6380DE.BIN` and `FENESTRA/PORTS/Z9-C532_6380DE.BIN` (`z9-c532`)
-  - Optional `.wlm` modules (target-pinned or `--portable` EL0 modules) and `.nor` overlays
+  - `FENESTRA/B_606D61.BIN` and `FENESTRA/PORTS/P_606D61.BIN` (`zr-c110`)
+  - `FENESTRA/B_6380DE.BIN` and `FENESTRA/PORTS/P_6380DE.BIN` (`z9-c532`)
+  - Optional `.wlm` modules (target-pinned or `--portable` EL0 modules; keep stems `<= 8` chars for FAT32) and `.nor` overlays
 
 Why card-boot mode is recommended:
 
 1. **Minimal NOR footprint**: touches only **2 × 128 KiB SPI NOR erase units** inside `MAIN` (`0x401fe000` loader reservation + one 4-byte branch at `system_dispatch`), with **zero modifications** to Nikon's `LOADER` partition (`[0x40000000, 0x40160000)`).
 2. **Card-only upgrades**: updating Fenestra Core, camera Ports, `.wlm` modules, or `.nor` overlays only requires copying files to `FENESTRA/` on the memory card—no re-flashing required.
-3. **Single-card multi-camera coexistence**: firmware-tagged filenames (`<TAG6>` = first 6 uppercase hex digits of `application_sha256`) allow one memory card to boot and run Fenestra across multiple camera bodies and firmware versions without collisions.
-4. **Fail-safe stock fallback**: booting without a card (or without `FENESTRA/BOOT_<TAG6>.BIN`) bypasses the loader barrier cleanly and runs stock firmware.
+3. **Single-card multi-camera coexistence (exFAT & FAT32, Slot 1 or Slot 2)**: strict `8.3` firmware-tagged filenames (`<TAG6>` = first 6 uppercase hex digits of `application_sha256`) allow one memory card—formatted as either exFAT or FAT32, in `"A:"` or `"B:"`—to boot and run Fenestra across multiple camera bodies and firmware versions without collisions.
+4. **Fail-safe stock fallback**: booting without a card (or without `FENESTRA/B_<TAG6>.BIN`) bypasses the loader barrier cleanly and runs stock firmware.
 
 ### B. Standalone embedded mode
 
@@ -31,7 +31,7 @@ Why card-boot mode is recommended:
   - `zr-fenestra-c110.zplugin` (`Nikon ZR`, `C 1.10`)
   - `z9-fenestra-c532.zplugin` (`Nikon Z9`, `C 5.32`)
 
-Embeds the compiled Fenestra core directly into the stock `MAIN` RX reservation (`0x401a0000`) and patches the declared native hook sites. `.wlm` modules, `.nor` overlays, and startup settings (`boot_<TAG6>.flag`, `startup_<TAG6>.0/1`) still reside in `FENESTRA/` on the memory card.
+Embeds the compiled Fenestra core directly into the stock `MAIN` RX reservation (`0x401a0000`) and patches the declared native hook sites. `.wlm` modules, `.nor` overlays, and startup settings (`B_<TAG6>.FLG`, `S_<TAG6>.0/1`) still reside in `FENESTRA/` on the memory card.
 
 ## 2. Memory card requirements for AnyZCam service boot
 
@@ -41,7 +41,7 @@ To boot AnyZCam `ZFlashCore` (`SAPPLED.BIN`) on Nikon EXPEED 7 bodies:
 - **CFexpress generation (Z9 / Z8 / Z6III / ZR)**: use a **CFexpress 2.0 (PCIe 3.0)** Type B card (`<= 2 TB`). Nikon's early service boot ROM does **not** enumerate CFexpress 4.0 (PCIe 4.0) cards or 4 TB cards.
 - **Card slot**: insert the prepared card into **Slot 1** (primary CFexpress Type B slot).
 
-Once the loader `.zplugin` is installed, normal daily Fenestra card-boot operation uses Nikon's standard RTOS filesystem driver (`A:\FENESTRA\...`) and works with any card supported by stock camera firmware.
+Once the loader `.zplugin` is installed, normal daily Fenestra card-boot operation scans `"A:"` (Slot 1) and `"B:"` (Slot 2) via Nikon's standard RTOS filesystem driver (`<DRV>:\FENESTRA\...`) and works with both exFAT and FAT32 cards supported by stock camera firmware.
 
 ## 3. Installing and reverting with AnyZCam
 

@@ -5,6 +5,8 @@
 #include "fenestra_accounting_service.h"
 #include "fenestra_shared_accounts.h"
 #ifdef FX_PLATFORM_PROFILE
+#include "platform_port_profile.h"
+#include "fenestra_port_card_shim.h"
 #include "fenestra_platform_native.h"
 #include "fenestra_native_ui_callbacks.h"
 #include "fenestra_native_ui_dispatch.h"
@@ -79,7 +81,11 @@ static int path(char out[96],const char *file) {
 FxResult fx_c110_module_read(const char *file,uint8_t *data,uint32_t capacity,uint32_t *bytes) {
     char p[96];if(!data || !bytes || !capacity || capacity>FX_NATIVE_MODULE_PACKAGE_LIMIT+1u || !path(p,file))return FX_ARGUMENT;
     *bytes=0;
+#ifdef FX_PLATFORM_PROFILE
+    int32_t fd=fx_port_card_open(p,0u,0u);
+#else
     int32_t fd=FN(UINT64_C(0x402e883c),int32_t (*)(const char *,uint32_t,uint32_t))(p,0u,0u);
+#endif
     FxFileObserver observer=file_observer();FxCapacityClaim claim=fx_file_observe_open(observer,fd);
     if((uint32_t)fd==UINT32_C(0x80000010))return FX_EMPTY;
     if(fd<0)return FX_IO;
@@ -100,13 +106,21 @@ static uint32_t directory_u32(const uint8_t *p) {
 }
 static FxResult directory_open(void *context) {
     Directory *d=context;d->fd=-1;
+#ifdef FX_PLATFORM_PROFILE
+    uint32_t r=fx_port_card_dir_open("A:\\FENESTRA",&d->fd);
+#else
     uint32_t r=FN(UINT64_C(0x402e8fb8),uint32_t (*)(const char *,int32_t *))("A:\\FENESTRA",&d->fd);
+#endif
     if(r==UINT32_C(0x80000010))return FX_EMPTY;
     return r || d->fd<0?FX_IO:FX_OK;
 }
 static FxResult directory_next(void *context,FxModuleDirectoryEntry *out) {
     Directory *d=context;uint8_t data[0x220] __attribute__((aligned(8)))={0};
+#ifdef FX_PLATFORM_PROFILE
+    uint32_t r=fx_port_card_dir_next(d->fd,data);
+#else
     uint32_t r=FN(UINT64_C(0x402e9068),uint32_t (*)(int32_t,void *))(d->fd,data);
+#endif
     if(r==UINT32_C(0x80000030))return FX_EMPTY;
     if(r)return FX_IO;
     memset(out,0,sizeof(*out));out->attributes=data[0x20e];
@@ -182,7 +196,11 @@ static FxResult stream_call(FxC110Services *s,const FxServiceRequest *q,FxServic
         FxC110FileStream *stream=0;
         for(uint32_t i=0;i<FX_C110_FILE_STREAMS;++i)if(!s->streams[i].id){stream=&s->streams[i];break;}
         if(!stream)return FX_BUDGET;
-        int32_t fd=FN(UINT64_C(0x402e883c),int32_t (*)(const char *,uint32_t,uint32_t))(p,0u,0u);
+    #ifdef FX_PLATFORM_PROFILE
+    int32_t fd=fx_port_card_open(p,0u,0u);
+#else
+    int32_t fd=FN(UINT64_C(0x402e883c),int32_t (*)(const char *,uint32_t,uint32_t))(p,0u,0u);
+#endif
         FxCapacityClaim claim=fx_file_observe_open(file_observer(),fd);
         if((uint32_t)fd==UINT32_C(0x80000010))return FX_EMPTY;
         if(fd<0){s->last_native_error=(uint32_t)fd;return FX_IO;}

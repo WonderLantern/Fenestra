@@ -1,18 +1,40 @@
 #include "card_boot_native.h"
 #include "card_boot_profile.h"
 #include "native_translation_impl.h"
+#include <stdatomic.h>
 
 #define NATIVE(address,type) ((type)(uintptr_t)(address))
+#define DRIVE_R ((const _Atomic uint32_t *)(uintptr_t)FX_BOOT_DRIVE_ADDRESS)
+#ifndef FX_BOOT_DRIVES
+#define FX_BOOT_DRIVES "AB"
+#endif
 
-FxCardMountState fx_card_boot_mount_state(void *unused) {
-    (void)unused;
-    uint32_t drive=NATIVE(FX_BOOT_DRIVE_INDEX,uint32_t (*)(const char *))("A:");
+static FxCardMountState single_drive_state(char letter) {
+    const char spec[3]={letter,':','\0'};
+    uint32_t drive=NATIVE(FX_BOOT_DRIVE_INDEX,uint32_t (*)(const char *))(spec);
     if(drive>1u)return FX_CARD_MOUNT_PENDING;
     uint32_t status=NATIVE(FX_BOOT_DRIVE_STATUS,uint32_t (*)(uint32_t))(drive);
     if(status==0u)return FX_CARD_MOUNT_READY;
     if(status==UINT32_C(0x80001002) || status==UINT32_C(0x80001003))
         return FX_CARD_MOUNT_PENDING;
     return FX_CARD_MOUNT_FAILED;
+}
+
+FxCardMountState fx_card_boot_mount_state(void *context) {
+    if(context) {
+        char letter=((const FxCardBootDrive *)context)->drive;
+        if(letter=='A' || letter=='B')return single_drive_state(letter);
+    }
+    uint32_t active=atomic_load_explicit(DRIVE_R,memory_order_acquire);
+    if(active=='A' || active=='B')return single_drive_state((char)active);
+    const char *drives=FX_BOOT_DRIVES;
+    int pending=0;
+    for(size_t i=0u;drives[i];++i) {
+        FxCardMountState s=single_drive_state(drives[i]);
+        if(s==FX_CARD_MOUNT_READY)return FX_CARD_MOUNT_READY;
+        if(s==FX_CARD_MOUNT_PENDING)pending=1;
+    }
+    return pending?FX_CARD_MOUNT_PENDING:FX_CARD_MOUNT_FAILED;
 }
 
 uint64_t fx_card_boot_clock_ms(void *unused) {
@@ -38,9 +60,25 @@ void fx_card_boot_release(void *unused,void *memory) {
     NATIVE(FX_BOOT_FREE,void (*)(void *))(memory);
 }
 
-int32_t fx_card_boot_open(void *unused,const char *path,uint32_t mode) {
-    (void)unused;
-    if(mode!=FX_TEXT_READ)return -1;
+int32_t fx_card_boot_open(void *context,const char *path,uint32_t mode) {
+    if(mode!=FX_TEXT_READ || !path)return -1;
+    char drive=0;
+    if(context)drive=((const FxCardBootDrive *)context)->drive;
+    if(drive!='A' && drive!='B') {
+        uint32_t active=atomic_load_explicit(DRIVE_R,memory_order_acquire);
+        if(active=='A' || active=='B')drive=(char)active;
+    }
+    if(drive && drive!='A' && path[0]=='A' && path[1]==':') {
+        char rewritten[128];
+        size_t i=0u;
+        for(;path[i];++i) {
+            if(i+1u>=sizeof(rewritten))return -1;
+            rewritten[i]=path[i];
+        }
+        rewritten[i]='\0';
+        rewritten[0]=drive;
+        return NATIVE(FX_BOOT_OPEN,int32_t (*)(const char *,uint32_t,uint32_t))(rewritten,0u,0u);
+    }
     return NATIVE(FX_BOOT_OPEN,int32_t (*)(const char *,uint32_t,uint32_t))(path,0u,0u);
 }
 

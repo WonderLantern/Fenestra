@@ -37,11 +37,11 @@ python fenestra.py dist \
   --output build/dist
 ```
 
-`build/dist` must not already exist. The packager verifies each stock input's complete SHA-256, compiles and verifies the card-boot loaders, shared `BOOT_<TAG6>.BIN` Core, per-camera `PORTS/<TARGET>_<TAG6>.BIN` Ports, and standalone embedded cores, replay-verifies every `.zplugin` against the stock image, and writes:
+`build/dist` must not already exist. The packager verifies each stock input's complete SHA-256, compiles and verifies the card-boot loaders, shared `B_<TAG6>.BIN` Core, per-camera `PORTS/P_<TAG6>.BIN` Ports, and standalone embedded cores, replay-verifies every `.zplugin` against the stock image, and writes:
 
 - `build/dist/plugins/zr-fenestra-c110-loader.zplugin` and `z9-fenestra-c532-loader.zplugin` (recommended card-boot hooks)
 - `build/dist/plugins/zr-fenestra-c110.zplugin` and `z9-fenestra-c532.zplugin` (standalone embedded builds; omit with `--no-embedded`)
-- `build/dist/card/FENESTRA/` (`BOOT_606D61.BIN`, `BOOT_6380DE.BIN`, `PORTS/ZR-C110_606D61.BIN`, `PORTS/Z9-C532_6380DE.BIN`)
+- `build/dist/card/FENESTRA/` (`B_606D61.BIN`, `B_6380DE.BIN`, `PORTS/P_606D61.BIN`, `PORTS/P_6380DE.BIN`)
 - `build/dist/manifest.json`
 
 ## 4. Build individual targets
@@ -80,11 +80,11 @@ python fenestra.py zplugin-inspect build/dist/plugins/zr-fenestra-c110-loader.zp
 
 ## 6. Camera controls and modules
 
-The Fenestra menu provides `Activate`, `Auto activate`, module management (`Modules`), and `USB Debug`. WonderLantern hosts module pages. `Auto activate` defaults to `Off`; existing per-firmware card settings (`startup_<TAG6>.0/1`) remain effective across updates.
+The Fenestra menu provides `Activate`, `Auto activate`, module management (`Modules`), and `USB Debug`. WonderLantern hosts module pages. `Auto activate` defaults to `Off`; existing strict-`8.3` per-firmware card settings (`S_<TAG6>.0/1`) remain effective across updates on both `"A:"` and `"B:"` card slots.
 
-If an abnormal shutdown leaves `A:\FENESTRA\boot_<TAG6>.flag` on the card, Fenestra suppresses automatic activation on the next boot only; manual `Activate` remains available, and enabling `Auto activate` automatically clears the abnormal-boot flag. Reboot the camera to unload active hooks or return to a clean stock state.
+If an abnormal shutdown leaves `FENESTRA\B_<TAG6>.FLG` on the card, Fenestra suppresses automatic activation on the next boot only; manual `Activate` remains available, and enabling `Auto activate` automatically clears the abnormal-boot flag. Reboot the camera to unload active hooks or return to a clean stock state.
 
-Place `.wlm` modules and `.nor` overlays in `FENESTRA/` on the card. Disabled modules use `.wlm.disabled`. On a shared multi-camera card, each camera loads matching target-pinned `.wlm` files and cross-camera `--portable` EL0 `.wlm` files while marking foreign-target `.wlm` packages as `Incompatible`.
+Place `.wlm` modules (keep stems `<= 8` chars for FAT32 cards) and `.nor` overlays in `FENESTRA/` on the card. Disabled modules use `.wlm.disabled` on exFAT (or `.off` on FAT32, translated transparently by the Port card shim). On a shared multi-camera card, each camera loads matching target-pinned `.wlm` files and cross-camera `--portable` EL0 `.wlm` files while marking foreign-target `.wlm` packages as `Incompatible`.
 
 ## 7. Troubleshooting
 

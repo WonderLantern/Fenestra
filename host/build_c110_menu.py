@@ -409,7 +409,7 @@ def main():
     manifest['menu_row_count']=6 if fault_case else 5
     manifest['ptp_owner_metadata']=list(struct.unpack_from('<4I',extension,symbols['fx_c110_ptp_owner_metadata']-CODE))
     manifest['startup_metadata']=list(struct.unpack_from('<8I',extension,symbols['fx_c110_startup_metadata']-CODE))
-    manifest['startup_policy']={'default_auto':False,'flag':'A:\\FENESTRA\\boot_606D61.flag','config_slots':['startup_606D61.0','startup_606D61.1'],'abnormal_blocks_activation':False,'abnormal_suppresses_next_auto_only':True,'auto_activate_clears_abnormal':True,'normal_shutdown_requires_quiesced':True,
+    manifest['startup_policy']={'default_auto':False,'flag':'A:\\FENESTRA\\B_606D61.FLG','config_slots':['S_606D61.0','S_606D61.1'],'abnormal_blocks_activation':False,'abnormal_suppresses_next_auto_only':True,'auto_activate_clears_abnormal':True,'normal_shutdown_requires_quiesced':True,
         'attach_after_original_event':20,'early_ready_or_mount_cannot_initialize':False,'menu_lookup_cannot_initialize':True}
     manifest['module_simd_layout']=list(struct.unpack_from('<7I',extension,symbols['fx_c110_simd_metadata']-CODE))
     manifest['preemption_metadata']=list(struct.unpack_from('<5I',extension,symbols['fx_c110_preemption_metadata']-CODE))

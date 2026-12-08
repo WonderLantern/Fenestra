@@ -1,6 +1,6 @@
 # Experimental card boot payloads
 
-Without modifying Nikon's `LOADER` partition (`[0x40000000, 0x40160000)`), the optional `MAIN` loader (`loader_abi = 2`, `0x401fe000`) for ZR C1.10 and Z9 C5.32 intercepts `system_dispatch` early in boot. Card-mount prerequisite phases (`FastBoot`, `1stBoot`, and `Sysc` card-mount mailbox worker events) run unimpeded, while non-card-mount-dependent Stage-4 phases (`Create2nd`, `Initialize2nd`, `AllAppReadySyncHook`, `AppFirstStartCompleteSyncHook`, and `AppFirstStartComplete`) wait for card mount readiness (immediately bypassing in `0–5 ms` if `drive_status("A:")` reports an empty slot or mount error). Once mounted, the worker opens the target's deterministic firmware-tagged boot payload `A:\FENESTRA\BOOT_<TAG6>.BIN` read-only (`<TAG6>` = first 6 uppercase hex digits of `application_sha256`: `BOOT_606D61.BIN` on ZR C1.10, `BOOT_6380DE.BIN` on Z9 C5.32), verifies the transport header and bounds, copies the image into reserved application DDR, and calls its entry before `Create2nd` proceeds. A failed mount, timeout, missing file, malformed header, or failed read or close releases the boot barrier and leaves original dispatch in effect.
+Without modifying Nikon's `LOADER` partition (`[0x40000000, 0x40160000)`), the optional `MAIN` loader (`loader_abi = 2`, `0x401fe000`) for ZR C1.10 and Z9 C5.32 intercepts `system_dispatch` early in boot. Card-mount prerequisite phases (`FastBoot`, `1stBoot`, and `Sysc` card-mount mailbox worker events) run unimpeded, while non-card-mount-dependent Stage-4 phases (`Create2nd`, `Initialize2nd`, `AllAppReadySyncHook`, `AppFirstStartCompleteSyncHook`, and `AppFirstStartComplete`) wait for card mount readiness (immediately bypassing in `0–5 ms` if all configured `FX_BOOT_DRIVES` slots—`"A:"` then `"B:"` by default—report empty or mount error). Once mounted, the worker scans `FX_BOOT_DRIVES` in order, opens the target's deterministic strict-`8.3` firmware-tagged boot payload `<DRV>:\FENESTRA\B_<TAG6>.BIN` read-only (`<TAG6>` = first 6 uppercase hex digits of `application_sha256`: `B_606D61.BIN` on ZR C1.10, `B_6380DE.BIN` on Z9 C5.32), publishes the winning drive letter (`'A'` or `'B'`) at `FX_BOOT_CONTROL_ADDRESS + 16` (`0x401ff010`), verifies the transport header and bounds, copies the image into reserved application DDR, and calls its entry before `Create2nd` proceeds. A failed mount, timeout, missing file, malformed header, or failed read or close releases the boot barrier and leaves original dispatch in effect.
 
 The payload owns initialization, additional files, dependencies, runtime hooks, and cleanup. A Fenestra payload can use the reported target to select a model Port. An independent payload can return immediately or start tasks it owns. Replacing a payload on the card works with the same loader, within the ABI and arena below.
 
@@ -28,7 +28,7 @@ Build the card-boot loader from the target's unencrypted stock `MAIN`/`EG` image
 python fenestra.py card-loader --target z9-c532 --firmware inputs/original-main.bin --output build/z9-card-loader
 clang --target=aarch64-none-elf -c examples/card_payload/return.S -o build/return.o
 llvm-objcopy -O binary -j .text build/return.o build/return.raw
-python fenestra.py card-payload --image build/return.raw --output build/BOOT_6380DE.BIN
+python fenestra.py card-payload --image build/return.raw --output build/B_6380DE.BIN
 ```
 
 The example's `ret` instruction is position-independent and exercises the entry/return convention. A C payload or a multi-section assembly payload should link first. For a linked flat image, pass the entry offset to `card-payload` as `--entry-offset`.
@@ -45,11 +45,11 @@ python fenestra.py card-port --target zr-c110 --firmware inputs/zr-c110-main.bin
 python fenestra.py card-port --target z9-c532 --firmware inputs/z9-c532-main.bin --core build/fenestra-card-core --output build/z9-card
 ```
 
-Merging the `FENESTRA/` directories onto one shared card produces:
+Merging the `FENESTRA/` directories onto one shared card produces strict FAT32 `8.3` filenames compatible with both exFAT and FAT32 cards in Slot 1 (`"A:"`) or Slot 2 (`"B:"`):
 
-- `FENESTRA/BOOT_606D61.BIN` & `FENESTRA/PORTS/ZR-C110_606D61.BIN` (plus `boot_606D61.flag`, `startup_606D61.0/1`) for ZR C1.10
-- `FENESTRA/BOOT_6380DE.BIN` & `FENESTRA/PORTS/Z9-C532_6380DE.BIN` (plus `boot_6380DE.flag`, `startup_6380DE.0/1`) for Z9 C5.32
-- Target-specific `.wlm` / `.nor` modules alongside cross-camera portable EL0 SDK `.wlm` modules (`python fenestra.py module ... --portable`). During discovery, each camera loads its own target-pinned `.wlm` modules and portable EL0 `.wlm` modules while cleanly skipping foreign-target `.wlm` packages (and displaying them as `Incompatible` in the `Modules` UI rather than aborting directory enumeration).
+- `FENESTRA/B_606D61.BIN` & `FENESTRA/PORTS/P_606D61.BIN` (plus `B_606D61.FLG`, `S_606D61.0/1`) for ZR C1.10
+- `FENESTRA/B_6380DE.BIN` & `FENESTRA/PORTS/P_6380DE.BIN` (plus `B_6380DE.FLG`, `S_6380DE.0/1`) for Z9 C5.32
+- Target-specific `.wlm` / `.nor` modules alongside cross-camera portable EL0 SDK `.wlm` modules (`python fenestra.py module ... --portable`; keep stems `<= 8` chars for FAT32 cards). On FAT32 cards where Nikon's driver rejects long `.wlm.disabled` names (`0x80001001`), the Port card shim (`include/fenestra_port_card_shim.h`) transparently stores disabled modules as `<stem>.off` and surfaces them to Core as `<stem>.wlm.disabled`. During discovery, each camera loads its own target-pinned `.wlm` modules and portable EL0 `.wlm` modules while cleanly skipping foreign-target `.wlm` packages (and displaying them as `Incompatible` in the `Modules` UI rather than aborting directory enumeration).
 
 The Core reads the Port identified by the loader's target string. It checks the Port's original-application identity, the digest of the running Core, its ABI, callback addresses, and profile boundaries before copying it. The Port verifies displaced instructions, installs single-word RAM branches, and publishes its own state. A missing, unsuitable or uninstalled Port leaves the original dispatch active. With a valid Port, the Fenestra menu retains normal Activate and card startup settings.
 
