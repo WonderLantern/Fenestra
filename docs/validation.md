@@ -37,7 +37,7 @@ Function-level instruction tests, full-system emulation, and hardware tests addr
 ## Compatibility limits
 
 - Supported firmware identities are ZR C1.10 and Z9 C5.32. Other versions require independent profiles.
-- The core is experimental; complete hardware installation and runtime qualification is not finished.
+- Complete physical-hardware runtime qualification across all camera subsystems is ongoing.
 - Auto activate defaults to off, but existing card settings may enable automatic loading.
 - Module capacity depends on the file format, available memory, tasks, and retained resources. See the module format and lifecycle documentation.
 - Published native callbacks can retain module code. Disabling a module takes effect at the next boot; general hot unloading is not supported.

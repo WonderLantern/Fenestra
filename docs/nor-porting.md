@@ -1,9 +1,11 @@
 # NOR Port integration
 
-The shared Core implements FNR1 selection, sparse views, consumer snapshots
-and contiguous RAM images. Each Port supplies the original-source window and
-the original RTOS request-mutex callbacks. Replacement locations and content
-come from modules; they are not model-profile fields.
+The shared Core implements unified transparent `SOLID + SNOR_USER` `.nor`
+substitution (`FNOR` v1 / `camera.nor.redirect/v1`) as well as the lower-level
+`camera.nor/v1` and `FNR1` range/snapshot primitives. Each Port supplies the
+verified original-source windows, RTOS request-mutex callbacks, and 8 NOR
+interception routes. Replacement locations and content come exclusively from
+modules and card `.nor` files; they are never hardcoded in model profiles.
 
 ## Original-code evidence
 
@@ -31,29 +33,28 @@ The callback-request wrapper is recorded as evidence, **not exported or called
 by the read service**. CPU parking does not prove that a DMA engine has stopped,
 nor that every unrelated MMU writer has finished a transaction.
 
-## Paths that require different adapters
+## Substitution mechanisms and safety boundaries
 
-- A copied resource reader can pin one `FxNorReadLease` at admission and apply
-  its view to the actual RAM bytes returned by the original reader. Preserve
-  the original status, count and asynchronous completion ordering. Do not
-  reissue an already completed original read when publication/close is busy.
-- A consumer accepting a resource pointer can use `FxNorImage` to prepare a
-  complete RAM view. Supply its pointer through that consumer's original
-  resource parameter and keep it until native completion. For DMA, preserve
-  the original mapping and cache-maintenance operations as well.
-- Direct loads or instruction fetches through an unchanged original address
-  need an MMU adapter. Static NOR layout records alone are insufficient:
-  original application code remaps some addresses to RAM. The existing
-  `rtos.mappings` service claims unused VA ranges; it does not replace an
-  existing original mapping. Card Ports therefore install the dedicated `SOLID`
-  CPU XIP MMU adapter below (while keeping `SNOR_USER` covered through resource
-  getters and `copy_submit` without placing MMU shadow pages over `SNOR_USER`).
+Fenestra separates NOR substitution by hardware access path rather than
+hooking `memcpy` or rewriting arbitrary byte patterns:
 
-Do not hook all `memcpy` calls or patch every copy of a NOR byte pattern.
+- **CPU instruction fetch and direct loads (`SOLID`)**: handled by the
+  `SOLID` CPU XIP MMU adapter below (4 KiB shadow pages under the unified
+  IRQ+FIQ-masked MMU spinlock), while `SNOR_USER` deliberately receives zero
+  MMU shadow pages.
+- **Public resource getters and synchronous DMA (`SOLID` + `SNOR_USER`)**:
+  handled transparently across `[0x40200000, 0x48000000)` by the 3 public
+  resource-pointer routes (plus CAS-updated latched CMOS BSS slots) and the
+  `copy_submit` DMA route below.
+- **Optional consumer-scoped adapters (`FxNorReadLease` / `FxNorImage`)**:
+  for custom module-hooked readers that want an isolated `FNR1` snapshot or a
+  dedicated contiguous RAM copy without publishing a global overlay, Core
+  additionally exposes `camera.nor/v1`, `camera.nor.window/v1`, and
+  `camera.nor.api/v1`.
+
 Original settings/update paths may read a resource and subsequently persist
-it. A consumer adapter must select the intended resource-reading path, without
-changing the bytes seen by persistence or updater consumers. The range recipe
-does not, by itself, prove that an arbitrary original caller is read-only.
+it. Internal writer paths (e.g. `0x40f810d8`) are never routed, ensuring
+persistence and updater consumers never observe overlaid bytes as stock flash.
 
 ## Installed routes and unified SOLID + SNOR_USER coverage
 

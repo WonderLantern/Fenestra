@@ -2,7 +2,7 @@
 
 Fenestra installs through **[AnyZCam](https://github.com/AnyZcam)** ([anyz.cam](https://anyz.cam)) — **ZFlashKit** (desktop GUI) or **ZFlashCli** (command-line utility) paired with **ZFlashCore** (`SAPPLED.BIN`).
 
-Firmware update-package repacking, container decryption/encryption, `.fxpatch` ciphertext patches, and secret keys have been completely removed. Every Fenestra build and installation deliverable is produced directly from an unencrypted stock `MAIN`/`EG` image (or a `128 MiB` `P0` SPI NOR dump) with **zero keys**.
+Every Fenestra build and installation deliverable is produced directly from an unencrypted stock `MAIN`/`EG` image (or a `128 MiB` `P0` SPI NOR dump) as a keyless SAPLUGIN `.zplugin` diff—no firmware update containers or secret keys are involved.
 
 ## 1. Deliverable modes
 

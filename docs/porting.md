@@ -57,7 +57,7 @@ Create `src/platform/<profile>/` and reuse common `src/native_*.c` adapters wher
 | Display | Surfaces, coordinates, synchronization, lock order, submission completion |
 | PTP | Stock operation lookup, sessions, DeviceInfo extensions, cancellation/disconnect |
 | Linux/RTOS bridge | Channel availability, pointer address spaces, privileges, request ownership |
-| Panic/shutdown | First-fault retention, module execution stop, normal shutdown hook, flag cleanup |
+| Fault isolation and shutdown | Per-module fault isolation, uncertain resource retention, normal shutdown hook, flag cleanup |
 
 Report unsupported services as unavailable in capability queries. A no-op returning success is not a valid adapter for missing functionality.
 

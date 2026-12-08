@@ -12,7 +12,7 @@ pages. There is no additional module catalogue.
 int fenestra_native_entry(const FxNativeBootstrap *api, FxNativeExports *exports);
 ```
 
-The Loader calls the entry **once, after Activate**, on its original RTOS task
+The module runtime calls the entry **once, after Activate**, on its original RTOS task
 and mappings. Initialization must return; create an owned RTOS task for a
 resident loop. Native initialization does not get a separate stack, EL0 view,
 interpreter, or per-call service trampoline. It must obey the original task's
@@ -25,7 +25,7 @@ optional `context` and `notify`; flags are zero. Return zero on success.
 Code, exports and bootstrap storage remain resident, including failed
 initialization that may already have published a pointer.
 
-The Loader validates the v4 package and target, prepares a private heap image,
+The module runtime validates the v4 package and target, prepares a private heap image,
 applies internal relocations, then publishes original-view RX/RO/RW permissions
 under the unified IRQ+FIQ-masked MMU spinlock (shared with `native_hook_pages`
 and `native_nor_cpu`) and synchronizes executable caches. It rejects W+X
@@ -38,7 +38,7 @@ published code.
 | --- | --- |
 | `resolve` | Resolve a named profile or owner-declared binding with its address, kind, version and call ABI. |
 | `request` | Optional synchronous adapter for ordinary copied services, UI and binding declaration. The adapter serializes requests and assigns sequence/generation. |
-| `fault` | Record the first error and 64-bit module detail; request Panic notification. |
+| `fault` | Record the module's first error and 64-bit detail; trigger per-module fault isolation (`FX_NATIVE_PANIC` notification without global runtime Panic takeover). |
 | `publish` / `unpublish` | Publish a named/versioned native provider or stop new calls and drain existing calls. |
 | `find_provider` | Match a provider's version interval and required feature bits. |
 | `stream` | Resolve a registered shared-stream token and its owner/clock information. |
@@ -69,12 +69,13 @@ or module caller can reference them. Restoring a pointer does not prove that
 another caller did not cache the previous pointer. Closing a page or disabling
 a loaded module is not unloading; disable takes effect on the next boot.
 
-`notify(context, SHUTDOWN/PANIC)` runs on the Loader task. BUSY requests another
+`notify(context, FX_NATIVE_SHUTDOWN / FX_NATIVE_PANIC)` runs on the runtime module worker task. BUSY requests another
 poll; OK acknowledges module-owned quiescence. Only then can ordinary resource
 cleanup finish. The core never force-kills a task holding original locks and
-does not free native images on acknowledgment. A later Panic can follow an
-acknowledged shutdown. Report faults with `fault`; an arbitrary native CPU
-exception is not converted into a managed-module exception boundary.
+does not free native images on acknowledgment. A per-module fault notification
+(`FX_NATIVE_PANIC`) can follow an acknowledged shutdown without affecting other
+modules. Report faults with `fault`; an arbitrary native CPU exception is not
+converted into a managed-module exception boundary.
 
 Native code shares the stock firmware fault domain. The module owns its MMU,
 cache/DMA, device reset and synchronization effects. Avoiding internal Flash

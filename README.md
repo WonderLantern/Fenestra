@@ -1,12 +1,12 @@
 # Fenestra v1.0
 
-> **Fenestra v1.0 (`1.0.0`):** Next-generation card-boot architecture with keyless [AnyZCam](https://github.com/AnyZcam) `.zplugin` installation, unified `SOLID + SNOR_USER` `.nor` overlays, dual-slot FAT32/exFAT multi-camera card support, and frozen Core / unrestricted Port separation. Hardware qualification is still ongoing; interfaces may continue to evolve.
+> **Fenestra v1.0 (`1.0.0`):** Card-boot camera firmware extension runtime with keyless [AnyZCam](https://github.com/AnyZcam) `.zplugin` installation, unified `SOLID + SNOR_USER` `.nor` overlays, dual-slot FAT32/exFAT multi-camera card support, and frozen Core / unrestricted Port separation. Physical-device hardware qualification is ongoing.
 
 **Bricking risk is still there, but we found ways to unbrick your brick😋.**
 
 Fenestra is a camera firmware extension runtime that loads independent `.wlm` modules and `.nor` read-only overlays from a memory card. The Fenestra menu manages activation, modules, and debugging. WonderLantern hosts module pages and settings. Adding a module does not require rebuilding the core. A character-rain animation is included as `modules/demo/`.
 
-This repository contains the core, module SDK, host debugging tools, keyless **[AnyZCam](https://github.com/AnyZcam)** `.zplugin` and card-bundle packaging tools, and development documentation. Firmware update-package repacking and secret keys are not used: build tools extract required original instructions locally from an unencrypted stock `MAIN`/`EG` image or `128 MiB` SPI NOR dump.
+This repository contains the core, module SDK, host debugging tools, keyless **[AnyZCam](https://github.com/AnyZcam)** `.zplugin` and card-bundle packaging tools, and development documentation. Build tools extract required original instructions locally from an unencrypted stock `MAIN`/`EG` image or `128 MiB` `P0` SPI NOR dump without secret keys.
 
 ## USB Debug
 
@@ -19,7 +19,7 @@ USB Debugging is designed to provide authorized entities with full access to the
 | `zr-c110` | Nikon ZR C1.10 | Core, card-boot loader/Port, SDK, `.nor` overlays, native menus, and PTP debugging | `zr-fenestra-c110-loader.zplugin` + `FENESTRA/B_606D61.BIN` + `PORTS/P_606D61.BIN`, `zr-fenestra-c110.zplugin` |
 | `z9-c532` | Nikon Z9 C5.32 | Core, card-boot loader/Port, SDK, `.nor` overlays, native menus, and PTP debugging | `z9-fenestra-c532-loader.zplugin` + `FENESTRA/B_6380DE.BIN` + `PORTS/P_6380DE.BIN`, `z9-fenestra-c532.zplugin` |
 
-Other firmware versions require their own validated profiles. Fenestra is experimental and has not completed full hardware qualification. Auto activate defaults to off; existing card settings remain effective.
+Other firmware versions require their own validated profiles. Full physical-device hardware qualification is ongoing across camera subsystems. Auto activate defaults to off; existing card settings remain effective.
 
 ## Getting started
 
