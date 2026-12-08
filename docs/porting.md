@@ -8,7 +8,15 @@ Prepare the original update package and application component, their hashes, ins
 
 ## 1. Define identities and container boundaries
 
-Add a profile to `host/platform_profiles.py` with target ID, model, version, application size, SHA-256, module identity and image base. Add the outer-package identity and codec integration to `host/repack.py`.
+Add a profile to `host/platform_profiles.py` with target ID, model, version, application size, SHA-256, module identity, `functions`, `tables`, `native_pages`, and centralized `port` constants (emitted automatically into `bindings/platform_port_profile.h` as `FX_PORT_*` alongside per-firmware `<TAG6>` card paths `BOOT_<TAG6>.BIN`, `PORTS/<TARGET>_<TAG6>.BIN`, `boot_<TAG6>.flag`, and `startup_<TAG6>.0/1`). Add the outer-package identity and codec integration to `host/repack.py`.
+
+For EXPEED 7 `MAIN` images starting at `SOLID` (`0x40160000`), run the structural signature locator first to bootstrap and cross-check candidate offsets and bindings without manual hex-hunting:
+
+```sh
+python fenestra.py locate-profile --firmware inputs/new-main.bin --output build/located-profile.json
+```
+
+`host/locate_profile.py` locates the NOR partition table (`LOADER`/`SOLID`/`SNOR_USER`), `0x401a0000..0x40200000` RX reservation status, `system_dispatch` and all `eSyscCommandId_*` IDs, the 96-byte native page descriptor array, card FCB/drive readiness gates, NOR resource getters and `copy_submit` DMA chain, RTOS MMU/heap/task/locale/menu globals, the 5 main UI dispatch loops, and the 9 paired font-mutex request sites. Pass `--compare-target zr-c110` or `--compare-target z9-c532` to verify 100% agreement against an existing profile. Always verify every new target's displaced instruction windows and call ABIs independently before qualification.
 
 Distinguish the encrypted update package, decoded body and application component. Preserve other components and directory layout. If the outer format is not yet implemented, provide an application-only build path and label its output accordingly.
 

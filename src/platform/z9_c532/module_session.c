@@ -87,7 +87,7 @@ FxResult fx_z9_session_init_stacks(void *allocation,uint32_t bytes,uint32_t pack
     if(planned!=FX_OK)return planned;
     if(!allocation || !out || *out || !buffers || bytes<layout.bytes+4096u || bytes>layout.bytes+8192u ||
        (uintptr_t)allocation<UINT64_C(0xa00000000) ||
-       (uintptr_t)allocation>UINT64_C(0xa40000000)-bytes ||
+       (uintptr_t)allocation>UINT64_C(0xa80000000)-bytes ||
        overlaps((uintptr_t)allocation,bytes,(uintptr_t)out,sizeof(*out)) ||
        overlaps((uintptr_t)allocation,bytes,(uintptr_t)buffers,sizeof(*buffers)) ||
        overlaps((uintptr_t)out,sizeof(*out),(uintptr_t)buffers,sizeof(*buffers)))return FX_ARGUMENT;

@@ -18,7 +18,19 @@ uint32_t fx_card_boot_close(void *,int32_t);
 
 /* Only borrow writable aliases for application DDR. */
 FxResult fx_card_boot_map_alias(uintptr_t address,uintptr_t alias);
+FxResult fx_card_boot_ensure_alias(uintptr_t address,uintptr_t alias);
 FxResult fx_card_boot_unmap_alias(uintptr_t alias);
 void fx_card_boot_clean(uintptr_t alias,uint32_t bytes);
 void fx_card_boot_sync_instructions(void);
+
+/* Shared boot-control layout in FX_BOOT_CONTROL_ADDRESS (loader_abi = 2):
+ *   +0 : _Atomic uint32_t phase (0, STARTED=1, SKIPPED=2, HANDED_OFF=3, READY=4)
+ *   +4 : _Atomic uint32_t gate  (FX_BOOT_GATE_* monotonic bitmask)
+ *   +8 : _Atomic uintptr_t port_state (early zero-.bss State* slot for Port) */
+enum {
+    FX_BOOT_GATE_AFTER = 1u,
+    FX_BOOT_GATE_ATTACHED = 2u,
+    FX_BOOT_GATE_ABORT = 4u,
+    FX_BOOT_GATE_READY = 8u
+};
 #endif

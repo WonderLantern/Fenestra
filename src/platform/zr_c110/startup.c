@@ -2,6 +2,7 @@
 #include "fenestra_memory.h"
 #include "fenestra_ptp.h"
 #include "fenestra_c110_rtos.h"
+#include "platform_port_profile.h"
 #define FN(a,t) ((t)(uintptr_t)(a))
 typedef struct {
     uint32_t attributes,reserved;uintptr_t context,entry;
@@ -22,7 +23,7 @@ static void activate(FxC110Startup *s) {
     if(atomic_load(&s->shutdown))return;
     if(s->journal.phase==FX_STARTUP_ARMED && s->core_phase(s->context)==9u) {
         FxResult retry=s->activate(s->context,s->journal.activation);
-        if(retry!=FX_OK)fx_startup_fault(&s->journal,retry);
+        if(retry!=FX_OK)s->journal.error=retry;
         return;
     }
     if(s->journal.phase!=FX_STARTUP_READY)return;
@@ -30,19 +31,21 @@ static void activate(FxC110Startup *s) {
     FxResult r=fx_startup_arm(&s->journal,&s->io,counter?counter:1u);
     if(r==FX_OK && !atomic_load(&s->shutdown))r=s->activate(s->context,s->journal.activation);
     else if(r==FX_OK)r=FX_STATE;
-    if(r!=FX_OK)fx_startup_fault(&s->journal,r);
+    if(r!=FX_OK)s->journal.error=r;
 }
 static void worker(void *argument) {
     FxC110Startup *s=argument;
     /* Readiness notifications can precede card mounting. A bounded read-only
      * retry window covers normal startup; no repeated module activation. */
-    for(uint32_t attempt=0;attempt<100u && !atomic_load(&s->shutdown);++attempt) {
-        FxResult r=fx_startup_inspect(&s->journal,&s->io);publish(s);
-        if(r==FX_OK || s->journal.phase==FX_STARTUP_ABNORMAL || r!=FX_IO)break;
-        (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(100u);
+    for(uint32_t attempt=0;attempt<500u && !atomic_load(&s->shutdown);++attempt) {
+        FxResult r=fx_startup_inspect(&s->journal,&s->io);
+        if(r!=FX_OK || !(s->journal.desired&FX_STARTUP_AUTO))publish(s);
+        if(r==FX_OK || r!=FX_IO)break;
+        (void)FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(10u);
     }
     if(!atomic_load(&s->shutdown) && s->journal.phase==FX_STARTUP_READY &&
        (s->journal.desired&FX_STARTUP_AUTO)) {s->automatic_attempted=1u;activate(s);publish(s);}
+    atomic_store_explicit(&s->boot_inspected,1u,memory_order_release);
     for(;;) {
         /* Separate native owner observes RTOS debug jobs even if the core
          * worker is busy. This still depends on the Nikon scheduler running;
@@ -58,8 +61,7 @@ static void worker(void *argument) {
             int stopped=s->stop(s->context);
             if(stopped && atomic_load(&s->cleanup_window) && s->journal.phase==FX_STARTUP_RUNNING)
                 (void)fx_startup_clean_shutdown(&s->journal,&s->io,1);
-            if(stopped || s->journal.phase==FX_STARTUP_FAULT || s->journal.phase==FX_STARTUP_ABNORMAL ||
-               s->journal.phase==FX_STARTUP_READY || s->journal.phase==FX_STARTUP_IO_ERROR) {
+            if(stopped || s->journal.phase==FX_STARTUP_READY || s->journal.phase==FX_STARTUP_IO_ERROR) {
                 publish(s);atomic_store_explicit(&s->shutdown_done,1u,memory_order_release);
             }
         } else if(!atomic_load(&s->shutdown)) {
@@ -72,19 +74,18 @@ static void worker(void *argument) {
                 }
             }
             if(command==FX_BOOT_ACTIVATE)activate(s);
-            if(command==FX_BOOT_CLEAR)(void)fx_startup_clear_abnormal(&s->journal,&s->io);
             if(command==FX_BOOT_AUTO_TOGGLE || command==FX_BOOT_DEMO_TOGGLE)
                 (void)fx_startup_configure(&s->journal,&s->io,s->journal.desired^
                     (command==FX_BOOT_AUTO_TOGGLE?FX_STARTUP_AUTO:FX_STARTUP_DEMO));
             if(s->journal.phase==FX_STARTUP_ARMED) {
                 uint32_t phase=s->core_phase(s->context);
                 if(phase>=2u && phase<=4u)fx_startup_running(&s->journal);
-                else if(phase==5u || phase==6u)fx_startup_fault(&s->journal,FX_INTEGRITY);
+                else if(phase==5u || phase==6u)s->journal.error=FX_INTEGRITY;
             } else if(s->journal.phase==FX_STARTUP_RUNNING && s->core_phase(s->context)==5u)
-                fx_startup_fault(&s->journal,FX_INTEGRITY);
+                s->journal.error=FX_INTEGRITY;
             if(command || atomic_load(&s->phase)!=s->journal.phase)publish(s);
         }
-        (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(33u);
+        (void)FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(33u);
     }
 }
 void fx_c110_startup_init(FxC110Startup *s) {
@@ -95,14 +96,14 @@ FxResult fx_c110_startup_start(FxC110Startup *s) {
     uint32_t empty=0;
     if(!atomic_compare_exchange_strong(&s->started,&empty,1u))return s->task>0?FX_OK:FX_BUSY;
     Task task={0,0,(uintptr_t)s,(uintptr_t)worker,28,0,sizeof(s->stack),(uintptr_t)s->stack,1,UINT32_MAX};
-    s->task=FN(UINT64_C(0x4018507c),int32_t (*)(const Task *))(&task);
-    if(s->task<=0 || FN(UINT64_C(0x401855f8),int32_t (*)(int32_t))(s->task)<0) {
+    s->task=FN(FX_PORT_TASK_CREATE,int32_t (*)(const Task *))(&task);
+    if(s->task<=0 || FN(FX_PORT_TASK_RESUME,int32_t (*)(int32_t))(s->task)<0) {
         s->task=-1;atomic_store(&s->phase,FX_STARTUP_IO_ERROR);atomic_store(&s->error,FX_CAPABILITY);return FX_CAPABILITY;
     }
     return FX_OK;
 }
 FxResult fx_c110_startup_request(FxC110Startup *s,uint32_t command) {
-    if(!s || s->task<=0 || atomic_load(&s->shutdown) || command<1u || command>5u)return FX_STATE;
+    if(!s || s->task<=0 || atomic_load(&s->shutdown) || command<1u || command>4u)return FX_STATE;
     /* Card-ready notification must not be lost behind a pending UI command. */
     if(command==FX_BOOT_INSPECT){atomic_store_explicit(&s->inspect_requested,1u,memory_order_release);return FX_OK;}
     uint32_t empty=0;
@@ -115,14 +116,39 @@ void fx_c110_startup_shutdown(FxC110Startup *s) {
     /* Do not delay Nikon shutdown indefinitely if a module/native call hangs.
      * Missing acknowledgement leaves boot.flag intact for the next boot. */
     for(uint32_t i=0;i<15u && !atomic_load_explicit(&s->shutdown_done,memory_order_acquire);++i)
-        (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(33u);
+        (void)FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(33u);
     atomic_store(&s->cleanup_window,0u);
 }
 extern uint64_t fx_c110_system_original(void *,uint32_t);
+extern void fx_c110_menu_try_attach(void);
+#ifdef FX_CARD_PORT_INPUTS
+extern void fx_card_port_wait_boot(void);
+extern void fx_card_port_notify_shutdown(void);
+#endif
 uint64_t fx_c110_system_dispatch(void *event,uint32_t synchronous) {
-    uint32_t id=*(const uint32_t *)((const uint8_t *)event+32u);
-    if(id==11u)fx_c110_menu_system_event(id,1);
+    uint32_t id=event?*(const uint32_t *)((const uint8_t *)event+32u):UINT32_MAX;
+    if(id==FX_PORT_EVT_SHUTDOWN) {
+#ifdef FX_CARD_PORT_INPUTS
+        fx_card_port_notify_shutdown();
+#endif
+        fx_c110_menu_system_event(id,1);
+    }
+#ifdef FX_CARD_PORT_INPUTS
+    /* Block all non-card-mount-dependent Stage-4 boot events until card
+     * mounting and Fenestra early boot (.wlm / .nor activation) finish.
+     * Never block on Sysc mailbox card-mount worker events or shutdown. */
+    if(id==FX_PORT_EVT_CREATE_2ND || id==FX_PORT_EVT_INIT_2ND ||
+       id==FX_PORT_EVT_ALL_APP_READY || id==FX_PORT_EVT_APP_READY_SYNC ||
+       id==FX_PORT_EVT_APP_READY)
+        fx_card_port_wait_boot();
+#endif
     uint64_t result=fx_c110_system_original(event,synchronous);
-    if(id==20u || id==25u)fx_c110_menu_system_event(id,0);
+#ifdef FX_CARD_PORT_INPUTS
+    if(id==FX_PORT_EVT_ALL_APP_READY || id==FX_PORT_EVT_APP_READY_SYNC || id==FX_PORT_EVT_APP_READY)
+        fx_c110_menu_try_attach();
+    else if(id==FX_PORT_EVT_CARD_MOUNT)fx_c110_menu_system_event(id,0);
+#else
+    if(id==FX_PORT_EVT_APP_READY || id==FX_PORT_EVT_CARD_MOUNT)fx_c110_menu_system_event(id,0);
+#endif
     return result;
 }

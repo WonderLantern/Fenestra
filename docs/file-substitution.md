@@ -248,83 +248,55 @@ its original cache-clean, address-translation, submission and completion
 sequence before handing this RAM pointer to hardware. These helpers do not
 alter an original XIP pointer, change page tables, or submit accelerator work.
 
-### Scoped native NOR resource pointers
+### Unified transparent `SOLID` + `SNOR_USER` NOR substitution (`camera.nor.redirect/v1`)
 
-Card Ports expose `camera.nor.redirect/v1`, a DEVICE requiring
-`FX_SDK_BINDING | FX_SDK_NATIVE`. The ordinary resource getter is routed in
-both ZR C1.10 and Z9 C5.32. This binding is absent from legacy monolithic builds,
-which do not install the route. Opening the service creates a Core-owned
-session, not a replacement. All operations use `q.arg[2]`; `q.arg[3]` is zero.
+Card Ports expose `camera.nor.redirect/v1` (requiring `FX_SDK_BINDING | FX_SDK_NATIVE` for dynamic runtime sessions) and automatically activate external `.nor` files declared by any loaded `.wlm` inside `fx_platform_bind_module()`.
+
+#### External `.nor` files (`FNOR` v1) and `.wlm` declarations (`FND1` v1)
+
+Global transparent NOR substitution uses self-describing external `.nor` files on the memory card rather than embedding NOR payloads inside `.wlm` packages:
+
+- **`.nor` file (`FNOR` v1, `include/fenestra_nor_file.h`)**:
+  - 96-byte `FxNorFileHeader`: magic `"FNOR"`, version `1`, `header_bytes = 96`, pinned `target_sha256[32]` (`application_sha256`), `payload_sha256[32]` covering `[96 .. file_bytes)`, exact `file_bytes`, and `entry_count` (1..4096).
+  - `entry_count` × 64-byte `FxNorManifestEntry` records sorted strictly ascending by `nor_offset` with non-overlapping spans, `payload_offset`, `bytes`, and optional per-entry `original_sha256[32]` (`FX_NOR_ENTRY_HAS_ORIG_SHA`).
+  - Contiguous replacement payload streamed directly into `FxNorGlobalSpan` buffers in a single forward pass with zero double-buffering (256 MiB aggregate budget, `FX_NOR_REDIRECT_BUDGET`).
+- **`.wlm` declaration (`FND1` v1)**:
+  - Any EL0 (`v1`–`v3`) or EL1 native resident (`v4`) `.wlm` declares external `.nor` files via a tiny `FX_READ` segment (`FxNorDeclHeader` + 1..32 `FxNorDeclEntry` relative paths under `FENESTRA/`, optional whole-file SHA-256 pin `FX_NOR_DECL_HAS_SHA256`, optional missing-file skip `FX_NOR_DECL_OPTIONAL`).
+  - On `fx_platform_bind_module()`, Core reads and hashes all declared `.nor` files, verifies every pinned original span against true unmodified NOR (using per-page `orig_page` snapshots when another module already XIP-mapped a `SOLID` page, or `64 KiB`-chunked guarded `fx_native_nor_bulk_read` with per-4 KiB-page `AT S1E1R` validation for `SNOR_USER`), and commits all spans atomically (skipping peer-parked MMU transactions altogether when a batch only touches `SNOR_USER`). Overlapping byte spans fail atomically with `FX_BUSY`.
+  - Clean stop (`fx_platform_stop(owner, 0)`) automatically restores only the stopping module's bytes while preserving other modules' live spans on shared 4 KiB pages or shared resources. On single-module fault isolation (`FX_RESOURCE_PANIC`), blocking NOR worker/MMU transactions are skipped and mapped pages remain safely retained until reboot without affecting other modules.
+- **Host CLI**:
+  - `python fenestra.py nor-diff --original <orig.bin> --patched <patched.bin> [--target zr-c110] [--base-offset 0x7e80000] [--no-orig-sha] --output patch.nor` (pass `--no-orig-sha` on multi-megabyte `SNOR_USER` weight/data overlays to skip original-NOR readback hashing while retaining whole-payload and replacement SHA-256 verification)
+  - `python fenestra.py nor-inspect patch.nor`
+  - `python fenestra.py nor-module --target zr-c110 --nor patch.nor --output patch.wlm`
+  - `python fenestra.py module my_mod.c --target zr-c110 --id my_mod --native --nor patch.nor --output-dir build/my_mod`
+
+#### Unified `SOLID` + `SNOR_USER` overlay coverage
+
+Every global publication (from automatic `.nor` declaration or dynamic `FX_NOR_REDIRECT_CODE`) covers `[0x40200000, 0x48000000)` on both ZR C1.10 and Z9 C5.32 (disallowing spans that straddle the `SOLID`/`SNOR_USER` boundary, and protecting kernel/Loader/Core/Port, coordinator ranges, and exact displaced Port route bytes):
+
+1. **CPU instruction fetch (XIP) & direct loads (`SOLID` only: `[0x40200000, 0x46400000)` ZR / `[0x40200000, 0x45980000)` Z9)**: duplicates touched 4 KiB `SOLID` pages into owned DDR RAM, composes all active disjoint byte spans on each page (multiple modules may patch disjoint bytes on the **same 4 KiB page**, including pages carrying non-overlapping Port routes), pre-checks MMU L3 page-table pool capacity before splitting 2 MiB blocks, and switches every active MMU root in one peer-parked NOR worker transaction with TLB + cross-core I-cache invalidation (`ic ialluis`). Zero MMU shadow pages or L3 tables are ever placed over `SNOR_USER`.
+2. **All synchronous linear DMA copies (`copy_submit` across `[0x40200000, 0x48000000)`)**: routes `copy_submit` (`0x40eb4a30` ZR / `0x40cab09c` Z9), queries an atomically published sorted flat `FxNorSpanTable` in `O(log N)` binary-search time under a seqlock revision fence, validates linear DMA descriptors and both cached DDR `[0xa00000000, 0xa80000000)` and uncached DDR `[0x840000000, 0x8c0000000)` destination windows, and splits intersecting `SOLID` and `SNOR_USER` reads into original NOR segments and PoC-cleaned DDR RAM chunks. Non-linear descriptors intersecting an active overlay fail closed (`3`).
+3. **Boot-cached `SOLID` / `SNOR_USER` resource getters + early-boot latched CMOS pointers**: routes both public resource getters (`getter1` + `getter2` tail branches to the inner cache reader), materializes 64-byte-aligned PoC-cleaned RAM copies for any cached resource in `[0x40200000, 0x48000000)` (including `"SZIN"` CMOS SPI register archives `0x64` on ZR / `0x5f` on Z9 and companion sensor resources `0x5a`/`0x0c`/`0x62` on ZR and `0x55`/`0x0b`/`0x5d` on Z9), and atomically updates their early-boot latched CMOS BSS pointers via CAS (`0xa057b0340` etc. on ZR; `0xa04c22980` etc. on Z9).
+4. **Unmodified `camera.nor/v1` readback**: when `AT S1E1R` shows a page is XIP-shadowed by Fenestra, `fx_native_nor_read_words` transparently returns the true unmodified bytes from that page's immutable `orig_page[4096]` snapshot instead of failing with `FX_STATE`.
+
+#### Dynamic `camera.nor.redirect/v1` session ABI
+
+For runtime-computed `SOLID` patches, modules can also open `camera.nor.redirect/v1` directly (`resource == FX_NOR_REDIRECT_CODE`, `caller == 0`). All operations use `q.arg[2]`; `q.arg[3]` is zero.
 
 | Operation | Request payload | Effect |
 | --- | --- | --- |
-| QUERY (0) | empty | `FxNorRedirectInfo`: ABI, operations, maximum FEED, retained/staged byte budget |
-| BEGIN (1) | `FxNorRedirectSpec` | Validate exact original caller/resource, pointer, full resource length and chip offset; reserve owned RAM |
+| QUERY (0) | empty | `FxNorRedirectInfo`: ABI, operations (`0x3ff` with XIP), maximum FEED, 256 MiB budget and used bytes |
+| BEGIN (1) | `FxNorRedirectSpec` | Validate `SOLID` target bounds (`caller == 0`, `resource == FX_NOR_REDIRECT_CODE`), reserve owned RAM |
 | FEED (2) | `FxNorRedirectFeed` followed by data | Append at the exact next offset; hash the full prepared replacement |
-| VERIFY (3) | empty | Hash original NOR in bounded steps, clean prepared RAM to PoC; BUSY retains progress |
-| COMMIT (4) | empty | Recheck descriptor, publish completed RAM atomically; conflict returns BUSY |
-| RESTORE (5) | empty | Close this session's future pointer substitution |
-| CANCEL (6) | empty | Free unpublished staging; forget a restored publication without freeing escaped RAM |
-| STATUS (7) | empty | `FxNorRedirectStatus`: phase, uploaded/verified bytes, first failure, selected-call count |
-| DESCRIBE (8) | `FxNorRedirectIndex` containing resource ID | Current `FxNorRedirectDescription`: original pointer, chip offset, resource ID and length |
-| CALLERS (9) | `FxNorRedirectIndex` containing first list index | Copied u64 return PCs; `reply.value[0]` is total count, `reply.bytes / 8` is this page's count |
+| VERIFY (3) | empty | Hash unmodified NOR in bounded 64 KiB steps and clean prepared RAM to PoC; `FX_BUSY` retains progress |
+| COMMIT (4) | empty | Execute unified peer-parked MMU XIP + DMA + `SOLID` resource-cache commit; overlap returns `FX_BUSY` |
+| RESTORE (5) | empty | Restore original bytes/mappings for this session while preserving other modules' spans (retaining escaped RAM until reboot) |
+| CANCEL (6) | empty | Free unpublished staging; fails with `FX_CLOSE` if `UNCERTAIN` |
+| STATUS (7) | empty | `FxNorRedirectStatus`: phase (including `FX_NOR_REDIRECT_UNCERTAIN`), uploaded/verified bytes, first failure, hit count |
+| DESCRIBE (8) | `FxNorRedirectIndex` containing resource ID | Current `FxNorRedirectDescription`: original cache pointer, chip offset, resource ID and length |
+| CODE_INFO (9) | empty | `FxNorRedirectCodeInfo`: `code_begin`, `code_end`, `page_bytes` (`4096`), `flags` |
 
-The specification is 96 bytes: three u64 values (`caller`, `original_pointer`,
-`source_offset`), two u32 (`resource`, `bytes`), then the original and replacement
-SHA-256 digests. `caller` is the return PC immediately after an original direct
-BL to the public resource getter, from the independently checked Port binding
-receipt. It is not a wildcard or the getter's address. The descriptor's ROM
-bank plus resource offset must equal the requested chip offset; its cache
-pointer and full resource length must also match. The original descriptor is
-read, never overwritten.
-
-`FxNorRedirectIndex` is two u32 values: `value`, then zero `reserved`.
-DESCRIBE returns 24 bytes (two u64, then two u32). CALLERS returns an empty
-page when `value` equals the total count. These queries avoid embedding a
-different raw descriptor address in each module. The list records direct
-reachability only; modules still need the selected consumer's ABI and meaning.
-
-Module sequence:
-
-1. Select a **read-only** consumer in the matching model's profile. Direct
-   call reachability does not prove that the consumer is safe: do not target
-   settings persistence, updater, calibration writer or writable caches.
-2. Select and verify the compatible FNR1 recipes with `camera.nor.api/v1` and
-   `camera.nor.window/v1`. Compose their arbitrary ranges in a `FxNorView`.
-3. Materialize or stream the complete requested resource view, calculate its
-   result digest, and BEGIN with the original descriptor and both digests.
-   FEED carries at most `QUERY.max_feed` bytes after its 8-byte header. Use the
-   existing reliable SDK request/reply sequence; a successful chunk advances
-   once. Do not retry accepted chunks after losing local progress: use STATUS.
-4. Repeat VERIFY from a worker when BUSY, yielding between calls. It handles
-   at most 64 KiB per call; contention preserves accepted hash progress. A
-   source access, mapping or unlock error is terminal for that preparation.
-   Cache BUSY retries its pending prefix before reading further NOR, and READY
-   requires every prepared byte to have completed cache cleaning.
-5. COMMIT only after READY. A second live publication of the same caller and
-   resource conflicts, even from the same module. Restore the earlier handle
-   before publishing a replacement. Different callers/resources are independent.
-6. RESTORE, owner stop, fault or detach restores original resolution for future
-   calls. A late reader may still hold the previously returned pointer. Every
-   published image and its metadata therefore remain allocated until reboot;
-   closing a menu or restoring a handle is not permission to free them.
-
-Core copies upload data; it never returns a pointer into module memory. The
-hot lookup uses configurable hash buckets, with no allocation, lock, NOR read
-or hashing of resource contents. It matches the exact
-caller, resource and original pointer. A changed pointer or null original
-result leaves original behavior intact. A restored newest entry is a tombstone,
-so it cannot resurrect an older replacement. Restoring an old handle cannot
-remove another owner's later publication. There is no fixed module/route count;
-the aggregate staging/retention budget defaults to 128 MiB and is configurable
-with `FX_NOR_REDIRECT_BUDGET`. QUERY reports actual retained plus staged bytes.
-
-This is a CPU resource-pointer adapter. It does not redirect direct NOR loads,
-instruction fetches or physical DMA addresses, and does not rewrite original
-shared caches or settings. A consumer requiring special alignment, writable
-buffers, model validation or accelerator mappings needs its own adapter.
-No specific neural-network loader or camera behavior has been physically
-qualified by the host fixture. See [NOR Port integration](nor-porting.md).
+No specific neural-network loader or camera behavior has been physically qualified by host fixtures. See [NOR Port integration](nor-porting.md).
 
 ## Shared RTOS snapshot service
 
@@ -350,3 +322,12 @@ All integers are little-endian. The total recipe size fits uint32. Version recor
 | Segment, 16 bytes | Start relative to region u32, exclusive end u32, replacement-data offset u32, reserved zero u32 |
 
 Hashes detect data and compatibility mismatches. Retain the immutable source data for the lifetime of a range view. Multiple independent resource publications require consumer quiescence or a provider-owned transaction when the consumer needs a consistent bundle.
+
+## Card Loader early-boot card-mount barrier and startup journal
+
+Without modifying Nikon's `LOADER` partition (`[0x40000000, 0x40160000)`), the `MAIN` Card Loader (`src/card_boot_entry.c` at `0x401fe000`, `loader_abi = 2`) lets all card-mount prerequisite phases (`FastBoot`, `1stBoot`, and the `Sysc` asynchronous mailbox worker's `PowerOnBoot`, `StartUpCardMountUnMount`, `CardFirstMountReqested`, `CardInsert`, `CardMountComplete`, and `CardMountError` events) run unimpeded, while **blocking all non-card-mount-dependent boot stages** (`Create2nd`, `Initialize2nd`, `AllAppReadySyncHook`, `AppFirstStartCompleteSyncHook`, and `AppFirstStartComplete`) **before** forwarding to Nikon's original `system_dispatch` (`0x40f760e4` ZR / `0x40d65a98` Z9):
+
+- **Empty card slot / mount error (`FX_CARD_MOUNT_FAILED`)**: `drive_status("A:")` reports `0x88000105` immediately on `StartUpCardMountUnMount`, bypassing the barrier in `0–5 ms`.
+- **Inserted card with `FENESTRA/BOOT_<TAG6>.BIN` + `FENESTRA/PORTS/<TARGET>_<TAG6>.BIN`**: `Create2nd` waits until the card mounts, `BOOT_<TAG6>.BIN` and `<TARGET>_<TAG6>.BIN` are verified and installed, early zero-`.bss` `State *` is published in `FX_BOOT_CONTROL_ADDRESS + 8` (`0x401ff008`), per-firmware `boot_<TAG6>.flag` and `startup_<TAG6>.0`/`startup_<TAG6>.1` are inspected, and all auto-activated EL1/EL0 `.wlm` (including `--portable` cross-camera EL0 SDK modules, while cleanly skipping foreign-target `.wlm` files) and external `.nor` (`SOLID` + `SNOR_USER` + CMOS `.bss` latched slots + `copy_submit`) modules finish activating — **before `Create2nd` and all downstream Stage-4 subsystems (CMOS cold-init, CEVA weight DMA, video/menu tasks) execute**.
+- **Decoupled late GUI Setup-menu binding**: early module activation at `Create2nd` touches zero uninitialized Stage-4 GUI structures (`GUI_LOCK`, `stock_page`, `font_map`); Port binds the `Fenestra` and `WonderLantern` Setup Menu pages lazily once `stock_page` and `font_map` become ready (`AllAppReadySyncHook` / `AppFirstStartComplete`).
+- **Per-module fault isolation & `boot.flag` semantics**: there is no global Fenestra Panic takeover; a faulting `.wlm` isolates and retains only its own uncertain resources without affecting other modules or USB/PTP. A leftover `boot.flag` from an unclean power loss **only** suppresses `Auto activate` on the next boot (leaving Fenestra `Ready` for manual `Activate`), and re-enabling `Auto activate` (`On`) automatically deletes any stale `boot.flag` and clears the abnormal state.

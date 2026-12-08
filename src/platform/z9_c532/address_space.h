@@ -1,7 +1,7 @@
 #ifndef FX_Z9_C532_ADDRESS_SPACE_H
 #define FX_Z9_C532_ADDRESS_SPACE_H
 #include "fenestra.h"
-#define FX_Z9_TABLES 16u
+#define FX_Z9_TABLES 64u
 #define FX_Z9_MAP_READ 1u
 #define FX_Z9_MAP_WRITE 2u
 #define FX_Z9_MAP_EXECUTE 4u

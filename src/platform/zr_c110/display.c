@@ -8,10 +8,12 @@
 #include "fenestra_memory.h"
 #include "fenestra_native_text.h"
 #include "fenestra_native_ui_callbacks.h"
+#include "platform_port_profile.h"
 #define FN(a,t) ((t)(uintptr_t)(a))
-#define GUI_LOCK UINT64_C(0xa034e7200)
-static void lock(void) { FN(UINT64_C(0x40f40c30),void (*)(void *))((void *)GUI_LOCK); }
-static void unlock(void) { FN(UINT64_C(0x40f40bdc),void (*)(void *))((void *)GUI_LOCK); }
+#define GUI_LOCK FX_PORT_GUI_MUTEX
+extern int fx_c110_menu_ui_ready(void);
+static void lock(void) { FN(FX_PORT_GUI_LOCK_FN,void (*)(void *))((void *)GUI_LOCK); }
+static void unlock(void) { FN(FX_PORT_GUI_UNLOCK_FN,void (*)(void *))((void *)GUI_LOCK); }
 static int native_ram(const void *p,uint32_t bytes) {
     uintptr_t a=(uintptr_t)p;
     return !(a&7u) && a>=UINT64_C(0xa00000000) && a<=UINT64_C(0xa40000000)-bytes;
@@ -45,17 +47,17 @@ static void invalidate(void *object,uint32_t depth,uint32_t *budget) {
     }
 }
 static const FxNativeTextProfile ui_text_profile={
-    0x403e8e8cu,0x40400330u,0x404012d0u,0x40401090u,0x404010d0u,
-    0x40337eecu,0x4032b258u,0x4fb1u,0x148u,0x120u,0x404012a4u,0x4032a618u,0x4032a4f4u};
+    FX_PORT_GUI_CURRENT_PAGE,FX_PORT_GUI_FIND_ROW,FX_PORT_GUI_ROW_CHILD,0x40401090u,0x404010d0u,
+    0x40337eecu,0x4032b258u,FX_PORT_GUI_VALUE_CHILD_ID,FX_PORT_GUI_ROW_STRIDE,FX_PORT_GUI_VALUE_STRIDE,0x404012a4u,0x4032a618u,0x4032a4f4u};
 static FxResult update_menu_text_locked(void *page,uint32_t row_id,uint32_t text_id,int repaint) {
     if(!native_ram(page,96u)) return FX_STATE;
-    if(FN(UINT64_C(0x403e8e8c),void *(*)(void))()!=page) { return FX_STATE; }
+    if(FN(FX_PORT_GUI_CURRENT_PAGE,void *(*)(void))()!=page) { return FX_STATE; }
     void *content=fx_native_page_rows((FxNativePage *)page);
     if(!native_ram(content,0x118u)) { return FX_STATE; }
     /* Native row lookup and text-cache release; the next original draw reads
      * the current menu getter, rather than reusing the entry-time string. */
-    void *row=FN(UINT64_C(0x40400330),void *(*)(uint32_t,void *))(row_id,content);
-    if(!native_ram(row,0x148u) || *(uintptr_t *)((uint8_t *)row+0x48u)!=UINT64_C(0x4032b258)) {
+    void *row=FN(FX_PORT_GUI_FIND_ROW,void *(*)(uint32_t,void *))(row_id,content);
+    if(!native_ram(row,FX_PORT_GUI_ROW_STRIDE) || *(uintptr_t *)((uint8_t *)row+0x48u)!=UINT64_C(0x4032b258)) {
         return FX_STATE;
     }
     void *list=(uint8_t *)row+0x130u;
@@ -67,10 +69,10 @@ static FxResult update_menu_text_locked(void *page,uint32_t row_id,uint32_t text
     int enabled=1;uint32_t value_id=ui?fx_native_ui_value(ui,row_id,&enabled):fx_c110_menu_row_state(row_id,&enabled);
     FxResult prepared=fx_native_ui_trace(ui,8u,row_id,fx_native_text_prepare(&ui_text_profile,page,row_id,text_id,value_id,enabled,ui));
     if(prepared!=FX_OK)return prepared;
-    FN(UINT64_C(0x40401060),void (*)(void *,uint32_t))(row,1u);
-    void *value=value_id?FN(UINT64_C(0x404012d0),void *(*)(void *,uint32_t))(row,0x4fb1u):0;
-    if(native_ram(value,0x120u)) {
-        FN(UINT64_C(0x40401060),void (*)(void *,uint32_t))(value,1u);
+    FN(FX_PORT_GUI_MARK_DIRTY,void (*)(void *,uint32_t))(row,1u);
+    void *value=value_id?FN(FX_PORT_GUI_ROW_CHILD,void *(*)(void *,uint32_t))(row,FX_PORT_GUI_VALUE_CHILD_ID):0;
+    if(native_ram(value,FX_PORT_GUI_VALUE_STRIDE)) {
+        FN(FX_PORT_GUI_MARK_DIRTY,void (*)(void *,uint32_t))(value,1u);
         ++found;
     }
     uint32_t *row_words=row;
@@ -98,9 +100,10 @@ static FxResult update_menu_text_locked(void *page,uint32_t row_id,uint32_t text
     return found?FX_OK:FX_STATE;
 }
 static FxResult update_menu_text(void *page,uint32_t row,uint32_t text,int repaint) {
+    if(!fx_c110_menu_ui_ready())return FX_EMPTY;
     lock();FxResult result=update_menu_text_locked(page,row,text,repaint);
-    if(result==FX_OK && repaint)FN(UINT64_C(0x403ff6b0),void (*)(void *,uint32_t,uint32_t))
-        ((void *)(uintptr_t)UINT64_C(0x403ff64c),3u,7u);
+    if(result==FX_OK && repaint)FN(FX_PORT_GUI_COMPOSITOR_SUBMIT,void (*)(void *,uint32_t,uint32_t))
+        ((void *)(uintptr_t)FX_PORT_GUI_COMPOSITOR_CTX,3u,7u);
     unlock();
     return result;
 }
@@ -113,11 +116,13 @@ FxResult fx_c110_display_prepare_text(void *page,uint32_t row,uint32_t text) {
     return update_menu_text(page,row,text,0);
 }
 FxResult fx_c110_display_prepare_layout(void *page,const FxNativeLayoutProfile *profile) {
+    if(!fx_c110_menu_ui_ready())return FX_EMPTY;
     lock();FxResult result=fx_native_row_reflow(profile,page);unlock();return result;
 }
 FxResult fx_c110_display_refresh_page(void *context,FxResult (*prepare)(void *,void *,uint32_t *),FxResult (*presented)(void *)) {
     if(!prepare)return FX_ARGUMENT;
-    lock();void *page=FN(UINT64_C(0x403e8e8c),void *(*)(void))();
+    if(!fx_c110_menu_ui_ready())return FX_EMPTY;
+    lock();void *page=FN(FX_PORT_GUI_CURRENT_PAGE,void *(*)(void))();
     uint32_t changed=0u;
     FxResult result=native_ram(page,96u)?prepare(context,page,&changed):FX_EMPTY;
     if(result==FX_OK) {
@@ -145,8 +150,8 @@ FxResult fx_c110_display_refresh_page(void *context,FxResult (*prepare)(void *,v
     /* Dispatch binds each original target. Keep that binding and compositor
      * submission in one GUI transaction: another task must not switch the
      * native target between drawing and publishing the frame. */
-    if(result==FX_OK && changed)FN(UINT64_C(0x403ff6b0),void (*)(void *,uint32_t,uint32_t))
-        ((void *)(uintptr_t)UINT64_C(0x403ff64c),3u,7u);
+    if(result==FX_OK && changed)FN(FX_PORT_GUI_COMPOSITOR_SUBMIT,void (*)(void *,uint32_t,uint32_t))
+        ((void *)(uintptr_t)FX_PORT_GUI_COMPOSITOR_CTX,3u,7u);
     if(result==FX_OK && presented)result=presented(context);
     unlock();
     return result;

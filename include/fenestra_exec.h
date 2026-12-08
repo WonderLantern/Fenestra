@@ -3,12 +3,13 @@
 #include "fenestra_module.h"
 
 #define FX_EXEC_PAGE 4096u
-#define FX_EXEC_PAGES 1024u
-#define FX_EXEC_LEAF_TABLES 3u
+#define FX_EXEC_PAGES 16384u
+#define FX_EXEC_LEAF_TABLES 33u
 #define FX_EXEC_PA_MASK UINT64_C(0x0000fffffffff000)
+#define FX_EXEC_NG (UINT64_C(1) << 11)
 #define FX_EXEC_PXN (UINT64_C(1) << 53)
 #define FX_EXEC_UXN (UINT64_C(1) << 54)
-#define FX_EXEC_RW_XN (UINT64_C(3) | (UINT64_C(3) << 8) | (UINT64_C(1) << 10) | FX_EXEC_PXN | FX_EXEC_UXN)
+#define FX_EXEC_RW_XN (UINT64_C(3) | (UINT64_C(3) << 8) | (UINT64_C(1) << 10) | FX_EXEC_NG | FX_EXEC_PXN | FX_EXEC_UXN)
 
 /* Single owner of a private arena, with identity-readable WBWA page tables.
  * This is a constrained EL1 backend, not a Nikon allocator/permission bypass.

@@ -28,43 +28,23 @@ void fx_startup_init(FxStartup *s,int automatic) {
     fx_startup_init_profile(s,automatic,110u);
 }
 void fx_startup_init_profile(FxStartup *s,int automatic,uint32_t identity) {
-    memset(s,0,sizeof(*s));s->desired=FX_STARTUP_DEMO|(automatic?FX_STARTUP_AUTO:0u);s->slot=UINT32_MAX;
+    memset(s,0,sizeof(*s));
+    s->desired=FX_STARTUP_DEMO|(automatic?FX_STARTUP_AUTO:0u);
+    s->persisted_desired=s->desired;
+    s->slot=UINT32_MAX;
     s->record_identity=identity;
 }
-FxResult fx_startup_inspect(FxStartup *s,const FxStartupIO *io) {
-    if(!s || !io_valid(io) || (s->phase!=FX_STARTUP_UNCHECKED && s->phase!=FX_STARTUP_IO_ERROR))return FX_STATE;
-    uint8_t rows[2][65],flag[65];uint32_t sizes[2]={0,0},size=0;FxResult r;
-    r=io->read(io->context,FX_STARTUP_FLAG,flag,65u,&size);
-    int flag_present=r==FX_OK;
-    if(r!=FX_OK && r!=FX_EMPTY){s->phase=FX_STARTUP_IO_ERROR;return failure(s,r);}
-    s->flag_known=flag_present?(uint32_t)valid(flag,size,1,s->record_identity):0u;
-    if(s->flag_known)memcpy(s->owned_record,flag,64u);
-    uint32_t selected=UINT32_MAX;int invalid=0;
-    for(uint32_t i=0;i<2u;++i) {
-        r=io->read(io->context,FX_STARTUP_CFG0+i,rows[i],65u,&sizes[i]);
-        if(r==FX_EMPTY)continue;
-        if(r!=FX_OK){s->phase=flag_present?FX_STARTUP_ABNORMAL:FX_STARTUP_IO_ERROR;return failure(s,flag_present?FX_STATE:r);}
-        if(!valid(rows[i],sizes[i],0,s->record_identity)){invalid=1;continue;}
-        uint32_t generation=u32(rows[i]+12);
-        if(selected!=UINT32_MAX && generation==u32(rows[selected]+12) && memcmp(rows[i],rows[selected],64u)) {
-            s->phase=flag_present?FX_STARTUP_ABNORMAL:FX_STARTUP_IO_ERROR;return failure(s,flag_present?FX_STATE:FX_INTEGRITY);
-        }
-        if(selected==UINT32_MAX || generation>u32(rows[selected]+12))selected=i;
-    }
-    if(selected!=UINT32_MAX){s->desired=u32(rows[selected]+16);s->generation=u32(rows[selected]+12);s->slot=selected;}
-    if(flag_present) {
-        s->phase=FX_STARTUP_ABNORMAL;
-        return failure(s,FX_STATE);
-    }
-    if(selected==UINT32_MAX && invalid) {
-        s->phase=FX_STARTUP_IO_ERROR;return failure(s,FX_INTEGRITY);
-    }
-    s->phase=FX_STARTUP_READY;s->error=FX_OK;return FX_OK;
+static FxResult remove_flag_if_present(const FxStartupIO *io) {
+    uint8_t data[65];uint32_t size=0;
+    FxResult r=io->read(io->context,FX_STARTUP_FLAG,data,65u,&size);
+    if(r==FX_EMPTY)return FX_OK;
+    if(r!=FX_OK)return r;
+    r=io->remove(io->context,FX_STARTUP_FLAG);
+    if(r!=FX_OK)return r;
+    r=io->read(io->context,FX_STARTUP_FLAG,data,65u,&size);
+    return r==FX_EMPTY?FX_OK:(r==FX_OK?FX_INTEGRITY:r);
 }
-FxResult fx_startup_configure(FxStartup *s,const FxStartupIO *io,uint32_t desired) {
-    if(!s || !io_valid(io) || desired&~3u || s->phase==FX_STARTUP_UNCHECKED ||
-       s->phase==FX_STARTUP_IO_ERROR || s->phase==FX_STARTUP_FAULT || s->phase==FX_STARTUP_STOPPED)return FX_STATE;
-    if(desired==s->desired)return FX_OK;
+static FxResult write_config_slot(FxStartup *s,const FxStartupIO *io,uint32_t desired) {
     if(s->generation==UINT32_MAX)return failure(s,FX_BOUNDS);
     uint32_t slot=s->slot==0u?1u:0u,bytes=0;uint8_t old[65],next[64];
     FxResult r=io->read(io->context,FX_STARTUP_CFG0+slot,old,65u,&bytes);
@@ -77,23 +57,83 @@ FxResult fx_startup_configure(FxStartup *s,const FxStartupIO *io,uint32_t desire
     r=io->create(io->context,FX_STARTUP_CFG0+slot,next,64u);if(r!=FX_OK)return failure(s,r);
     r=io->read(io->context,FX_STARTUP_CFG0+slot,old,65u,&bytes);
     if(r!=FX_OK || bytes!=64u || memcmp(old,next,64u))return failure(s,r==FX_OK?FX_INTEGRITY:r);
-    s->desired=desired;s->slot=slot;++s->generation;s->error=FX_OK;return FX_OK;
+    s->desired=desired;s->persisted_desired=desired;s->slot=slot;++s->generation;return FX_OK;
+}
+FxResult fx_startup_inspect(FxStartup *s,const FxStartupIO *io) {
+    if(!s || !io_valid(io) || (s->phase!=FX_STARTUP_UNCHECKED && s->phase!=FX_STARTUP_IO_ERROR))return FX_STATE;
+    uint8_t rows[2][65],flag[65];uint32_t sizes[2]={0,0},size=0;FxResult r;
+    r=io->read(io->context,FX_STARTUP_FLAG,flag,65u,&size);
+    int flag_present=r==FX_OK;
+    if(r!=FX_OK && r!=FX_EMPTY){s->phase=FX_STARTUP_IO_ERROR;return failure(s,r);}
+    uint32_t selected=UINT32_MAX;int invalid=0;
+    for(uint32_t i=0;i<2u;++i) {
+        r=io->read(io->context,FX_STARTUP_CFG0+i,rows[i],65u,&sizes[i]);
+        if(r==FX_EMPTY)continue;
+        if(r!=FX_OK){s->phase=FX_STARTUP_IO_ERROR;return failure(s,r);}
+        if(!valid(rows[i],sizes[i],0,s->record_identity)){invalid=1;continue;}
+        uint32_t generation=u32(rows[i]+12);
+        if(selected!=UINT32_MAX && generation==u32(rows[selected]+12) && memcmp(rows[i],rows[selected],64u)) {
+            s->phase=FX_STARTUP_IO_ERROR;return failure(s,FX_INTEGRITY);
+        }
+        if(selected==UINT32_MAX || generation>u32(rows[selected]+12))selected=i;
+    }
+    if(selected==UINT32_MAX && invalid) {
+        s->phase=FX_STARTUP_IO_ERROR;return failure(s,FX_INTEGRITY);
+    }
+    if(selected!=UINT32_MAX){s->desired=u32(rows[selected]+16);s->generation=u32(rows[selected]+12);s->slot=selected;}
+    s->persisted_desired=s->desired;
+    /* boot.flag only suppresses Auto activate on the next boot; manual Activate
+     * remains unconditionally available in FX_STARTUP_READY. */
+    if(flag_present) {
+        s->abnormal_flag=1u;
+        s->desired&=~FX_STARTUP_AUTO;
+    } else {
+        s->abnormal_flag=0u;
+    }
+    s->phase=FX_STARTUP_READY;s->error=FX_OK;return FX_OK;
+}
+FxResult fx_startup_configure(FxStartup *s,const FxStartupIO *io,uint32_t desired) {
+    if(!s || !io_valid(io) || desired&~3u || s->phase==FX_STARTUP_UNCHECKED ||
+       s->phase==FX_STARTUP_IO_ERROR || s->phase==FX_STARTUP_STOPPED)return FX_STATE;
+    /* Enabling Auto activate automatically clears any stale abnormal boot.flag. */
+    if((desired&FX_STARTUP_AUTO) && s->abnormal_flag) {
+        if(!s->owned) {
+            FxResult cleared=remove_flag_if_present(io);
+            if(cleared!=FX_OK)return failure(s,cleared);
+        }
+        s->abnormal_flag=0u;
+    }
+    if(desired==s->desired && desired==s->persisted_desired) {
+        s->error=FX_OK;
+        return FX_OK;
+    }
+    FxResult r=write_config_slot(s,io,desired);
+    if(r!=FX_OK)return r;
+    s->error=FX_OK;return FX_OK;
 }
 FxResult fx_startup_arm(FxStartup *s,const FxStartupIO *io,uint64_t token) {
     if(!s || !io_valid(io) || s->phase!=FX_STARTUP_READY || !token)return FX_STATE;
+    if(s->abnormal_flag) {
+        if(s->desired!=s->persisted_desired) {
+            FxResult synced=write_config_slot(s,io,s->desired);
+            if(synced!=FX_OK)return synced;
+        }
+        FxResult cleared=remove_flag_if_present(io);
+        if(cleared!=FX_OK){s->phase=FX_STARTUP_IO_ERROR;return failure(s,cleared);}
+        s->abnormal_flag=0u;
+    }
     record(s->owned_record,1,s->generation,s->desired,token,s->record_identity);
     FxResult r=io->create(io->context,FX_STARTUP_FLAG,s->owned_record,64u);
     if(r!=FX_OK){s->phase=FX_STARTUP_IO_ERROR;return failure(s,r);}
     uint8_t readback[65];uint32_t bytes=0;
     r=io->read(io->context,FX_STARTUP_FLAG,readback,65u,&bytes);
     if(r!=FX_OK || bytes!=64u || memcmp(readback,s->owned_record,64u)) {
-        s->phase=FX_STARTUP_FAULT;return failure(s,r==FX_OK?FX_INTEGRITY:r);
+        s->phase=FX_STARTUP_IO_ERROR;return failure(s,r==FX_OK?FX_INTEGRITY:r);
     }
     s->token=token;s->owned=1u;s->activation=s->desired;s->phase=FX_STARTUP_ARMED;
     s->error=FX_OK;return FX_OK;
 }
 void fx_startup_running(FxStartup *s) { if(s && s->phase==FX_STARTUP_ARMED)s->phase=FX_STARTUP_RUNNING; }
-void fx_startup_fault(FxStartup *s,FxResult r) { if(s){s->phase=FX_STARTUP_FAULT;s->error=r;} }
 FxResult fx_startup_clean_shutdown(FxStartup *s,const FxStartupIO *io,int quiesced) {
     if(!s || !io_valid(io) || !quiesced || !s->owned || s->phase!=FX_STARTUP_RUNNING)return FX_STATE;
     uint8_t readback[65];uint32_t bytes=0;FxResult r=io->read(io->context,FX_STARTUP_FLAG,readback,65u,&bytes);
@@ -102,13 +142,4 @@ FxResult fx_startup_clean_shutdown(FxStartup *s,const FxStartupIO *io,int quiesc
     r=io->read(io->context,FX_STARTUP_FLAG,readback,65u,&bytes);
     if(r!=FX_EMPTY)return failure(s,r==FX_OK?FX_INTEGRITY:r);
     s->owned=0;s->phase=FX_STARTUP_STOPPED;s->error=FX_OK;return FX_OK;
-}
-FxResult fx_startup_clear_abnormal(FxStartup *s,const FxStartupIO *io) {
-    if(!s || !io_valid(io) || s->phase!=FX_STARTUP_ABNORMAL || !s->flag_known)return FX_STATE;
-    uint8_t data[65];uint32_t size=0;FxResult r=io->read(io->context,FX_STARTUP_FLAG,data,65u,&size);
-    if(r!=FX_OK || !valid(data,size,1,s->record_identity) || memcmp(data,s->owned_record,64u))return failure(s,r==FX_OK?FX_INTEGRITY:r);
-    r=io->remove(io->context,FX_STARTUP_FLAG);if(r!=FX_OK)return failure(s,r);
-    r=io->read(io->context,FX_STARTUP_FLAG,data,65u,&size);
-    if(r!=FX_EMPTY)return failure(s,r==FX_OK?FX_INTEGRITY:r);
-    s->flag_known=0;s->phase=FX_STARTUP_READY;s->error=FX_OK;return FX_OK;
 }

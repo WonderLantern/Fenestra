@@ -84,6 +84,15 @@ FxResult fx_card_boot_map_alias(uintptr_t address,uintptr_t alias) {
     return unmap(alias)?FX_CLOSE:FX_CAPABILITY;
 }
 
+FxResult fx_card_boot_ensure_alias(uintptr_t address,uintptr_t alias) {
+    FxResult r=fx_card_boot_map_alias(address,alias);
+    if(r!=FX_BUSY)return r;
+    uint64_t src=fx_translation_probe(address,FX_TRANSLATE_EL1_READ);
+    uint64_t dst=fx_translation_probe(alias,FX_TRANSLATE_EL1_WRITE);
+    if(!(src&1u) && !(dst&1u) && (src&PHYS_MASK)==(dst&PHYS_MASK))return FX_OK;
+    return FX_BUSY;
+}
+
 FxResult fx_card_boot_unmap_alias(uintptr_t alias) {
     return unmap(alias)?FX_CLOSE:FX_OK;
 }

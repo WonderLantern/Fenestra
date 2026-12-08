@@ -31,4 +31,5 @@ FxResult fx_c110_module_read(const char *,uint8_t *,uint32_t,uint32_t *);
 FxResult fx_c110_modules_read(FxModuleInventory *,uint8_t *,uint32_t,const uint8_t firmware[32]);
 FxResult fx_c110_service_call(void *,const FxServiceRequest *,FxServiceReply *);
 FxResult fx_c110_service_stop(void *,uint32_t);
+FxResult fx_c110_service_bind(FxC110Services *);
 #endif

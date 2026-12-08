@@ -53,62 +53,81 @@ it. A consumer adapter must select the intended resource-reading path, without
 changing the bytes seen by persistence or updater consumers. The range recipe
 does not, by itself, prove that an arbitrary original caller is read-only.
 
-## Installed resource-pointer route
+## Installed routes and unified SOLID + SNOR_USER coverage
 
-Card Ports now include one resource-pointer route per target. The original
-getter still runs first. A lock-free lookup then substitutes a fully prepared
-RAM image **only** for an explicitly published `(caller return PC, resource ID,
-original pointer)` match. Unselected calls, invalid resources and original
-null results retain the original result. There is no global replacement of
-the resource table, its shared cache, `memcpy`, or an MMU entry.
+Card Ports install **seven** NOR-substitution routes per target, each
+independently checked against the complete pinned application image:
+
+1. **Public resource-pointer routes (2 sites)**: routes BOTH public resource
+   getter tail branches (`getter1` at `0x40f80fb4` ZR / `0x40d700f0` Z9 and
+   `getter2` cache branch at `0x40f80fec` ZR / `0x40d70128` Z9) through
+   `fx_card_nor_pointer_gate`. The original inner reader still runs first; a
+   lock-free O(1) lookup returns a 64-byte cache-line-aligned RAM copy for any
+   affected cached resource in `[0x40200000, 0x48000000)` (both `SOLID` and
+   `SNOR_USER`), preserving LR, x1–x18, stack alignment, and NZCV, and
+   atomically synchronizing early-boot latched CMOS sensor BSS pointers via CAS.
+   Internal writer paths (e.g. `0x40f810d8`) are never routed, and zero MMU
+   shadow pages are placed over `SNOR_USER`.
+2. **Unified synchronous DMA submission route (`copy_submit`)**: routes
+   `copy_submit` (`0x40eb4a30` ZR / `0x40cab09c` Z9; ABI `w0=channel, x1=dst,
+   x2=src, w3=bytes, x4=desc`) through `fx_card_nor_copy_submit_gate` across
+   `[0x40200000, 0x48000000)`. Non-NOR or non-intersecting transfers
+   tail-call original `copy_submit` with zero allocation; intersecting linear
+   transfers are split across original NOR spans and PoC-cleaned DDR RAM chunks
+   using stack-copied descriptors across both cached `[0xa00000000, 0xa80000000)`
+   and uncached `[0x840000000, 0x8c0000000)` DDR windows.
+3. **NOR callback wrapper route**: routes `0x40eb2148` ZR / `0x40ca87b4` Z9 to
+   `fx_native_nor_callback_wrapper`, fixing the stock race where the shared
+   callback slot (`0xa030f0340` ZR / `0xa02f3faf0` Z9) was written before
+   acquiring the NOR request mutex.
+4. **MMU mutator lock gates (3 sites)**: routes `mmu.context.unmap`
+   (`0x40172380`), `mmu.context.map` (`0x40172b88`), and `mmu.context.protect`
+   (`0x401731c0`) through `fx_native_nor_mmu_enter` / `fx_native_nor_mmu_leave`
+   using a shared recursive native spinlock (`rtos.spinlock.{init,try-lock,unlock}`)
+   once activated inside a peer-parked NOR worker callback, refreshing and
+   committing view-copy `allocated[]` L3 page-table bitmaps strictly under that lock.
 
 | Original entry | ZR C1.10 | Z9 C5.32 |
 | --- | --- | --- |
-| Public pointer getter | `0x40f80fa4` | `0x40d700e0` |
-| Tail branch routed by Port | `0x40f80fb4` | `0x40d700f0` |
+| `SOLID` CPU XIP overlay window | `[0x40200000, 0x46400000)` | `[0x40200000, 0x45980000)` |
+| `copy_submit` + resource cache window | `[0x40200000, 0x48000000)` | `[0x40200000, 0x48000000)` |
+| Public pointer getter 1 / tail route | `0x40f80fa4` / `0x40f80fb4` | `0x40d700e0` / `0x40d700f0` |
+| Public pointer getter 2 / tail route | `0x40f80fb8` / `0x40f80fec` | `0x40d700f4` / `0x40d70128` |
 | Original inner reader | `0x40f82cd0` | `0x40d718ac` |
 | Descriptor getter | `0x40f80f24` | `0x40d70060` |
 | Maximum resource ID | 100 | 95 |
+| Latched CMOS `"SZIN"` resource / BSS slot | `0x64` / `0xa057b0340` | `0x5f` / `0xa04c22980` |
+| Synchronous DMA `copy_submit` | `0x40eb4a30` | `0x40cab09c` |
+| Callback-request wrapper | `0x40eb2148` | `0x40ca87b4` |
+| Callback post / clear | `0x40eb1e04` / `0x40eb1e44` | `0x40ca8470` / `0x40ca84b0` |
+| MMU unmap / map / protect | `0x40172380` / `0x40172b88` / `0x401731c0` | `0x40172380` / `0x40172b88` / `0x401731c0` |
 
-`host/inspect_nor_resource.py` checks each getter's ID bound, table stride,
-descriptor lookup, pointer offset, tail branch and descriptor output layout.
-It follows the descriptor helper's selected-bank path as well: resource size
-comes from resource descriptor +24, selected bank size from bank record +16,
-and the wrapper stores those separately at output +20/+24. This avoids
-mistaking the packed pair for a single 64-bit size. Both descriptor helpers
-are fingerprinted in the binding receipt.
-The route preserves LR, stack alignment, x1–x18 and NZCV after the original
-reader. Both builds use `-mgeneral-regs-only`; the added lookup does not touch
-SIMD registers. The normal card route publication gate retains original
-dispatch until installation completes. No replacement exists until a module
-has activated, uploaded, verified and committed it.
+`host/inspect_nor_resource.py` and `host/inspect_nor_cpu.py` verify both
+firmware images independently. The Port merges all 4 KiB-aligned coordinator,
+allocator, IRQ, NOR worker, and kernel/Loader/Core/Port reservation
+(`0x40160000..0x40200000`) pages together with exact byte ranges of resource
+helpers and displaced Port route instructions into
+`FxNorCpuNativeProfile.protected_ranges` so XIP targets never overwrite Fenestra
+or coordination code while keeping non-overlapping bytes on route-bearing pages
+patchable. Native snapshot reads verify `AT S1E1R == table_pa` and MMU
+transactions pre-check free bitmap pages in `FxNativeMmuContext.allocated[]`
+before splitting 2 MiB blocks.
 
-The generated `native_nor_resource.callers` list contains direct BL return
-addresses, not a list of approved read-only consumers. A module must select a
-consumer whose downstream use is read-only. **Do not select settings-save,
-update, calibration-write or writable-cache consumers.** Reachability alone
-does not establish that property. Tail wrappers and descriptor-getter calls
-are outside this route; their callers do not acquire replacements accidentally.
-The Core does not automatically enable any caller or resource.
+## Scope and remaining boundaries
 
-See [the module protocol](file-substitution.md#scoped-native-nor-resource-pointers)
-for `camera.nor.redirect/v1`. This route covers native CPU resource-pointer
-consumers, including consumers retaining pointers after the getter returns.
-It does not establish that any particular neural-network loader uses this
-getter, or that a replacement's model format is compatible.
-
-## Remaining address-space coverage
-
-Literal NOR loads, instruction fetches, descriptor-getter callers and DMA
-engines using hardcoded physical source addresses are not redirected by this
-resource-pointer route. A global transparent CPU/DMA overlay remains
-unimplemented. Returning an owned RAM pointer is not a DMA mapping operation;
-accelerator-specific alignment, mapping, submission and completion still
-belong to the consumer adapter. The service cleans prepared RAM to PoC before
-publication, but that alone does not establish an accelerator contract.
-
-Where the ordinary NOR VA already maps to RAM, the original-source reader
-still rejects it. Supporting that range requires a stable physical-source
-alias or verified original backing. No global mapping change or updater
-interception is hidden behind this service. Resource ranges and replacement
-content remain module inputs, not hardcoded Port lists.
+- Because `card-loader` and `card-port` block Stage-4 `NonReleasePhase` startup
+  before `Create2nd` until card mounting and auto-activated `.wlm`/`.nor`
+  modules finish activating (without modifying Nikon's `LOADER` partition
+  `[0x40000000, 0x40160000)`), all Stage-4 consumers — including CMOS driver
+  init, `copy_submit` DMA loads, and resource getters — already observe active
+  `.nor` and EL1 `.wlm` overrides from their first execution.
+- CPU XIP shadow pages apply strictly to `SOLID`; `SNOR_USER` is covered through
+  cached resource pointer overrides (plus verified latched CMOS BSS slots) and
+  `copy_submit`, without placing MMU shadow pages over `SNOR_USER`. Stage 1–3
+  boot code that runs before `Create2nd` (card-mount prerequisites) and
+  hardware engines bypassing `copy_submit` (such as literal physical-address
+  accelerator loaders like CEVA XM6) require an EL1 native resident module
+  (`v4`) or explicit consumer reload.
+- Host fixtures, unit tests, and dual-target Core/Port ELF builds verify code
+  structure, transaction state machines, and firmware bindings offline. They do
+  **not** constitute physical camera testing or flashable safety approval.

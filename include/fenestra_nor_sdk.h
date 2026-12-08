@@ -21,8 +21,10 @@ _Static_assert(sizeof(FxNorRead)==16u && sizeof(FxNorInfo)==80u,"NOR SDK wire la
  * window as a read-only native TABLE (not a portable wire payload). Native
  * adapters may borrow it as FxOverlayRangeIO {window,fx_nor_window_read};
  * all modules then verify/compose against the same original provider. */
+#define FX_NOR_BULK_MAX_BYTES 65536u
 typedef struct {FxNorWindow window;FxNorGuard guard;} FxNorNative;
 FxResult fx_native_nor_read_words(void *,uint64_t,uint64_t,uint32_t *,uint32_t);
+FxResult fx_native_nor_bulk_read(const void *,uint64_t offset,void *destination,uint32_t bytes,uint32_t *actual);
 /* camera.nor.api/v1: read-only native TABLE. The SDK binding descriptor
  * exposes its address; check abi and bytes before using its typed callbacks.
  * This is the native AArch64 C ABI, not a serialized host message. Append

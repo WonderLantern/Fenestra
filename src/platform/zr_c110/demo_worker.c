@@ -1,3 +1,5 @@
+#include "fenestra_resident.h"
+#include "fenestra_native_ui_dispatch.h"
 /* C1.10 card demonstration. A normal native RTOS task owns storage,
  * Loader and animation. GUI callbacks only create/notify this bounded worker.
  * Modules run at EL0 in a separate owned view; original translation tables and
@@ -7,8 +9,6 @@
 #include "fenestra_c110_demo.h"
 #include "fenestra_demo.h"
 #include "fenestra_c110_display.h"
-#include "fenestra_c110_panic.h"
-#include "fenestra_native_panic.h"
 #include "fenestra_c110_observation.h"
 #ifdef FX_C110_CAPTURE_EXPERIMENT
 #include "fenestra_c110_capture_menu.h"
@@ -131,14 +131,9 @@ struct FxC110Demo {
         int32_t module_result;
         _Atomic uint32_t rejected_commands,idle_ticks;
         uint32_t ui_refresh,release_allowed;
-        uint32_t software_interrupts,interrupt_reason,page_result,page_shown;
+        uint32_t software_interrupts,interrupt_reason;
         uint32_t return_valid;
     } panic;
-#ifdef FX_C110_FAULT_TEST
-    FxC110Display panic_display;
-#else
-    FxNativePanicPage *panic_page;
-#endif
     uint32_t background_armed,shooting_ticks,shooting_entries,shooting_id;
     uint64_t shooting_view;
     uint32_t card_load_attempts;
@@ -152,6 +147,7 @@ struct FxC110Demo {
     uint8_t service_memory[4096];
     FxServiceExchange *exchange;
     _Atomic(FxC110Demo *) *children;
+    FxResident **residents;
     uint32_t children_capacity;
     _Atomic uint32_t child_count;
     uint32_t last_view;
@@ -395,23 +391,17 @@ static void display_restore(FxC110Demo *d) {
     (void)d;
 #endif
 }
-static FxC110Display *panic_display(FxC110Demo *d) {
-#ifdef FX_C110_FAULT_TEST
-    return &d->panic_display;
-#else
-    return d->panic_page?&d->panic_page->display:0;
-#endif
-}
-static void panic_detach(FxC110Demo *d) {
-    FxC110Display *display=panic_display(d);if(display)fx_c110_display_detach(display);
-}
+extern int fx_c110_menu_ui_ready(void);
 static void fail(FxC110Demo *d,FxResult r) {
-    fx_c110_observation_cancel(FX_OBS_LOCAL_REVOKE);
+    if(!d->generic) {
+        fx_c110_observation_cancel(FX_OBS_LOCAL_REVOKE);
 #ifdef FX_C110_CAPTURE_EXPERIMENT
-    fx_c110_capture_stop();
+        fx_c110_capture_stop();
 #endif
-    fx_c110_usb_revoke();
-    if(d->generic)fx_service_fault(&d->service);
+        fx_c110_usb_revoke();
+    } else {
+        fx_service_fault(&d->service);
+    }
     if(atomic_load_explicit(&d->public.phase,memory_order_acquire)==PANICKED) return;
     if(r==FX_OK) r=FX_INTEGRITY;
     if(d->settings->extension) {
@@ -425,36 +415,17 @@ static void fail(FxC110Demo *d,FxResult r) {
     atomic_store_explicit(&d->public.error,(uint32_t)r,memory_order_relaxed);
     atomic_store_explicit(&d->public.phase,PANICKED,memory_order_release);
     atomic_store_explicit(&d->public.command,0u,memory_order_release);
-    for(uint32_t i=0;i<atomic_load(&d->child_count);++i) {
-        FxC110Demo *child=atomic_load_explicit(&d->children[i],memory_order_acquire);
-        if(child){atomic_store_explicit(&child->stopping,2u,memory_order_release);fx_worker_wait_signal(&child->wait);}
+    if(!d->generic) {
+        for(uint32_t i=0;i<atomic_load(&d->child_count);++i) {
+            FxC110Demo *child=atomic_load_explicit(&d->children[i],memory_order_acquire);
+            if(child){atomic_store_explicit(&child->stopping,2u,memory_order_release);fx_worker_wait_signal(&child->wait);}
+        }
     }
     display_restore(d);
     d->panic.release_allowed=(uint32_t)fx_loader_release_allowed(&d->extension.loader);
     *d->ui_settings=d->owned_settings;
-    d->panic.ui_refresh=(uint32_t)fx_c110_display_refresh_text(d->page,0x7ff1u,3480u);
-    if(d->generic)return; /* Parent owns the single camera error surface. */
-    FxC110Demo *source=d->fault_source?d->fault_source:d;
-    FxC110View view=fx_c110_current_view();
-    /* Presentation follows the actual native application, independently of
-     * whether this error came from an armed diagnostic or a normal module. */
-    uint32_t shooting=view.id==3u && view.state==1u;
-    FxC110PanicReport report={.module=source->generic?source->entry.file:FX_C110_MODULE_PATH,
-        .error=r,.module_result=source->panic.module_result,.cpu_faults=source->public.faults,
-        .software_interrupts=source->panic.software_interrupts,.interrupt_reason=source->panic.interrupt_reason,
-        .esr=source->public.esr,.elr=source->public.elr,.far=source->public.far,.shooting=shooting,
-        .return_valid=source->panic.return_valid};
-    if(source->generic)fx_panic_service_request(&report,&source->service);
-#ifdef FX_C110_FAULT_TEST
-    FxDemoScene *scene=&d->scene[d->scene_buffer];scene->count=0u;
-    FxResult page=fx_native_panic_show(&d->panic_display,scene,&report);
-#else
-    if(!d->panic_page){d->panic.page_result=FX_BUDGET;return;}
-    d->panic_page->report=report;d->panic_page->captured=1u;
-    FxResult page=fx_native_panic_poll(d->panic_page);
-#endif
-    d->panic.page_result=(uint32_t)page;
-    d->panic.page_shown=page==FX_OK?1u:0u;
+    if(!d->generic)
+        d->panic.ui_refresh=(uint32_t)fx_c110_display_refresh_text(d->page,0x7ff1u,3480u);
 }
 static void *load_allocate(void *context,uint32_t bytes) {
     /* C1.10 independently initializes Heap at index 1; package scratch never
@@ -532,6 +503,7 @@ static FxResult load(FxC110Demo *d) {
     d->package=d->file_buffer=0;
     if(r==FX_OK)r=cleanup;
     if(r==FX_OK)r=fx_loader_source_released(&d->extension.loader);
+    if(r==FX_OK && d->generic)r=fx_c110_service_bind(&d->native);
     if(r!=FX_OK)return r;
     d->public.reserved=4u;
     if(!private_view(d)) return FX_CAPABILITY;
@@ -573,6 +545,13 @@ static FxResult load_poll(void *context) {
     }
     return FX_OK;
 }
+static FxResult resident_read(void *context,const char *file,uint8_t *data,uint32_t capacity,uint32_t *bytes) {
+    (void)context;return fx_c110_module_read(file,data,capacity,bytes);
+}
+static FxResult resident_owner_ready(void *context,FxPlatformOwner *owner) {
+    (void)context;owner->capacity=fx_native_capacity_registry();
+    return fx_ui_dispatch_register(fx_native_ui_dispatch_domain(),owner);
+}
 static FxResult start_children(FxC110Demo *d) {
     FxModuleInventory catalog={0};FxResult r=fx_module_load_buffer_open(&d->load_buffer,
         (FxIndexMemory){0,load_allocate,load_release},d->layout.package_bytes);
@@ -582,39 +561,47 @@ static FxResult start_children(FxC110Demo *d) {
     if(r!=FX_OK)return r;
     if(catalog.count>FX_MODULE_OWNER_LIMIT){fx_modules_destroy(&catalog);return FX_BUDGET;}
     if(catalog.count) {
-        uint32_t bytes=catalog.count*(uint32_t)sizeof(*d->children);
+        uint32_t bytes=catalog.count*2u*(uint32_t)sizeof(*d->children);
         d->children=FN(UINT64_C(0x40f41084),void *(*)(uint32_t,uint32_t))(bytes,0u);
         if(!d->children){fx_modules_destroy(&catalog);return FX_BUDGET;}
         FxAllocationObserver observer=fx_account_observer(controller_account("loader.storage"));
         fx_allocation_observe(observer,bytes,FX_ALLOC_REQUESTED);
-        memset(d->children,0,bytes);d->children_capacity=catalog.count;
+        memset(d->children,0,bytes);d->residents=(FxResident **)(d->children+catalog.count);d->children_capacity=catalog.count;
         fx_allocation_observe(observer,bytes,FX_ALLOC_PUBLISHED);
     }
     for(uint32_t i=0;i<catalog.count && !atomic_load(&d->stopping);++i) {
         FxDiscoveredModule *e=&catalog.entries[i];
+        atomic_store_explicit(&d->child_count,i+1u,memory_order_release);
         if(!e->enabled)continue;
-        if(e->required&~FX_SDK_CAPS){fx_modules_destroy(&catalog);return FX_CAPABILITY;}
+        if(e->required&~FX_SDK_CAPS)continue;
+        if(e->entry_abi==FX_MODULE_ENTRY_NATIVE) {
+            const FxPlatform *platform=fx_platform_target();FxResidentHost host=fx_native_resident_host(platform);
+            host.prepare_owner=resident_owner_ready;FxModuleDirectory io={.read=resident_read};
+            r=fx_resident_start(&d->residents[i],platform,e,i+1u,1u,&io,host);
+            if(r!=FX_OK && d->residents[i])fx_resident_request_stop(d->residents[i],1u);
+            continue;
+        }
         FxC110Demo *child=0;
         r=start_module(0,&child,d->page,d->text_page,d->module_selection,e,i+1u);
         atomic_store_explicit(&d->children[i],child,memory_order_release);
-        atomic_store_explicit(&d->child_count,i+1u,memory_order_release);
-        if(r!=FX_OK){fx_modules_destroy(&catalog);return r;}
+        if(r!=FX_OK)continue;
         LoadWait wait={d,child};
         r=fx_load_sequence_wait((FxLoadSequence){&wait,load_poll,load_yield,load_cancelled});
         if(r==FX_INTERRUPTED && atomic_load(&d->stopping))break;
-        if(r!=FX_OK){fx_modules_destroy(&catalog);return r;}
     }
-    fx_modules_destroy(&catalog);d->catalog_loaded=1u;return FX_OK;
+    fx_modules_destroy(&catalog);atomic_store_explicit(&d->catalog_loaded,1u,memory_order_release);return FX_OK;
 }
 #endif
 int fx_c110_modules_ready(FxC110Demo *d) {
-    if(!d || !d->catalog_loaded)return 0;
-    uint32_t core_phase=atomic_load(&d->public.phase);
+    if(!d || !atomic_load_explicit(&d->catalog_loaded,memory_order_acquire))return 0;
+    uint32_t core_phase=atomic_load_explicit(&d->public.phase,memory_order_acquire);
     if(core_phase!=ACTIVE && core_phase!=PLAYING && core_phase!=FINISHED && core_phase!=BACKGROUND)return 0;
-    for(uint32_t i=0;i<atomic_load(&d->child_count);++i) {
-        FxC110Demo *child=atomic_load(&d->children[i]);
+    uint32_t count=atomic_load_explicit(&d->child_count,memory_order_acquire);
+    for(uint32_t i=0;i<count;++i) {
+        if(d->residents && d->residents[i] && fx_resident_phase(d->residents[i])==FX_RESIDENT_LOADING)return 0;
+        FxC110Demo *child=atomic_load_explicit(&d->children[i],memory_order_acquire);
         if(child) {
-            uint32_t phase=atomic_load(&child->public.phase);
+            uint32_t phase=atomic_load_explicit(&child->public.phase,memory_order_acquire);
             if(phase==QUEUED || phase==LOADING || phase==CARD_WAIT)return 0;
         }
     }
@@ -625,9 +612,11 @@ uint32_t fx_c110_module_loaded(FxC110Demo *d,const char *id) {
     if(!atomic_load(&d->catalog_loaded))return 0u;
     for(uint32_t i=0;i<atomic_load(&d->child_count);++i) {
         FxC110Demo *child=atomic_load(&d->children[i]);
+        if(d->residents[i] && !memcmp(fx_resident_identity(d->residents[i]),id,16u))
+            return fx_resident_phase(d->residents[i])==FX_RESIDENT_RUNNING?1u:0u;
         if(child && !memcmp(child->entry.id,id,16u)) {
             uint32_t phase=atomic_load(&child->public.phase);
-            return phase!=QUEUED && phase!=LOADING && phase!=CARD_WAIT?1u:0u;
+            return phase==ACTIVE || phase==PLAYING || phase==FINISHED || phase==BACKGROUND?1u:0u;
         }
     }
     return 0u;
@@ -659,6 +648,13 @@ static void worker(void *argument) {
     }
     for(;;) {
         uint64_t loop_ticket=fx_worker_wait_ticket(&d->wait);
+        if(d->generic){FxPlatformOwner *owner=atomic_load_explicit(&d->native.platform,memory_order_acquire);if(owner && atomic_load_explicit(&owner->extensions,memory_order_acquire))fx_extensions_pulse(owner,now());}
+        for(uint32_t i=0u;i<atomic_load_explicit(&d->child_count,memory_order_acquire);++i)if(d->residents[i]) {
+            uint32_t stopping=atomic_load_explicit(&d->stopping,memory_order_acquire);
+            if(stopping || fx_c110_demo_phase(d)==PANICKED)fx_resident_request_stop(d->residents[i],stopping==2u || fx_c110_demo_phase(d)==PANICKED);
+            fx_platform_pulse(fx_resident_owner(d->residents[i]),now());FxResult status=fx_resident_poll(d->residents[i]);
+            if(status!=FX_OK && status!=FX_BUSY)fx_resident_request_stop(d->residents[i],1u);
+        }
         uint32_t observer_fault=atomic_exchange_explicit(&d->observer_fault,0u,memory_order_acquire);
         if(observer_fault)fail(d,(FxResult)observer_fault);
         if(d->generic) {
@@ -666,6 +662,8 @@ static void worker(void *argument) {
             FxPlatformOwner *owner=atomic_load_explicit(&d->native.platform,memory_order_acquire);
             if(owner && owner->phase==FX_OWNER_FAULT && fx_c110_demo_phase(d)!=PANICKED)
                 fail(d,owner->first_error?(FxResult)owner->first_error:FX_INTEGRITY);
+            if(fx_c110_demo_phase(d)==PANICKED && d->service.stop_state!=FX_SERVICE_STOP_FAULT_PENDING)
+                atomic_store_explicit(&d->stopped,1u,memory_order_release);
 #ifdef FX_NATIVE_SCENE
             if(owner)fx_c110_scene_poll(owner);
 #endif
@@ -675,22 +673,24 @@ static void worker(void *argument) {
 #ifdef FX_C110_CAPTURE_EXPERIMENT
         if(!d->generic) {
             uint32_t capture_error=fx_c110_capture_poll();
-            if(capture_error)fail(d,(FxResult)capture_error);
+            if(capture_error)fx_c110_capture_stop();
         }
 #endif
         if(atomic_load_explicit(&d->stopping,memory_order_acquire)) {
             d->wait.armed=0u;
             if(d->generic && atomic_load_explicit(&d->stopped,memory_order_acquire)){park(d,loop_ticket,UINT32_MAX);continue;}
-            fx_c110_usb_revoke();
+            if(!d->generic)fx_c110_usb_revoke();
             atomic_store(&d->public.command,0u);
             if(atomic_load_explicit(&d->stopping,memory_order_acquire)==2u) {
-                /* Parent Panic: revoke dependent providers without resuming
-                 * an interrupted module, restoring its patches, freeing its
-                 * resources, or replacing the parent's first-fault surface. */
+                /* Fault isolation: revoke dependent providers without resuming
+                 * an interrupted module, restoring its patches, or freeing
+                 * resources that may still have escaped references. */
                 if(d->generic)fx_service_fault(&d->service);
-                display_restore(d);panic_detach(d);
-                if(d->generic && d->service.stop_state!=FX_SERVICE_STOP_FAULT_PENDING)park(d,loop_ticket,UINT32_MAX);
-                else (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(33u);
+                display_restore(d);
+                if(d->generic && d->service.stop_state!=FX_SERVICE_STOP_FAULT_PENDING) {
+                    atomic_store_explicit(&d->stopped,1u,memory_order_release);
+                    park(d,loop_ticket,UINT32_MAX);
+                } else (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(33u);
                 continue;
             }
             /* Finish ONLY an existing interrupted invocation. Do not acquire
@@ -701,35 +701,34 @@ static void worker(void *argument) {
                 r=private_checked(d,private_operation);
                 if(r!=FX_OK && r!=FX_INTERRUPTED)fail(d,r);
             }
-            display_restore(d);panic_detach(d);
+            display_restore(d);
             int children_stopped=1;
             for(uint32_t i=0;i<atomic_load(&d->child_count);++i)
-                if(!fx_c110_demo_shutdown(atomic_load(&d->children[i])))children_stopped=0;
-            int services_stopped=!d->generic || d->service.stop_state==FX_SERVICE_STOP_DONE;
-            if(d->generic && !d->user_context[34] && !d->extension.loader.runtime.outstanding && !services_stopped) {
+                if(d->residents[i]){if(fx_resident_phase(d->residents[i])!=FX_RESIDENT_STOPPED)children_stopped=0;}
+                else if(!fx_c110_demo_shutdown(atomic_load(&d->children[i])))children_stopped=0;
+            int services_stopped=!d->generic || d->service.stop_state==FX_SERVICE_STOP_DONE ||
+                (fx_c110_demo_phase(d)==PANICKED && d->service.stop_state!=FX_SERVICE_STOP_FAULT_PENDING);
+            if(d->generic && fx_c110_demo_phase(d)!=PANICKED && !d->user_context[34] && !d->extension.loader.runtime.outstanding && !services_stopped) {
                 r=fx_service_stop(&d->service);
                 if(r!=FX_OK && r!=FX_BUSY)fail(d,r);
                 services_stopped=r==FX_OK;
             }
-            if(fx_c110_demo_phase(d)!=PANICKED && !d->extension.loader.runtime.outstanding && children_stopped && services_stopped)
+            if((fx_c110_demo_phase(d)!=PANICKED || d->generic) && !d->extension.loader.runtime.outstanding && children_stopped && services_stopped)
                 atomic_store_explicit(&d->stopped,1u,memory_order_release);
             (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(33u);
             continue;
         }
         if(!d->generic)fx_c110_ptp_poll(d);
-        if(!d->generic && !d->catalog_loaded && (fx_c110_demo_phase(d)==ACTIVE || fx_c110_demo_phase(d)==FINISHED)) {
+        if(!d->generic && !atomic_load_explicit(&d->catalog_loaded,memory_order_acquire) && (fx_c110_demo_phase(d)==ACTIVE || fx_c110_demo_phase(d)==FINISHED)) {
 #ifdef FX_C110_FAULT_TEST
-            d->catalog_loaded=1u; /* Old fault fixture is not a service-ABI module. */
+            atomic_store_explicit(&d->catalog_loaded,1u,memory_order_release); /* Old fault fixture is not a service-ABI module. */
 #else
             r=start_children(d);if(r!=FX_OK)fail(d,r);
 #endif
         }
-        for(uint32_t i=0;i<atomic_load(&d->child_count);++i) {
-            FxC110Demo *child=atomic_load_explicit(&d->children[i],memory_order_acquire);
-            if(child && fx_c110_demo_phase(child)==PANICKED && fx_c110_demo_phase(d)!=PANICKED) {
-                d->fault_source=child;fail(d,(FxResult)atomic_load(&child->public.error));
-            }
-            if(fx_c110_demo_phase(d)==PANICKED)(void)fx_c110_demo_shutdown(child);
+        if(fx_c110_demo_phase(d)==PANICKED && !d->generic) {
+            for(uint32_t i=0;i<atomic_load(&d->child_count);++i)
+                (void)fx_c110_demo_shutdown(atomic_load_explicit(&d->children[i],memory_order_acquire));
         }
         if(d->generic) {
             uint32_t phase=fx_c110_demo_phase(d);
@@ -767,10 +766,12 @@ static void worker(void *argument) {
                         uint32_t action=atomic_load(&d->native.menu_action);
                         if(action && fx_service_event(&d->service,FX_EVENT_ACTION,action)==FX_OK)
                             (void)atomic_compare_exchange_strong(&d->native.menu_action,&action,0u);
-                        FxC110View view=fx_c110_current_view();
-                        uint32_t v=(view.id<<16)|(view.state&65535u);
-                        if(v!=d->last_view) {
-                            if(fx_service_event(&d->service,FX_EVENT_VIEW,v)==FX_OK)d->last_view=v;
+                        if(fx_c110_menu_ui_ready()) {
+                            FxC110View view=fx_c110_current_view();
+                            uint32_t v=(view.id<<16)|(view.state&65535u);
+                            if(v!=d->last_view) {
+                                if(fx_service_event(&d->service,FX_EVENT_VIEW,v)==FX_OK)d->last_view=v;
+                            }
                         }
                         d->next_tick=now()+(pacing==FX_WORKER_POLL?d->entry.period_ms:0u);
                     }
@@ -912,16 +913,6 @@ static void worker(void *argument) {
 #endif
         if(atomic_load_explicit(&d->public.phase,memory_order_acquire)==PANICKED) {
             atomic_fetch_add_explicit(&d->panic.idle_ticks,1u,memory_order_relaxed);
-#ifndef FX_C110_FAULT_TEST
-            if(d->panic_page && d->panic_page->captured) {
-                FxResult shown=fx_native_panic_poll(d->panic_page);
-                d->panic.page_result=(uint32_t)shown;d->panic.page_shown=shown==FX_OK;
-            }
-#else
-            FxC110Display *display=panic_display(d);
-            if(display && display->attached && display->global_overlay &&
-               fx_c110_current_view().address!=display->application)panic_detach(d);
-#endif
         }
         /* Original task-delay primitive, never a busy loop in the GUI task. */
         (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(33u);
@@ -980,14 +971,6 @@ static FxResult start_module(FxSettings *settings,FxC110Demo **out,void *page,vo
         d->scene[i]=(FxDemoScene){1280u,800u,FX_DEMO_DRAW_CAPACITY,0u,d->draw_commands[i],0,0u,0u};
     d->services=(FxDemoServices){{1u,sizeof(FxDemoServices),d,0},0,0u,0u,&d->stats,&d->scene[0]};
     d->services.base.bytes=sizeof(FxFaultServices);
-#else
-    if(!entry) {
-        d->panic_page=FN(UINT64_C(0x40f41084),FxNativePanicPage *(*)(uint32_t,uint32_t))((uint32_t)sizeof(*d->panic_page),0u);
-        if(!d->panic_page){FN(UINT64_C(0x40f410c4),void (*)(void *))(allocation);fx_allocation_observe(controller,layout.bytes+4096u,FX_ALLOC_FREE_PENDING);return FX_BUDGET;}
-        fx_allocation_observe(controller,(uint32_t)sizeof(*d->panic_page),FX_ALLOC_REQUESTED);
-        fx_native_panic_page_init(d->panic_page);
-        fx_allocation_observe(controller,(uint32_t)sizeof(*d->panic_page),FX_ALLOC_PUBLISHED);
-    }
 #endif
     if(entry) {
         memset(d->exchange,0,sizeof(*d->exchange));
@@ -1033,10 +1016,33 @@ FxResult fx_c110_demo_start(FxSettings *s,FxC110Demo **out,void *page,void *text
     return start_module(s,out,page,text,selection,0,0u);
 }
 void fx_c110_demo_observer_fault(FxC110Demo *d,FxResult error) {
-    if(!d)return;
+    if(!d || !d->generic)return;
     uint32_t empty=0u;
     (void)atomic_compare_exchange_strong_explicit(&d->observer_fault,&empty,(uint32_t)(error==FX_OK?FX_INTEGRITY:error),memory_order_release,memory_order_relaxed);
     fx_worker_wait_signal(&d->wait);
+}
+void fx_c110_demo_fault_owner(FxC110Demo *d,FxPlatformOwner *owner,FxResult error) {
+    if(error==FX_OK)error=FX_INTEGRITY;
+    if(owner) {
+        uint32_t zero=0u;
+        (void)atomic_compare_exchange_strong_explicit(&owner->first_error,&zero,(uint32_t)error,
+            memory_order_release,memory_order_relaxed);
+        atomic_store_explicit(&owner->phase,FX_OWNER_FAULT,memory_order_release);
+    }
+    if(!d || !owner)return;
+    uint32_t count=atomic_load_explicit(&d->child_count,memory_order_acquire);
+    for(uint32_t i=0u;i<count;++i) {
+        if(d->residents && d->residents[i] && fx_resident_owner(d->residents[i])==owner) {
+            fx_resident_request_stop(d->residents[i],1u);
+            fx_worker_wait_signal(&d->wait);
+            return;
+        }
+        FxC110Demo *child=d->children?atomic_load_explicit(&d->children[i],memory_order_acquire):0;
+        if(child && atomic_load_explicit(&child->native.platform,memory_order_acquire)==owner) {
+            fx_c110_demo_observer_fault(child,error);
+            return;
+        }
+    }
 }
 uint32_t fx_c110_module_menu(FxC110Demo *d,uint32_t index,char label[32],uint32_t *value,int *enabled) {
     if(!d || index>=atomic_load(&d->child_count))return 0;
@@ -1057,14 +1063,14 @@ FxResult fx_c110_module_action(FxC110Demo *d,uint32_t index) {
 FxPlatformOwner *fx_c110_module_platform(FxC110Demo *d,uint32_t index) {
     if(!d || index>=atomic_load_explicit(&d->child_count,memory_order_acquire))return 0;
     FxC110Demo *child=atomic_load_explicit(&d->children[index],memory_order_acquire);
-    return child?atomic_load_explicit(&child->native.platform,memory_order_acquire):0;
+    return d->residents[index]?fx_resident_owner(d->residents[index]):child?atomic_load_explicit(&child->native.platform,memory_order_acquire):0;
 }
 uint32_t fx_c110_module_count(const FxC110Demo *d){return d?atomic_load_explicit(&d->child_count,memory_order_acquire):0u;}
 uint32_t fx_c110_module_capacity(const FxC110Demo *d){return d && atomic_load_explicit(&d->catalog_loaded,memory_order_acquire)?d->children_capacity:0u;}
 const char *fx_c110_module_identity(const FxC110Demo *d,uint32_t index) {
     if(!d || index>=atomic_load_explicit(&d->child_count,memory_order_acquire))return 0;
     FxC110Demo *child=atomic_load_explicit(&d->children[index],memory_order_acquire);
-    return child?child->entry.id:0;
+    return d->residents[index]?fx_resident_identity(d->residents[index]):child?child->entry.id:0;
 }
 const uint32_t fx_c110_services_metadata[]={0x46585332u,2u,offsetof(FxC110Demo,children),
     offsetof(FxC110Demo,child_count),offsetof(FxC110Demo,service),sizeof(FxServiceOwner),
@@ -1212,7 +1218,7 @@ uint32_t fx_c110_demo_debug(FxC110Demo *d,uint16_t op,const uint8_t *in,uint32_t
 void fx_c110_demo_page_closed(FxC110Demo *d) {
     if(!d) return;
     /* Native page leave callback runs before the native surface is retired. */
-    display_restore(d);panic_detach(d);
+    display_restore(d);
     if(fx_c110_demo_phase(d)==PLAYING) (void)fx_c110_demo_request(d,FX_C110_STOP);
 }
 const uint32_t fx_native_load_buffer_metadata[]={0x46584c42u,1u,
@@ -1232,19 +1238,11 @@ const uint32_t fx_native_load_owner_metadata[]={0x46584c4fu,1u,UINT32_MAX};
 #ifdef FX_C110_FAULT_TEST
 #define WORKER_DISPLAY_VERSION 1u
 #define WORKER_DISPLAY_OFFSET offsetof(FxC110Demo,display)
-#define WORKER_PANIC_VERSION 2u
-#define WORKER_PANIC_FRAME (offsetof(FxC110Demo,services)+offsetof(FxDemoServices,frame))
-#define WORKER_PANIC_DISPLAY offsetof(FxC110Demo,panic_display)
-#define WORKER_FAULT_ARMED (offsetof(FxC110Demo,fault_services)+offsetof(FxFaultServices,armed))
 #define WORKER_USER_SCENE offsetof(FxC110Demo,user_scene)
 #define WORKER_USER_COMMANDS offsetof(FxC110Demo,user_commands)
 #else
 #define WORKER_DISPLAY_VERSION 2u
-#define WORKER_DISPLAY_OFFSET offsetof(FxC110Demo,panic_page)
-#define WORKER_PANIC_VERSION 3u
-#define WORKER_PANIC_FRAME (offsetof(FxC110Demo,public)+offsetof(Public,frame))
-#define WORKER_PANIC_DISPLAY offsetof(FxC110Demo,panic_page)
-#define WORKER_FAULT_ARMED UINT32_MAX
+#define WORKER_DISPLAY_OFFSET UINT32_MAX
 #define WORKER_USER_SCENE UINT32_MAX
 #define WORKER_USER_COMMANDS UINT32_MAX
 #endif
@@ -1259,14 +1257,6 @@ const uint32_t fx_c110_debug_metadata[]={0x46584442u,1u,sizeof(FxC110Demo),
 const uint32_t fx_c110_demo_display_metadata[]={0x46584731u,WORKER_DISPLAY_VERSION,WORKER_DISPLAY_OFFSET,
     sizeof(FxC110Display),offsetof(FxC110Display,width),offsetof(FxC110Display,original_objects),
     offsetof(FxC110Display,original_object_count)};
-const uint32_t fx_c110_panic_metadata[]={0x46585031u,WORKER_PANIC_VERSION,
-    offsetof(FxC110Demo,panic),
-    offsetof(FxC110Demo,extension)+offsetof(FxExtension,loader)+offsetof(FxLoader,runtime),
-    offsetof(FxRuntime,first_fault),offsetof(FxRuntime,fault_count),
-    offsetof(FxC110Demo,arena)+offsetof(FxExecArena,bound),
-    offsetof(FxC110Demo,extension)+offsetof(FxExtension,debug)+offsetof(FxDebug,enabled),
-    offsetof(FxC110Demo,allocation),offsetof(FxC110Demo,image),
-    WORKER_PANIC_FRAME,WORKER_PANIC_DISPLAY,offsetof(FxC110Display,width),WORKER_FAULT_ARMED};
 const uint32_t fx_c110_demo_text_metadata[]={0x46585431u,1u,offsetof(FxC110Demo,text),sizeof(FxTextReport),
     offsetof(FxC110Demo,text_refresh)};
 const uint32_t fx_c110_storage_metadata[]={0x46585332u,1u,offsetof(FxC110Demo,native_file),
@@ -1281,13 +1271,8 @@ const uint32_t fx_c110_simd_metadata[]={0x46585349u,1u,
     offsetof(FxC110Demo,image),offsetof(FxC110Demo,user_context)+256u};
 const uint32_t fx_c110_preemption_metadata[]={0x46584932u,1u,
     offsetof(FxC110Demo,user_context),offsetof(FxC110Demo,invocation_deadline),100u};
-#ifdef FX_C110_FAULT_TEST
-const uint32_t fx_c110_shooting_metadata[]={0x46585331u,2u,
-    offsetof(FxC110Demo,background_armed),offsetof(FxC110Demo,panic_display)+offsetof(FxC110Display,application)};
-#else
 const uint32_t fx_c110_shooting_metadata[]={0x46585331u,3u,
-    offsetof(FxC110Demo,background_armed),offsetof(FxC110Demo,panic_page),offsetof(FxNativeDisplay,application)};
-#endif
+    offsetof(FxC110Demo,background_armed),UINT32_MAX,offsetof(FxNativeDisplay,application)};
 #ifdef FX_NATIVE_FILE_TEST_BACKEND
 const uint32_t fx_c110_file_test_metadata[]={0x46584631u,1u,offsetof(FxC110Demo,file_test_card),
     sizeof(FxC110FileTestCard),offsetof(FxC110FileTestCard,mounted)};

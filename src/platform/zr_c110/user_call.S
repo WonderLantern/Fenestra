@@ -25,10 +25,8 @@ fx_c110_user_call:
     msr elr_el1,x0
     msr sp_el0,x3
 3:
-    msr ttbr0_el1,x2
-    dsb ish
-    tlbi vmalle1
-    dsb ish
+    orr x8,x2,#0x2000000000000 /* ASID 2: non-global EL0 view, pre-flushed by private_call */
+    msr ttbr0_el1,x8
     isb
     ldr x9,[x4,#544]
     cbnz x9,4f
@@ -97,10 +95,7 @@ fx_c110_user_call:
 fx_c110_user_resume:
     ldp x8,x9,[sp,#96]
     msr sp_el0,x8
-    msr ttbr0_el1,x9
-    dsb ish
-    tlbi vmalle1
-    dsb ish
+    msr ttbr0_el1,x9 /* ASID 1: switch back to non-global private EL1 view without TLB flush */
     isb
     ldr x8,[sp,#112]
     str xzr,[x8,#240]

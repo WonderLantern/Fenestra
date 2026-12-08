@@ -1,11 +1,12 @@
 #ifndef FX_Z9_C532_MENU_DATA_H
 #define FX_Z9_C532_MENU_DATA_H
 #include "fenestra.h"
+#include "platform_port_profile.h"
 #define FX_Z9_MENU_ROWS 16u
 #define FX_Z9_MENU_EVENTS 18u
 /* Original ordinary menu navigation, including MENU/application return.
  * The old 42ea8928 modal table disables those contacts by condition. */
-#define FX_Z9_MENU_NAVIGATION UINT64_C(0x43014bb8)
+#define FX_Z9_MENU_NAVIGATION FX_PORT_MENU_NAV_TABLE
 typedef struct {uint32_t word[11];} FxZ9MenuRow;
 typedef struct {uint64_t event,callback,condition,next;} FxZ9MenuEvent;
 typedef struct {

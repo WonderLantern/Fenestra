@@ -2,11 +2,11 @@
 #define FENESTRA_STARTUP_SERVICE_H
 #include "fenestra_startup.h"
 #include <stdatomic.h>
-enum {FX_START_ACTIVATE=1,FX_START_AUTO_ON,FX_START_AUTO_OFF,FX_START_CLEAR};
+enum {FX_START_ACTIVATE=1,FX_START_AUTO_ON,FX_START_AUTO_OFF};
 typedef struct {
     void *context;
     FxResult (*activate)(void *);
-    /* OK = all started modules ready, BUSY = still loading, other = fault. */
+    /* OK = all started modules ready, BUSY = still loading. */
     FxResult (*health)(void *);
     /* Request native resource stop and return OK only once every owner ACKs. */
     FxResult (*stop)(void *);
@@ -15,7 +15,7 @@ typedef struct {
 typedef struct {
     FxStartup journal;FxStartupIO io;FxStartupBackend backend;
     _Atomic uint32_t command,shutdown,cleanup_window,shutdown_done,inspect_requested;
-    _Atomic uint32_t phase,desired,error,flag_known;
+    _Atomic uint32_t phase,desired,error,abnormal_flag;
     uint32_t inspect_attempts,automatic_attempted;
 } FxStartupService;
 void fx_startup_service_init(FxStartupService *,uint32_t identity,FxStartupBackend);

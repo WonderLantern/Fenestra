@@ -2,6 +2,7 @@
  * Addresses are independent Z9 bindings; the original serialized wrappers
  * perform their normal locking and short-read handling. */
 #include "card.h"
+#include "platform_port_profile.h"
 #define FN(a,t) ((t)(uintptr_t)(a))
 #define MAGIC UINT32_C(0x465a3943)
 #define DENIED UINT32_C(0x80000001)
@@ -21,7 +22,7 @@ static int module_path(const char *p) {
 static int32_t open_file(void *context,const char *path,uint32_t mode) {
     FxZ9CardScope *s=context;
     if(!s || s->magic!=MAGIC || s->uncertain || s->fd>=0 || mode!=FX_TEXT_READ || !module_path(path))return -1;
-    int32_t fd=FN(UINT64_C(0x402dc960),int32_t (*)(const char *,uint32_t,uint32_t))(path,0u,0u);
+    int32_t fd=FN(FX_PORT_CARD_OPEN,int32_t (*)(const char *,uint32_t,uint32_t))(path,0u,0u);
     if(fd<0)s->native_error=(uint32_t)fd;
     else s->fd=fd;
     return fd;
@@ -30,7 +31,7 @@ static uint32_t read_file(void *context,int32_t fd,void *data,uint32_t bytes,uin
     FxZ9CardScope *s=context;
     if(done)*done=0;
     if(!s || s->magic!=MAGIC || s->uncertain || fd<0 || fd!=s->fd || !data || !done || !bytes || bytes>65536u)return DENIED;
-    uint32_t result=FN(UINT64_C(0x402dcb30),uint32_t (*)(int32_t,void *,uint32_t,uint32_t *))(fd,data,bytes,done);
+    uint32_t result=FN(FX_PORT_CARD_READ,uint32_t (*)(int32_t,void *,uint32_t,uint32_t *))(fd,data,bytes,done);
     if(result)s->native_error=result;
     if(*done>bytes){s->uncertain=1u;return DENIED;}
     return result;
@@ -38,7 +39,7 @@ static uint32_t read_file(void *context,int32_t fd,void *data,uint32_t bytes,uin
 static uint32_t close_file(void *context,int32_t fd) {
     FxZ9CardScope *s=context;
     if(!s || s->magic!=MAGIC || s->uncertain || fd<0 || fd!=s->fd)return DENIED;
-    uint32_t result=FN(UINT64_C(0x402dc9c0),uint32_t (*)(int32_t))(fd);
+    uint32_t result=FN(FX_PORT_CARD_CLOSE,uint32_t (*)(int32_t))(fd);
     if(result){s->native_error=result;s->uncertain=1u;}
     else s->fd=-1;
     return result;

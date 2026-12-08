@@ -70,12 +70,77 @@ FxResult fx_card_port_install(void) {
     return result;
 }
 
+#define PHASE_R ((const _Atomic uint32_t *)(uintptr_t)FX_BOOT_CONTROL_ADDRESS)
+#define GATE_R ((const _Atomic uint32_t *)(uintptr_t)(FX_BOOT_CONTROL_ADDRESS + 4u))
+#define GATE_W ((_Atomic uint32_t *)(uintptr_t)(FX_BOOT_ALIAS_ADDRESS + 4u))
+#define STATE_R ((const _Atomic uintptr_t *)(uintptr_t)(FX_BOOT_CONTROL_ADDRESS + 8u))
+#define STATE_W ((_Atomic uintptr_t *)(uintptr_t)(FX_BOOT_ALIAS_ADDRESS + 8u))
+
+uintptr_t fx_card_port_state_get(void) {
+    return atomic_load_explicit(STATE_R, memory_order_acquire);
+}
+
+uintptr_t fx_card_port_state_publish(uintptr_t candidate) {
+    uintptr_t current = fx_card_port_state_get();
+    if (current || !candidate) return current;
+    if (fx_card_boot_ensure_alias(FX_BOOT_CONTROL_ADDRESS, FX_BOOT_ALIAS_ADDRESS) != FX_OK) return 0u;
+    uintptr_t expected = 0u;
+    if (atomic_compare_exchange_strong_explicit(STATE_W, &expected, candidate,
+            memory_order_acq_rel, memory_order_acquire)) {
+        return candidate;
+    }
+    return expected;
+}
+
+void fx_card_port_notify_shutdown(void) {
+    if (atomic_load_explicit(PHASE_R, memory_order_acquire) != 0u &&
+        fx_card_boot_ensure_alias(FX_BOOT_CONTROL_ADDRESS, FX_BOOT_ALIAS_ADDRESS) == FX_OK)
+        atomic_fetch_or_explicit(GATE_W, FX_BOOT_GATE_ABORT, memory_order_release);
+}
+
+int fx_card_port_boot_aborted(void) {
+    if ((atomic_load_explicit(GATE_R, memory_order_acquire) & FX_BOOT_GATE_ABORT) != 0u)
+        return 1;
+    return fx_card_boot_mount_state(0) == FX_CARD_MOUNT_FAILED;
+}
+
+int fx_card_port_card_mounted(void) {
+    return fx_card_boot_mount_state(0) == FX_CARD_MOUNT_READY;
+}
+
+void fx_card_port_wait_boot(void) {
+    uint32_t phase = atomic_load_explicit(PHASE_R, memory_order_acquire);
+    if (phase == 0u || phase == 2u || phase == 4u) return;
+    const uint64_t deadline = fx_card_boot_clock_ms(0) + 10000u;
+    for (;;) {
+        phase = atomic_load_explicit(PHASE_R, memory_order_acquire);
+        if (phase == 0u || phase == 2u || phase == 4u) return;
+        uint32_t gate = atomic_load_explicit(GATE_R, memory_order_acquire);
+        if (gate & (FX_BOOT_GATE_READY | FX_BOOT_GATE_ABORT)) return;
+        if (phase == 1u && fx_card_boot_mount_state(0) == FX_CARD_MOUNT_FAILED) return;
+        if (fx_card_boot_clock_ms(0) >= deadline) return;
+        if (fx_card_boot_wait_ms(0, 5u) != FX_OK) return;
+    }
+}
+
 void fx_card_port_attach(void) {
+    /* Early-boot Port attach (called directly from BOOT.BIN worker as soon as
+     * Port routes are installed — even when CardMountComplete arrived before
+     * Create2nd): atomically claim FX_BOOT_GATE_ATTACHED, bootstrap early
+     * State + auto-activated .wlm/.nor modules immediately without waiting
+     * for AppFirstStartComplete, and signal FX_BOOT_GATE_READY. */
+    if (fx_card_boot_ensure_alias(FX_BOOT_CONTROL_ADDRESS, FX_BOOT_ALIAS_ADDRESS) != FX_OK) return;
+    uint32_t state = atomic_load_explicit(GATE_R, memory_order_acquire);
+    if (state & (FX_BOOT_GATE_ATTACHED | FX_BOOT_GATE_ABORT)) return;
+    if (atomic_fetch_or_explicit(GATE_W, FX_BOOT_GATE_ATTACHED, memory_order_acq_rel) &
+        (FX_BOOT_GATE_ATTACHED | FX_BOOT_GATE_ABORT))
+        return;
 #if FX_BOOT_ZR
-    extern void fx_c110_menu_system_event(uint32_t,int);
-    fx_c110_menu_system_event(FX_BOOT_APP_READY,0);
+    extern void fx_c110_card_port_attach(void);
+    fx_c110_card_port_attach();
 #else
     extern void fx_z9_card_port_attach(void);
     fx_z9_card_port_attach();
 #endif
+    atomic_fetch_or_explicit(GATE_W, FX_BOOT_GATE_READY, memory_order_release);
 }

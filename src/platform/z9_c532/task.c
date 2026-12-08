@@ -1,5 +1,6 @@
 #include "task.h"
 #include "fenestra_module.h"
+#include "platform_port_profile.h"
 #define FN(a,t) ((t)(uintptr_t)(a))
 #define MAGIC UINT32_C(0x465a3954)
 typedef struct {
@@ -15,14 +16,14 @@ FxResult fx_z9_task_start(FxZ9TaskScope *s,void (*entry)(void *),void *context,v
     if(s->magic || s->phase || s->id || s->stack || s->stack_bytes)return FX_BUSY;
     *s=(FxZ9TaskScope){MAGIC,FX_Z9_TASK_EMPTY,0u,0u,-1,0u,(uintptr_t)stack,bytes};
     Task task={0u,0u,(uintptr_t)context,(uintptr_t)entry,28u,0u,bytes,(uintptr_t)stack,1u,UINT32_MAX};
-    int32_t id=FN(UINT64_C(0x40185064),int32_t (*)(const Task *))(&task);
+    int32_t id=FN(FX_PORT_TASK_CREATE,int32_t (*)(const Task *))(&task);
     if(id<1){s->native_error=(uint32_t)id;s->phase=FX_Z9_TASK_FAILED;return FX_IO;}
     s->id=id;s->phase=FX_Z9_TASK_CREATED;
-    int32_t result=FN(UINT64_C(0x401855e0),int32_t (*)(int32_t))(id);
+    int32_t result=FN(FX_PORT_TASK_RESUME,int32_t (*)(int32_t))(id);
     if(result){s->native_error=(uint32_t)result;s->phase=FX_Z9_TASK_FAILED;return FX_IO;}
     s->phase=FX_Z9_TASK_RUNNING;return FX_OK;
 }
 FxResult fx_z9_task_delay_ticks(uint32_t ticks) {
     if(!ticks || ticks>1000u)return FX_ARGUMENT;
-    return FN(UINT64_C(0x40187b00),int32_t (*)(uint32_t))(ticks)?FX_IO:FX_OK;
+    return FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(ticks)?FX_IO:FX_OK;
 }

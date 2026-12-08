@@ -7,11 +7,11 @@ import struct
 import subprocess
 import sys
 
-from build_card_loader import LOADER, branch, native_inputs
+from build_card_loader import LOADER, RESERVATION_END, branch, native_inputs
 from card_payload import ADDRESS, pack
 from card_port_inputs import LINK_ROOT, SYMBOL
 from cipher_patch import sha
-from platform_profiles import BASE, ROOT, load
+from platform_profiles import BASE, PROFILES as TARGETS, ROOT, boot_filename, firmware_tag, load, port_target_tag
 
 PAGE = 4096
 HEADER = struct.Struct('<4I32s32s17Q')
@@ -22,18 +22,19 @@ SLOTS = sorted(re.findall(r'X\((fx_\w+),(?:(fx_\w+),\w+,)?(\d+)\)',
 IMPORTS = tuple(name for name,_,_ in SLOTS)
 PROFILES = {name for name,accessor,_ in SLOTS if accessor}
 SHARED = tuple('src/'+name for name in '''
-    accounting.c binding_store.c capacity.c capture_profile.c card.c exec.c
-    file_card.c hooks.c loader.c machine.c memory.c module.c module_bus.c
+    accounting.c audio.c binding_store.c capacity.c capture_profile.c card.c exec.c
+    extensions.c extensions_native.c file_card.c hooks.c loader.c machine.c memory.c module.c module_bus.c
     module_load_buffer.c module_manager.c native_apps.c native_call.c
     native_call_a64.S native_display.c native_editor.c native_font.c
-    native_hook_pages.c native_linux.c native_menu.c native_modules.c native_panic.c
+    native_hook_pages.c native_linux.c native_menu.c native_modules.c
     native_ptp.c native_resources.c native_rtos.c native_rtos_monitor.c native_scene.c
     native_tasks.c native_text.c native_title.c native_ui.c native_ui_callbacks.c
     native_ui_dispatch.c native_ui_editor.c native_ui_pager.c native_ui_reader.c
     native_ui_routes.c native_vg_call.S native_visibility.c overlay.c
-    overlay_bulk.c overlay_file.c overlay_ranges.c overlay_service.c nor.c native_nor.c nor_redirect.c native_nor_redirect.c panic.c platform.c ptp.c
-    ptp_device_info.c records.c runtime.c scene.c services.c sha256.c slot_pool.c
-    startup.c startup_files.c tasks.c text_fit.c text_page.c text_regions.c
+    overlay_bulk.c overlay_file.c overlay_ranges.c overlay_service.c nor.c native_nor.c
+    nor_redirect.c native_nor_redirect.c nor_cpu.c native_nor_cpu.c platform.c ptp.c
+    ptp_device_info.c records.c resident.c resident_native.c runtime.c scene.c services.c sha256.c slot_pool.c
+    startup.c startup_files.c stream.c tasks.c text_fit.c text_page.c text_regions.c
     transfers.c ui_dispatch.c ui_document.c video_configuration.c worker_wait.c
 '''.split())
 FEATURES = ('FX_PLATFORM_PROFILE=1','FX_NATIVE_SCENE=1','FX_NATIVE_TASKS=1','FX_NATIVE_UI_INPUT=1')
@@ -149,9 +150,16 @@ def sha_from_elf(out):
         return sha(binary.read_bytes())
 
 
-def native_link(target,firmware,out):
+def native_link(target,firmware,out,*,native_capture=True,sensor_trace=False,event_trace=False):
     script = 'build_c110_menu.py' if target=='zr-c110' else 'build_z9_core.py'
-    features = ('--native-capture','--sensor-trace','--event-trace') if target=='zr-c110' else ()
+    features = []
+    if target=='zr-c110':
+        if native_capture:
+            features.append('--native-capture')
+        if sensor_trace:
+            features.append('--sensor-trace')
+        if event_trace:
+            features.append('--event-trace')
     run(sys.executable,'-B',ROOT/'host'/script,'--firmware',firmware,'--output-dir',out,
         '--card-port-inputs',*features)
     return json.loads((out/'port-inputs.json').read_bytes())
@@ -195,10 +203,31 @@ def original_flow(instruction,label,absolute):
 def make_port_source(out,plan,core,original,boot_site):
     from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
     from inspect_nor_resource import verify_nor_resource
+    from inspect_nor_cpu import merge_byte_ranges, verify_nor_cpu
+    from inspect_nor_layout import decode_layout
+    from displaced import SITES as DISPLACED_SITES
     decode=Cs(CS_ARCH_ARM64,CS_MODE_ARM)
     routes=plan['routes']
-    resource=verify_nor_resource(plan['target'],original)
-    routes=[*routes,dict(site=resource['site'],symbol='fx_card_nor_pointer_gate',link=False,before=resource['before'])]
+    target=plan['target']
+    resource=verify_nor_resource(target,original)
+    nor_cpu=verify_nor_cpu(target,original)
+    nor_layout=decode_layout(original,TARGETS[target]['nor_layout_offset'],BASE)
+    [code_end]=[row['mapped_end'] for row in nor_layout if row['name']=='SOLID']
+    nor_end=nor_layout[-1]['mapped_end']
+    displaced_16=set(DISPLACED_SITES[target].values())
+    if target=='zr-c110':
+        from c110_capture_trampolines import HOOKS as CAP_HOOKS, RUNTIME_HOOKS as CAP_RUNTIME_HOOKS
+        displaced_16.update(addr for addr,_ in (*CAP_HOOKS.values(),*CAP_RUNTIME_HOOKS.values()))
+    functions=TARGETS[target]['functions']
+    tables=TARGETS[target]['tables']
+    routes=[*routes,
+            dict(site=resource['site'],symbol='fx_card_nor_pointer_gate',link=False,before=resource['before']),
+            dict(site=resource['site2'],symbol='fx_card_nor_pointer_gate',link=False,before=resource['before2']),
+            dict(site=resource['copy_submit'],symbol='fx_card_nor_copy_submit_gate',link=False,before=resource['copy_submit_before']),
+            dict(site=nor_cpu['callback_wrapper'],symbol='fx_card_nor_callback_gate',link=False,before=nor_cpu['callback_wrapper_before']),
+            dict(site=nor_cpu['mmu_unmap'],symbol='fx_card_nor_mmu_unmap_gate',link=False,before=nor_cpu['mmu_unmap_before']),
+            dict(site=nor_cpu['mmu_map'],symbol='fx_card_nor_mmu_map_gate',link=False,before=nor_cpu['mmu_map_before']),
+            dict(site=nor_cpu['mmu_protect'],symbol='fx_card_nor_mmu_protect_gate',link=False,before=nor_cpu['mmu_protect_before'])]
     routes.sort(key=lambda row:row['site'])
     [dispatch]=[row['symbol'] for row in routes if row['site']==boot_site]
     assembly=['.section .fx_card_header,"a",%progbits','.p2align 3',
@@ -225,18 +254,104 @@ def make_port_source(out,plan,core,original,boot_site):
     for register in range(1,19,2):
         assembly.append(f'stp x{register},x{register+1},[sp,#{(register-1)*8}]')
     assembly.extend(('mrs x16,nzcv','str x16,[sp,#144]',
-        'mov x2,x0','mov w0,w19','ldr x1,[sp,#168]','bl fx_native_nor_redirect_pointer',
+        'mov x1,x0','mov w0,w19','bl fx_native_nor_redirect_pointer',
         'ldr x16,[sp,#144]','msr nzcv,x16'))
     for register in range(1,19,2):
         assembly.append(f'ldp x{register},x{register+1},[sp,#{(register-1)*8}]')
     assembly.extend(('add sp,sp,#160',
         'ldp x19,x30,[sp],#16','ret'))
+    copy_submit_tail=absolute('fx_card_nor_copy_submit_tail',resource['copy_submit']+4)
+    copy_alloc=absolute('fx_card_nor_copy_alloc',functions['rtos.memory.allocate'])
+    copy_free=absolute('fx_card_nor_copy_free',functions['rtos.memory.release'])
+    ram_quads=','.join(hex(x) for x in (*resource['copy_ram'],*resource['copy_alt_ram']))
+    assembly.extend(('.p2align 2','.global fx_card_nor_copy_submit_gate','fx_card_nor_copy_submit_gate:',
+        'adrp x5,fx_card_nor_copy_submit_profile','add x5,x5,:lo12:fx_card_nor_copy_submit_profile',
+        'b fx_native_nor_copy_submit','.p2align 2','fx_card_nor_copy_submit_original:',
+        f'.inst {int.from_bytes(bytes.fromhex(resource["copy_submit_before"]),"little"):#x}',f'b {copy_submit_tail}',
+        '.section .rodata.card_nor_copy,"a",%progbits','.p2align 3',
+        'fx_card_nor_copy_submit_profile:',
+        f'.quad fx_card_nor_copy_submit_original,{copy_alloc},{copy_free},fx_native_nor_source,fx_native_nor_destination',
+        f'.quad {ram_quads},{nor_cpu["code_begin"]:#x},{nor_end:#x}',
+        '.section .text.card_port_routes,"ax",%progbits'))
+    assembly.extend(('.p2align 2','.global fx_card_nor_callback_gate','fx_card_nor_callback_gate:',
+        'adrp x1,fx_card_nor_cpu_profile','add x1,x1,:lo12:fx_card_nor_cpu_profile',
+        'b fx_native_nor_callback_wrapper'))
+    for kind,site_addr,before_hex in (
+        ('unmap',nor_cpu['mmu_unmap'],nor_cpu['mmu_unmap_before']),
+        ('map',nor_cpu['mmu_map'],nor_cpu['mmu_map_before']),
+        ('protect',nor_cpu['mmu_protect'],nor_cpu['mmu_protect_before']),
+    ):
+        gate=f'fx_card_nor_mmu_{kind}_gate'
+        orig=f'fx_card_nor_mmu_{kind}_original'
+        tail=absolute(f'fx_card_nor_mmu_{kind}_tail',site_addr+4)
+        assembly.extend(('.p2align 2',f'.global {gate}',f'{gate}:',
+            'stp x29,x30,[sp,#-96]!','stp x19,x20,[sp,#16]',
+            'stp x0,x1,[sp,#32]','stp x2,x3,[sp,#48]','stp x4,x5,[sp,#64]','stp x6,x7,[sp,#80]',
+            'mov x1,x0','adrp x0,fx_card_nor_cpu_profile','add x0,x0,:lo12:fx_card_nor_cpu_profile',
+            'bl fx_native_nor_mmu_enter','mov x19,x0',
+            f'tbnz x19,#63,{gate}_fail',
+            'ldp x0,x1,[sp,#32]','ldp x2,x3,[sp,#48]','ldp x4,x5,[sp,#64]','ldp x6,x7,[sp,#80]',
+            f'bl {orig}','mov x20,x0',
+            'mov x0,x19','adrp x1,fx_card_nor_cpu_profile','add x1,x1,:lo12:fx_card_nor_cpu_profile',
+            'ldr x2,[sp,#32]','bl fx_native_nor_mmu_leave',
+            'cmp x0,#0','csel x0,x20,x0,eq',
+            'ldp x19,x20,[sp,#16]','ldp x29,x30,[sp],#96','ret',
+            f'{gate}_fail:',
+            'mov x0,x19','ldp x19,x20,[sp,#16]','ldp x29,x30,[sp],#96','ret',
+            '.p2align 2',f'{orig}:',
+            f'.inst {int.from_bytes(bytes.fromhex(before_hex),"little"):#x}',f'b {tail}'))
+    route_ranges=[(row['site'],row['site']+(16 if row['site'] in displaced_16 else 4)) for row in routes]
+    resource_ranges=[
+        (resource['getter'],resource['getter']+20),
+        (resource['getter2'],resource['getter2']+0x44),
+        (resource['inner'],resource['inner']+40),
+        (resource['describe'],resource['describe']+128),
+        (resource['describe_inner'],resource['describe_inner']+236),
+        (resource['descriptor'],resource['descriptor']+56),
+        (resource['group'],resource['group']+64),
+        (resource['bank_select'],resource['bank_select']+128),
+        (resource['copy_submit'],resource['copy_submit']+0x108),
+        (resource['copy_xlate'],resource['copy_xlate']+0x80),
+        (resource['copy_wait'],resource['copy_wait']+0x80),
+        (resource['copy_event_wait'],resource['copy_event_wait']+0x40),
+    ]
+    protected=merge_byte_ranges([*nor_cpu['protected_ranges'],*resource_ranges,*route_ranges])
+    cpu_ptrs=(
+        absolute('fx_card_nor_cpu_mmu',tables['rtos.mmu.context'][0]),
+        absolute('fx_card_nor_cpu_translate',nor_cpu['mmu_translate']),
+        absolute('fx_card_nor_cpu_attributes',nor_cpu['mmu_attributes']),
+        'fx_card_nor_mmu_map_original',
+        'fx_card_nor_mmu_unmap_original',
+        absolute('fx_card_nor_cpu_invalidate',nor_cpu['mmu_invalidate']),
+        absolute('fx_card_nor_cpu_spin_init',nor_cpu['spin_init']),
+        absolute('fx_card_nor_cpu_spin_try',nor_cpu['spin_try']),
+        absolute('fx_card_nor_cpu_spin_unlock',nor_cpu['spin_unlock']),
+        absolute('fx_card_nor_cpu_mutex',nor_cpu['mutex']),
+        absolute('fx_card_nor_cpu_event',nor_cpu['event']),
+        absolute('fx_card_nor_cpu_callback',nor_cpu['callback']),
+        absolute('fx_card_nor_cpu_mutex_lock',nor_cpu['mutex_lock']),
+        absolute('fx_card_nor_cpu_mutex_try_lock',nor_cpu['mutex_try_lock']),
+        absolute('fx_card_nor_cpu_mutex_unlock',nor_cpu['mutex_unlock']),
+        absolute('fx_card_nor_cpu_post',nor_cpu['post']),
+        absolute('fx_card_nor_cpu_clear',nor_cpu['clear']),
+        absolute('fx_card_nor_cpu_wait',nor_cpu['event_wait']),
+    )
+    assembly.extend(('.section .rodata.card_nor_cpu,"a",%progbits','.p2align 3',
+        'fx_card_nor_cpu_protected:',
+        *(f'.quad {begin:#x},{end:#x}' for begin,end in protected),
+        '.global fx_card_nor_cpu_profile','fx_card_nor_cpu_profile:',
+        '.quad '+','.join(cpu_ptrs),
+        f'.quad {nor_cpu["ram_range"][0]:#x},{nor_cpu["ram_range"][1]:#x},{nor_cpu["code_begin"]:#x},{code_end:#x}',
+        '.quad fx_card_nor_cpu_protected',
+        f'.word {len(protected)},0',
+        '.section .text.card_port_routes,"ax",%progbits'))
     observed=set()
     for index,row in enumerate(routes):
         site,extension,link=row['site'],row['symbol'],row['link']
         before=bytes.fromhex(row['before'])
         if (not SAFE_SYMBOL.fullmatch(extension) or type(link)!=bool or site%4 or site in observed or
-            not LOADER<site<=BASE+len(original)-4 or before!=original[site-BASE:site-BASE+4]):
+            not BASE<=site<=BASE+len(original)-4 or (ADDRESS<=site<RESERVATION_END) or
+            before!=original[site-BASE:site-BASE+4]):
             raise ValueError('native route differs from the pinned application')
         observed.add(site)
         label=f'fx_card_port_gate_{index}'
@@ -267,7 +382,7 @@ def make_port_source(out,plan,core,original,boot_site):
     return source,imports,dispatch,definitions
 
 
-def build_port(target,firmware,core_dir,destination):
+def build_port(target,firmware,core_dir,destination,*,native_capture=True,sensor_trace=False,event_trace=False):
     firmware=firmware.resolve(strict=True)
     profile,original=load(target,firmware)
     core,payload=read_core(core_dir.resolve(strict=True))
@@ -275,7 +390,8 @@ def build_port(target,firmware,core_dir,destination):
     # Use the loader's exact original dispatch preimage and verified native ABI.
     site,_=native_inputs(target,profile,original,out)
     native=out/'native'
-    plan=native_link(target,firmware,native)
+    plan=native_link(target,firmware,native,native_capture=native_capture,
+                     sensor_trace=sensor_trace,event_trace=event_trace)
     if (plan['target']!=target or plan['application_sha256']!=profile['sha256']
         or not 0<len(plan['routes'])<=256):
         raise ValueError('native link receipt differs from the requested target')
@@ -296,14 +412,17 @@ def build_port(target,firmware,core_dir,destination):
         address,size,kind=table[name]
         if kind.upper()!='R' or address%8 or not size or address+size>at+len(image):
             raise ValueError('invalid read-only Port profile '+name)
+    tag=firmware_tag(profile['sha256'])
     card=out/'FENESTRA'
-    path=card/'PORTS'/(target.upper()+'.BIN')
+    boot_path=card/boot_filename(profile['sha256'])
+    path=card/'PORTS'/(port_target_tag(target,profile['sha256'])+'.BIN')
     path.parent.mkdir(parents=True)
-    (card/'BOOT.BIN').write_bytes(payload)
+    boot_path.write_bytes(payload)
     path.write_bytes(image)
-    report=dict(target=target,core_sha256=core['core_sha256'],boot_sha256=sha(payload),
+    report=dict(target=target,firmware_tag=tag,core_sha256=core['core_sha256'],boot_sha256=sha(payload),
+                boot_file=boot_path.relative_to(out).as_posix(),
                 application_sha256=profile['sha256'],port_sha256=sha(image),port_bytes=len(image),
-                port_address=at,port_file=path.relative_to(out).as_posix(),routes=len(plan['routes'])+1,
-                nor_pointer_redirect=True)
+                port_address=at,port_file=path.relative_to(out).as_posix(),routes=len(plan['routes'])+7,
+                nor_pointer_redirect=True,nor_copy_redirect=True,nor_cpu_xip=True,nor_global_solid=True)
     (out/'build.json').write_text(json.dumps(report,indent=2)+'\n',encoding='ascii')
     return report

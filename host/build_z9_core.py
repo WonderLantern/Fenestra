@@ -26,19 +26,25 @@ def build(firmware,output,*,card_port_inputs=False):
     if any(original[CODE-BASE:LIMIT-BASE]):raise ValueError('original RX padding not empty')
     # Independent startup evidence is a real C532 event table, not a ZR enum.
     table=0x433ad2f0-BASE
-    for event,name in ((19,b'eSyscCommandId_AppFirstStartComplete'),(7,b'eSyscCommandId_BSShutdown'),
+    for event,name in ((0,b'eSyscCommandId_Create2nd'),(5,b'eSyscCommandId_Initialize2nd'),
+                       (7,b'eSyscCommandId_BSShutdown'),(17,b'eSyscCommandId_AllAppReadySyncHook'),
+                       (18,b'eSyscCommandId_AppFirstStartCompleteSyncHook'),
+                       (19,b'eSyscCommandId_AppFirstStartComplete'),
                        (24,b'eSyscCommandId_CardMountComplete')):
         ident,pointer=struct.unpack_from('<I4xQ',original,table+event*88)
         if ident!=event or original[pointer-BASE:pointer-BASE+len(name)+1]!=name+b'\0':raise ValueError('C532 system event differs')
     out.mkdir(parents=True);generate('z9-c532',firmware,out/'bindings')
+    generated_headers=[(out/'bindings/platform_bindings.h').relative_to(ROOT).as_posix(),
+                       (out/'bindings/platform_port_profile.h').relative_to(ROOT).as_posix()]
     from displaced import prepare
     displaced_inputs=prepare('z9-c532',original,out)
     tools=[shutil.which(n) for n in ('clang','ld.lld','llvm-objcopy','llvm-nm')]
     if not all(tools):raise RuntimeError('LLVM tools required')
     cc,ld,objcopy,nm=tools
-    names=['src/panic.c','src/native_panic.c','src/scene.c','src/native_scene.c','src/native_display.c','src/native_vg_call.S','src/platform/z9_c532/display_profile.c','src/module_bus.c','src/native_resources.c','src/worker_wait.c','src/capacity.c','src/slot_pool.c','src/machine.c','src/hooks.c','src/native_hook_pages.c','src/module_manager.c','src/native_modules.c','src/platform.c','src/binding_store.c','src/records.c','src/video_configuration.c','src/capture_profile.c','src/native_call.c','src/native_call_a64.S','src/platform_native.c','src/native_editor.c','src/native_menu.c','src/native_ui.c','src/native_ui_routes.c','src/native_ui_pager.c','src/native_ui_editor.c','src/ui_document.c','src/native_ui_reader.c','src/text_page.c','src/native_visibility.c','src/native_title.c','src/native_ui_callbacks.c','src/native_text.c','src/native_font.c','src/text_regions.c','src/native_apps.c','src/text_fit.c','src/services.c','src/memory.c',
+    names=['src/scene.c','src/native_scene.c','src/native_display.c','src/native_vg_call.S','src/platform/z9_c532/display_profile.c','src/module_bus.c','src/native_resources.c','src/worker_wait.c','src/capacity.c','src/slot_pool.c','src/machine.c','src/hooks.c','src/native_hook_pages.c','src/module_manager.c','src/native_modules.c','src/platform.c','src/binding_store.c','src/records.c','src/video_configuration.c','src/capture_profile.c','src/native_call.c','src/native_call_a64.S','src/platform_native.c','src/native_editor.c','src/native_menu.c','src/native_ui.c','src/native_ui_routes.c','src/native_ui_pager.c','src/native_ui_editor.c','src/ui_document.c','src/native_ui_reader.c','src/text_page.c','src/native_visibility.c','src/native_title.c','src/native_ui_callbacks.c','src/native_text.c','src/native_font.c','src/text_regions.c','src/native_apps.c','src/text_fit.c','src/services.c','src/memory.c',
            'src/sha256.c','src/module.c','src/loader.c','src/card.c','src/exec.c','src/module_load_buffer.c','src/accounting.c','src/file_card.c','src/runtime.c']
-    names+=['src/nor.c','src/native_nor.c','src/overlay_ranges.c','src/nor_redirect.c','src/native_nor_redirect.c']
+    names+=['src/nor.c','src/native_nor.c','src/overlay_ranges.c','src/nor_redirect.c','src/native_nor_redirect.c','src/nor_cpu.c','src/native_nor_cpu.c',
+            'src/audio.c','src/extensions.c','src/extensions_native.c','src/resident.c','src/resident_native.c','src/stream.c']
     names+=['src/platform/z9_c532/'+s for s in ('menu.c','services.c','task.c','card.c','module_stage.c',
         'address_space.c','exec_context.c','module_session.c','module_worker.c','private_call.S','user_call.S','startup_trampoline.S')]
     names+=['src/ui_dispatch.c','src/native_ui_dispatch.c','src/platform/z9_c532/ui_dispatch_profile.c','src/tasks.c','src/native_tasks.c',
@@ -47,8 +53,8 @@ def build(firmware,output,*,card_port_inputs=False):
             'src/platform/z9_c532/ptp.c','src/platform/z9_c532/ptp_trampoline.S',
             'src/native_rtos.c','src/native_rtos_monitor.c','src/platform/z9_c532/rtos.c','src/platform/z9_c532/rtos_printf.S',
             'src/native_linux.c','src/transfers.c','src/platform/z9_c532/usb_debug.c']
-    identity_inputs=sorted(set([p.relative_to(ROOT).as_posix() for p in displaced_inputs]+['host/displaced.py']+names+['host/build_z9_core.py','host/platform_profiles.py',
-        'host/compiler_dependencies.py','host/inspect_nor_layout.py','host/inspect_nor_access.py','host/inspect_nor_resource.py','src/native_rtos_printf.inc','src/native_translation_impl.h','emulation/z9_core.ld','emulation/native_ui_dispatch_sites.py','emulation/native_font_sites.py']+
+    identity_inputs=sorted(set([p.relative_to(ROOT).as_posix() for p in displaced_inputs]+generated_headers+['host/displaced.py']+names+['host/build_z9_core.py','host/platform_profiles.py',
+        'host/compiler_dependencies.py','host/inspect_nor_layout.py','host/inspect_nor_access.py','host/inspect_nor_resource.py','host/inspect_nor_cpu.py','src/native_rtos_printf.inc','src/native_translation_impl.h','emulation/z9_core.ld','emulation/native_ui_dispatch_sites.py','emulation/native_font_sites.py']+
         [p.relative_to(ROOT).as_posix() for p in (ROOT/'include').rglob('*.h')]+
         [p.relative_to(ROOT).as_posix() for p in (ROOT/'src/platform/z9_c532').glob('*.h')]))
     debug_configuration={}
@@ -89,8 +95,11 @@ def build(firmware,output,*,card_port_inputs=False):
         lambda source:run(compilations[source]))
     elf=out/'core.elf';binary=out/'core.bin'
     run([ld,'-m','aarch64elf','-T','emulation/z9_core.ld','--gc-sections',
-         *(['--undefined=fx_z9_card_port_attach'] if card_port_inputs else []),
-         *['--undefined='+name for name in [*HOOKS.values(),'fx_z9_menu_metadata','fx_z9_panic_metadata','fx_z9_startup_metadata','fx_z9_ptp_metadata','fx_native_rtos_metadata','fx_native_modules_metadata','fx_native_scene_metadata','fx_native_load_buffer_metadata','fx_native_load_owner_metadata','fx_worker_wait_metadata','fx_native_font_index_metadata','fx_native_ui_dispatch_metadata','fx_native_ui_topology_metadata','fx_native_ui_editor_metadata','fx_native_ui_reader_metadata','fx_ui_controls_metadata','fx_native_ui_pager_metadata']],*objects,'-o',str(elf)])
+         *(['--undefined=fx_z9_card_port_attach','--defsym=fx_card_nor_cpu_profile=0',
+            '--defsym=fx_card_port_wait_boot=0','--defsym=fx_card_port_notify_shutdown=0',
+            '--defsym=fx_card_port_boot_aborted=0','--defsym=fx_card_port_card_mounted=0',
+            '--defsym=fx_card_port_state_get=0','--defsym=fx_card_port_state_publish=0'] if card_port_inputs else []),
+         *['--undefined='+name for name in [*HOOKS.values(),'fx_z9_menu_metadata','fx_z9_startup_metadata','fx_z9_ptp_metadata','fx_native_rtos_metadata','fx_native_modules_metadata','fx_native_scene_metadata','fx_native_load_buffer_metadata','fx_native_load_owner_metadata','fx_worker_wait_metadata','fx_native_font_index_metadata','fx_native_ui_dispatch_metadata','fx_native_ui_topology_metadata','fx_native_ui_editor_metadata','fx_native_ui_reader_metadata','fx_ui_controls_metadata','fx_native_ui_pager_metadata']],*objects,'-o',str(elf)])
     run([objcopy,'-O','binary',str(elf),str(binary)])
     symbols={p[2]:int(p[0],16) for line in subprocess.check_output([nm,'--defined-only',str(elf)],text=True).splitlines() if len(p:=line.split())==3}
     link=commands[-2]

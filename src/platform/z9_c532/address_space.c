@@ -42,8 +42,8 @@ FxResult fx_z9_space_map(FxZ9AddressSpace *s,uintptr_t begin,uint32_t bytes,uint
     if((flags&(FX_Z9_MAP_USER|FX_Z9_MAP_EXECUTE)) && begin<pool_end && pool<begin+bytes)return FX_CAPABILITY;
     for(uintptr_t va=begin;va<begin+bytes;va+=PAGE)
         if(!s->owned_identity(s->context,va,flags))return FX_CAPABILITY;
-    /* MAIR0=0xff in the private gate: normal WB, inner-shareable, AF. */
-    uint64_t attributes=UINT64_C(3)|(UINT64_C(3)<<8)|(UINT64_C(1)<<10)|UXN|PXN;
+    /* MAIR0=0xff in the private gate: normal WB, inner-shareable, AF, non-global (ASID-scoped). */
+    uint64_t attributes=UINT64_C(3)|(UINT64_C(3)<<8)|(UINT64_C(1)<<10)|(UINT64_C(1)<<11)|UXN|PXN;
     if(!(flags&FX_Z9_MAP_WRITE))attributes|=UINT64_C(2)<<6;
     if(flags&FX_Z9_MAP_USER)attributes|=UINT64_C(1)<<6;
     if(flags&FX_Z9_MAP_EXECUTE)attributes&=~((flags&FX_Z9_MAP_USER)?UXN:PXN);

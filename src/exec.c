@@ -66,7 +66,7 @@ FxResult fx_exec_layout_stacks(uint32_t metadata,uint32_t package,uint32_t image
         p.expected=at;at+=p.image_bytes/4096u*8u;p.staging=at;at+=p.image_bytes/4096u*8u;
         p.image=page_up(at);p.bytes=p.image+p.image_bytes;
         uint32_t tables=6u+(p.bytes+2097151u)/2097152u;
-        if(tables>16u)return FX_BUDGET;
+        if(tables>64u)return FX_BUDGET;
         if(tables==p.tables){*out=p;return FX_OK;}p.tables=tables;
     }
     return FX_BUDGET;
@@ -116,12 +116,12 @@ static FxResult aliases(const FxExecArena *a) {
         e1 = ((volatile uint64_t *)(uintptr_t)root)[i]; if (!(e1 & 1u)) continue;
         p1 = e1 & FX_EXEC_PA_MASK;
         if ((e1 & 3u) == 1u) { if (overlap(p1, UINT64_C(1) << 30, a)) return FX_INTEGRITY; continue; }
-        if ((e1 & ~FX_EXEC_PA_MASK) != 3u || ++tables > 32u || !table_readable(p1)) return FX_CAPABILITY;
+        if ((e1 & ~FX_EXEC_PA_MASK) != 3u || ++tables > 128u || !table_readable(p1)) return FX_CAPABILITY;
         for (j = 0; j < 512u; ++j) {
             e2 = ((volatile uint64_t *)(uintptr_t)p1)[j]; if (!(e2 & 1u)) continue;
             p2 = e2 & FX_EXEC_PA_MASK;
             if ((e2 & 3u) == 1u) { if (overlap(p2, UINT64_C(1) << 21, a)) return FX_INTEGRITY; continue; }
-            if ((e2 & ~FX_EXEC_PA_MASK) != 3u || ++tables > 32u || !table_readable(p2)) return FX_CAPABILITY;
+            if ((e2 & ~FX_EXEC_PA_MASK) != 3u || ++tables > 128u || !table_readable(p2)) return FX_CAPABILITY;
             for (k = 0; k < 512u; ++k) {
                 e3 = ((volatile uint64_t *)(uintptr_t)p2)[k]; if (!(e3 & 1u)) continue;
                 if ((e3 & 3u) != 3u) return FX_INTEGRITY;

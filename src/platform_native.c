@@ -1,5 +1,6 @@
 #include "fenestra_platform_native.h"
 #include "fenestra_resources.h"
+#include "fenestra_extensions.h"
 #include "fenestra_machine.h"
 #include "fenestra_native_context.h"
 #include "native_translation_impl.h"
@@ -73,7 +74,7 @@ static FxResult cache(void *context,uint64_t address,uint32_t bytes,uint32_t ope
         info->data_line=4u<<(uint32_t)((ctr>>16)&15u);info->instruction_line=4u<<(uint32_t)(ctr&15u);return FX_OK;
     }
     if(operation==FX_MACHINE_BARRIER){__asm__ volatile("dsb sy; isb":::"memory");return FX_OK;}
-    if(!bytes || bytes>1024u*1024u || address>UINT64_MAX-bytes ||
+    if(!bytes || bytes>64u*1024u*1024u || address>UINT64_MAX-bytes ||
        operation<FX_MACHINE_CLEAN || operation>FX_MACHINE_INSTRUCTIONS)return FX_BOUNDS;
     uint64_t ctr;__asm__ volatile("mrs %0,ctr_el0":"=r"(ctr));
     uint64_t line=UINT64_C(4)<<((ctr>>16)&15u),end=address+bytes;

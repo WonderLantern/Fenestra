@@ -7,15 +7,15 @@ import subprocess
 from card_payload import ADDRESS, CAPACITY
 from cipher_patch import sha
 from displaced import SITES
-from platform_profiles import BASE, ROOT, load
+from platform_profiles import BASE, ROOT, boot_filename, load, port_target_tag
 
 LOADER = ADDRESS+CAPACITY
 CONTROL = 0x401ff000
 RESERVATION_END = 0x40200000
-# app-ready event, shutdown event, drive query call, lookup, readiness
-BOOT = {
-    'zr-c110': (20, 11, 0x4090e1f0, 0x40913680, 0x40913620),
-    'z9-c532': (19, 7, 0x408bb228, 0x408c0674, 0x408c0614),
+# drive query call, lookup, readiness
+BOOT_DRIVE = {
+    'zr-c110': (0x4090e1f0, 0x40913680, 0x40913620),
+    'z9-c532': (0x408bb228, 0x408c0674, 0x408c0614),
 }
 NATIVE = {
     'DELAY': 'rtos.task.delay',
@@ -41,7 +41,11 @@ def branch(site, destination, link=False):
 
 
 def native_inputs(target, profile, original, out):
-    ready, shutdown, probe, lookup, status = BOOT[target]
+    probe, lookup, status = BOOT_DRIVE[target]
+    port_cfg = profile['port']
+    create_2nd, init_2nd = port_cfg['EVT_CREATE_2ND'], port_cfg['EVT_INIT_2ND']
+    all_ready, ready_sync, ready = port_cfg['EVT_ALL_APP_READY'], port_cfg['EVT_APP_READY_SYNC'], port_cfg['EVT_APP_READY']
+    shutdown, card_mount = port_cfg['EVT_SHUTDOWN'], port_cfg['EVT_CARD_MOUNT']
     [site] = [address for symbol, address in SITES[target].items() if symbol.endswith('_system_original')]
     first, = struct.unpack_from('<I', original, site-BASE)
     if (any(original[ADDRESS-BASE:RESERVATION_END-BASE]) or first != 0xa9bc63f9
@@ -49,12 +53,17 @@ def native_inputs(target, profile, original, out):
         or original[probe+16-BASE:probe+20-BASE] != branch(probe+16, status, True)):
         raise ValueError('original application startup or reservation differs')
     fields = {key: profile['functions'][name] for key,name in NATIVE.items()}
-    fields.update(APP_READY=ready, SHUTDOWN=shutdown, DRIVE_INDEX=lookup, DRIVE_STATUS=status,
+    fields.update(CREATE_2ND=create_2nd, INIT_2ND=init_2nd, ALL_APP_READY=all_ready,
+                  APP_READY_SYNC=ready_sync, APP_READY=ready, SHUTDOWN=shutdown, CARD_MOUNT=card_mount,
+                  DRIVE_INDEX=lookup, DRIVE_STATUS=status,
                   MMU_CONTEXT=profile['tables']['rtos.mmu.context'][0])
     identity = ','.join(str(byte) for byte in bytes.fromhex(profile['sha256']))
+    boot_name = boot_filename(profile['sha256'])
+    port_tag = port_target_tag(target, profile['sha256'])
     macros = ''.join(f'#define FX_BOOT_{name} {value:#x}\n' for name,value in fields.items())
     (out/'card_boot_profile.h').write_text(
-        macros+f'#define FX_BOOT_TARGET "{target.upper()}"\n'
+        macros+f'#define FX_BOOT_TARGET "{port_tag}"\n'
+        f'#define FX_BOOT_PAYLOAD_PATH "A:\\\\FENESTRA\\\\{boot_name}"\n'
         f'static const uint8_t fx_boot_application_sha[32]={{{identity}}};\n', encoding='ascii')
     trampoline = out/'boot_trampoline.S'
     trampoline.write_text(
@@ -122,7 +131,7 @@ def build(target, firmware, output, *, emit_main=False):
     candidate = bytearray(original)
     candidate[start:start+len(loader)] = loader
     candidate[offset:offset+4] = instruction
-    report = dict(target=target, loader_abi=1, boot_file='FENESTRA/BOOT.BIN',
+    report = dict(target=target, loader_abi=2, boot_file='FENESTRA/'+boot_filename(profile['sha256']),
                   original_sha256=profile['sha256'], candidate_sha256=sha(candidate),
                   loader_address=LOADER, loader_bytes=len(loader), loader_sha256=sha(loader),
                   branch_site=site, branch_word=instruction.hex(), flashable=False)
