@@ -64,8 +64,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 8149,
-      "sha256": "0f3962814336a7ac62fbf1c4a95d7652a2dd189b0490d437e377410991eb6b27",
+      "bytes": 8031,
+      "sha256": "c314ff4c47526ccd528a93ccf081c9a285398003838da0dd98b991d3ff0596e1",
       "origin": "project-source",
       "snapshot_sha256": "ccee77bf6619d5747c065433c0ec84bc3524e690f1db8a5bc8d7a030a171fc29",
       "transformed": true,

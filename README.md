@@ -2,9 +2,7 @@
 
 > **Fenestra v1.0 (`1.0.0`):** Next-generation card-boot architecture with keyless [AnyZCam](https://github.com/AnyZcam) `.zplugin` installation, unified `SOLID + SNOR_USER` `.nor` overlays, dual-slot FAT32/exFAT multi-camera card support, and frozen Core / unrestricted Port separation. Hardware qualification is still ongoing; interfaces may continue to evolve.
 
-**DO NOT FLASH CURRENT VERSION AS WE DISCOVERED POTENTIAL RISK OF BRICKING YOUR DEVICE**
-
-**DO NOT FLASH UNREVIEWED/UNAPPROVED PORTS/FORKS AS WE DISCOVERED POTENTIAL RISK OF BRICKING YOUR DEVICE**
+**Bricking risk is still there, but we found ways to unbrick your brick😋.**
 
 Fenestra is a camera firmware extension runtime that loads independent `.wlm` modules and `.nor` read-only overlays from a memory card. The Fenestra menu manages activation, modules, and debugging. WonderLantern hosts module pages and settings. Adding a module does not require rebuilding the core. A character-rain animation is included as `modules/demo/`.
 
