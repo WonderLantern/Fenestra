@@ -271,7 +271,8 @@ class V10R3HardeningTests(unittest.TestCase):
                 'static FxPtp g_ptp;\n'
                 'static uint32_t g_last_attr = 0u;\n'
                 'static int g_fail_protect = 0;\n'
-                'static int g_allocs = 0, g_frees = 0;\n'
+                'static int g_allocs = 0, g_frees = 0, g_prot_calls = 0, g_inv_calls = 0, g_attr_calls = 0;\n'
+                'static uint32_t g_attr_first = 0x100u, g_attr_rest = 0x100u;\n'
                 'static FxRtos *get_rtos(void) { return &g_rtos; }\n'
                 'static FxPtp *get_ptp(void) { return &g_ptp; }\n'
                 'static void dummy_cmd(const char *a, char *b) { (void)a; (void)b; }\n'
@@ -281,9 +282,9 @@ class V10R3HardeningTests(unittest.TestCase):
                 'static int32_t dummy_delay(uint32_t ms) { (void)ms; return 0; }\n'
                 'static void *t_alloc(uint32_t n, uint32_t f) { (void)f; ++g_allocs; return malloc(n); }\n'
                 'static void t_free(void *p) { ++g_frees; free(p); }\n'
-                'static int32_t t_attr(uint64_t va, uint32_t *out) { (void)va; *out = 0x100u; return 0; }\n'
-                'static int32_t t_prot(uint64_t va, uint64_t n, uint32_t a) { (void)va;(void)n; if (g_fail_protect) return -1; g_last_attr = a; return 0; }\n'
-                'static void t_inv(void) {}\n'
+                'static int32_t t_attr(uint64_t va, uint32_t *out) { (void)va; *out = (g_attr_calls++ == 0) ? g_attr_first : g_attr_rest; return 0; }\n'
+                'static int32_t t_prot(uint64_t va, uint64_t n, uint32_t a) { (void)va;(void)n; ++g_prot_calls; if (g_fail_protect) return -1; g_last_attr = a; return 0; }\n'
+                'static void t_inv(void) { ++g_inv_calls; }\n'
                 'const FxNativeRtosProfile fx_native_rtos_profile = {\n'
                 '    get_rtos, get_ptp, dummy_cmd, dummy_fmt, dummy_create, dummy_resume, dummy_delay,\n'
                 '    t_alloc, t_free, t_attr, t_prot, t_inv\n'
@@ -319,13 +320,43 @@ class V10R3HardeningTests(unittest.TestCase):
                 '    fx_ptp_put32(req, 9u); fx_ptp_put32(req + 4, FX_RTOS_BIN_FREE); fx_ptp_put32(req + 8, slot);\n'
                 '    assert(fx_rtos_request(req, 12u, out, &n) == FX_PTP_BUSY);\n'
                 '    atomic_store(&g_rtos.phase, FX_RTOS_IDLE);\n'
-                '    /* FREE retains slot if mmu_protect restore fails */\n'
-                '    g_fail_protect = 1;\n'
+                '    /* FREE retains slot as DIRTY and invalidates TLB if mmu_protect restore fails */\n'
+                '    g_fail_protect = 1; int inv_before = g_inv_calls;\n'
                 '    assert(fx_rtos_request(req, 12u, out, &n) == FX_PTP_UNSUPPORTED && g_frees == 0);\n'
+                '    assert(g_rtos.binaries[slot].state == FX_RTOS_BIN_DIRTY && g_inv_calls == inv_before + 1);\n'
                 '    /* FREE restores original attr (0x100) and releases */\n'
                 '    g_fail_protect = 0;\n'
                 '    assert(fx_rtos_request(req, 12u, out, &n) == FX_PTP_OK && (g_last_attr & 0xfffu) == 0x100u && g_frees == 1);\n'
-                '    assert(g_allocs == 1);\n'
+                '    /* R5-T16: partial mmu_protect failure in PREPARE marks slot DIRTY so FREE MUST restore before release */\n'
+                '    g_attr_calls = 0; g_attr_first = 0x100u; g_attr_rest = 0x100u;\n'
+                '    fx_ptp_put32(req, 9u); fx_ptp_put32(req + 4, FX_RTOS_BIN_ALLOC); fx_ptp_put32(req + 8, 16u);\n'
+                '    assert(fx_rtos_request(req, 12u, out, &n) == FX_PTP_OK);\n'
+                '    slot = fx_ptp_get32(out); g_fail_protect = 1; inv_before = g_inv_calls;\n'
+                '    fx_ptp_put32(req, 9u); fx_ptp_put32(req + 4, FX_RTOS_BIN_PREPARE);\n'
+                '    fx_ptp_put32(req + 8, slot); fx_ptp_put32(req + 12, 0u); fx_ptp_put32(req + 16, 0u);\n'
+                '    assert(fx_rtos_request(req, 20u, out, &n) == FX_PTP_UNSUPPORTED);\n'
+                '    assert(g_rtos.binaries[slot].state == FX_RTOS_BIN_DIRTY && g_inv_calls == inv_before + 1);\n'
+                '    int prot_before = g_prot_calls;\n'
+                '    fx_ptp_put32(req, 9u); fx_ptp_put32(req + 4, FX_RTOS_BIN_FREE); fx_ptp_put32(req + 8, slot);\n'
+                '    assert(fx_rtos_request(req, 12u, out, &n) == FX_PTP_UNSUPPORTED && g_prot_calls == prot_before + 1 && g_frees == 1);\n'
+                '    /* R5-T16: closed RTOS state rejects ALLOC, PREPARE, and FREE with FX_PTP_BUSY */\n'
+                '    atomic_store(&g_rtos.closed, 1u);\n'
+                '    fx_ptp_put32(req, 9u); fx_ptp_put32(req + 4, FX_RTOS_BIN_ALLOC); fx_ptp_put32(req + 8, 16u);\n'
+                '    assert(fx_rtos_request(req, 12u, out, &n) == FX_PTP_BUSY);\n'
+                '    fx_ptp_put32(req, 9u); fx_ptp_put32(req + 4, FX_RTOS_BIN_PREPARE);\n'
+                '    fx_ptp_put32(req + 8, slot); fx_ptp_put32(req + 12, 0u); fx_ptp_put32(req + 16, 0u);\n'
+                '    assert(fx_rtos_request(req, 20u, out, &n) == FX_PTP_BUSY);\n'
+                '    fx_ptp_put32(req, 9u); fx_ptp_put32(req + 4, FX_RTOS_BIN_FREE); fx_ptp_put32(req + 8, slot);\n'
+                '    assert(fx_rtos_request(req, 12u, out, &n) == FX_PTP_BUSY);\n'
+                '    atomic_store(&g_rtos.closed, 0u); g_fail_protect = 0; prot_before = g_prot_calls;\n'
+                '    assert(fx_rtos_request(req, 12u, out, &n) == FX_PTP_OK && g_prot_calls == prot_before + 1 && g_frees == 2);\n'
+                '    /* R5-T16: multi-page ALLOC rejects heterogeneous page attrs and read-only orig_attr */\n'
+                '    g_attr_calls = 0; g_attr_first = 0x100u; g_attr_rest = 0x104u;\n'
+                '    fx_ptp_put32(req, 9u); fx_ptp_put32(req + 4, FX_RTOS_BIN_ALLOC); fx_ptp_put32(req + 8, 5000u);\n'
+                '    assert(fx_rtos_request(req, 12u, out, &n) == FX_PTP_UNSUPPORTED && g_frees == 3);\n'
+                '    g_attr_calls = 0; g_attr_first = 0x101u; g_attr_rest = 0x101u;\n'
+                '    assert(fx_rtos_request(req, 12u, out, &n) == FX_PTP_UNSUPPORTED && g_frees == 4);\n'
+                '    assert(g_allocs == g_frees);\n'
                 '    return 0;\n'
                 '}\n',
                 encoding='ascii',
@@ -385,6 +416,33 @@ class V10R3HardeningTests(unittest.TestCase):
         self.assertEqual(bytes(mem[:len(img)]), img)
         self.assertTrue(state['freed'])
         self.assertFalse(res['retained'])
+
+        # R5-T16: post-submit TimeoutError retains the slot; pre-submit prepare failure auto-frees it.
+        class TimeoutClient(FakeClient):
+            def query(self, code, data):
+                op, = struct.unpack_from('<I', data, 0)
+                if op == 5:
+                    state['job'] = 8
+                    state['phase'] = 2  # RUNNING
+                    return struct.pack('<I', 8)
+                return super().query(code, data)
+
+        state.update(freed=False, phase=0, job=0)
+        with self.assertRaises(TimeoutError):
+            RtosDebug(TimeoutClient()).load_exec(img, entry_offset=0, timeout_ms=10)
+        self.assertFalse(state['freed'])
+
+        class FailPrepareClient(FakeClient):
+            def query(self, code, data):
+                op, = struct.unpack_from('<I', data, 0)
+                if op == 9 and struct.unpack_from('<I', data, 4)[0] == 2:
+                    raise RuntimeError('prepare failed')
+                return super().query(code, data)
+
+        state.update(freed=False, phase=0, job=0)
+        with self.assertRaises(RuntimeError):
+            RtosDebug(FailPrepareClient()).load_exec(img, entry_offset=0)
+        self.assertTrue(state['freed'])
 
     def test_safe_format_card_preserves_fenestra_and_clears_media(self):
         """Safe Format wipes DCIM/CLIPDATA/MISC (incl. read-only locked files) & keeps FENESTRA + SAPPLED.BIN."""

@@ -111,12 +111,12 @@ class RtosDebug:
         if len(raw)<16:raise ValueError('RTOS binary info schema')
         max_slots,max_bytes,page_bytes,active=struct.unpack_from('<4I',raw,0)
         if len(raw)!=16+max_slots*24:raise ValueError('RTOS binary slot table length')
-        states=('empty','rw','rx')
+        states=('empty','rw','rx','dirty')
         slots=[]
         for i in range(max_slots):
             addr,span,size,st,_=struct.unpack_from('<Q4I',raw,16+i*24)
             slots.append(dict(slot=i,address=f'0x{addr:x}' if addr else None,
-                              span=span,bytes=size,state=states[st] if st<3 else str(st)))
+                              span=span,bytes=size,state=states[st] if st<len(states) else str(st)))
         return dict(max_slots=max_slots,max_bytes=max_bytes,page_bytes=page_bytes,
                     active=active,slots=slots)
 
@@ -149,12 +149,14 @@ class RtosDebug:
         alloc=self.bin_alloc(len(image))
         slot,addr=alloc['slot'],alloc['address']
         freed=False
+        submitted=False
         try:
             for off in range(0,len(image),1008):
                 self.write(addr+off,image[off:off+1008])
             crc=zlib.crc32(image)&0xffffffff
             prep=self.bin_prepare(slot,crc32=crc,writable=writable)
             job=self.submit_call(addr+entry_offset,args,timeout_ms)
+            submitted=True
             res=self.wait_job(job,timeout=timeout_ms/1000+2 if timeout_ms else 0,stream=stream)
             if res['phase']==3:
                 self.acknowledge(job)
@@ -169,7 +171,7 @@ class RtosDebug:
             res['retained']=not freed
             return res
         except Exception:
-            if not keep and not freed:
+            if not keep and not freed and not submitted:
                 try:self.bin_free(slot)
                 except Exception:pass
             raise

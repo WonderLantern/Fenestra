@@ -19,6 +19,8 @@ Before writing `FX_BOOT_CONTROL_ADDRESS` (`0x401ff000`) or staging payload bytes
 | `+20` | `core_stage` (`u32`) | `0` `NONE` (standalone non-Fenestra payload), `1` `LOADER_READ`, `2` `CORE_ENTERED`, `3` `PORT_READ`, `4` `PORT_VALIDATE`, `5` `PORT_COPY`, `6` `PORT_INSTALL`, `7` `PORT_ATTACH`, `8` `COMPLETE` (routes committed **and** essential early attach returned `FX_OK`), `9` `ATTACH_DEFERRED` (`attach()` returned `FX_TIMEOUT` or `FX_INTERRUPTED`) |
 | `+24` | `core_result` (`u32`) | `FxResult` recorded at `core_stage` (`0` = `FX_OK`, or `FX_EMPTY`, `FX_INTEGRITY`, `FX_BOUNDS`, `FX_INTERRUPTED`, `FX_CLOSE`, `FX_IO`, `FX_TIMEOUT`, `FX_ARGUMENT`, `FX_BUDGET`, `FX_BUSY`, `FX_CAPABILITY`, `FX_STATE`) |
 
+**Diagnostic temporal semantics (`R5-03`):** `phase`, `core_stage`, `core_result`, and `FX_BOOT_GATE_READY` are **latched early-boot attempt diagnostics** describing the outcome of the loader worker's single early-boot handoff and attach pass — they are **not** a continuously updated runtime health heartbeat. For example, if early attach times out (`FX_BOOT_STAGE_ATTACH_DEFERRED` / `FX_TIMEOUT`, `FX_BOOT_GATE_READY` clear) and delayed GUI binding or a user-initiated `Activate` succeeds later in the session, these control-page fields remain latched at the early-boot outcome. Inspect live runtime state inside the Fenestra menu or PTP status query rather than treating `core_stage` as live health.
+
 Exact failure and cancellation transitions:
 
 - **No card before worker spawn** (`start()` sees `FX_CARD_MOUNT_FAILED`): returns immediately with `phase == 0` (stock boot, no `ABORT` bit needed).
@@ -46,6 +48,7 @@ Rejection behavior (covered by `tests/card_payload_fixture.c` and `tests/test_ca
 - Truncated or oversized file (`image_bytes != file_bytes - 20`, `< 4`, `> 380,928`, or misaligned/out-of-range `entry_offset`) → `FX_BOUNDS`.
 - Equal-length single-bit or multi-bit corruption in header prefix `[0, 16)` (including aligned, in-range `entry_offset` flips), CRC-32 word `[16, 20)`, or image bytes `[20, 20 + image_bytes)` → `FX_INTEGRITY`.
 - Wrong version / legacy `FNB1` magic (`0x31424e46`) or wrong `header_bytes` → `FX_INTEGRITY` (legacy `FNB1` is rejected in v1.0 so a single-byte header flip cannot downgrade out of CRC-32 verification; re-pack custom raw payloads with `python fenestra.py card-payload`).
+- **Pre-release draft `FNB2` upgrade boundary (`R5-01`):** starting at commit `c9639d5`, the finalized v1.0 `FNB2` CRC-32 covers header prefix `[0, 16)` plus image bytes `[20, 20 + image_bytes)` while keeping `FNB2` magic and `loader_abi = 2` (no dual-CRC fallback branch is kept on the boot path). Earlier unreleased draft builds (e.g. `dc3a19f`, whose CRC-32 covered `[20, 20 + image_bytes)` only) are **not** mixable with `c9639d5`+ `BOOT.BIN` binaries; flash the matching v1.0 card-loader `.zplugin` alongside updating `BOOT.BIN` and `PORTS/P_<TAG6>.BIN` when upgrading from any pre-release draft. Card-only updates apply across builds sharing the finalized v1.0 `FNB2` contract.
 
 Link the image for `0x401a0000` or make it position-independent. The entry must point to a complete instruction within the image. Include initialized data in the image. The payload sets up any uninitialized storage, relocations, or runtime it needs. The loader strips the header before copying and releases the staging allocation before the call.
 
@@ -76,7 +79,7 @@ Merging onto one shared card (inserted into **slot 0 `"A:"`**, exFAT or FAT32):
 
 ```text
 FENESTRA/
-  BOOT.BIN                 # Single shared FNB2 Core (244,588 B image / 244,608 B file)
+  BOOT.BIN                 # Single shared FNB2 Core (244,740 B image / 244,760 B file)
   PORTS/
     P_606D61.BIN           # ZR C1.10 Port (104,984 B; 30,184 B headroom in 135,168 B)
     P_6380DE.BIN           # Z9 C5.32 Port (75,496 B; 59,672 B headroom in 135,168 B)

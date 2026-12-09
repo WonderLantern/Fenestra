@@ -116,6 +116,7 @@ static uint32_t bin_request(FxRtos *s,uint32_t phase,const uint8_t *in,uint32_t 
     }
     if(sub==FX_RTOS_BIN_ALLOC) {
         if(bytes!=4u)return FX_PTP_ARGUMENT;
+        if(atomic_load_explicit(&s->closed,memory_order_acquire))return FX_PTP_BUSY;
         uint32_t req=fx_ptp_get32(in);
         if(!req || req>FX_RTOS_BIN_MAX_BYTES)return FX_PTP_ARGUMENT;
         uint32_t slot=FX_RTOS_BIN_SLOTS;
@@ -125,10 +126,20 @@ static uint32_t bin_request(FxRtos *s,uint32_t phase,const uint8_t *in,uint32_t 
         uint32_t span=(req+4095u)&~4095u;
         void *raw=fx_native_rtos_profile.allocate(span+4096u,0u);
         if(!raw)return FX_PTP_BUSY;
+        if((uintptr_t)raw>UINTPTR_MAX-4095u) {
+            fx_native_rtos_profile.release(raw);return FX_PTP_UNSUPPORTED;
+        }
         uintptr_t aligned=((uintptr_t)raw+4095u)&~(uintptr_t)4095u;
         uint32_t orig_attr=0u;
-        if(fx_native_rtos_profile.mmu_attributes((uint64_t)aligned,&orig_attr)!=0) {
+        if(fx_native_rtos_profile.mmu_attributes((uint64_t)aligned,&orig_attr)!=0 || (orig_attr&1u)) {
             fx_native_rtos_profile.release(raw);return FX_PTP_UNSUPPORTED;
+        }
+        for(uint32_t off=4096u;off<span;off+=4096u) {
+            uint32_t page_attr=0u;
+            if(fx_native_rtos_profile.mmu_attributes((uint64_t)aligned+off,&page_attr)!=0 ||
+               (page_attr&UINT32_C(0x9fffffff))!=(orig_attr&UINT32_C(0x9fffffff))) {
+                fx_native_rtos_profile.release(raw);return FX_PTP_UNSUPPORTED;
+            }
         }
         memset((void *)aligned,0,span);
         FxRtosBinary *b=&s->binaries[slot];
@@ -141,14 +152,22 @@ static uint32_t bin_request(FxRtos *s,uint32_t phase,const uint8_t *in,uint32_t 
         if(bytes!=12u)return FX_PTP_ARGUMENT;
         uint32_t slot=fx_ptp_get32(in),flags=fx_ptp_get32(in+4u),want_crc=fx_ptp_get32(in+8u);
         if(slot>=FX_RTOS_BIN_SLOTS || (flags&~3u))return FX_PTP_ARGUMENT;
-        if(phase!=FX_RTOS_IDLE && phase!=FX_RTOS_DONE)return FX_PTP_BUSY;
+        if(atomic_load_explicit(&s->closed,memory_order_acquire) ||
+           (phase!=FX_RTOS_IDLE && phase!=FX_RTOS_DONE))
+            return FX_PTP_BUSY;
         FxRtosBinary *b=&s->binaries[slot];
         if(b->state==FX_RTOS_BIN_EMPTY)return FX_PTP_ARGUMENT;
         uint32_t actual_crc=bin_crc32((const uint8_t *)(uintptr_t)b->address,b->bytes);
         if((flags&1u) && actual_crc!=want_crc)return FX_PTP_ARGUMENT;
         uint32_t perm=(flags&2u)?2u:3u; /* bit 1: RWX (2); default: RX (3) */
         uint32_t attr=(b->orig_attr&UINT32_C(0x9ffffffc))|perm|UINT32_C(0x20000000);
-        if(fx_native_rtos_profile.mmu_protect(b->address,b->span,attr)!=0)return FX_PTP_UNSUPPORTED;
+        if(fx_native_rtos_profile.mmu_protect(b->address,b->span,attr)!=0) {
+            /* Mark dirty so callers do not execute a half-protected slot and
+             * FREE must restore orig_attr across all roots before release(). */
+            b->state=FX_RTOS_BIN_DIRTY;
+            fx_native_rtos_profile.mmu_invalidate();
+            return FX_PTP_UNSUPPORTED;
+        }
         fx_native_rtos_profile.mmu_invalidate();
         bin_sync_icache(b->address,b->span);
         b->state=FX_RTOS_BIN_RX;
@@ -165,10 +184,13 @@ static uint32_t bin_request(FxRtos *s,uint32_t phase,const uint8_t *in,uint32_t 
             return FX_PTP_BUSY;
         FxRtosBinary *b=&s->binaries[slot];
         if(b->state==FX_RTOS_BIN_EMPTY)return FX_PTP_ARGUMENT;
-        if(b->state==FX_RTOS_BIN_RX) {
+        if(b->state==FX_RTOS_BIN_RX || b->state==FX_RTOS_BIN_DIRTY) {
             uint32_t restore=(b->orig_attr&UINT32_C(0x9fffffff))|UINT32_C(0x20000000);
-            if(fx_native_rtos_profile.mmu_protect(b->address,b->span,restore)!=0)
+            if(fx_native_rtos_profile.mmu_protect(b->address,b->span,restore)!=0) {
+                b->state=FX_RTOS_BIN_DIRTY;
+                fx_native_rtos_profile.mmu_invalidate();
                 return FX_PTP_UNSUPPORTED; /* Retain slot rather than returning RX pages to heap. */
+            }
             fx_native_rtos_profile.mmu_invalidate();
         }
         fx_native_rtos_profile.release(b->raw);
