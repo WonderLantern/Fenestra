@@ -27,7 +27,8 @@ def main():
     if sys.argv[1:2] == ['module']:
         from build_sdk_module import main as build_module
         return build_module(sys.argv[2:])
-    from platform_profiles import FENESTRA_RELEASE, FENESTRA_VERSION
+    from platform_profiles import FENESTRA_RELEASE, FENESTRA_VERSION, PROFILES
+    targets = tuple(PROFILES)
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('-V', '--version', action='version', version=f'Fenestra {FENESTRA_VERSION} ({FENESTRA_RELEASE})')
     commands = p.add_subparsers(dest='command', required=True)
@@ -47,7 +48,7 @@ def main():
     dist.add_argument('--output', type=Path, required=True)
 
     zp_cmd = commands.add_parser('zplugin', help='pack or bundle AnyZCam SAPLUGIN v6/v7 .zplugin files offline')
-    zp_cmd.add_argument('--target', choices=('zr-c110', 'z9-c532'), help='registered target profile for v6 packing')
+    zp_cmd.add_argument('--target', choices=targets, help='registered target profile for v6 packing')
     zp_cmd.add_argument('--original', type=Path, help='stock MAIN/EG or 128 MiB NOR dump for v6 packing')
     zp_cmd.add_argument('--patched', type=Path, help='modified MAIN/EG image for v6 packing')
     zp_cmd.add_argument('--bundle', nargs='+', type=Path, help='combine 1..3 existing v6 .zplugin members into a v7 bundle')
@@ -56,7 +57,7 @@ def main():
     zp_chk = commands.add_parser('zplugin-inspect', help='inspect and optionally replay-verify an AnyZCam .zplugin file')
     zp_chk.add_argument('file', type=Path)
     zp_chk.add_argument('--original', type=Path, help='optional stock MAIN/EG or 128 MiB NOR dump to verify CRC-32 preimages and replay SHA-256')
-    zp_chk.add_argument('--target', choices=('zr-c110', 'z9-c532'), help='optional target profile when --original is a 128 MiB NOR dump or EG+CRC16')
+    zp_chk.add_argument('--target', choices=targets, help='optional target profile when --original is a 128 MiB NOR dump or EG+CRC16')
 
     ranges = commands.add_parser('range-substitution', help='pack multi-version read-only range replacements')
     ranges.add_argument('--manifest', type=Path, required=True)
@@ -65,7 +66,7 @@ def main():
     nor_diff = commands.add_parser('nor-diff', help='generate a self-describing .nor substitution file from original vs patched firmware')
     nor_diff.add_argument('--original', type=Path, required=True)
     nor_diff.add_argument('--patched', type=Path, required=True)
-    nor_diff.add_argument('--target', choices=('zr-c110', 'z9-c532'), help='pin target application_sha256 when diffing standalone SNOR_USER or slice files')
+    nor_diff.add_argument('--target', choices=targets, help='pin target application_sha256 when diffing standalone SNOR_USER or slice files')
     nor_diff.add_argument('--base-offset', type=lambda v: int(v, 0), default=None,
                           help='NOR partition base offset (auto-defaults to 0x160000 for EG/MAIN images)')
     nor_diff.add_argument('--merge-gap', type=int, default=64)
@@ -77,7 +78,7 @@ def main():
     nor_inspect.add_argument('file', type=Path)
 
     nor_wlm = commands.add_parser('nor-module', help='create a lightweight .wlm that declares external .nor file(s)')
-    nor_wlm.add_argument('--target', choices=('zr-c110', 'z9-c532'), required=True)
+    nor_wlm.add_argument('--target', choices=targets, required=True)
     nor_wlm.add_argument('--nor', action='append', required=True, help='relative .nor path under FENESTRA/ (repeatable)')
     nor_wlm.add_argument('--pin', action='append', default=[], help='optional local .nor file(s) to pin exact SHA-256 (matched by order)')
     nor_wlm.add_argument('--optional', action='store_true', help='mark declared .nor files as optional if missing on card')
@@ -85,11 +86,11 @@ def main():
 
     locator = commands.add_parser('locate-profile', help='auto-locate EXPEED 7 firmware bindings and layout by structural signatures')
     locator.add_argument('--firmware', type=Path, required=True)
-    locator.add_argument('--compare-target', choices=('zr-c110', 'z9-c532'))
+    locator.add_argument('--compare-target', choices=targets)
     locator.add_argument('--output', type=Path)
 
     for c in (build, loader, port):
-        c.add_argument('--target', choices=('zr-c110', 'z9-c532'), required=True)
+        c.add_argument('--target', choices=targets, required=True)
         c.add_argument('--firmware', type=Path, required=True,
                        help='unencrypted stock MAIN/EG image, 128 MiB P0 NOR dump, or EG+CRC16 member (no keys needed)')
     build.add_argument('--output', type=Path, required=True)

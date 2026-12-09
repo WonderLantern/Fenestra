@@ -11,31 +11,38 @@ FxResult fx_audio_provider(void *context, const FxProviderClient *owner, uint64_
     FxAudioDevice *d = context;
     if (!d || !owner || !out || !d->driver.query || (bytes && !data))
         return FX_ARGUMENT;
+    /* Require paired lifecycle callbacks so an owned device always has an exit path (AUDIO-02). */
+    if ((d->driver.open != 0) != (d->driver.close != 0) ||
+        (d->driver.start && (!d->driver.open || !d->driver.stop)) ||
+        (d->driver.stop && !d->driver.open))
+        return FX_ARGUMENT;
     uint32_t zero = 0u;
     if (!atomic_compare_exchange_strong_explicit(&d->lock, &zero, 1u, memory_order_acquire,
                                                  memory_order_relaxed))
         return FX_BUSY;
-    FxAudioInfo info = {.abi = FX_AUDIO_ABI, .bytes = sizeof(info)};
-    FxResult r = d->driver.query(d->driver.context, &info);
-    if (r != FX_OK)
-        goto done;
-    info.abi = FX_AUDIO_ABI;
-    info.bytes = sizeof(info);
-    info.operations =
+    const uint32_t ops =
         (1u << FX_AUDIO_QUERY) | (d->driver.open ? 1u << FX_AUDIO_OPEN : 0u) |
         (d->driver.start ? 1u << FX_AUDIO_START : 0u) | (d->driver.stop ? 1u << FX_AUDIO_STOP : 0u) |
         (d->driver.status ? 1u << FX_AUDIO_STATUS : 0u) | (d->driver.control ? 1u << FX_AUDIO_CONTROL : 0u) |
         (d->driver.close ? 1u << FX_AUDIO_CLOSE : 0u);
+    FxAudioInfo info = {.abi = FX_AUDIO_ABI, .bytes = sizeof(info)};
+    FxResult r = FX_OK;
     if (operation == FX_AUDIO_QUERY) {
         if (bytes) {
             r = FX_ARGUMENT;
             goto done;
         }
+        r = d->driver.query(d->driver.context, &info);
+        if (r != FX_OK)
+            goto done;
+        info.abi = FX_AUDIO_ABI;
+        info.bytes = sizeof(info);
+        info.operations = ops;
         memcpy(out->data, &info, sizeof(info));
         out->bytes = sizeof(info);
         goto done;
     }
-    if (operation > FX_AUDIO_CLOSE || !(info.operations & (1u << operation))) {
+    if (operation > FX_AUDIO_CLOSE || !(ops & (1u << operation))) {
         r = FX_CAPABILITY;
         goto done;
     }
@@ -48,6 +55,11 @@ FxResult fx_audio_provider(void *context, const FxProviderClient *owner, uint64_
             r = FX_ARGUMENT;
             goto done;
         }
+        /* Query device capabilities only for QUERY and OPEN so transient/fault
+         * query failures cannot block STOP or CLOSE of an already-owned device (AUDIO-01). */
+        r = d->driver.query(d->driver.context, &info);
+        if (r != FX_OK)
+            goto done;
         FxAudioOpen p;
         memcpy(&p, data, sizeof(p));
         if (d->owner && memcmp(&d->request, &p, sizeof(p))) {

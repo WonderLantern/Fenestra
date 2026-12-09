@@ -56,15 +56,21 @@ static int is_slot0_drive(const char *drive) {
 }
 
 static int extract_entry_name(const uint8_t raw[0x220], char out[64]) {
-    /* Prefer 8.3 ASCII SFN when present (valid on FAT32 even for long/non-ASCII names). */
+    /* Prefer NUL-terminated 8.3 ASCII SFN when present (valid on FAT32 even for
+     * long/non-ASCII names). If SFN bytes are non-ASCII or malformed, fall through
+     * to check whether a valid ASCII UTF-16LE LFN is present (FS-10). */
     if (raw[0] != 0u) {
         size_t n = 0u;
+        int sfn_ok = 1;
         while (n < 12u && raw[n]) {
             uint8_t c = raw[n];
-            if (c < 0x20u || c >= 0x7fu || c == '\\' || c == '/') return 0;
+            if (c < 0x20u || c >= 0x7fu || c == '\\' || c == '/') {
+                sfn_ok = 0;
+                break;
+            }
             out[n++] = (char)c;
         }
-        if (n > 0u && n < 64u) {
+        if (sfn_ok && n > 0u && raw[n] == 0u) {
             out[n] = '\0';
             return 1;
         }

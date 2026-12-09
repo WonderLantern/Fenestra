@@ -3,6 +3,8 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import shutil
+import tempfile
 from platform_profiles import FENESTRA_RELEASE, FENESTRA_VERSION
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -12,7 +14,7 @@ FILES=('LICENSE','EXCEPTIONS.md','NOTICE','src/memory.c','src/stream.c','src/aud
 
 def export(output):
     output=Path(output).resolve()
-    if output.exists():raise ValueError('SDK output must be a new directory')
+    if output.exists() or output.is_symlink():raise ValueError('SDK output must be a new directory')
     names=set(FILES)
     names.update(p.relative_to(ROOT).as_posix() for p in (ROOT/'include').glob('*.h'))
     contents={name:(ROOT/name).read_bytes() for name in sorted(names)}
@@ -32,11 +34,18 @@ def export(output):
         'and `src/audio.c` as optional module-side libraries. '
         'Native callbacks and code remain resident until restart.\n'
     ).encode()
-    output.mkdir(parents=True)
-    for name,data in contents.items():
-        path=output/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
-    manifest={'schema':'fenestra.sdk/v1','version':FENESTRA_VERSION,'files':[{'path':name,'bytes':len(data),'sha256':hashlib.sha256(data).hexdigest()} for name,data in sorted(contents.items())]}
-    (output/'SDK-INVENTORY.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8')
+    output.parent.mkdir(parents=True,exist_ok=True)
+    stage=Path(tempfile.mkdtemp(prefix=f'.{output.name}.stage-',dir=output.parent))
+    try:
+        for name,data in contents.items():
+            path=stage/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
+        manifest={'schema':'fenestra.sdk/v1','version':FENESTRA_VERSION,'files':[{'path':name,'bytes':len(data),'sha256':hashlib.sha256(data).hexdigest()} for name,data in sorted(contents.items())]}
+        (stage/'SDK-INVENTORY.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8')
+        if output.exists() or output.is_symlink():raise ValueError('SDK output must be a new directory')
+        stage.rename(output)
+    except BaseException:
+        shutil.rmtree(stage,ignore_errors=True)
+        raise
     return manifest
 
 def main(argv=None):

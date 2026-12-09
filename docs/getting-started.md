@@ -8,7 +8,7 @@
 
 ## 2. Prepare a workspace
 
-Create local input and build directories in the extracted source tree (both are gitignored):
+Create local input and build directories in the extracted source tree (both are gitignored; keep the build workspace on a host filesystem that supports hard links such as NTFS, ext4, or APFS rather than FAT32/exFAT):
 
 ```text
 inputs/      Unencrypted stock MAIN/EG images or 128 MiB P0 SPI NOR dumps
@@ -80,7 +80,7 @@ python fenestra.py zplugin-inspect build/dist/plugins/zr-fenestra-c110-loader.zp
 
 ## 6. Camera controls and modules
 
-The Fenestra menu provides `Activate`, `Auto activate`, `Safe format` (`On` by default in card-boot mode — a Fenestra-preserving media-cleanup mode that wipes media directories instead of rebuilding the filesystem; switch `Off` when you need a true stock format to repair a card), module management (`Modules`), `USB Debug`, and `Reset settings` (greyed out during normal operation and on raw I/O errors; enabled only when both startup journal slots `S_<TAG6>.0/1` report `FX_INTEGRITY` corruption, restoring defaults with `Auto activate: Off` without touching valid foreign-identity records). WonderLantern hosts module pages. `Auto activate` defaults to `Off`; existing strict-`8.3` per-firmware card settings (`S_<TAG6>.0/1`) live on physical slot 0 (`"A:"`) and remain effective across updates.
+The Fenestra menu provides `Activate`, `Auto activate`, `Safe format` (`On` by default in card-boot mode — a Fenestra-preserving media-cleanup mode that wipes media directories instead of rebuilding the filesystem; switch `Off` when you need a true stock format to repair a card), module management (`Modules`), `USB Debug`, and `Reset settings` (greyed out during normal operation and on raw I/O errors; enabled only when all present startup journal slots `S_<TAG6>.0/1` — whether a sole slot or both slots — report `FX_INTEGRITY` corruption, restoring defaults with `Auto activate: Off` without touching valid foreign-identity records). WonderLantern hosts module pages. `Auto activate` defaults to `Off`; existing strict-`8.3` per-firmware card settings (`S_<TAG6>.0/1`) live on physical slot 0 (`"A:"`) and remain effective across updates.
 
 If an abnormal shutdown leaves `FENESTRA\B_<TAG6>.FLG` on the card, Fenestra suppresses automatic activation on the next boot only; manual `Activate` remains available, and enabling `Auto activate` automatically clears the abnormal-boot flag. Reboot the camera to unload active hooks or return to a clean stock state.
 
@@ -95,7 +95,7 @@ Place `.wlm` modules (keep stems `<= 8` chars for FAT32 cards; FAT32 SFN-mangled
 | LLVM tool not found | Put `clang`, `ld.lld`, `llvm-objcopy`, and `llvm-nm` from the same LLVM installation on `PATH`. |
 | Output directory already exists | Choose a new subdirectory beneath `build/`. |
 | SDK module shown as `Incompatible` | Rebuild with the camera's `--target` (or `--portable` if the module uses only portable EL0 SDK services). |
-| Status shows `Card error` (corrupt journal) | If both `S_<TAG6>.0` and `S_<TAG6>.1` are corrupt (`FX_INTEGRITY`), select `Reset settings` in the Fenestra menu to recreate defaults (`Auto activate: Off`). If a card contains a colliding valid foreign record or you prefer offline recovery, back up and remove only `A:\FENESTRA\S_<TAG6>.0` and `S_<TAG6>.1` on a host computer (if the cause is a card I/O fault, `Reset settings` stays disabled to avoid erasing valid settings). |
+| Status shows `Card error` (corrupt journal) | If all present `S_<TAG6>.0` / `S_<TAG6>.1` slots are corrupt (`FX_INTEGRITY`, whether one slot or both are present), select `Reset settings` in the Fenestra menu to recreate defaults (`Auto activate: Off`). If a card contains a colliding valid foreign record or you prefer offline recovery, back up and remove only `A:\FENESTRA\S_<TAG6>.0` and `S_<TAG6>.1` on a host computer (if the cause is a card I/O fault, `Reset settings` stays disabled to avoid erasing valid settings). |
 | Unexpected native menu or camera behavior | Boot without `FENESTRA/` on the card (card-boot mode) or run AnyZCam **Revert** (`ZFlashKit` / `ZFlashCli revert`) to restore stock NOR flash, then report the model, digest, and reproduction steps. |
 
 Local build directories can contain displaced original firmware instructions and workstation paths. Share only the error message, source revision, and SHA-256 digests rather than uploading `build/`.

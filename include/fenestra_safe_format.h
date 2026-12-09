@@ -42,8 +42,10 @@ typedef struct {
     uint32_t media_dir_count;
 } FxSafeFormatIO;
 
-/* Returns 1 if path is strictly protected (A:\FENESTRA, A:\SAPPLED.BIN, traversal,
- * non-A: drive, or outside allowed media_dirs). */
+/* Returns 1 if path is strictly inside an allowed slot 0 ("A:") media_dirs
+ * subtree (with no ".." traversal or protected prefix). Returns 0 for protected
+ * or disallowed paths (A:\FENESTRA, A:\SAPPLED.BIN, traversal, non-A: drive, or
+ * anything outside allowed media_dirs). */
 int fx_safe_format_path_allowed(const char *path, const char *const *media_dirs, uint32_t count);
 
 /* Returns 1 if format was intercepted (result written to *status_out; caller

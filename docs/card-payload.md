@@ -79,7 +79,7 @@ Merging onto one shared card (inserted into **slot 0 `"A:"`**, exFAT or FAT32):
 
 ```text
 FENESTRA/
-  BOOT.BIN                 # Single shared FNB2 Core (244,740 B image / 244,760 B file)
+  BOOT.BIN                 # Single shared FNB2 Core (244,852 B image / 244,872 B file)
   PORTS/
     P_606D61.BIN           # ZR C1.10 Port (104,984 B; 30,184 B headroom in 135,168 B)
     P_6380DE.BIN           # Z9 C5.32 Port (75,496 B; 59,672 B headroom in 135,168 B)

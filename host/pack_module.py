@@ -179,7 +179,7 @@ def main():
     parser.add_argument("--firmware-sha256", required=True)
     parser.add_argument("--capabilities", default="0")
     parser.add_argument('--entry-abi', choices=('legacy','services','native'), default='legacy')
-    parser.add_argument('--target', choices=('zr-c110', 'z9-c532'), default='zr-c110')
+    parser.add_argument('--target', choices=tuple(PROFILES), default='zr-c110')
     parser.add_argument('--native-stack-bytes', type=lambda x: int(x,0))
     parser.add_argument('--user-stack-bytes', type=lambda x: int(x,0))
     parser.add_argument('--nor', action='append', default=[], help='declare external .nor file relative to FENESTRA/')

@@ -474,6 +474,8 @@ class V10R3HardeningTests(unittest.TestCase):
                 'static int g_dcim_opens = 0;\n'
                 'static int g_inject_non_ascii_lfn = 0;\n'
                 'static int g_inject_overlong_lfn = 0;\n'
+                'static int g_inject_bad_sfn_good_lfn = 0;\n'
+                'static int g_inject_bad_sfn_bad_lfn = 0;\n'
                 'static int g_fenestra_fd = -1;\n'
                 'static int g_dcim_final_fd = -1;\n'
                 'static int ci_eq(const char *a, const char *b) {\n'
@@ -532,6 +534,12 @@ class V10R3HardeningTests(unittest.TestCase):
                 '            raw[14u] = 0x2du; raw[15u] = 0x4eu; /* U+4E2D non-ASCII LFN with empty SFN */\n'
                 '        } else if (g_inject_overlong_lfn && ci_eq(child, "DSC_0001.NEF")) {\n'
                 '            for (size_t k = 0; k < 70u; ++k) raw[14u + k * 2u] = (uint8_t)\'a\';\n'
+                '        } else if (g_inject_bad_sfn_good_lfn && ci_eq(child, "DSC_0001.NEF")) {\n'
+                '            raw[0] = 0xb0u; raw[1] = 0xa1u; raw[2] = 0u;\n'
+                '            for (size_t k = 0; child[k]; ++k) raw[14u + k * 2u] = (uint8_t)child[k];\n'
+                '        } else if (g_inject_bad_sfn_bad_lfn && ci_eq(child, "DSC_0001.NEF")) {\n'
+                '            raw[0] = 0xb0u; raw[1] = 0xa1u; raw[2] = 0u;\n'
+                '            raw[14u] = 0x2du; raw[15u] = 0x4eu;\n'
                 '        } else if (strlen(child) <= 12u) strcpy((char *)raw, child);\n'
                 '        else { for (size_t k = 0; child[k]; ++k) raw[14u + k * 2u] = (uint8_t)child[k]; }\n'
                 '        raw[0x20e] = nd->attr;\n'
@@ -573,6 +581,7 @@ class V10R3HardeningTests(unittest.TestCase):
                 '    g_fenestra_open_rc = 0u; g_fenestra_bad_fd = 0; g_fenestra_close_rc = 0u;\n'
                 '    g_dcim_final_open_rc = 0u; g_dcim_final_bad_fd = 0; g_dcim_final_close_rc = 0u;\n'
                 '    g_dcim_opens = 0; g_inject_non_ascii_lfn = 0; g_inject_overlong_lfn = 0;\n'
+                '    g_inject_bad_sfn_good_lfn = 0; g_inject_bad_sfn_bad_lfn = 0;\n'
                 '    g_fenestra_fd = -1; g_dcim_final_fd = -1;\n'
                 '    add_node("A:\\\\FENESTRA", 1, 0u);\n'
                 '    add_node("A:\\\\FENESTRA\\\\BOOT.BIN", 0, 0u);\n'
@@ -646,6 +655,14 @@ class V10R3HardeningTests(unittest.TestCase):
                 '    assert(fx_safe_format_handle(&io, "A:", &st) == 1 && st != 0u);\n'
                 '    assert(find_node("A:\\\\FENESTRA\\\\BOOT.BIN") >= 0);\n'
                 '    seed_card(); g_inject_overlong_lfn = 1; st = 0u;\n'
+                '    assert(fx_safe_format_handle(&io, "A:", &st) == 1 && st != 0u);\n'
+                '    assert(find_node("A:\\\\FENESTRA\\\\BOOT.BIN") >= 0);\n'
+                '    /* 9. FS-10: non-ASCII OEM SFN falls back to valid ASCII UTF-16LE LFN; both invalid still fails closed */\n'
+                '    seed_card(); g_inject_bad_sfn_good_lfn = 1; st = 99u;\n'
+                '    assert(fx_safe_format_handle(&io, "A:", &st) == 1 && st == 0u);\n'
+                '    assert(find_node("A:\\\\DCIM\\\\100NIKON\\\\DSC_0001.NEF") < 0);\n'
+                '    assert(find_node("A:\\\\FENESTRA\\\\BOOT.BIN") >= 0);\n'
+                '    seed_card(); g_inject_bad_sfn_bad_lfn = 1; st = 0u;\n'
                 '    assert(fx_safe_format_handle(&io, "A:", &st) == 1 && st != 0u);\n'
                 '    assert(find_node("A:\\\\FENESTRA\\\\BOOT.BIN") >= 0);\n'
                 '    /* Confirm zero leaked directory handles */\n'
@@ -1093,6 +1110,133 @@ class V10R3HardeningTests(unittest.TestCase):
             self.assertEqual(comp.returncode, 0, comp.stdout + comp.stderr)
             ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+
+    def test_r6_audio_lifecycle_and_query_fault_isolation(self):
+        """AUDIO-01 / AUDIO-02: reject unpaired audio callbacks and allow STOP/CLOSE when query() fails."""
+        cc = _compiler()
+        build = ROOT / 'build'
+        build.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='r6-audio-', dir=build) as tmp:
+            folder = Path(tmp)
+            src = folder / 'fixture.c'
+            src.write_text(
+                '#define _CRT_SECURE_NO_WARNINGS\n'
+                '#include "fenestra_audio.h"\n'
+                '#include <assert.h>\n'
+                '#include <string.h>\n'
+                'static int g_fail_query = 0, g_stopped = 0, g_closed = 0;\n'
+                'static uint8_t g_stream_buf[256];\n'
+                'static FxResult a_query(void *c, FxAudioInfo *info) {\n'
+                '    (void)c; if (g_fail_query) return FX_IO;\n'
+                '    info->formats = 1u << FX_AUDIO_S16; info->directions = FX_AUDIO_PLAYBACK;\n'
+                '    info->channels_max = 2u; info->rate_min = 48000u; info->rate_max = 48000u;\n'
+                '    info->period_min = 16u; info->period_max = 64u; return FX_OK;\n'
+                '}\n'
+                'static FxResult a_open(void *c, const FxAudioOpen *p, FxStream *s) { (void)c; (void)p; (void)s; return FX_OK; }\n'
+                'static FxResult a_start(void *c) { (void)c; return FX_OK; }\n'
+                'static FxResult a_stop(void *c) { (void)c; ++g_stopped; return FX_OK; }\n'
+                'static FxResult a_close(void *c) { (void)c; ++g_closed; return FX_OK; }\n'
+                'static FxResult a_status(void *c, FxAudioStatus *st) { (void)c; (void)st; return FX_OK; }\n'
+                'static FxResult a_lookup(void *c, uint64_t h, FxStreamInfo *out) {\n'
+                '    (void)c; (void)h; memset(out, 0, sizeof(*out));\n'
+                '    out->owner = 1u; out->generation = 7u; out->payload = sizeof(g_stream_buf);\n'
+                '    out->address = (uintptr_t)g_stream_buf; return FX_OK;\n'
+                '}\n'
+                'int main(void) {\n'
+                '    FxProviderClient owner = {.owner = 1u, .generation = 7u};\n'
+                '    FxServiceReply reply = {0};\n'
+                '    /* AUDIO-02: unpaired lifecycle callback sets rejected with FX_ARGUMENT */\n'
+                '    FxAudioDriver bad[] = {\n'
+                '        {.query = a_query, .open = a_open},\n'
+                '        {.query = a_query, .close = a_close},\n'
+                '        {.query = a_query, .open = a_open, .close = a_close, .start = a_start},\n'
+                '        {.query = a_query, .start = a_start, .stop = a_stop},\n'
+                '        {.query = a_query, .stop = a_stop},\n'
+                '    };\n'
+                '    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {\n'
+                '        FxAudioDevice dev = {.driver = bad[i]};\n'
+                '        assert(fx_audio_provider(&dev, &owner, FX_AUDIO_QUERY, NULL, 0u, &reply) == FX_ARGUMENT);\n'
+                '    }\n'
+                '    /* AUDIO-01: faulted query() after OPEN/START MUST NOT block STATUS, STOP, or CLOSE */\n'
+                '    FxAudioDevice dev = {\n'
+                '        .driver = {.query = a_query, .open = a_open, .start = a_start, .stop = a_stop, .close = a_close, .status = a_status},\n'
+                '        .stream_lookup = a_lookup,\n'
+                '    };\n'
+                '    FxAudioOpen req = {.stream = 1u, .direction = FX_AUDIO_PLAYBACK,\n'
+                '                       .format = {.format = FX_AUDIO_S16, .channels = 2u, .rate = 48000u, .period_frames = 16u}};\n'
+                '    assert(fx_audio_provider(&dev, &owner, FX_AUDIO_OPEN, &req, sizeof(req), &reply) == FX_OK);\n'
+                '    assert(fx_audio_provider(&dev, &owner, FX_AUDIO_START, NULL, 0u, &reply) == FX_OK);\n'
+                '    g_fail_query = 1;\n'
+                '    assert(fx_audio_provider(&dev, &owner, FX_AUDIO_QUERY, NULL, 0u, &reply) == FX_IO);\n'
+                '    assert(fx_audio_provider(&dev, &owner, FX_AUDIO_STATUS, NULL, 0u, &reply) == FX_OK);\n'
+                '    assert(fx_audio_provider(&dev, &owner, FX_AUDIO_STOP, NULL, 0u, &reply) == FX_OK && g_stopped == 1);\n'
+                '    assert(fx_audio_provider(&dev, &owner, FX_AUDIO_CLOSE, NULL, 0u, &reply) == FX_OK && g_closed == 1);\n'
+                '    assert(dev.owner == 0u && dev.state == FX_AUDIO_IDLE);\n'
+                '    return 0;\n'
+                '}\n',
+                encoding='ascii',
+            )
+            exe = folder / 'audio_r6.exe'
+            comp = subprocess.run(
+                [cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                 '-I', 'include', 'src/audio.c', 'src/memory.c', str(src), '-o', str(exe)],
+                cwd=ROOT, capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(comp.returncode, 0, comp.stdout + comp.stderr)
+            ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+
+    def test_r6_build_tools_staging_and_validation(self):
+        """BUILD-01/02/04/05/07/09: staging cleanup on failure, reserved Windows IDs, and PROFILES sync."""
+        import build_sdk_module
+        import export_sdk
+        build = ROOT / 'build'
+        build.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='r6-tools-', dir=build) as tmp:
+            folder = Path(tmp)
+            # BUILD-04: export_sdk leaves neither destination nor staging dir behind on mid-export write failure.
+            sdk_out = folder / 'sdk'
+            orig_write = Path.write_text
+            def boom_inventory(self, *a, **kw):
+                if self.name == 'SDK-INVENTORY.json':
+                    raise OSError('disk full')
+                return orig_write(self, *a, **kw)
+            with mock.patch.object(Path, 'write_text', boom_inventory):
+                with self.assertRaises(OSError):
+                    export_sdk.export(sdk_out)
+            self.assertFalse(sdk_out.exists())
+            self.assertEqual(list(folder.iterdir()), [])
+            # Retry on the exact same path succeeds cleanly.
+            res = export_sdk.export(sdk_out)
+            self.assertTrue((sdk_out / 'SDK-INVENTORY.json').is_file())
+            self.assertGreater(len(res['files']), 10)
+
+            # BUILD-02/05/07/09: bad args and compile failures never leave output-dir or stage behind.
+            bad_c = folder / 'bad.c'
+            bad_c.write_text('int broken( { return ; }\n', encoding='ascii')
+            mod_out = folder / 'mod-out'
+            for reserved in ('con', 'nul', 'com1', 'lpt9'):
+                with self.assertRaises(ValueError):
+                    build_sdk_module.main([str(bad_c), '--id', reserved, '--output-dir', str(mod_out)])
+                self.assertFalse(mod_out.exists())
+            with self.assertRaises(ValueError):
+                build_sdk_module.main([str(bad_c), '--id', 'okmod', '--optional', '1', '--output-dir', str(mod_out)])
+            self.assertFalse(mod_out.exists())
+            with self.assertRaises(SystemExit):
+                build_sdk_module.main([str(bad_c), '--id', 'okmod', '--timeout', '0', '--output-dir', str(mod_out)])
+            self.assertFalse(mod_out.exists())
+            with self.assertRaises(SystemExit):
+                build_sdk_module.main([str(bad_c), '--id', 'okmod', '--native', '--user-stack-bytes', '4096', '--output-dir', str(mod_out)])
+            self.assertFalse(mod_out.exists())
+            if shutil.which('clang') and shutil.which('ld.lld'):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    build_sdk_module.main([str(bad_c), '--id', 'okmod', '--output-dir', str(mod_out)])
+                self.assertFalse(mod_out.exists())
+                self.assertFalse(any(p.name.startswith('.mod-out.stage-') for p in folder.iterdir()))
+
+        # BUILD-01: no hardcoded ('zr-c110', 'z9-c532') choices remain in fenestra.py or host/pack_module.py.
+        for rel in ('fenestra.py', 'host/pack_module.py'):
+            self.assertNotIn("choices=('zr-c110', 'z9-c532')", (ROOT / rel).read_text(encoding='utf-8'))
 
 
 if __name__ == '__main__':
