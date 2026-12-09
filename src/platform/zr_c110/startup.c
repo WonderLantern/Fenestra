@@ -73,6 +73,10 @@ static void worker(void *argument) {
                     s->automatic_attempted=1u;activate(s);
                 }
             }
+            if(command==FX_BOOT_RESET && s->journal.phase==FX_STARTUP_IO_ERROR && s->journal.error==FX_INTEGRITY) {
+                if(fx_startup_reset(&s->journal,&s->io,FX_STARTUP_DEMO)==FX_OK)
+                    s->automatic_attempted=1u;
+            }
             if(command==FX_BOOT_ACTIVATE)activate(s);
             if(command==FX_BOOT_AUTO_TOGGLE || command==FX_BOOT_DEMO_TOGGLE)
                 (void)fx_startup_configure(&s->journal,&s->io,s->journal.desired^
@@ -103,7 +107,7 @@ FxResult fx_c110_startup_start(FxC110Startup *s) {
     return FX_OK;
 }
 FxResult fx_c110_startup_request(FxC110Startup *s,uint32_t command) {
-    if(!s || s->task<=0 || atomic_load(&s->shutdown) || command<1u || command>4u)return FX_STATE;
+    if(!s || s->task<=0 || atomic_load(&s->shutdown) || command<1u || command>FX_BOOT_RESET)return FX_STATE;
     /* Card-ready notification must not be lost behind a pending UI command. */
     if(command==FX_BOOT_INSPECT){atomic_store_explicit(&s->inspect_requested,1u,memory_order_release);return FX_OK;}
     uint32_t empty=0;

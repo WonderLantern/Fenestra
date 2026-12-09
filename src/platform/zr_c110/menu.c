@@ -79,6 +79,7 @@ extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
 #define MODULE_ID (STOCK_TEXT_COUNT+9u)
 #define GUARD_ID (STOCK_TEXT_COUNT+10u)
 #define VALUE_BASE (STOCK_TEXT_COUNT+11u)
+#define RESET_ID (STOCK_TEXT_COUNT+17u)
 #define PLUGIN_LABEL_BASE (STOCK_TEXT_COUNT+18u)
 #define PLUGIN_VALUE_BASE (STOCK_TEXT_COUNT+22u)
 #ifdef FX_C110_CAPTURE_EXPERIMENT
@@ -92,26 +93,27 @@ extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
 #define CUSTOM_TEXT_COUNT LEGACY_TEXT_COUNT
 #endif
 #ifdef FX_C110_FAULT_TEST
-#define ROW_COUNT 5u
+#define ROW_COUNT 6u
 #else
-#define ROW_COUNT 4u
+#define ROW_COUNT 5u
 #endif
 #ifdef FX_PLATFORM_PROFILE
 #undef ROW_COUNT
 #ifdef FX_C110_FAULT_TEST
 #ifdef FX_CARD_PORT_INPUTS
+#define ROW_COUNT 8u
+#else
+#define ROW_COUNT 7u
+#endif
+#else
+#ifdef FX_CARD_PORT_INPUTS
 #define ROW_COUNT 7u
 #else
 #define ROW_COUNT 6u
 #endif
-#else
-#ifdef FX_CARD_PORT_INPUTS
-#define ROW_COUNT 6u
-#else
-#define ROW_COUNT 5u
 #endif
 #endif
-#endif
+_Static_assert(ROW_COUNT<=9u,"ZR menu rows fit");
 #define MAGIC 0x46584331u
 #define FN(a,t) ((t)(uintptr_t)(a))
 
@@ -669,6 +671,14 @@ static uint32_t activate(void *context) {
     return startup_action(FX_BOOT_ACTIVATE);
 }
 static uint32_t auto_toggle(void *context) {(void)context;return startup_action(FX_BOOT_AUTO_TOGGLE);}
+static uint32_t reset_settings(void *context) {
+    (void)context;State *s=state();
+    if(!s)return 0u;
+    if(atomic_load(&s->startup.phase)!=FX_STARTUP_IO_ERROR ||
+       atomic_load(&s->startup.error)!=(uint32_t)FX_INTEGRITY)
+        return 1u;
+    return startup_action(FX_BOOT_RESET);
+}
 #ifdef FX_C110_FAULT_TEST
 static uint32_t module_toggle(void *context) {(void)context;return startup_action(FX_BOOT_DEMO_TOGGLE);}
 #endif
@@ -887,6 +897,7 @@ static int attach(void) {
 #ifdef FX_C110_FAULT_TEST
         FAULT_ID,
 #endif
+        RESET_ID,
         BACK_ID
     };
     for(uint32_t r=0;r<ROW_COUNT;++r) {
@@ -896,10 +907,11 @@ static int attach(void) {
         /* Original inline Setup rows omit bit6 (submenu chevron). Activate
          * is an action/status row; retain its independently bound events. */
         s->rows[r].word[4]&=~UINT32_C(0x40);
-        if(ids[r]!=BACK_ID && ids[r]!=FAULT_ID)
+        if(ids[r]!=BACK_ID && ids[r]!=FAULT_ID && ids[r]!=RESET_ID)
             s->rows[r].word[4]|=1u; /* Original value child, independent of label. */
         s->rows[r].word[6]=ids[r]==ACTIVATE_ID?0x7ff1u:ids[r]==USB_ID?0x7ff3u:
-            ids[r]==AUTO_ID?0x7ff8u:ids[r]==GUARD_ID?0x7ffau:ids[r]==FAULT_ID?0x7ff6u:0x7ff5u;
+            ids[r]==AUTO_ID?0x7ff8u:ids[r]==GUARD_ID?0x7ffau:ids[r]==RESET_ID?0x7ffbu:
+            ids[r]==FAULT_ID?0x7ff6u:0x7ff5u;
 #ifdef FX_PLATFORM_PROFILE
         if(ids[r]==MANAGE_ID){s->rows[r].word[4]|=0x40u;s->rows[r].word[4]&=~1u;s->rows[r].word[6]=0x7ffcu;}
 #endif
@@ -918,6 +930,7 @@ static int attach(void) {
 #ifdef FX_C110_FAULT_TEST
                     ids[r]==FAULT_ID?(uintptr_t)fault_test:
 #endif
+                    ids[r]==RESET_ID?(uintptr_t)reset_settings:
                     FX_PORT_MENU_BACK_CALLBACK;
                 s->row_events[r][i].next=ids[r]==BACK_ID?FX_PORT_MENU_BACK_SELECTOR:FX_PORT_MENU_STAY_SELECTOR;
 #ifdef FX_PLATFORM_PROFILE
@@ -1016,12 +1029,16 @@ void fx_c110_menu_try_attach(void) {
     if(s)(void)fx_c110_startup_start(&s->startup);
 }
 #ifdef FX_CARD_PORT_INPUTS
-void fx_c110_card_port_attach(void) {
+static FxResult wait_boot_ready_status(void);
+FxResult fx_c110_card_port_attach(void) {
     State *s=ensure_early_state();
-    if(!s)return;
-    (void)fx_c110_startup_start(&s->startup);
-    fx_c110_menu_wait_boot_ready();
+    if(!s)return FX_BUDGET;
+    FxResult r=fx_c110_startup_start(&s->startup);
+    if(r!=FX_OK)return r;
+    r=wait_boot_ready_status();
+    /* GUI binding may legally defer until AllAppReadySyncHook / AppFirstStartComplete. */
     fx_c110_menu_try_attach();
+    return r;
 }
 #endif
 
@@ -1144,6 +1161,11 @@ uint32_t fx_c110_menu_row_state(uint32_t row_id,int *enabled) {
 #ifdef FX_CARD_PORT_INPUTS
     case 0x7ffau:return VALUE_BASE+4u;
 #endif
+    case 0x7ffbu:
+        *enabled=!atomic_load(&s->startup.shutdown) &&
+            boot==FX_STARTUP_IO_ERROR &&
+            atomic_load(&s->startup.error)==(uint32_t)FX_INTEGRITY;
+        return 0;
     case 0x7ff4u:*enabled=active;return VALUE_BASE+5u;
     default:return 0;
     }
@@ -1220,6 +1242,7 @@ static void fx_c110_menu_text_impl(int32_t language,int32_t id,const uint16_t **
 #ifdef FX_CARD_PORT_INPUTS
         case GUARD_ID:CHOOSE("Safe format");break;
 #endif
+        case RESET_ID:CHOOSE("Reset settings");break;
 #ifdef FX_PLATFORM_PROFILE
         case MANAGE_ID:CHOOSE("Modules");break;
         case APPS_PREVIOUS_ID:CHOOSE("Previous");break;
@@ -1343,29 +1366,35 @@ void fx_c110_menu_system_event(uint32_t event,int before) {
         (void)fx_c110_startup_request(&s->startup,FX_BOOT_INSPECT);
     }
 }
-void fx_c110_menu_wait_boot_ready(void) {
 #ifdef FX_CARD_PORT_INPUTS
+static FxResult wait_boot_ready_status(void) {
     extern int fx_card_port_boot_aborted(void);
     State *s=state();
-    if(!s || s->startup.task<=0)return;
+    if(!s || s->startup.task<=0)return FX_STATE;
     uint64_t start=0u,hz=0u;
     __asm__ volatile("mrs %0,cntpct_el0; mrs %1,cntfrq_el0":"=r"(start),"=r"(hz));
     uint64_t budget=hz?(hz*8u):0u;
     for(uint32_t step=0u;step<1600u;++step) {
         if(atomic_load_explicit(&s->startup.shutdown,memory_order_acquire) ||
-           fx_card_port_boot_aborted())return;
+           fx_card_port_boot_aborted())return FX_INTERRUPTED;
         if(atomic_load_explicit(&s->startup.boot_inspected,memory_order_acquire)) {
             uint32_t boot=atomic_load_explicit(&s->startup.phase,memory_order_acquire);
-            if(boot!=FX_STARTUP_ARMED && boot!=FX_STARTUP_RUNNING)return;
+            if(boot!=FX_STARTUP_ARMED && boot!=FX_STARTUP_RUNNING)return FX_OK;
             FxC110Demo *demo=atomic_load_explicit(&s->demo,memory_order_acquire);
-            if(!demo || fx_c110_demo_phase(demo)>=5u || fx_c110_modules_ready(demo))return;
+            if(!demo || fx_c110_demo_phase(demo)>=5u || fx_c110_modules_ready(demo))return FX_OK;
         }
         if(budget) {
             uint64_t cur=0u;__asm__ volatile("mrs %0,cntpct_el0":"=r"(cur));
-            if(cur-start>=budget)return;
+            if(cur-start>=budget)return FX_TIMEOUT;
         }
-        if(FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(5u)<0)return;
+        if(FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(5u)<0)return FX_IO;
     }
+    return FX_TIMEOUT;
+}
+#endif
+void fx_c110_menu_wait_boot_ready(void) {
+#ifdef FX_CARD_PORT_INPUTS
+    (void)wait_boot_ready_status();
 #endif
 }
 const uint32_t fx_c110_startup_metadata[]={0x46584231u,1u,offsetof(State,startup),

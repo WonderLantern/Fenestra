@@ -88,8 +88,8 @@ static FxResult read_payload(Fixture *f) {
 
 static Fixture example(const uint32_t *image,uint32_t bytes,uint32_t entry) {
     Fixture f={.bytes=FX_CARD_PAYLOAD_HEADER_BYTES+bytes};
-    FxCardPayloadHeader header={FX_CARD_PAYLOAD_MAGIC,FX_CARD_PAYLOAD_HEADER_BYTES,bytes,entry,
-        fx_card_payload_crc32(image,bytes)};
+    FxCardPayloadHeader header={FX_CARD_PAYLOAD_MAGIC,FX_CARD_PAYLOAD_HEADER_BYTES,bytes,entry,0u};
+    header.crc32=fx_card_payload_header_crc32(&header,image);
     memcpy(f.file,&header,sizeof(header));
     memcpy(f.file+sizeof(header),image,bytes);
     return f;
@@ -110,6 +110,9 @@ int main(void) {
     assert(read_payload(&f)==FX_INTEGRITY && !f.entered && f.released);
     /* Corrupted CRC-32 header word must fail with FX_INTEGRITY. */
     f=example(second,sizeof(second),4u);f.file[16u]^=0x01u;
+    assert(read_payload(&f)==FX_INTEGRITY && !f.entered && f.released);
+    /* Aligned, in-range entry_offset corruption must fail with FX_INTEGRITY (R4-05). */
+    f=example(second,sizeof(second),4u);f.file[12u]=0u;
     assert(read_payload(&f)==FX_INTEGRITY && !f.entered && f.released);
     /* Legacy FNB1 magic (even with 16-byte header) must be rejected with FX_INTEGRITY. */
     f=example(second,sizeof(second),4u);f.file[3u]='1';

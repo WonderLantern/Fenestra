@@ -3,7 +3,7 @@
 #include "fenestra_startup.h"
 #include "fenestra_startup_files.h"
 #include <stdatomic.h>
-enum { FX_BOOT_ACTIVATE=1,FX_BOOT_AUTO_TOGGLE,FX_BOOT_DEMO_TOGGLE,FX_BOOT_INSPECT };
+enum { FX_BOOT_ACTIVATE=1,FX_BOOT_AUTO_TOGGLE,FX_BOOT_DEMO_TOGGLE,FX_BOOT_INSPECT,FX_BOOT_RESET };
 typedef struct {
     FxStartup journal;
     FxStartupIO io;

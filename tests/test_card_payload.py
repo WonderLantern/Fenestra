@@ -16,8 +16,9 @@ from card_payload import ADDRESS, CAPACITY, pack
 class CardPayloadTests(unittest.TestCase):
     def test_format_and_bounds(self):
         image = bytes.fromhex('1f2003d5c0035fd6')
-        crc = zlib.crc32(image) & 0xffffffff
-        self.assertEqual(pack(image,4),struct.pack('<4sIIII',b'FNB2',20,8,4,crc)+image)
+        prefix = struct.pack('<4sIII',b'FNB2',20,8,4)
+        crc = zlib.crc32(image,zlib.crc32(prefix)) & 0xffffffff
+        self.assertEqual(pack(image,4),prefix+struct.pack('<I',crc)+image)
         for entry in (-4,2,8):
             with self.assertRaises(ValueError):
                 pack(image,entry)
@@ -95,14 +96,19 @@ class CardPayloadTests(unittest.TestCase):
                 '#define FX_BOOT_CONTROL_ADDRESS ((uintptr_t)g_test_control)\n'
                 '#define FX_BOOT_ALIAS_ADDRESS ((uintptr_t)g_test_control)\n'
                 '#define FX_PORT_INSTALL_TEST 1\n'
+                '#define FX_PORT_INSTALL_TEST_ATTACH 1\n'
                 '#include "card_boot_native.h"\n'
                 'typedef struct { uint32_t site, before, link, gate; } TestRoute;\n'
                 'static int g_abort_on_map_count = -1;\n'
+                'static int g_abort_on_unmap_at = -1;\n'
                 'static int g_map_calls = 0;\n'
                 'static int g_fail_remap = 0;\n'
                 'static int g_fail_unmap_at = -1;\n'
                 'static int g_unmap_calls = 0;\n'
                 'static int g_wait_calls = 0;\n'
+                'static FxResult g_ensure_alias_rc = FX_OK;\n'
+                'static FxResult g_attach_rc = FX_OK;\n'
+                'FxResult fx_test_port_attach_hook(void) { return g_attach_rc; }\n'
                 'static uintptr_t g_alias_target[4];\n'
                 'static uintptr_t alias_slot(uintptr_t a) { return (a - 0x70060000u) >> 12; }\n'
                 'uintptr_t fx_test_write_ptr(uintptr_t alias_base, uintptr_t off) {\n'
@@ -110,7 +116,7 @@ class CardPayloadTests(unittest.TestCase):
                 '    if (s == 0u) return (uintptr_t)&fx_card_port_phase;\n'
                 '    return g_alias_target[s] + off;\n'
                 '}\n'
-                'FxResult fx_card_boot_ensure_alias(uintptr_t a, uintptr_t b) { (void)a; (void)b; return FX_OK; }\n'
+                'FxResult fx_card_boot_ensure_alias(uintptr_t a, uintptr_t b) { (void)a; (void)b; return g_ensure_alias_rc; }\n'
                 'FxResult fx_card_boot_map_alias(uintptr_t addr, uintptr_t alias) {\n'
                 '    ++g_map_calls;\n'
                 '    if (g_fail_remap && g_map_calls > 3) return FX_IO;\n'
@@ -123,6 +129,9 @@ class CardPayloadTests(unittest.TestCase):
                 '}\n'
                 'FxResult fx_card_boot_unmap_alias(uintptr_t alias) {\n'
                 '    ++g_unmap_calls;\n'
+                '    if (g_unmap_calls == g_abort_on_unmap_at) {\n'
+                '        atomic_fetch_or((_Atomic uint32_t *)(g_test_control + 4u), FX_BOOT_GATE_ABORT | FX_BOOT_GATE_COMMIT_UNCERTAIN);\n'
+                '    }\n'
                 '    if (g_unmap_calls == g_fail_unmap_at) return FX_CLOSE;\n'
                 '    uintptr_t s = alias_slot(alias);\n'
                 '    if (s < 4u) g_alias_target[s] = 0u;\n'
@@ -144,8 +153,9 @@ class CardPayloadTests(unittest.TestCase):
                 '    *(uint32_t *)&g_test_pages[0][0x10] = 0xd503201fu;\n'
                 '    *(uint32_t *)&g_test_pages[1][0x20] = 0xd503201fu;\n'
                 '    *(uint32_t *)(uintptr_t)&fx_card_port_phase = 0u;\n'
-                '    g_abort_on_map_count = -1; g_map_calls = 0; g_fail_remap = 0;\n'
+                '    g_abort_on_map_count = -1; g_abort_on_unmap_at = -1; g_map_calls = 0; g_fail_remap = 0;\n'
                 '    g_fail_unmap_at = -1; g_unmap_calls = 0; g_wait_calls = 0;\n'
+                '    g_ensure_alias_rc = FX_OK; g_attach_rc = FX_OK;\n'
                 '}\n'
                 'int main(void) {\n'
                 '    /* 1. BOOT-04: abort raised concurrently while mapping aliases prevents ANY route write. */\n'
@@ -155,14 +165,21 @@ class CardPayloadTests(unittest.TestCase):
                 '    assert(*(uint32_t *)&g_test_pages[1][0x20] == 0xd503201fu);\n'
                 '    assert(atomic_load(&fx_card_port_phase) == 0u);\n'
                 '    assert(!(atomic_load((_Atomic uint32_t *)(g_test_control + 4u)) & (FX_BOOT_GATE_COMMITTING | FX_BOOT_GATE_COMMITTED)));\n'
-                '    /* 2. BOOT-05: post-write unmap failure reverts BOTH routes cleanly when remap succeeds. */\n'
+                '    /* 1b. R4-01 / T01: abort raised mid-COMMITTING during alias unmap rolls back both routes with no late publication. */\n'
+                '    reset_env(); g_abort_on_unmap_at = 2;\n'
+                '    assert(fx_card_port_install() == FX_INTERRUPTED);\n'
+                '    assert(*(uint32_t *)&g_test_pages[0][0x10] == 0xd503201fu);\n'
+                '    assert(*(uint32_t *)&g_test_pages[1][0x20] == 0xd503201fu);\n'
+                '    assert(atomic_load(&fx_card_port_phase) == 0u);\n'
+                '    assert(!(atomic_load((_Atomic uint32_t *)(g_test_control + 4u)) & (FX_BOOT_GATE_COMMITTING | FX_BOOT_GATE_COMMITTED | FX_BOOT_GATE_ROLLBACK_FAILED)));\n'
+                '    /* 2. BOOT-05 / T02: post-write unmap failure reverts BOTH routes cleanly when remap succeeds. */\n'
                 '    reset_env(); g_fail_unmap_at = 2;\n'
                 '    assert(fx_card_port_install() == FX_CLOSE);\n'
                 '    assert(*(uint32_t *)&g_test_pages[0][0x10] == 0xd503201fu);\n'
                 '    assert(*(uint32_t *)&g_test_pages[1][0x20] == 0xd503201fu);\n'
                 '    assert(atomic_load(&fx_card_port_phase) == 0u);\n'
                 '    assert(!(atomic_load((_Atomic uint32_t *)(g_test_control + 4u)) & (FX_BOOT_GATE_COMMITTING | FX_BOOT_GATE_ROLLBACK_FAILED)));\n'
-                '    /* 3. BOOT-05: if remap also fails during rollback, FX_BOOT_GATE_ROLLBACK_FAILED is recorded. */\n'
+                '    /* 3. BOOT-05 / T02: if remap also fails during rollback, FX_BOOT_GATE_ROLLBACK_FAILED is recorded. */\n'
                 '    reset_env(); g_fail_unmap_at = 2; g_fail_remap = 1;\n'
                 '    assert(fx_card_port_install() == FX_CLOSE);\n'
                 '    assert(atomic_load((_Atomic uint32_t *)(g_test_control + 4u)) & FX_BOOT_GATE_ROLLBACK_FAILED);\n'
@@ -180,6 +197,23 @@ class CardPayloadTests(unittest.TestCase):
                 '    reset_env(); atomic_store((_Atomic uint32_t *)g_test_control, 1u);\n'
                 '    fx_card_port_wait_boot();\n'
                 '    assert(g_wait_calls == 2001);\n'
+                '    /* 6. R4-02 / T03: fx_card_port_attach propagates errors and sets READY only on FX_OK. */\n'
+                '    reset_env(); g_ensure_alias_rc = FX_IO;\n'
+                '    assert(fx_card_port_attach() == FX_IO);\n'
+                '    assert(!(atomic_load((_Atomic uint32_t *)(g_test_control + 4u)) & (FX_BOOT_GATE_ATTACHED | FX_BOOT_GATE_READY)));\n'
+                '    reset_env(); atomic_store((_Atomic uint32_t *)(g_test_control + 4u), FX_BOOT_GATE_ABORT);\n'
+                '    assert(fx_card_port_attach() == FX_INTERRUPTED);\n'
+                '    assert(!(atomic_load((_Atomic uint32_t *)(g_test_control + 4u)) & FX_BOOT_GATE_READY));\n'
+                '    FxResult fail_rcs[3] = {FX_BUDGET, FX_TIMEOUT, FX_INTERRUPTED};\n'
+                '    for (int i = 0; i < 3; ++i) {\n'
+                '        reset_env(); g_attach_rc = fail_rcs[i];\n'
+                '        assert(fx_card_port_attach() == fail_rcs[i]);\n'
+                '        assert(!(atomic_load((_Atomic uint32_t *)(g_test_control + 4u)) & FX_BOOT_GATE_READY));\n'
+                '    }\n'
+                '    reset_env(); g_attach_rc = FX_OK;\n'
+                '    assert(fx_card_port_attach() == FX_OK);\n'
+                '    assert((atomic_load((_Atomic uint32_t *)(g_test_control + 4u)) & (FX_BOOT_GATE_ATTACHED | FX_BOOT_GATE_READY)) == (FX_BOOT_GATE_ATTACHED | FX_BOOT_GATE_READY));\n'
+                '    assert(fx_card_port_attach() == FX_BUSY);\n'
                 '    return 0;\n'
                 '}\n',
                 encoding='ascii',
@@ -188,6 +222,113 @@ class CardPayloadTests(unittest.TestCase):
             compiled = subprocess.run(
                 [compiler,'-std=c11','-Wall','-Wextra','-Werror','-Wconversion','-Wshadow',
                  '-I',str(folder),'-I','include','-I','src',str(harness),'-o',str(binary)],
+                cwd=ROOT,capture_output=True,text=True,timeout=120,
+            )
+            self.assertEqual(compiled.returncode,0,compiled.stdout+compiled.stderr)
+            ran = subprocess.run([str(binary)],cwd=ROOT,capture_output=True,text=True,timeout=10)
+            self.assertEqual(ran.returncode,0,ran.stdout+ran.stderr)
+
+    def test_request_abort_committing_wait_and_uncertain(self):
+        """T01 / R4-01: real src/card_boot_entry.c request_abort() wait bound, wait failure & COMMIT_UNCERTAIN."""
+        compiler = shutil.which('clang') or shutil.which('gcc')
+        if not compiler:
+            self.fail('Clang or GCC is required for the boot entry fixture')
+        build = ROOT/'build'
+        build.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='boot-entry-',dir=build) as tmp:
+            folder = Path(tmp)
+            (folder/'card_boot_profile.h').write_text(
+                'extern uint8_t g_ctrl[4096];\n'
+                'extern uint8_t g_alias[4096];\n'
+                'extern uint8_t fx_boot_application_sha[32];\n'
+                '#undef FX_BOOT_CONTROL_ADDRESS\n'
+                '#undef FX_BOOT_ALIAS_ADDRESS\n'
+                '#define FX_BOOT_CONTROL_ADDRESS ((uintptr_t)g_ctrl)\n'
+                '#define FX_BOOT_ALIAS_ADDRESS ((uintptr_t)g_ctrl)\n'
+                '#define FX_BOOT_DRIVE \'A\'\n'
+                '#define FX_BOOT_TARGET "P_TEST"\n'
+                '#define FX_BOOT_TASK_CREATE ((uintptr_t)0x1000u)\n'
+                '#define FX_BOOT_TASK_RESUME ((uintptr_t)0x1004u)\n'
+                '#define FX_BOOT_SHUTDOWN 1u\n'
+                '#define FX_BOOT_CARD_MOUNT 2u\n'
+                '#define FX_BOOT_CREATE_2ND 3u\n'
+                '#define FX_BOOT_INIT_2ND 4u\n'
+                '#define FX_BOOT_ALL_APP_READY 5u\n'
+                '#define FX_BOOT_APP_READY_SYNC 6u\n'
+                '#define FX_BOOT_APP_READY 7u\n',
+                encoding='ascii',
+            )
+            harness = folder/'harness.c'
+            harness.write_text(
+                '#include <assert.h>\n'
+                '#include <stdatomic.h>\n'
+                '#include <stdint.h>\n'
+                '#include <string.h>\n'
+                '#include "card_boot_native.h"\n'
+                'uint8_t g_ctrl[4096] __attribute__((aligned(4096)));\n'
+                'uint8_t g_alias[4096] __attribute__((aligned(4096)));\n'
+                'uint8_t fx_boot_application_sha[32];\n'
+                'static int g_waits = 0, g_commit_on_wait = -1, g_fail_wait_at = -1;\n'
+                'uint64_t fx_card_boot_original(void *m, uint32_t s) { (void)m; (void)s; return 0u; }\n'
+                'FxResult fx_card_boot_ensure_ddr(uintptr_t a, uint32_t b, uint32_t c) { (void)a; (void)b; (void)c; return FX_OK; }\n'
+                'FxResult fx_card_boot_ensure_alias(uintptr_t a, uintptr_t b) { (void)a; (void)b; return FX_OK; }\n'
+                'FxResult fx_card_boot_map_alias(uintptr_t a, uintptr_t b) { (void)a; (void)b; return FX_OK; }\n'
+                'FxResult fx_card_boot_unmap_alias(uintptr_t a) { (void)a; return FX_OK; }\n'
+                'void fx_card_boot_clean(uintptr_t a, uint32_t b) { (void)a; (void)b; }\n'
+                'void fx_card_boot_sync_instructions(void) {}\n'
+                'FxCardMountState fx_card_boot_mount_state(void *c) { (void)c; return FX_CARD_MOUNT_PENDING; }\n'
+                'uint64_t fx_card_boot_clock_ms(void *c) { (void)c; return 0u; }\n'
+                'void *fx_card_boot_allocate(void *c, uint32_t n) { (void)c; (void)n; return 0; }\n'
+                'void fx_card_boot_release(void *c, void *p) { (void)c; (void)p; }\n'
+                'int32_t fx_card_boot_open(void *c, const char *p, uint32_t m) { (void)c; (void)p; (void)m; return -1; }\n'
+                'uint32_t fx_card_boot_read_native(void *c, int32_t f, void *b, uint32_t m, uint32_t *a) { (void)c; (void)f; (void)b; (void)m; (void)a; return 1u; }\n'
+                'uint32_t fx_card_boot_close(void *c, int32_t f) { (void)c; (void)f; return 0u; }\n'
+                'FxResult fx_card_boot_read(const FxCardBootIO *io, const char *p, uint32_t mn, uint32_t mx, uint32_t mms, uint32_t lms, FxResult (*cb)(void *, const void *, uint32_t), void *ctx) {\n'
+                '    (void)io; (void)p; (void)mn; (void)mx; (void)mms; (void)lms; (void)cb; (void)ctx; return FX_EMPTY;\n'
+                '}\n'
+                'FxResult fx_card_payload_parse(const void *d, uint32_t b, uint32_t c, FxCardPayloadHeader *h) {\n'
+                '    (void)d; (void)b; (void)c; (void)h; return FX_EMPTY;\n'
+                '}\n'
+                'FxResult fx_card_boot_wait_ms(void *c, uint32_t ms) {\n'
+                '    (void)c; (void)ms; ++g_waits;\n'
+                '    if (g_waits == g_commit_on_wait) atomic_store((_Atomic uint32_t *)(g_ctrl + 4u), FX_BOOT_GATE_COMMITTED);\n'
+                '    if (g_waits == g_fail_wait_at) return FX_IO;\n'
+                '    return FX_OK;\n'
+                '}\n'
+                '#include "card_boot_entry.c"\n'
+                'static void reset(uint32_t gate) {\n'
+                '    memset(g_ctrl, 0, sizeof(g_ctrl));\n'
+                '    atomic_store((_Atomic uint32_t *)(g_ctrl + 4u), gate);\n'
+                '    g_waits = 0; g_commit_on_wait = -1; g_fail_wait_at = -1;\n'
+                '}\n'
+                'static uint32_t gate_val(void) { return atomic_load((_Atomic uint32_t *)(g_ctrl + 4u)); }\n'
+                'int main(void) {\n'
+                '    /* 1. Idle gate -> ABORT immediately without waiting or COMMIT_UNCERTAIN */\n'
+                '    reset(0u); request_abort(0);\n'
+                '    assert(g_waits == 0 && gate_val() == FX_BOOT_GATE_ABORT);\n'
+                '    /* 2. COMMITTING resolves to COMMITTED on wait 3 */\n'
+                '    reset(FX_BOOT_GATE_COMMITTING); g_commit_on_wait = 3; request_abort(0);\n'
+                '    assert(g_waits == 3 && gate_val() == FX_BOOT_GATE_COMMITTED);\n'
+                '    reset(FX_BOOT_GATE_COMMITTING); g_commit_on_wait = 2; request_abort(1);\n'
+                '    assert(g_waits == 2 && gate_val() == (FX_BOOT_GATE_COMMITTED | FX_BOOT_GATE_ABORT));\n'
+                '    /* 3. COMMITTING exhausts COMMIT_WAIT_MAX_ITERS (400) -> ABORT | COMMIT_UNCERTAIN */\n'
+                '    reset(FX_BOOT_GATE_COMMITTING); request_abort(0);\n'
+                '    assert(g_waits == 400 && gate_val() == (FX_BOOT_GATE_COMMITTING | FX_BOOT_GATE_ABORT | FX_BOOT_GATE_COMMIT_UNCERTAIN));\n'
+                '    /* 4. wait_ms failure mid-COMMITTING -> ABORT | COMMIT_UNCERTAIN immediately */\n'
+                '    reset(FX_BOOT_GATE_COMMITTING); g_fail_wait_at = 1; request_abort(0);\n'
+                '    assert(g_waits == 1 && gate_val() == (FX_BOOT_GATE_COMMITTING | FX_BOOT_GATE_ABORT | FX_BOOT_GATE_COMMIT_UNCERTAIN));\n'
+                '    /* 5. wait_ms fails just as COMMITTED lands -> no spurious ABORT/COMMIT_UNCERTAIN on timeout path */\n'
+                '    reset(FX_BOOT_GATE_COMMITTING); g_commit_on_wait = 1; g_fail_wait_at = 1; request_abort(0);\n'
+                '    assert(g_waits == 1 && gate_val() == FX_BOOT_GATE_COMMITTED);\n'
+                '    return 0;\n'
+                '}\n',
+                encoding='ascii',
+            )
+            binary = folder/'entry_fixture.exe'
+            compiled = subprocess.run(
+                [compiler,'-std=c11','-Wall','-Wextra','-Werror','-Wconversion','-Wshadow',
+                 '-Wno-unused-function','-I',str(folder),'-I','include','-I','src',
+                 str(harness),'src/memory.c','-o',str(binary)],
                 cwd=ROOT,capture_output=True,text=True,timeout=120,
             )
             self.assertEqual(compiled.returncode,0,compiled.stdout+compiled.stderr)

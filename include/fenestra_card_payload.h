@@ -47,6 +47,8 @@ typedef struct {
 
 _Static_assert(sizeof(FxCardPayloadHeader)==FX_CARD_PAYLOAD_HEADER_BYTES,"Card payload header ABI");
 uint32_t fx_card_payload_crc32(const void *,uint32_t bytes);
+/* IEEE 802.3 CRC-32 over header prefix [0..16) (magic..entry_offset) followed by image bytes. */
+uint32_t fx_card_payload_header_crc32(const FxCardPayloadHeader *,const void *image);
 FxResult fx_card_payload_parse(const void *,uint32_t file_bytes,uint32_t capacity,FxCardPayloadHeader *);
 
 /* The callback borrows the complete, closed file only during its invocation. */

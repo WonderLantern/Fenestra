@@ -91,7 +91,10 @@ static FxResult stage(void *context, const void *data, uint32_t bytes) {
 
 /* Linearize abort against fx_card_port_install()'s FX_BOOT_GATE_COMMITTING section.
  * If the worker is actively writing Port routes, wait (bounded) for commit/rollback
- * to finish before releasing Stage-4 or recording FX_BOOT_GATE_ABORT. */
+ * to finish before releasing Stage-4. If the wait exhausts its bound or delay fails
+ * while COMMITTING is still held, assert FX_BOOT_GATE_ABORT | FX_BOOT_GATE_COMMIT_UNCERTAIN
+ * rather than pretending the worker has stopped cleanly; install() checks ABORT before
+ * publishing fx_card_port_phase = 1 and rolls back routes if it completes late. */
 static void request_abort(int force_after_commit) {
     for (uint32_t i = 0u; i < COMMIT_WAIT_MAX_ITERS; ++i) {
         uint32_t g = atomic_load_explicit(GATE_R, memory_order_acquire);
@@ -110,7 +113,15 @@ static void request_abort(int force_after_commit) {
                 memory_order_acq_rel, memory_order_acquire))
             return;
     }
-    atomic_fetch_or_explicit(GATE_W, FX_BOOT_GATE_ABORT, memory_order_release);
+    uint32_t g = atomic_load_explicit(GATE_R, memory_order_acquire);
+    if (g & FX_BOOT_GATE_COMMITTED) {
+        if (force_after_commit)
+            atomic_fetch_or_explicit(GATE_W, FX_BOOT_GATE_ABORT, memory_order_release);
+        return;
+    }
+    uint32_t bits = FX_BOOT_GATE_ABORT |
+                    ((g & FX_BOOT_GATE_COMMITTING) ? FX_BOOT_GATE_COMMIT_UNCERTAIN : 0u);
+    atomic_fetch_or_explicit(GATE_W, bits, memory_order_release);
 }
 
 static void worker(void *unused) {

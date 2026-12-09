@@ -127,7 +127,7 @@ int main(int argc, char **argv) {
     assert(strcmp(inv_z9.entries[1].id, "shared_app") == 0);
     fx_modules_destroy(&inv_z9);
 
-    /* 3. A forged portable module requesting FX_SDK_NATIVE MUST NOT be skipped as foreign; it MUST fail closed! */
+    /* 3. A forged portable module requesting FX_SDK_NATIVE MUST be isolated and NOT admitted (R4-03 / FS-05). */
     FakeEntry forged_card[] = {
         {"shared_app.wlm", argv[5], file_size(argv[5])},
         {"forged_port.wlm", argv[6], file_size(argv[6])},
@@ -135,10 +135,12 @@ int main(int argc, char **argv) {
     FakeDir dir_forged = {forged_card, 2u, 0u, 0};
     FxModuleDirectory io_forged = {&dir_forged, fake_open, fake_next, fake_close, fake_read};
     FxModuleInventory inv_forged = {0};
-    assert(fx_modules_discover(&io_forged, zr_id, FX_SDK_CAPS, scratch, sizeof(scratch), &inv_forged, mem) == FX_CAPABILITY);
-    assert(inv_forged.count == 0u);
+    assert(fx_modules_discover(&io_forged, zr_id, FX_SDK_CAPS, scratch, sizeof(scratch), &inv_forged, mem) == FX_OK);
+    assert(inv_forged.count == 1u);
+    assert(strcmp(inv_forged.entries[0].id, "shared_app") == 0);
+    fx_modules_destroy(&inv_forged);
 
-    /* 4. A corrupt local module MUST still fail closed with FX_INTEGRITY! */
+    /* 4. A corrupt local module MUST be isolated and NOT block valid siblings (R4-03 / FS-05). */
     FakeEntry corrupt_card[] = {
         {"shared_app.wlm", argv[5], file_size(argv[5])},
         {"corrupt_zr.wlm", argv[7], file_size(argv[7])},
@@ -146,8 +148,10 @@ int main(int argc, char **argv) {
     FakeDir dir_corrupt = {corrupt_card, 2u, 0u, 0};
     FxModuleDirectory io_corrupt = {&dir_corrupt, fake_open, fake_next, fake_close, fake_read};
     FxModuleInventory inv_corrupt = {0};
-    assert(fx_modules_discover(&io_corrupt, zr_id, FX_SDK_CAPS, scratch, sizeof(scratch), &inv_corrupt, mem) == FX_INTEGRITY);
-    assert(inv_corrupt.count == 0u);
+    assert(fx_modules_discover(&io_corrupt, zr_id, FX_SDK_CAPS, scratch, sizeof(scratch), &inv_corrupt, mem) == FX_OK);
+    assert(inv_corrupt.count == 1u);
+    assert(strcmp(inv_corrupt.entries[0].id, "shared_app") == 0);
+    fx_modules_destroy(&inv_corrupt);
 
     return 0;
 }

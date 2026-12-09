@@ -407,6 +407,17 @@ class V10R3HardeningTests(unittest.TestCase):
                 'static DirHandle g_dirs[8];\n'
                 'static int g_enabled = 1;\n'
                 'static int g_fail_unlink_locked = 0;\n'
+                'static uint32_t g_fenestra_open_rc = 0u;\n'
+                'static int g_fenestra_bad_fd = 0;\n'
+                'static uint32_t g_fenestra_close_rc = 0u;\n'
+                'static uint32_t g_dcim_final_open_rc = 0u;\n'
+                'static int g_dcim_final_bad_fd = 0;\n'
+                'static uint32_t g_dcim_final_close_rc = 0u;\n'
+                'static int g_dcim_opens = 0;\n'
+                'static int g_inject_non_ascii_lfn = 0;\n'
+                'static int g_inject_overlong_lfn = 0;\n'
+                'static int g_fenestra_fd = -1;\n'
+                'static int g_dcim_final_fd = -1;\n'
                 'static int ci_eq(const char *a, const char *b) {\n'
                 '    while (*a && *b) { if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0; ++a; ++b; }\n'
                 '    return *a == *b;\n'
@@ -426,9 +437,22 @@ class V10R3HardeningTests(unittest.TestCase):
                 'static void *m_alloc(uint32_t n, uint32_t f) { (void)f; return malloc(n); }\n'
                 'static void m_free(void *p) { free(p); }\n'
                 'static uint32_t m_dopen(const char *p, int32_t *fd) {\n'
+                '    if (ci_eq(p, "A:\\\\FENESTRA")) {\n'
+                '        if (g_fenestra_open_rc) return g_fenestra_open_rc;\n'
+                '        if (g_fenestra_bad_fd) { *fd = -1; return 0u; }\n'
+                '    }\n'
+                '    int is_dcim = ci_eq(p, "A:\\\\DCIM");\n'
+                '    if (is_dcim) ++g_dcim_opens;\n'
+                '    if (is_dcim && g_dcim_opens == 2) {\n'
+                '        if (g_dcim_final_open_rc) return g_dcim_final_open_rc;\n'
+                '        if (g_dcim_final_bad_fd) { *fd = -1; return 0u; }\n'
+                '    }\n'
                 '    int idx = find_node(p); if (idx < 0 || !g_nodes[idx].is_dir) return FX_SAFE_FORMAT_MISSING;\n'
                 '    for (int i = 0; i < 8; ++i) if (!g_dirs[i].open) {\n'
-                '        g_dirs[i].open = 1; strcpy(g_dirs[i].dir, p); g_dirs[i].cursor = 0; *fd = i; return 0u;\n'
+                '        g_dirs[i].open = 1; strcpy(g_dirs[i].dir, p); g_dirs[i].cursor = 0; *fd = i;\n'
+                '        if (ci_eq(p, "A:\\\\FENESTRA")) g_fenestra_fd = i;\n'
+                '        if (is_dcim && g_dcim_opens == 2) g_dcim_final_fd = i;\n'
+                '        return 0u;\n'
                 '    }\n'
                 '    return FX_SAFE_FORMAT_ERROR;\n'
                 '}\n'
@@ -446,14 +470,23 @@ class V10R3HardeningTests(unittest.TestCase):
                 '        const char *child = nd->path + dlen + 1u;\n'
                 '        if (strchr(child, \'\\\\\')) continue;\n'
                 '        /* Populate UTF-16LE LFN (exFAT style) for long names and SFN for <= 12 chars. */\n'
-                '        if (strlen(child) <= 12u) strcpy((char *)raw, child);\n'
+                '        if (g_inject_non_ascii_lfn && ci_eq(child, "DSC_0001.NEF")) {\n'
+                '            raw[14u] = 0x2du; raw[15u] = 0x4eu; /* U+4E2D non-ASCII LFN with empty SFN */\n'
+                '        } else if (g_inject_overlong_lfn && ci_eq(child, "DSC_0001.NEF")) {\n'
+                '            for (size_t k = 0; k < 70u; ++k) raw[14u + k * 2u] = (uint8_t)\'a\';\n'
+                '        } else if (strlen(child) <= 12u) strcpy((char *)raw, child);\n'
                 '        else { for (size_t k = 0; child[k]; ++k) raw[14u + k * 2u] = (uint8_t)child[k]; }\n'
                 '        raw[0x20e] = nd->attr;\n'
                 '        return 0u;\n'
                 '    }\n'
                 '    return FX_SAFE_FORMAT_DIR_END;\n'
                 '}\n'
-                'static uint32_t m_dclose(int32_t fd) { g_dirs[fd].open = 0; return 0u; }\n'
+                'static uint32_t m_dclose(int32_t fd) {\n'
+                '    g_dirs[fd].open = 0;\n'
+                '    if (fd == g_fenestra_fd) { g_fenestra_fd = -1; if (g_fenestra_close_rc) return g_fenestra_close_rc; }\n'
+                '    if (fd == g_dcim_final_fd) { g_dcim_final_fd = -1; if (g_dcim_final_close_rc) return g_dcim_final_close_rc; }\n'
+                '    return 0u;\n'
+                '}\n'
                 'static uint32_t m_setattr(const char *p, uint32_t a) {\n'
                 '    int idx = find_node(p); if (idx < 0) return FX_SAFE_FORMAT_MISSING;\n'
                 '    if (g_fail_unlink_locked) return FX_SAFE_FORMAT_ERROR;\n'
@@ -479,6 +512,10 @@ class V10R3HardeningTests(unittest.TestCase):
                 'static void seed_card(void) {\n'
                 '    memset(g_nodes, 0, sizeof(g_nodes)); memset(g_dirs, 0, sizeof(g_dirs));\n'
                 '    g_enabled = 1; g_fail_unlink_locked = 0;\n'
+                '    g_fenestra_open_rc = 0u; g_fenestra_bad_fd = 0; g_fenestra_close_rc = 0u;\n'
+                '    g_dcim_final_open_rc = 0u; g_dcim_final_bad_fd = 0; g_dcim_final_close_rc = 0u;\n'
+                '    g_dcim_opens = 0; g_inject_non_ascii_lfn = 0; g_inject_overlong_lfn = 0;\n'
+                '    g_fenestra_fd = -1; g_dcim_final_fd = -1;\n'
                 '    add_node("A:\\\\FENESTRA", 1, 0u);\n'
                 '    add_node("A:\\\\FENESTRA\\\\BOOT.BIN", 0, 0u);\n'
                 '    add_node("A:\\\\FENESTRA\\\\PORTS", 1, 0u);\n'
@@ -531,6 +568,28 @@ class V10R3HardeningTests(unittest.TestCase):
                 '    seed_card(); g_fail_unlink_locked = 1; st = 0u;\n'
                 '    assert(fx_safe_format_handle(&io, "A:", &st) == 1 && st != 0u);\n'
                 '    assert(find_node("A:\\\\FENESTRA\\\\BOOT.BIN") >= 0);\n'
+                '    /* 6. R4-06 / T08: non-missing probe error, bad fd, or probe close error fails closed (NO stock format) */\n'
+                '    seed_card(); g_fenestra_open_rc = FX_SAFE_FORMAT_ERROR; st = 0u;\n'
+                '    assert(fx_safe_format_handle(&io, "A:", &st) == 1 && st == FX_SAFE_FORMAT_ERROR);\n'
+                '    seed_card(); g_fenestra_bad_fd = 1; st = 0u;\n'
+                '    assert(fx_safe_format_handle(&io, "A:", &st) == 1 && st != 0u);\n'
+                '    seed_card(); g_fenestra_close_rc = UINT32_C(0x80002001); st = 0u;\n'
+                '    assert(fx_safe_format_handle(&io, "A:", &st) == 1 && st == UINT32_C(0x80002001));\n'
+                '    assert(find_node("A:\\\\DCIM\\\\100NIKON\\\\DSC_0001.NEF") >= 0);\n'
+                '    /* 7. R4-08 / T09: final DCIM open error, bad fd, or close error propagates (no false OK) */\n'
+                '    seed_card(); g_dcim_final_open_rc = FX_SAFE_FORMAT_ERROR; st = 0u;\n'
+                '    assert(fx_safe_format_handle(&io, "A:", &st) == 1 && st == FX_SAFE_FORMAT_ERROR);\n'
+                '    seed_card(); g_dcim_final_bad_fd = 1; st = 0u;\n'
+                '    assert(fx_safe_format_handle(&io, "A:", &st) == 1 && st != 0u);\n'
+                '    seed_card(); g_dcim_final_close_rc = UINT32_C(0x80002002); st = 0u;\n'
+                '    assert(fx_safe_format_handle(&io, "A:", &st) == 1 && st == UINT32_C(0x80002002));\n'
+                '    /* 8. R4-09 / T11: non-ASCII or >63-char LFN fails closed while preserving FENESTRA */\n'
+                '    seed_card(); g_inject_non_ascii_lfn = 1; st = 0u;\n'
+                '    assert(fx_safe_format_handle(&io, "A:", &st) == 1 && st != 0u);\n'
+                '    assert(find_node("A:\\\\FENESTRA\\\\BOOT.BIN") >= 0);\n'
+                '    seed_card(); g_inject_overlong_lfn = 1; st = 0u;\n'
+                '    assert(fx_safe_format_handle(&io, "A:", &st) == 1 && st != 0u);\n'
+                '    assert(find_node("A:\\\\FENESTRA\\\\BOOT.BIN") >= 0);\n'
                 '    /* Confirm zero leaked directory handles */\n'
                 '    for (int i = 0; i < 8; ++i) assert(!g_dirs[i].open);\n'
                 '    return 0;\n'
@@ -541,6 +600,436 @@ class V10R3HardeningTests(unittest.TestCase):
             comp = subprocess.run(
                 [cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
                  '-I', 'include', 'src/card_safe_format.c', 'src/memory.c', str(src), '-o', str(exe)],
+                cwd=ROOT, capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(comp.returncode, 0, comp.stdout + comp.stderr)
+            ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+
+    def test_r4_03_discovery_activation_isolation(self):
+        """T05 / R4-03: fx_modules_discover_accounted isolates duplicates regardless of order and bad packages."""
+        cc = _compiler()
+        build = ROOT / 'build'
+        build.mkdir(exist_ok=True)
+        fw_zr = bytes.fromhex(PROFILES['zr-c110']['module_identity'])
+        fw_z9 = bytes.fromhex(PROFILES['z9-c532']['module_identity'])
+        code = bytes.fromhex('c0035fd6') * 4
+        good_pkg = _emit_package([(0, code, len(code), 5, 16)], [], 0, fw_zr, 0, entry_abi=1, explicit_stacks=False)
+        foreign_pkg = _emit_package([(0, code, len(code), 5, 16)], [], 0, fw_z9, 0, entry_abi=1, explicit_stacks=False)
+        corrupt_pkg = bytearray(good_pkg)
+        corrupt_pkg[-1] ^= 0xff
+        with tempfile.TemporaryDirectory(prefix='r4-disc-', dir=build) as tmp:
+            folder = Path(tmp)
+            p_good = folder / 'good.wlm'
+            p_foreign = folder / 'foreign.wlm'
+            p_corrupt = folder / 'corrupt.wlm'
+            p_good.write_bytes(good_pkg)
+            p_foreign.write_bytes(foreign_pkg)
+            p_corrupt.write_bytes(bytes(corrupt_pkg))
+            src = folder / 'fixture.c'
+            src.write_text(
+                '#define _CRT_SECURE_NO_WARNINGS\n'
+                '#include "fenestra_module.h"\n'
+                '#include "fenestra_services.h"\n'
+                '#include <assert.h>\n'
+                '#include <stdio.h>\n'
+                '#include <stdlib.h>\n'
+                '#include <string.h>\n'
+                'typedef struct { const char *name; const char *path; uint64_t bytes; } Entry;\n'
+                'typedef struct { const Entry *items; uint32_t count, cursor; int open; FxResult read_err, close_err; } Dir;\n'
+                'static size_t g_allocs = 0, g_frees = 0;\n'
+                'static void *m_alloc(void *c, uint32_t n) { (void)c; ++g_allocs; return malloc(n); }\n'
+                'static void m_free(void *c, void *p) { (void)c; if (p) ++g_frees; free(p); }\n'
+                'static FxResult d_open(void *c) { Dir *d = c; d->cursor = 0u; d->open = 1; return FX_OK; }\n'
+                'static FxResult d_next(void *c, FxModuleDirectoryEntry *out) {\n'
+                '    Dir *d = c; if (d->cursor >= d->count) return FX_EMPTY;\n'
+                '    memset(out, 0, sizeof(*out));\n'
+                '    strncpy(out->name, d->items[d->cursor].name, 31u);\n'
+                '    out->bytes = d->items[d->cursor].bytes; ++d->cursor; return FX_OK;\n'
+                '}\n'
+                'static FxResult d_close(void *c) { Dir *d = c; d->open = 0; return d->close_err; }\n'
+                'static FxResult d_read(void *c, const char *name, uint8_t *buf, uint32_t cap, uint32_t *actual) {\n'
+                '    Dir *d = c; if (d->read_err != FX_OK) return d->read_err;\n'
+                '    for (uint32_t i = 0u; i < d->count; ++i) if (!strcmp(d->items[i].name, name)) {\n'
+                '        FILE *f = fopen(d->items[i].path, "rb"); if (!f) return FX_IO;\n'
+                '        size_t n = fread(buf, 1u, cap, f); fclose(f);\n'
+                '        *actual = (uint32_t)n; return FX_OK;\n'
+                '    }\n'
+                '    return FX_EMPTY;\n'
+                '}\n'
+                'static void parse_hex(const char *s, uint8_t out[32]) {\n'
+                '    for (int i = 0; i < 32; ++i) {\n'
+                '        unsigned v = 0u; assert(sscanf(s + i * 2, "%2x", &v) == 1); out[i] = (uint8_t)v;\n'
+                '    }\n'
+                '}\n'
+                'static uint64_t fsize(const char *p) {\n'
+                '    FILE *f = fopen(p, "rb"); assert(f); fseek(f, 0, SEEK_END);\n'
+                '    long n = ftell(f); fclose(f); assert(n > 0); return (uint64_t)n;\n'
+                '}\n'
+                'int main(int argc, char **argv) {\n'
+                '    assert(argc == 5);\n'
+                '    uint8_t fw[32]; parse_hex(argv[1], fw);\n'
+                '    uint64_t sg = fsize(argv[2]), sf = fsize(argv[3]), sc = fsize(argv[4]);\n'
+                '    FxIndexMemory mem = {0, m_alloc, m_free};\n'
+                '    uint8_t scratch[16384];\n'
+                '    /* 1. dup.wlm BEFORE dup.wlm.disabled + good.wlm -> ONLY good activates */\n'
+                '    Entry e1[] = {{"dup.wlm", argv[2], sg}, {"good.wlm", argv[2], sg}, {"dup.wlm.disabled", argv[2], sg}};\n'
+                '    Dir d1 = {e1, 3u, 0u, 0, FX_OK, FX_OK};\n'
+                '    FxModuleDirectory io1 = {&d1, d_open, d_next, d_close, d_read};\n'
+                '    FxModuleInventory inv = {0};\n'
+                '    assert(fx_modules_discover(&io1, fw, FX_SDK_CAPS, scratch, sizeof(scratch), &inv, mem) == FX_OK);\n'
+                '    assert(inv.count == 1u && !strcmp(inv.entries[0].id, "good"));\n'
+                '    uint32_t slot = 99u;\n'
+                '    assert(fx_module_index_find(&inv.index, "good", &slot) == FX_OK && slot == 0u);\n'
+                '    assert(fx_module_index_find(&inv.index, "dup", &slot) == FX_EMPTY);\n'
+                '    fx_modules_destroy(&inv);\n'
+                '    /* 2. dup.wlm.disabled BEFORE dup.wlm + good.wlm -> ONLY good activates */\n'
+                '    Entry e2[] = {{"dup.wlm.disabled", argv[2], sg}, {"dup.wlm", argv[2], sg}, {"good.wlm", argv[2], sg}};\n'
+                '    Dir d2 = {e2, 3u, 0u, 0, FX_OK, FX_OK};\n'
+                '    FxModuleDirectory io2 = {&d2, d_open, d_next, d_close, d_read};\n'
+                '    assert(fx_modules_discover(&io2, fw, FX_SDK_CAPS, scratch, sizeof(scratch), &inv, mem) == FX_OK);\n'
+                '    assert(inv.count == 1u && !strcmp(inv.entries[0].id, "good"));\n'
+                '    fx_modules_destroy(&inv);\n'
+                '    /* 3. Only conflicted pair -> FX_OK, count==0, cleanly freed inventory */\n'
+                '    Entry e3[] = {{"dup.wlm", argv[2], sg}, {"dup.wlm.disabled", argv[2], sg}};\n'
+                '    Dir d3 = {e3, 2u, 0u, 0, FX_OK, FX_OK};\n'
+                '    FxModuleDirectory io3 = {&d3, d_open, d_next, d_close, d_read};\n'
+                '    assert(fx_modules_discover(&io3, fw, FX_SDK_CAPS, scratch, sizeof(scratch), &inv, mem) == FX_OK);\n'
+                '    assert(inv.count == 0u && inv.entries == NULL && inv.index.records == NULL);\n'
+                '    /* 4. corrupt + foreign + oversized + good -> ONLY good activates */\n'
+                '    Entry e4[] = {{"corrupt.wlm", argv[4], sc}, {"foreign.wlm", argv[3], sf}, {"tiny.wlm", argv[2], 16u}, {"good.wlm", argv[2], sg}};\n'
+                '    Dir d4 = {e4, 4u, 0u, 0, FX_OK, FX_OK};\n'
+                '    FxModuleDirectory io4 = {&d4, d_open, d_next, d_close, d_read};\n'
+                '    assert(fx_modules_discover(&io4, fw, FX_SDK_CAPS, scratch, sizeof(scratch), &inv, mem) == FX_OK);\n'
+                '    assert(inv.count == 1u && !strcmp(inv.entries[0].id, "good"));\n'
+                '    fx_modules_destroy(&inv);\n'
+                '    /* 5. Global read FX_IO aborts whole discovery */\n'
+                '    Entry e5[] = {{"good.wlm", argv[2], sg}};\n'
+                '    Dir d5 = {e5, 1u, 0u, 0, FX_IO, FX_OK};\n'
+                '    FxModuleDirectory io5 = {&d5, d_open, d_next, d_close, d_read};\n'
+                '    assert(fx_modules_discover(&io5, fw, FX_SDK_CAPS, scratch, sizeof(scratch), &inv, mem) == FX_IO && inv.count == 0u);\n'
+                '    /* 6. Global close FX_CLOSE aborts whole discovery */\n'
+                '    Dir d6 = {e5, 1u, 0u, 0, FX_OK, FX_CLOSE};\n'
+                '    FxModuleDirectory io6 = {&d6, d_open, d_next, d_close, d_read};\n'
+                '    assert(fx_modules_discover(&io6, fw, FX_SDK_CAPS, scratch, sizeof(scratch), &inv, mem) == FX_CLOSE && inv.count == 0u);\n'
+                '    assert(g_allocs == g_frees);\n'
+                '    return 0;\n'
+                '}\n',
+                encoding='ascii',
+            )
+            exe = folder / 'disc.exe'
+            comp = subprocess.run(
+                [cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                 '-I', 'include', 'src/module.c', 'src/services.c', 'src/sha256.c', 'src/memory.c',
+                 str(src), '-o', str(exe)],
+                cwd=ROOT, capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(comp.returncode, 0, comp.stdout + comp.stderr)
+            ran = subprocess.run(
+                [str(exe), PROFILES['zr-c110']['module_identity'], str(p_good), str(p_foreign), str(p_corrupt)],
+                capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+
+    def test_r4_04_startup_service_reset_command(self):
+        """T06 / R4-04: FX_START_RESET recovers dual-corrupt slots, ignores FX_IO, and preserves foreign records."""
+        cc = _compiler()
+        build = ROOT / 'build'
+        build.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='r4-reset-', dir=build) as tmp:
+            folder = Path(tmp)
+            src = folder / 'fixture.c'
+            src.write_text(
+                '#define _CRT_SECURE_NO_WARNINGS\n'
+                '#include "fenestra_startup_service.h"\n'
+                '#include <assert.h>\n'
+                '#include <string.h>\n'
+                'typedef struct { int present; uint8_t data[65]; uint32_t size; } Slot;\n'
+                'static Slot g_slots[3];\n'
+                'static FxResult g_force_read_err = FX_OK;\n'
+                'static int g_removes = 0;\n'
+                'static FxResult s_read(void *c, uint32_t id, uint8_t *out, uint32_t cap, uint32_t *n) {\n'
+                '    (void)c; if (g_force_read_err != FX_OK) return g_force_read_err;\n'
+                '    if (!g_slots[id].present) return FX_EMPTY;\n'
+                '    uint32_t k = g_slots[id].size; if (k > cap) k = cap;\n'
+                '    memcpy(out, g_slots[id].data, k); *n = k; return FX_OK;\n'
+                '}\n'
+                'static FxResult s_create(void *c, uint32_t id, const uint8_t *in, uint32_t n) {\n'
+                '    (void)c; if (g_slots[id].present) return FX_INTEGRITY;\n'
+                '    memcpy(g_slots[id].data, in, n); g_slots[id].size = n; g_slots[id].present = 1; return FX_OK;\n'
+                '}\n'
+                'static FxResult s_remove(void *c, uint32_t id) {\n'
+                '    (void)c; ++g_removes; if (!g_slots[id].present) return FX_EMPTY;\n'
+                '    g_slots[id].present = 0; g_slots[id].size = 0; return FX_OK;\n'
+                '}\n'
+                'static FxResult b_ok(void *c) { (void)c; return FX_OK; }\n'
+                'static uint64_t b_tok(void *c) { (void)c; return 42u; }\n'
+                'int main(void) {\n'
+                '    FxStartupBackend be = {0, b_ok, b_ok, b_ok, b_tok};\n'
+                '    FxStartupIO io = {0, s_read, s_create, s_remove};\n'
+                '    /* 1. Dual-corrupt slots -> FX_START_RESET recovers to READY with Auto=Off */\n'
+                '    memset(g_slots, 0, sizeof(g_slots)); g_force_read_err = FX_OK; g_removes = 0;\n'
+                '    g_slots[FX_STARTUP_CFG0].present = 1; g_slots[FX_STARTUP_CFG0].size = 64u;\n'
+                '    memset(g_slots[FX_STARTUP_CFG0].data, 0xaa, 64u);\n'
+                '    g_slots[FX_STARTUP_CFG1].present = 1; g_slots[FX_STARTUP_CFG1].size = 16u;\n'
+                '    memset(g_slots[FX_STARTUP_CFG1].data, 0x55, 16u);\n'
+                '    FxStartupService svc; fx_startup_service_init(&svc, 532u, be); svc.io = io;\n'
+                '    fx_startup_service_tick(&svc);\n'
+                '    assert(atomic_load(&svc.phase) == FX_STARTUP_IO_ERROR && atomic_load(&svc.error) == (uint32_t)FX_INTEGRITY);\n'
+                '    assert(fx_startup_service_request(&svc, FX_START_RESET) == FX_OK);\n'
+                '    fx_startup_service_tick(&svc);\n'
+                '    assert(atomic_load(&svc.phase) == FX_STARTUP_READY && atomic_load(&svc.error) == (uint32_t)FX_OK);\n'
+                '    assert(atomic_load(&svc.desired) == FX_STARTUP_DEMO && svc.automatic_attempted == 1u);\n'
+                '    /* 2. Transient FX_IO error -> FX_START_RESET MUST NOT remove any slot */\n'
+                '    g_force_read_err = FX_IO; g_removes = 0;\n'
+                '    fx_startup_service_init(&svc, 532u, be); svc.io = io;\n'
+                '    fx_startup_service_tick(&svc);\n'
+                '    assert(atomic_load(&svc.phase) == FX_STARTUP_IO_ERROR && atomic_load(&svc.error) == (uint32_t)FX_IO);\n'
+                '    assert(fx_startup_service_request(&svc, FX_START_RESET) == FX_OK);\n'
+                '    fx_startup_service_tick(&svc);\n'
+                '    assert(g_removes == 0 && atomic_load(&svc.phase) == FX_STARTUP_IO_ERROR);\n'
+                '    /* 3. Valid foreign-identity config slot -> FX_START_RESET refuses & keeps slot intact */\n'
+                '    g_force_read_err = FX_OK; g_removes = 0;\n'
+                '    uint8_t saved_cfg[64]; memcpy(saved_cfg, g_slots[FX_STARTUP_CFG0].data, 64u);\n'
+                '    fx_startup_service_init(&svc, 110u, be); svc.io = io;\n'
+                '    fx_startup_service_tick(&svc);\n'
+                '    assert(atomic_load(&svc.phase) == FX_STARTUP_IO_ERROR && atomic_load(&svc.error) == (uint32_t)FX_INTEGRITY);\n'
+                '    assert(fx_startup_service_request(&svc, FX_START_RESET) == FX_OK);\n'
+                '    fx_startup_service_tick(&svc);\n'
+                '    assert(g_removes == 0 && atomic_load(&svc.phase) == FX_STARTUP_IO_ERROR);\n'
+                '    assert(g_slots[FX_STARTUP_CFG0].present && !memcmp(g_slots[FX_STARTUP_CFG0].data, saved_cfg, 64u));\n'
+                '    /* 4. Dual-corrupt config slots + valid foreign-identity boot flag -> FX_START_RESET refuses */\n'
+                '    FxStartup foreign_arm; fx_startup_init_profile(&foreign_arm, 0, 532u);\n'
+                '    assert(fx_startup_inspect(&foreign_arm, &io) == FX_OK);\n'
+                '    assert(fx_startup_arm(&foreign_arm, &io, 99u) == FX_OK);\n'
+                '    uint8_t saved_flag[64]; memcpy(saved_flag, g_slots[FX_STARTUP_FLAG].data, 64u);\n'
+                '    memset(g_slots[FX_STARTUP_CFG0].data, 0xee, 64u);\n'
+                '    g_removes = 0; fx_startup_service_init(&svc, 110u, be); svc.io = io;\n'
+                '    fx_startup_service_tick(&svc);\n'
+                '    assert(atomic_load(&svc.phase) == FX_STARTUP_IO_ERROR && atomic_load(&svc.error) == (uint32_t)FX_INTEGRITY);\n'
+                '    assert(fx_startup_service_request(&svc, FX_START_RESET) == FX_OK);\n'
+                '    fx_startup_service_tick(&svc);\n'
+                '    assert(g_removes == 0 && g_slots[FX_STARTUP_FLAG].present && !memcmp(g_slots[FX_STARTUP_FLAG].data, saved_flag, 64u));\n'
+                '    return 0;\n'
+                '}\n',
+                encoding='ascii',
+            )
+            exe = folder / 'svc_reset.exe'
+            comp = subprocess.run(
+                [cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                 '-I', 'include', 'src/startup.c', 'src/startup_service.c', 'src/memory.c',
+                 str(src), '-o', str(exe)],
+                cwd=ROOT, capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(comp.returncode, 0, comp.stdout + comp.stderr)
+            ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+
+    def test_abi01_host_c_differential_v1_to_v4(self):
+        """T13 / ABI-01: Python validate_package() and C fx_module_inspect() agree across v1-v4 relocations."""
+        cc = _compiler()
+        build = ROOT / 'build'
+        build.mkdir(exist_ok=True)
+        fw = bytes.fromhex(PROFILES['z9-c532']['module_identity'])
+        code = bytes.fromhex('c0035fd6') * 4
+        data = bytes(32)
+
+        def make_v1_from_v2(pkg: bytes) -> bytes:
+            b = bytearray(pkg)
+            struct.pack_into('<I', b, 8, 1)  # version = 1
+            struct.pack_into('<I', b, 116, 0)  # v1 clears entry_abi
+            return bytes(b)
+
+        def make_reloc_variant(base: bytes, mode: str) -> bytes:
+            b = bytearray(base)
+            rel_off = 128 + 2 * 24
+            r0 = bytes(b[rel_off:rel_off + 16])
+            r1 = bytes(b[rel_off + 16:rel_off + 32])
+            if mode == 'desc':
+                b[rel_off:rel_off + 32] = r1 + r0
+            elif mode == 'dup':
+                b[rel_off:rel_off + 32] = r0 + r0
+            b[56:88] = hashlib.sha256(b[128:]).digest()
+            return bytes(b)
+
+        vectors = []
+        for label, entry_abi, explicit_stacks, ns, us, to_v1 in (
+            ('v1', 1, False, None, None, True),
+            ('v2', 1, False, None, None, False),
+            ('v3', 1, True, 65536, 65536, False),
+            ('v4', 2, False, None, None, False),
+        ):
+            empty = _emit_package(
+                [(0, code, len(code), 5, 16), (4096, data, len(data), 3, 16)],
+                [], 0, fw, 0, entry_abi=entry_abi, explicit_stacks=explicit_stacks,
+                native_stack_bytes=ns, user_stack_bytes=us,
+            )
+            sorted_pkg = _emit_package(
+                [(0, code, len(code), 5, 16), (4096, data, len(data), 3, 16)],
+                [(4096, 1, 0), (4104, 1, 4)], 0, fw, 0, entry_abi=entry_abi,
+                explicit_stacks=explicit_stacks, native_stack_bytes=ns, user_stack_bytes=us,
+            )
+            if to_v1:
+                empty = make_v1_from_v2(empty)
+                sorted_pkg = make_v1_from_v2(sorted_pkg)
+            vectors.append((f'{label}_empty', empty, True))
+            vectors.append((f'{label}_sorted', sorted_pkg, True))
+            vectors.append((f'{label}_desc', make_reloc_variant(sorted_pkg, 'desc'), False))
+            vectors.append((f'{label}_dup', make_reloc_variant(sorted_pkg, 'dup'), False))
+
+        with tempfile.TemporaryDirectory(prefix='abi01-diff-', dir=build) as tmp:
+            folder = Path(tmp)
+            src = folder / 'inspect.c'
+            src.write_text(
+                '#define _CRT_SECURE_NO_WARNINGS\n'
+                '#include "fenestra_module.h"\n'
+                '#include "fenestra_services.h"\n'
+                '#include <stdio.h>\n'
+                '#include <stdlib.h>\n'
+                'int main(int argc, char **argv) {\n'
+                '    if (argc != 3) return 2;\n'
+                '    uint8_t fw[32];\n'
+                '    for (int i = 0; i < 32; ++i) { unsigned v = 0u; if (sscanf(argv[1] + i * 2, "%2x", &v) != 1) return 3; fw[i] = (uint8_t)v; }\n'
+                '    FILE *f = fopen(argv[2], "rb"); if (!f) return 4;\n'
+                '    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);\n'
+                '    uint8_t *buf = malloc((size_t)n); if (!buf) { fclose(f); return 5; }\n'
+                '    if ((long)fread(buf, 1u, (size_t)n, f) != n) { free(buf); fclose(f); return 6; }\n'
+                '    fclose(f);\n'
+                '    uint32_t entry = fx_module_header_entry(buf, (uint32_t)n);\n'
+                '    uint32_t lim = (entry == FX_MODULE_ENTRY_NATIVE) ? FX_RESIDENT_IMAGE_LIMIT : FX_MODULE_MEMORY_LIMIT;\n'
+                '    FxModule mod;\n'
+                '    FxResult r = fx_module_inspect(buf, (uint32_t)n, fw, FX_SDK_CAPS, lim, &mod);\n'
+                '    free(buf);\n'
+                '    return r == FX_OK ? 0 : 1;\n'
+                '}\n',
+                encoding='ascii',
+            )
+            exe = folder / 'inspect.exe'
+            comp = subprocess.run(
+                [cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                 '-I', 'include', 'src/module.c', 'src/sha256.c', 'src/memory.c', str(src), '-o', str(exe)],
+                cwd=ROOT, capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(comp.returncode, 0, comp.stdout + comp.stderr)
+            fw_hex = PROFILES['z9-c532']['module_identity']
+            for name, payload, expected_ok in vectors:
+                p = folder / f'{name}.wlm'
+                p.write_bytes(payload)
+                try:
+                    validate_package(payload, fw)
+                    py_ok = True
+                except ValueError:
+                    py_ok = False
+                c_run = subprocess.run([str(exe), fw_hex, str(p)], capture_output=True, text=True, timeout=10)
+                c_ok = (c_run.returncode == 0)
+                self.assertEqual(py_ok, c_ok, f'mismatch on {name}: py={py_ok} c={c_ok}')
+                self.assertEqual(py_ok, expected_ok, f'unexpected verdict on {name}: got {py_ok}')
+
+    def test_fs02_module_catalog_symmetry(self):
+        """T12 / FS-02: open/rename/unlink/dirent translation is symmetric across exFAT and FAT32 .off."""
+        cc = _compiler()
+        build = ROOT / 'build'
+        build.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='fs02-sym-', dir=build) as tmp:
+            folder = Path(tmp)
+            src = folder / 'fixture.c'
+            src.write_text(
+                '#define _CRT_SECURE_NO_WARNINGS\n'
+                '#define FX_PORT_SHIM_TEST 1\n'
+                '#include "fenestra_port_card_shim.h"\n'
+                '#include <assert.h>\n'
+                '#include <ctype.h>\n'
+                '#include <string.h>\n'
+                'typedef struct { int used; char path[128]; } File;\n'
+                'static File g_files[16];\n'
+                'static int g_fat32_reject_lfn = 0;\n'
+                'static int ci_eq(const char *a, const char *b) {\n'
+                '    while (*a && *b) { if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0; ++a; ++b; }\n'
+                '    return *a == *b;\n'
+                '}\n'
+                'static int is_disabled_lfn(const char *p) {\n'
+                '    size_t n = strlen(p); return n > 13u && ci_eq(p + n - 13u, ".wlm.disabled");\n'
+                '}\n'
+                'static int find_f(const char *p) {\n'
+                '    for (int i = 0; i < 16; ++i) if (g_files[i].used && ci_eq(g_files[i].path, p)) return i;\n'
+                '    return -1;\n'
+                '}\n'
+                'static void add_f(const char *p) {\n'
+                '    for (int i = 0; i < 16; ++i) if (!g_files[i].used) { g_files[i].used = 1; strcpy(g_files[i].path, p); return; }\n'
+                '    assert(0);\n'
+                '}\n'
+                'int32_t fx_port_shim_test_open(const char *p, uint32_t f, uint32_t a) {\n'
+                '    (void)f; (void)a;\n'
+                '    if (g_fat32_reject_lfn && is_disabled_lfn(p)) return (int32_t)UINT32_C(0x80001001);\n'
+                '    int i = find_f(p); return i >= 0 ? i : (int32_t)UINT32_C(0x80000010);\n'
+                '}\n'
+                'uint32_t fx_port_shim_test_unlink(const char *p) {\n'
+                '    if (g_fat32_reject_lfn && is_disabled_lfn(p)) return UINT32_C(0x80001001);\n'
+                '    int i = find_f(p); if (i < 0) return UINT32_C(0x80000010);\n'
+                '    g_files[i].used = 0; return 0u;\n'
+                '}\n'
+                'uint32_t fx_port_shim_test_dir_open(const char *p, int32_t *fd) { (void)p; *fd = 0; return 0u; }\n'
+                'uint32_t fx_port_shim_test_dir_next(int32_t fd, void *buf) { (void)fd; (void)buf; return UINT32_C(0x80000010); }\n'
+                'uint32_t fx_port_shim_test_rename(const char *a, const char *b) {\n'
+                '    if (g_fat32_reject_lfn && (is_disabled_lfn(a) || is_disabled_lfn(b))) return UINT32_C(0x80001001);\n'
+                '    int i = find_f(a); if (i < 0) return UINT32_C(0x80000010);\n'
+                '    if (find_f(b) >= 0) return UINT32_C(0x80001002);\n'
+                '    strcpy(g_files[i].path, b); return 0u;\n'
+                '}\n'
+                'static void assert_lfn(const uint8_t *d, const char *expected) {\n'
+                '    size_t n = strlen(expected);\n'
+                '    for (size_t i = 0; i <= n; ++i) {\n'
+                '        uint16_t ch = (uint16_t)(d[14u + i * 2u] | ((uint16_t)d[15u + i * 2u] << 8u));\n'
+                '        assert(ch == (uint8_t)expected[i]);\n'
+                '    }\n'
+                '}\n'
+                'int main(void) {\n'
+                '    /* 1. FAT32 8.3 mode: disable -> open -> enable -> disable -> unlink via .OFF fallback */\n'
+                '    memset(g_files, 0, sizeof(g_files)); g_fat32_reject_lfn = 1;\n'
+                '    add_f("A:\\\\FENESTRA\\\\DEMO.WLM");\n'
+                '    assert(fx_port_card_rename("A:\\\\FENESTRA\\\\demo.wlm", "A:\\\\FENESTRA\\\\demo.wlm.disabled") == 0u);\n'
+                '    assert(find_f("A:\\\\FENESTRA\\\\demo.off") >= 0);\n'
+                '    assert(fx_port_card_open("A:\\\\FENESTRA\\\\demo.wlm.disabled", 0u, 0u) >= 0);\n'
+                '    assert(fx_port_card_rename("A:\\\\FENESTRA\\\\demo.wlm.disabled", "A:\\\\FENESTRA\\\\demo.wlm") == 0u);\n'
+                '    assert(find_f("A:\\\\FENESTRA\\\\demo.wlm") >= 0);\n'
+                '    assert(fx_port_card_rename("A:\\\\FENESTRA\\\\demo.wlm", "A:\\\\FENESTRA\\\\demo.wlm.disabled") == 0u);\n'
+                '    assert(fx_port_card_unlink("A:\\\\FENESTRA\\\\demo.wlm.disabled") == 0u);\n'
+                '    assert(find_f("A:\\\\FENESTRA\\\\demo.off") < 0);\n'
+                '    /* 2. exFAT mode: native .wlm.disabled works directly; legacy .off still opens/renames/unlinks */\n'
+                '    memset(g_files, 0, sizeof(g_files)); g_fat32_reject_lfn = 0;\n'
+                '    add_f("A:\\\\FENESTRA\\\\app.wlm");\n'
+                '    add_f("A:\\\\FENESTRA\\\\legacy.off");\n'
+                '    assert(fx_port_card_rename("A:\\\\FENESTRA\\\\app.wlm", "A:\\\\FENESTRA\\\\app.wlm.disabled") == 0u);\n'
+                '    assert(find_f("A:\\\\FENESTRA\\\\app.wlm.disabled") >= 0);\n'
+                '    assert(fx_port_card_open("A:\\\\FENESTRA\\\\legacy.wlm.disabled", 0u, 0u) >= 0);\n'
+                '    assert(fx_port_card_rename("A:\\\\FENESTRA\\\\legacy.wlm.disabled", "A:\\\\FENESTRA\\\\legacy.wlm") == 0u);\n'
+                '    assert(find_f("A:\\\\FENESTRA\\\\legacy.wlm") >= 0);\n'
+                '    add_f("A:\\\\FENESTRA\\\\drop.off");\n'
+                '    assert(fx_port_card_unlink("A:\\\\FENESTRA\\\\drop.wlm.disabled") == 0u);\n'
+                '    assert(find_f("A:\\\\FENESTRA\\\\drop.off") < 0);\n'
+                '    /* 3. Outside A:\\FENESTRA\\ (or Slot 1 B:) MUST NOT translate to .off */\n'
+                '    add_f("A:\\\\USER\\\\note.off");\n'
+                '    add_f("B:\\\\FENESTRA\\\\demo.off");\n'
+                '    add_f("A:\\\\FENESTRA\\\\SUB\\\\deep.off");\n'
+                '    assert(fx_port_card_open("A:\\\\USER\\\\note.wlm.disabled", 0u, 0u) < 0);\n'
+                '    assert(fx_port_card_open("B:\\\\FENESTRA\\\\demo.wlm.disabled", 0u, 0u) < 0);\n'
+                '    assert(fx_port_card_open("A:\\\\FENESTRA\\\\SUB\\\\deep.wlm.disabled", 0u, 0u) < 0);\n'
+                '    assert(fx_port_card_unlink("A:\\\\USER\\\\note.wlm.disabled") == UINT32_C(0x80000010));\n'
+                '    assert(find_f("A:\\\\USER\\\\note.off") >= 0);\n'
+                '    /* 4. Directory entry translation for both SFN DEMO.OFF and UTF-16LE LFN longmod.off */\n'
+                '    uint8_t sfn[128] = {0}; strcpy((char *)sfn, "DEMO.OFF");\n'
+                '    fx_port_translate_module_dirent(sfn); assert_lfn(sfn, "demo.wlm.disabled");\n'
+                '    uint8_t lfn[128] = {0}; const char *nm = "LongMod.OFF";\n'
+                '    for (size_t i = 0; nm[i]; ++i) lfn[14u + i * 2u] = (uint8_t)nm[i];\n'
+                '    fx_port_translate_module_dirent(lfn); assert_lfn(lfn, "longmod.wlm.disabled");\n'
+                '    return 0;\n'
+                '}\n',
+                encoding='ascii',
+            )
+            exe = folder / 'fs02.exe'
+            comp = subprocess.run(
+                [cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                 '-I', 'include', str(src), '-o', str(exe)],
                 cwd=ROOT, capture_output=True, text=True, timeout=60,
             )
             self.assertEqual(comp.returncode, 0, comp.stdout + comp.stderr)

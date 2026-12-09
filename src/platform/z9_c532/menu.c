@@ -86,7 +86,7 @@ typedef struct {
     FxSharedAccounts accounting;
     FxCapacityRegistry capacity_registry;FxNativeCapacityDomains capacity_domains;
     FxNativeApps apps_storage;
-    _Atomic uint32_t boot_settled;
+    _Atomic uint32_t boot_settled, task_start_error;
 
 } State;
 static FxNativePage *stock(uint32_t group, uint32_t id) {
@@ -361,6 +361,10 @@ static uint32_t page_opened(void *context) {
             value=TEXT+(!atomic_load(&s->safe_format_off)?14u:15u);
             enabled=1;
 #endif
+        } else if(row==0x7ff9u) {
+            enabled=!atomic_load(&s->shutdown) && !atomic_load(&s->startup.shutdown) &&
+                atomic_load(&s->startup.phase)==FX_STARTUP_IO_ERROR &&
+                atomic_load(&s->startup.error)==(uint32_t)FX_INTEGRITY;
         }
         (void)fx_native_text_prepare(&ui_text_profile, page, row, rows[i].word[0], value, enabled,u);
     }
@@ -832,6 +836,15 @@ static uint32_t activate(void *p) {
 }
 static uint32_t auto_on(void *p) {(void)p;State *s=state();if(s)(void)fx_startup_service_request(&s->startup,FX_START_AUTO_ON);return 1u;}
 static uint32_t auto_off(void *p) {(void)p;State *s=state();if(s)(void)fx_startup_service_request(&s->startup,FX_START_AUTO_OFF);return 1u;}
+static uint32_t reset_settings(void *p) {
+    (void)p;State *s=state();
+    if(!s)return 0u;
+    if(atomic_load(&s->startup.phase)!=FX_STARTUP_IO_ERROR ||
+       atomic_load(&s->startup.error)!=(uint32_t)FX_INTEGRITY)
+        return 1u;
+    (void)fx_startup_service_request(&s->startup,FX_START_RESET);
+    return 1u;
+}
 static uint32_t usb_toggle(void *p) {
     (void)p;State *s=state();if(!s || !fx_z9_menu_ptp_active())return 1u;
     int next=!atomic_load(&s->ptp.enabled);
@@ -912,6 +925,7 @@ static State *ensure_early_state(void) {
     FxResult started=stack?fx_z9_task_start(&s->task,loader,s,
         (void *)(((uintptr_t)stack+15u)&~(uintptr_t)15u),65536u):FX_BUDGET;
     if(started!=FX_OK) {
+        atomic_store_explicit(&s->task_start_error,(uint32_t)started,memory_order_release);
         atomic_store(&s->startup.error,(uint32_t)started);
         atomic_store(&s->startup.phase,FX_STARTUP_IO_ERROR);
         atomic_store_explicit(&s->boot_settled,1u,memory_order_release);
@@ -959,6 +973,7 @@ static void try_install_menu(void) {
 #ifdef FX_CARD_PORT_INPUTS
                             {TEXT + 23u, 0x7ff8u, 0, 1, (uintptr_t)safe_format_toggle, profile.stay},
 #endif
+                            {TEXT + 16u, 0x7ff9u, 0, 0, (uintptr_t)reset_settings, profile.stay},
                             {TEXT + 4u, 0x7ff3u, 0, 0, (uintptr_t)noop, profile.back}};
     FxNativeEntry wonder[] = {{TEXT + 5u, 0x7fc0u, 0, 0, (uintptr_t)noop, profile.stay},
                               {TEXT + 4u, 0x7ff3u, 0, 0, (uintptr_t)noop, profile.back}};
@@ -1091,6 +1106,7 @@ static void fx_z9_menu_text_impl(int32_t language, int32_t id, const uint16_t **
         case 12:LABEL("Auto activate");break;
         case 14:LABEL("On");break;
         case 15:LABEL("Off");break;
+        case 16:LABEL("Reset settings");break;
         case 20:LABEL("USB Debug");break;
         case 21:LABEL("Previous");break;
         case 22:LABEL("Next");break;
@@ -1168,30 +1184,39 @@ void fx_z9_menu_text(int32_t language,int32_t id,const uint16_t **text,uint32_t 
 extern uint64_t fx_z9_system_original(void *, uint32_t);
 #ifdef FX_CARD_PORT_INPUTS
 extern void fx_card_port_notify_shutdown(void);
-static void wait_boot_ready(void) {
+static FxResult wait_boot_ready(void) {
     State *s = state();
-    if (!s) return;
+    if (!s) return FX_STATE;
+    uint32_t start_err = atomic_load_explicit(&s->task_start_error, memory_order_acquire);
+    if (start_err) return (FxResult)start_err;
     uint64_t start = 0u, hz = 0u;
     __asm__ volatile("mrs %0,cntpct_el0; mrs %1,cntfrq_el0" : "=r"(start), "=r"(hz));
     uint64_t budget = hz ? (hz * 8u) : 0u;
     for (uint32_t step = 0u; step < 1600u; ++step) {
-        if (atomic_load_explicit(&s->boot_settled, memory_order_acquire) ||
-            atomic_load_explicit(&s->shutdown, memory_order_acquire) ||
+        if (atomic_load_explicit(&s->boot_settled, memory_order_acquire)) {
+            start_err = atomic_load_explicit(&s->task_start_error, memory_order_acquire);
+            return start_err ? (FxResult)start_err : FX_OK;
+        }
+        if (atomic_load_explicit(&s->shutdown, memory_order_acquire) ||
             atomic_load_explicit(&s->startup.shutdown, memory_order_acquire) ||
             fx_card_port_boot_aborted())
-            return;
+            return FX_INTERRUPTED;
         if (budget) {
             uint64_t cur = 0u;
             __asm__ volatile("mrs %0,cntpct_el0" : "=r"(cur));
-            if (cur - start >= budget) return;
+            if (cur - start >= budget) return FX_TIMEOUT;
         }
-        if (fx_z9_task_delay_ticks(5u) != FX_OK) return;
+        if (fx_z9_task_delay_ticks(5u) != FX_OK) return FX_IO;
     }
+    return FX_TIMEOUT;
 }
-void fx_z9_card_port_attach(void) {
-    (void)ensure_early_state();
-    wait_boot_ready();
+FxResult fx_z9_card_port_attach(void) {
+    State *s = ensure_early_state();
+    if (!s) return FX_BUDGET;
+    FxResult r = wait_boot_ready();
+    /* GUI binding may legally defer until AllAppReadySyncHook / AppFirstStartComplete. */
     try_install_menu();
+    return r;
 }
 #endif
 extern uint64_t fx_z9_navigate_original(uint32_t);

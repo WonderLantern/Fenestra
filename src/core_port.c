@@ -69,7 +69,12 @@ static FxResult publish(void *context,const void *data,uint32_t bytes) {
     result=((FxResult (*)(void))(uintptr_t)__fx_native_port.install)();
     if(result!=FX_OK){record_boot_status(FX_BOOT_STAGE_PORT_INSTALL,result);return result;}
     record_boot_status(FX_BOOT_STAGE_PORT_ATTACH,FX_OK);
-    ((void (*)(void))(uintptr_t)__fx_native_port.attach)();
+    result=((FxResult (*)(void))(uintptr_t)__fx_native_port.attach)();
+    if(result==FX_TIMEOUT || result==FX_INTERRUPTED) {
+        record_boot_status(FX_BOOT_STAGE_ATTACH_DEFERRED,result);
+        return result;
+    }
+    if(result!=FX_OK){record_boot_status(FX_BOOT_STAGE_PORT_ATTACH,result);return result;}
     record_boot_status(FX_BOOT_STAGE_COMPLETE,FX_OK);
     return FX_OK;
 }

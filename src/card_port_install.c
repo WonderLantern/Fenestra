@@ -123,16 +123,27 @@ FxResult fx_card_port_install(void) {
             fx_card_boot_clean(page_alias[k], FX_BOOT_PAGE);
         fx_card_boot_sync_instructions();
         written = 1;
+        /* If a barrier wait timeout/failure asserted ABORT while COMMITTING was held,
+         * cancel BEFORE unmapping so every route alias is still open for immediate rollback. */
+        if (atomic_load_explicit(GATE_R, memory_order_acquire) & FX_BOOT_GATE_ABORT)
+            result = FX_INTERRUPTED;
     }
 
-    for (size_t k = mapped; k > 0u; --k) {
-        size_t idx = k - 1u;
-        FxResult cleanup = fx_card_boot_unmap_alias(page_alias[idx]);
-        if (cleanup == FX_OK) {
-            page_open[idx] = 0u;
-        } else if (result == FX_OK) {
-            result = cleanup;
-            break;
+    if (result == FX_OK) {
+        for (size_t k = mapped; k > 0u; --k) {
+            size_t idx = k - 1u;
+            FxResult cleanup = fx_card_boot_unmap_alias(page_alias[idx]);
+            if (cleanup == FX_OK) {
+                page_open[idx] = 0u;
+            } else {
+                result = cleanup;
+                break;
+            }
+        }
+        /* Re-check ABORT after unmap before publishing fx_card_port_phase = 1 (R4-01). */
+        if (result == FX_OK &&
+            (atomic_load_explicit(GATE_R, memory_order_acquire) & FX_BOOT_GATE_ABORT)) {
+            result = FX_INTERRUPTED;
         }
     }
 
@@ -235,26 +246,34 @@ void fx_card_port_wait_boot(void) {
     }
 }
 
-#ifndef FX_PORT_INSTALL_TEST
-void fx_card_port_attach(void) {
+#if !defined(FX_PORT_INSTALL_TEST) || defined(FX_PORT_INSTALL_TEST_ATTACH)
+FxResult fx_card_port_attach(void) {
     /* Early-boot Port attach (called directly from BOOT.BIN worker as soon as
      * Port routes are installed — even when CardMountComplete arrived before
      * Create2nd): atomically claim FX_BOOT_GATE_ATTACHED, bootstrap early
      * State + auto-activated .wlm/.nor modules immediately without waiting
-     * for AppFirstStartComplete, and signal FX_BOOT_GATE_READY. */
-    if (fx_card_boot_ensure_alias(FX_BOOT_CONTROL_ADDRESS, FX_BOOT_ALIAS_ADDRESS) != FX_OK) return;
+     * for AppFirstStartComplete, and signal FX_BOOT_GATE_READY only when
+     * essential early initialization succeeds cleanly (R4-02). */
+    FxResult r = fx_card_boot_ensure_alias(FX_BOOT_CONTROL_ADDRESS, FX_BOOT_ALIAS_ADDRESS);
+    if (r != FX_OK) return r;
     uint32_t state = atomic_load_explicit(GATE_R, memory_order_acquire);
-    if (state & (FX_BOOT_GATE_ATTACHED | FX_BOOT_GATE_ABORT)) return;
-    if (atomic_fetch_or_explicit(GATE_W, FX_BOOT_GATE_ATTACHED, memory_order_acq_rel) &
-        (FX_BOOT_GATE_ATTACHED | FX_BOOT_GATE_ABORT))
-        return;
-#if FX_BOOT_ZR
-    extern void fx_c110_card_port_attach(void);
-    fx_c110_card_port_attach();
+    if (state & FX_BOOT_GATE_ABORT) return FX_INTERRUPTED;
+    if (state & FX_BOOT_GATE_ATTACHED) return FX_BUSY;
+    uint32_t prev = atomic_fetch_or_explicit(GATE_W, FX_BOOT_GATE_ATTACHED, memory_order_acq_rel);
+    if (prev & FX_BOOT_GATE_ABORT) return FX_INTERRUPTED;
+    if (prev & FX_BOOT_GATE_ATTACHED) return FX_BUSY;
+#ifdef FX_PORT_INSTALL_TEST_ATTACH
+    extern FxResult fx_test_port_attach_hook(void);
+    r = fx_test_port_attach_hook();
+#elif FX_BOOT_ZR
+    extern FxResult fx_c110_card_port_attach(void);
+    r = fx_c110_card_port_attach();
 #else
-    extern void fx_z9_card_port_attach(void);
-    fx_z9_card_port_attach();
+    extern FxResult fx_z9_card_port_attach(void);
+    r = fx_z9_card_port_attach();
 #endif
-    atomic_fetch_or_explicit(GATE_W, FX_BOOT_GATE_READY, memory_order_release);
+    if (r == FX_OK)
+        atomic_fetch_or_explicit(GATE_W, FX_BOOT_GATE_READY, memory_order_release);
+    return r;
 }
 #endif

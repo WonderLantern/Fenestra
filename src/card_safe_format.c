@@ -222,11 +222,21 @@ int fx_safe_format_handle(const FxSafeFormatIO *io, const char *drive, uint32_t 
         return 0;
     if (io->enabled && !io->enabled()) return 0;
 
-    /* Pass through to stock format if A:\FENESTRA is absent (plain unpatched card). */
+    /* Pass through to stock format ONLY when A:\FENESTRA is positively absent
+     * (FX_SAFE_FORMAT_MISSING). Any probe error (FCB exhaustion, transient I/O,
+     * invalid fd, or close failure) fails closed and blocks destructive format. */
     int32_t fdir = -1;
     uint32_t open_r = io->dir_open("A:\\FENESTRA", &fdir);
-    if (open_r != 0u || fdir < 0) return 0;
-    (void)io->dir_close(fdir);
+    if (open_r == FX_SAFE_FORMAT_MISSING) return 0;
+    if (open_r != 0u || fdir < 0) {
+        *status_out = open_r ? open_r : FX_SAFE_FORMAT_ERROR;
+        return 1;
+    }
+    uint32_t probe_close = io->dir_close(fdir);
+    if (probe_close != 0u) {
+        *status_out = probe_close;
+        return 1;
+    }
 
     /* From here on, A:\FENESTRA is confirmed present and protection is On:
      * NEVER fall back to destructive stock format on error! */
@@ -248,13 +258,16 @@ int fx_safe_format_handle(const FxSafeFormatIO *io, const char *drive, uint32_t 
         }
     }
     if (status == 0u) {
-        /* Ensure empty A:\DCIM exists so DCF state refresh sees a fresh card. */
+        /* Ensure empty A:\DCIM exists and propagates any open/close/mkdir error. */
         int32_t dfd = -1;
         uint32_t dr = io->dir_open("A:\\DCIM", &dfd);
-        if (dr == 0u && dfd >= 0) {
-            (void)io->dir_close(dfd);
-        } else if (dr == FX_SAFE_FORMAT_MISSING) {
+        if (dr == FX_SAFE_FORMAT_MISSING) {
             status = io->mkdir("A:\\DCIM");
+        } else if (dr == 0u && dfd >= 0) {
+            uint32_t dclose = io->dir_close(dfd);
+            if (dclose != 0u) status = dclose;
+        } else {
+            status = dr ? dr : FX_SAFE_FORMAT_ERROR;
         }
     }
     io->release(w);

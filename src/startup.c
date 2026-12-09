@@ -137,7 +137,7 @@ FxResult fx_startup_reset(FxStartup *s,const FxStartupIO *io,uint32_t desired) {
     FxResult fr=io->read(io->context,FX_STARTUP_FLAG,buf,65u,&bytes);
     if(fr!=FX_OK && fr!=FX_EMPTY)return failure(s,fr);
     int flag_present=(fr==FX_OK);
-    if(flag_present && (desired&FX_STARTUP_AUTO) && is_foreign_record(buf,bytes,1,s->record_identity))
+    if(flag_present && is_foreign_record(buf,bytes,1,s->record_identity))
         return failure(s,FX_INTEGRITY);
     for(uint32_t i=0u;i<2u;++i) {
         if(!present[i])continue;
