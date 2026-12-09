@@ -14,6 +14,7 @@ static void publish(FxC110Startup *s) {
     atomic_store(&s->desired,s->journal.desired);
     atomic_store(&s->activation,s->journal.activation);
     atomic_store(&s->error,(uint32_t)s->journal.error);
+    atomic_store(&s->abnormal_flag,s->journal.abnormal_flag);
     atomic_store_explicit(&s->phase,s->journal.phase,memory_order_release);
     s->refresh(s->context);
 }
@@ -43,16 +44,18 @@ static void worker(void *argument) {
         if(r==FX_OK || r!=FX_IO)break;
         (void)FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(10u);
     }
+    s->automatic_attempted=1u;
     if(!atomic_load(&s->shutdown) && s->journal.phase==FX_STARTUP_READY &&
-       (s->journal.desired&FX_STARTUP_AUTO)) {s->automatic_attempted=1u;activate(s);publish(s);}
+       (s->journal.desired&FX_STARTUP_AUTO))
+        activate(s);
+    publish(s);
     atomic_store_explicit(&s->boot_inspected,1u,memory_order_release);
     for(;;) {
-        /* Separate native owner observes RTOS debug jobs even if the core
-         * worker is busy. This still depends on the Nikon scheduler running;
-         * it is not advertised as a hardware watchdog. */
+        /* Single persistent polling owner for USB Debug (decoupled from module
+         * activation) and its RTOS / Linux bridge sub-services. Still depends
+         * on the Nikon scheduler running; not a hardware watchdog. */
+        fx_c110_ptp_poll(fx_c110_menu_demo());
         FxPtp *ptp=fx_c110_menu_ptp();
-        if(ptp)fx_c110_rtos_tick(atomic_load(&ptp->backend_session),atomic_load(&ptp->generation),
-            fx_c110_menu_ptp_active() && atomic_load(&ptp->enabled));
         if(atomic_load_explicit(&s->shutdown,memory_order_acquire) && !atomic_load(&s->shutdown_done)) {
             if(s->journal.phase==FX_STARTUP_ARMED) {
                 uint32_t core=s->core_phase(s->context);
@@ -61,23 +64,18 @@ static void worker(void *argument) {
             int stopped=s->stop(s->context);
             if(stopped && atomic_load(&s->cleanup_window) && s->journal.phase==FX_STARTUP_RUNNING)
                 (void)fx_startup_clean_shutdown(&s->journal,&s->io,1);
-            if(stopped || s->journal.phase==FX_STARTUP_READY || s->journal.phase==FX_STARTUP_IO_ERROR) {
+            if(stopped) {
                 publish(s);atomic_store_explicit(&s->shutdown_done,1u,memory_order_release);
             }
         } else if(!atomic_load(&s->shutdown)) {
             uint32_t command=atomic_exchange_explicit(&s->command,0u,memory_order_acquire);
             uint32_t inspect=atomic_exchange_explicit(&s->inspect_requested,0u,memory_order_acquire);
-            if((command==FX_BOOT_INSPECT || inspect) && (s->journal.phase==FX_STARTUP_UNCHECKED || s->journal.phase==FX_STARTUP_IO_ERROR)) {
+            if((command==FX_BOOT_INSPECT || inspect) && (s->journal.phase==FX_STARTUP_UNCHECKED || s->journal.phase==FX_STARTUP_IO_ERROR))
                 (void)fx_startup_inspect(&s->journal,&s->io);
-                if(s->journal.phase==FX_STARTUP_READY && (s->journal.desired&FX_STARTUP_AUTO) && !s->automatic_attempted) {
-                    s->automatic_attempted=1u;activate(s);
-                }
-            }
             if(command==FX_BOOT_RESET && s->journal.phase==FX_STARTUP_IO_ERROR && s->journal.error==FX_INTEGRITY) {
                 if(fx_startup_reset(&s->journal,&s->io,FX_STARTUP_DEMO)==FX_OK)
                     s->automatic_attempted=1u;
             }
-            if(command==FX_BOOT_ACTIVATE)activate(s);
             if(command==FX_BOOT_AUTO_TOGGLE || command==FX_BOOT_DEMO_TOGGLE)
                 (void)fx_startup_configure(&s->journal,&s->io,s->journal.desired^
                     (command==FX_BOOT_AUTO_TOGGLE?FX_STARTUP_AUTO:FX_STARTUP_DEMO));
@@ -87,9 +85,12 @@ static void worker(void *argument) {
                 else if(phase==5u || phase==6u)s->journal.error=FX_INTEGRITY;
             } else if(s->journal.phase==FX_STARTUP_RUNNING && s->core_phase(s->context)==5u)
                 s->journal.error=FX_INTEGRITY;
-            if(command || atomic_load(&s->phase)!=s->journal.phase)publish(s);
+            if(command || inspect || atomic_load(&s->phase)!=s->journal.phase ||
+               atomic_load(&s->abnormal_flag)!=s->journal.abnormal_flag)publish(s);
         }
-        (void)FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(33u);
+        uint32_t delay=(ptp && fx_c110_menu_ptp_active() &&
+            atomic_load_explicit(&ptp->enabled,memory_order_acquire))?10u:33u;
+        (void)FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(delay);
     }
 }
 void fx_c110_startup_init(FxC110Startup *s) {

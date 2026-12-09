@@ -419,7 +419,7 @@ def main():
     manifest['module_services']={'abi':1,'catalog':None,'discovery':'FENESTRA/*.wlm','additional_modules':4,'video_capture_transaction':bool(args.native_capture)}
     manifest['menu_layout']=list(struct.unpack_from('<12I',extension,symbols['fx_c110_menu_layout']-CODE))
     manifest['menu_organization']={'revision':3,'setup_entries':['Fenestra','WonderLantern'],
-        'fenestra':['Activate','USB Debug (Off/On)','Auto activate','Modules',*(['Failsafe test'] if fault_case else []),'Back'],
+        'fenestra':['Enable','Modules','USB Debug (Off/On)',*(['Failsafe test'] if fault_case else []),'Reset settings','Back'],
         'wonderlantern':['demo','Module demo','Write text','Back'] if fault_case else ['module contributions','Back'],
         'plugin_contributions':['modules/card_test/menu.c'] if fault_case else [],
         'card_test_scope':'historical trusted fixture' if fault_case else 'independent service-ABI module',

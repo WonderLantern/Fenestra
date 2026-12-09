@@ -12,7 +12,7 @@ pages. There is no additional module catalogue.
 int fenestra_native_entry(const FxNativeBootstrap *api, FxNativeExports *exports);
 ```
 
-The module runtime calls the entry **once, after Activate**, on its original RTOS task
+The module runtime calls the entry **once during early boot (when `Enable` is active)**, on its original RTOS task
 and mappings. Initialization must return; create an owned RTOS task for a
 resident loop. Native initialization does not get a separate stack, EL0 view,
 interpreter, or per-call service trampoline. It must obey the original task's

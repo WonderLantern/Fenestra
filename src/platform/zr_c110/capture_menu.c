@@ -17,7 +17,7 @@ extern uint64_t fx_c110_original_capture_build(const void *);
 extern uint64_t fx_c110_original_capture_job(const void *);
 extern uint64_t fx_c110_original_capture_properties(const uint32_t *,const uint32_t *,uint32_t);
 extern uint64_t fx_c110_original_capture_property(uint32_t,uint32_t);
-extern int fx_c110_menu_ptp_active(void);
+extern int fx_c110_menu_modules_active(void);
 
 static int acquire(FxC110CaptureMenu *s) {
     uint32_t zero=0u;return atomic_compare_exchange_strong(&s->gate,&zero,UINT32_C(0x80000000));
@@ -105,7 +105,7 @@ uint64_t fx_c110_capture_page_init(void *page) {
     uint64_t result=FN(UINT64_C(0x4058ff98),uint64_t (*)(void *))(page);
     FxC110CaptureMenu *s=fx_c110_capture_menu();
     if(!s || !page || !s->menu_attached)return result;
-    uint32_t visible=(uint32_t)(fx_c110_menu_ptp_active() &&
+    uint32_t visible=(uint32_t)(fx_c110_menu_modules_active() &&
         atomic_load_explicit(&s->ready,memory_order_acquire) &&
         !atomic_load(&s->stopping) && !atomic_load(&s->hooks.fault) &&
         PROP(0x06000f06u)==s->hooks.configuration->modes[0].native_codec);
@@ -141,7 +141,7 @@ uint64_t fx_c110_capture_resolution(void *context) {
     uint32_t row=selected_row(context),mode=mode_for_row(s,row);
     const FxVideoConfigurationMode *m=fx_c110_capture_mode(s,mode);
     if(!mode && !atomic_load(&s->hooks.mode))return fx_c110_original_capture_resolution(context);
-    if(row==UINT32_MAX || !fx_c110_menu_ptp_active() || atomic_load(&s->stopping) ||
+    if(row==UINT32_MAX || !fx_c110_menu_modules_active() || atomic_load(&s->stopping) ||
        atomic_load(&s->hooks.fault) || !acquire(s))return 0u;
     /* A stopped-but-not-released owner (4) still owns its old pool. */
     if(OWNER_STATE!=0u || (m && PROP(0x06000f06u)!=m->native_codec)) {
@@ -312,11 +312,11 @@ FxResult fx_c110_capture_resource(void *context,uint32_t op,const FxNamedBinding
         if(q->bytes || q->arg[3])return FX_ARGUMENT;
         if(current!=(uintptr_t)owner || !atomic_load(&s->ready))return FX_STALE;
         if(atomic_load(&s->hooks.fault))return FX_INTEGRITY;
-        if(!fx_c110_menu_ptp_active() || atomic_load(&s->stopping) || !enter(s))return FX_BUSY;
+        if(!fx_c110_menu_modules_active() || atomic_load(&s->stopping) || !enter(s))return FX_BUSY;
         a->value[0]=atomic_load(&s->revision);a->value[1]=atomic_load(&s->hooks.mode);
         a->value[2]=OWNER_STATE!=0u;leave(s);return FX_OK;
     }
-    if(!fx_c110_menu_ptp_active() || atomic_load(&s->stopping))return FX_STATE;
+    if(!fx_c110_menu_modules_active() || atomic_load(&s->stopping))return FX_STATE;
     if(!acquire(s))return FX_BUSY;
     FxResult result=FX_ARGUMENT;
     if(action==FX_VIDEO_BEGIN) {

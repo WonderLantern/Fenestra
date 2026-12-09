@@ -3,12 +3,12 @@
 #include "fenestra_startup.h"
 #include "fenestra_startup_files.h"
 #include <stdatomic.h>
-enum { FX_BOOT_ACTIVATE=1,FX_BOOT_AUTO_TOGGLE,FX_BOOT_DEMO_TOGGLE,FX_BOOT_INSPECT,FX_BOOT_RESET };
+enum { FX_BOOT_AUTO_TOGGLE=1,FX_BOOT_DEMO_TOGGLE,FX_BOOT_INSPECT,FX_BOOT_RESET };
 typedef struct {
     FxStartup journal;
     FxStartupIO io;
     FxStartupFiles files;
-    _Atomic uint32_t phase,desired,activation,error,command,shutdown,shutdown_done;
+    _Atomic uint32_t phase,desired,activation,error,abnormal_flag,command,shutdown,shutdown_done;
     _Atomic uint32_t cleanup_window;
     _Atomic uint32_t inspect_requested;
     _Atomic uint32_t started;
@@ -20,7 +20,7 @@ typedef struct {
     uint32_t (*core_phase)(void *);
     int (*stop)(void *);
     void (*refresh)(void *);
-    uint8_t stack[16384] __attribute__((aligned(16)));
+    uint8_t stack[32768] __attribute__((aligned(16)));
 } FxC110Startup;
 void fx_c110_startup_init(FxC110Startup *);
 FxResult fx_c110_startup_start(FxC110Startup *);

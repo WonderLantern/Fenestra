@@ -27,12 +27,12 @@ void fx_startup_service_tick(FxStartupService *s) {
         uint32_t command=atomic_exchange_explicit(&s->command,0u,memory_order_acquire);
         uint32_t inspect=atomic_exchange_explicit(&s->inspect_requested,0u,memory_order_acquire);
         if((s->journal.phase==FX_STARTUP_UNCHECKED || s->journal.phase==FX_STARTUP_IO_ERROR) &&
-           (s->inspect_attempts<100u || inspect || command==FX_START_ACTIVATE)) {
+           (s->inspect_attempts<100u || inspect)) {
             ++s->inspect_attempts;
             (void)fx_startup_inspect(&s->journal,&s->io);
         }
-        /* Auto is attempted exactly once after a positively clean inspection.
-         * A user setting On is persisted for the next boot, not run now. */
+        /* Modules activate exclusively once during early boot when enabled.
+         * Toggling the switch persists the setting for the next boot only. */
         if(!s->automatic_attempted && s->journal.phase!=FX_STARTUP_UNCHECKED &&
            s->journal.phase!=FX_STARTUP_IO_ERROR) {
             s->automatic_attempted=1u;
@@ -42,7 +42,6 @@ void fx_startup_service_tick(FxStartupService *s) {
             if(fx_startup_reset(&s->journal,&s->io,FX_STARTUP_DEMO)==FX_OK)
                 s->automatic_attempted=1u;
         }
-        if(command==FX_START_ACTIVATE)activate(s);
         if(command==FX_START_AUTO_ON || command==FX_START_AUTO_OFF) {
             uint32_t desired=s->journal.desired&~FX_STARTUP_AUTO;
             if(command==FX_START_AUTO_ON)desired|=FX_STARTUP_AUTO;
@@ -60,7 +59,7 @@ void fx_startup_service_tick(FxStartupService *s) {
     atomic_store_explicit(&s->phase,s->journal.phase,memory_order_release);
 }
 FxResult fx_startup_service_request(FxStartupService *s,uint32_t command) {
-    if(!s || command<FX_START_ACTIVATE || command>FX_START_RESET || atomic_load(&s->shutdown))return FX_STATE;
+    if(!s || command<FX_START_AUTO_ON || command>FX_START_RESET || atomic_load(&s->shutdown))return FX_STATE;
     uint32_t empty=0;
     return atomic_compare_exchange_strong(&s->command,&empty,command)?FX_OK:FX_BUSY;
 }

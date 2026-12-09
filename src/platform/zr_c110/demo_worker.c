@@ -22,6 +22,7 @@
 #include "fenestra_load_sequence.h"
 #include "fenestra_shared_accounts.h"
 #include "fenestra_memory.h"
+#include "fenestra_nvm_guard.h"
 #include "fenestra_simd.h"
 #include "../../native_translation_impl.h"
 #include "fenestra_ptp.h"
@@ -578,6 +579,7 @@ static FxResult start_children(FxC110Demo *d) {
         atomic_store_explicit(&d->child_count,i+1u,memory_order_release);
         if(!e->enabled)continue;
         if(e->required&~FX_SDK_CAPS)continue;
+        fx_port_nvm_guard_latch();
         if(e->entry_abi==FX_MODULE_ENTRY_NATIVE) {
             const FxPlatform *platform=fx_platform_target();FxResidentHost host=fx_native_resident_host(platform);
             host.prepare_owner=resident_owner_ready;FxModuleDirectory io={.read=resident_read};
@@ -722,7 +724,6 @@ static void worker(void *argument) {
             (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(33u);
             continue;
         }
-        if(!d->generic)fx_c110_ptp_poll(d);
         if(!d->generic && !atomic_load_explicit(&d->catalog_loaded,memory_order_acquire) && (fx_c110_demo_phase(d)==ACTIVE || fx_c110_demo_phase(d)==FINISHED)) {
 #ifdef FX_C110_FAULT_TEST
             atomic_store_explicit(&d->catalog_loaded,1u,memory_order_release); /* Old fault fixture is not a service-ABI module. */

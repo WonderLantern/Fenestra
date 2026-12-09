@@ -1,6 +1,6 @@
 # Fenestra v1.0
 
-> **Fenestra v1.0 (`1.0.0`):** Card-boot camera firmware extension runtime with keyless [AnyZCam](https://github.com/AnyZcam) `.zplugin` installation, unified `SOLID + SNOR_USER` `.nor` overlays, slot 0 (`A:`) exclusive multi-camera single-card support (one shared `FNB2` CRC-32 `BOOT.BIN` + per-firmware Ports), in-camera Safe Format card protection, programmable USB Debug binary loading (`op=9`), and frozen Core / unrestricted Port separation. Physical-device hardware qualification is ongoing.
+> **Fenestra v1.0 (`1.0.0`):** Card-boot camera firmware extension runtime with keyless [AnyZCam](https://github.com/AnyZcam) `.zplugin` installation, unified `SOLID + SNOR_USER` `.nor` overlays, slot 0 (`A:`) exclusive multi-camera single-card support (one shared `FNB2` CRC-32 `BOOT.BIN` + per-firmware Ports), in-camera Safe Format card protection, latched stock `DataService` internal-NVM persistence guard, decoupled `USB Debug` with programmable binary loading (`op=9`), and frozen Core / unrestricted Port separation. Physical-device hardware qualification is ongoing.
 
 **Bricking risk is still there, but we found ways to unbrick your brick😋.**
 
@@ -16,10 +16,10 @@ USB Debugging is designed to provide authorized entities with full access to the
 
 | Profile | Original firmware | Source support | AnyZCam deliverables |
 | --- | --- | --- | --- |
-| `zr-c110` | Nikon ZR C1.10 | Core, card-boot loader/Port, SDK, `.nor` overlays, Safe Format, native menus, and PTP debugging | `zr-fenestra-c110-loader.zplugin` + shared `FENESTRA/BOOT.BIN` + `PORTS/P_606D61.BIN`, `zr-fenestra-c110.zplugin` |
-| `z9-c532` | Nikon Z9 C5.32 | Core, card-boot loader/Port, SDK, `.nor` overlays, Safe Format, native menus, and PTP debugging | `z9-fenestra-c532-loader.zplugin` + shared `FENESTRA/BOOT.BIN` + `PORTS/P_6380DE.BIN`, `z9-fenestra-c532.zplugin` |
+| `zr-c110` | Nikon ZR C1.10 | Core, card-boot loader/Port, SDK, `.nor` overlays, Safe Format, `DataService` NVM guard, native menus, and decoupled PTP debugging | `zr-fenestra-c110-loader.zplugin` + shared `FENESTRA/BOOT.BIN` + `PORTS/P_606D61.BIN`, `zr-fenestra-c110.zplugin` |
+| `z9-c532` | Nikon Z9 C5.32 | Core, card-boot loader/Port, SDK, `.nor` overlays, Safe Format, `DataService` NVM guard, native menus, and decoupled PTP debugging | `z9-fenestra-c532-loader.zplugin` + shared `FENESTRA/BOOT.BIN` + `PORTS/P_6380DE.BIN`, `z9-fenestra-c532.zplugin` |
 
-Other firmware versions require their own validated profiles. Full physical-device hardware qualification is ongoing across camera subsystems. Auto activate defaults to off; existing card settings remain effective.
+Other firmware versions require their own validated profiles. Full physical-device hardware qualification is ongoing across camera subsystems. Fenestra `Enable` (boot-time module activation) defaults to `Off`; existing card settings remain effective, and `USB Debug` can be toggled independently while modules are inactive or in `Safe mode`.
 
 ## Getting started
 
@@ -57,6 +57,7 @@ For a module targeting an already supported profile, begin with [Module developm
 - [AnyZCam installation and `.zplugin` deliverables](docs/anyzcam.md)
 - [Installation, builds, and troubleshooting](docs/getting-started.md)
 - [Architecture and resource lifetimes](docs/architecture.md)
+- [Intentional design decisions and non-goals](docs/design-decisions.md)
 - [Card boot loader, Core, and Port ABI](docs/card-payload.md)
 - [Module development tutorial](docs/module-development.md)
 - [`.wlm` file format](docs/module-format.md)

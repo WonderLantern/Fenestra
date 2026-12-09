@@ -11,6 +11,7 @@ extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
  */
 #include "fenestra_settings.h"
 #include "fenestra_memory.h"
+#include "fenestra_nvm_guard.h"
 #include "fenestra_shared_accounts.h"
 #include "fenestra_accounting_service.h"
 #include "fenestra_c110_demo.h"
@@ -93,23 +94,23 @@ extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
 #define CUSTOM_TEXT_COUNT LEGACY_TEXT_COUNT
 #endif
 #ifdef FX_C110_FAULT_TEST
-#define ROW_COUNT 6u
-#else
 #define ROW_COUNT 5u
+#else
+#define ROW_COUNT 4u
 #endif
 #ifdef FX_PLATFORM_PROFILE
 #undef ROW_COUNT
 #ifdef FX_C110_FAULT_TEST
 #ifdef FX_CARD_PORT_INPUTS
-#define ROW_COUNT 8u
-#else
-#define ROW_COUNT 7u
-#endif
-#else
-#ifdef FX_CARD_PORT_INPUTS
 #define ROW_COUNT 7u
 #else
 #define ROW_COUNT 6u
+#endif
+#else
+#ifdef FX_CARD_PORT_INPUTS
+#define ROW_COUNT 6u
+#else
+#define ROW_COUNT 5u
 #endif
 #endif
 #endif
@@ -124,7 +125,7 @@ typedef FxNativePage Page;
 typedef struct {
     Descriptor setup;
     uint32_t magic;
-    _Atomic uint32_t installed,menu_attached,menu_claiming,safe_format_off;
+    _Atomic uint32_t installed,menu_attached,menu_claiming,safe_format_off,nvm_guard_latched;
     uint32_t page_requests,text_requests,activation_requests;
     uint32_t last_action;
     FxSettings settings;
@@ -248,7 +249,7 @@ void fx_c110_menu_observer_fault(FxResult error) {
 #ifdef FX_C110_CAPTURE_EXPERIMENT
 FxC110CaptureMenu *fx_c110_capture_menu(void) {State *s=state();return s?atomic_load_explicit(&s->capture,memory_order_acquire):0;}
 FxC110CaptureMenu *fx_c110_capture_create(void) {
-    State *s=state();if(!s || !fx_c110_menu_ptp_active())return 0;
+    State *s=state();if(!s || !fx_c110_menu_modules_active())return 0;
     FxC110CaptureMenu *current=atomic_load_explicit(&s->capture,memory_order_acquire);
     if(!current) {
         FxAllocationObserver observer={0};
@@ -632,6 +633,9 @@ static FxResult start_core(void *context,uint32_t selection) {
         atomic_fetch_or(&s->accounting.state.flags,FX_ACCOUNT_SEEDED);
     }
 #endif
+#ifdef FX_C110_FAULT_TEST
+    if(selection&FX_STARTUP_DEMO)fx_port_nvm_guard_latch();
+#endif
     FxResult result=fx_c110_demo_start(&s->settings,&d,&s->page,&s->wonder_page,selection);
     atomic_store_explicit(&s->demo,d,memory_order_release);
     return result;
@@ -666,11 +670,13 @@ static uint32_t startup_action(uint32_t command) {
     s->last_action=(uint32_t)r;
     return 1u;
 }
-static uint32_t activate(void *context) {
-    (void)context;State *s=state();if(s)++s->activation_requests;
-    return startup_action(FX_BOOT_ACTIVATE);
+static uint32_t auto_toggle(void *context) {
+    (void)context;State *s=state();
+    if(!s || atomic_load(&s->startup.shutdown))return s?1u:0u;
+    uint32_t boot=atomic_load(&s->startup.phase);
+    if(boot!=FX_STARTUP_READY && boot!=FX_STARTUP_ARMED && boot!=FX_STARTUP_RUNNING)return 1u;
+    return startup_action(FX_BOOT_AUTO_TOGGLE);
 }
-static uint32_t auto_toggle(void *context) {(void)context;return startup_action(FX_BOOT_AUTO_TOGGLE);}
 static uint32_t reset_settings(void *context) {
     (void)context;State *s=state();
     if(!s)return 0u;
@@ -760,11 +766,29 @@ FxEventTrace *fx_c110_menu_event_trace_create(void) {
 const uint32_t fx_c110_event_trace_owner_metadata[]={0x4658454fu,1u,offsetof(State,event_trace),offsetof(State,event_trace_created)};
 #endif
 uint64_t fx_c110_observation_activation(void) {State *s=state();return s?s->startup.journal.token:0;}
+struct FxC110Demo *fx_c110_menu_demo(void) {
+    State *s=state();return s?atomic_load_explicit(&s->demo,memory_order_acquire):0;
+}
+int fx_c110_menu_modules_active(void) {
+    State *s=state();
+    FxC110Demo *d=s?atomic_load_explicit(&s->demo,memory_order_acquire):0;
+    if(!d || atomic_load(&s->startup.shutdown)) return 0;
+    uint32_t phase=fx_c110_demo_phase(d);
+    return phase==2u || phase==3u || phase==4u;
+}
 int fx_c110_menu_ptp_active(void) {
     State *s=state();
-    if(!s || !s->demo || atomic_load(&s->startup.shutdown)) return 0;
-    uint32_t phase=fx_c110_demo_phase(s->demo);
-    return phase==2u || phase==3u || phase==4u;
+    return s && !atomic_load(&s->startup.shutdown);
+}
+void fx_port_nvm_guard_latch(void) {
+    State *s=state();
+    if(!s)return;
+    atomic_store_explicit(&s->nvm_guard_latched,1u,memory_order_release);
+    __asm__ volatile("dmb ish":::"memory");
+}
+int fx_port_nvm_guard_active(void) {
+    State *s=state();
+    return s && atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire)!=0u;
 }
 static uint32_t usb_toggle(void *context) {
     (void)context;State *s=state();
@@ -887,12 +911,13 @@ static int attach(void) {
     s->descriptor.header=(uintptr_t)s->header;
     s->descriptor.rows=(uintptr_t)s->rows;
     s->descriptor.events=(uintptr_t)s->events;
-    const uint32_t ids[]={ACTIVATE_ID,USB_ID,AUTO_ID,
-#ifdef FX_CARD_PORT_INPUTS
-        GUARD_ID,
-#endif
+    const uint32_t ids[]={ACTIVATE_ID,
 #ifdef FX_PLATFORM_PROFILE
         MANAGE_ID,
+#endif
+        USB_ID,
+#ifdef FX_CARD_PORT_INPUTS
+        GUARD_ID,
 #endif
 #ifdef FX_C110_FAULT_TEST
         FAULT_ID,
@@ -900,17 +925,18 @@ static int attach(void) {
         RESET_ID,
         BACK_ID
     };
+    _Static_assert(sizeof(ids)/sizeof(ids[0])==ROW_COUNT,"ZR menu row count matches");
     for(uint32_t r=0;r<ROW_COUNT;++r) {
         s->rows[r]=rows[FX_PORT_SETUP_TEMPLATE_ROW_INDEX];
         s->rows[r].word[0]=ids[r];
         s->rows[r].word[2]=65535u;
-        /* Original inline Setup rows omit bit6 (submenu chevron). Activate
-         * is an action/status row; retain its independently bound events. */
+        /* Original inline Setup rows omit bit6 (submenu chevron). Enable
+         * is a boot-time master switch and status row bound inline. */
         s->rows[r].word[4]&=~UINT32_C(0x40);
         if(ids[r]!=BACK_ID && ids[r]!=FAULT_ID && ids[r]!=RESET_ID)
             s->rows[r].word[4]|=1u; /* Original value child, independent of label. */
         s->rows[r].word[6]=ids[r]==ACTIVATE_ID?0x7ff1u:ids[r]==USB_ID?0x7ff3u:
-            ids[r]==AUTO_ID?0x7ff8u:ids[r]==GUARD_ID?0x7ffau:ids[r]==RESET_ID?0x7ffbu:
+            ids[r]==GUARD_ID?0x7ffau:ids[r]==RESET_ID?0x7ffbu:
             ids[r]==FAULT_ID?0x7ff6u:0x7ff5u;
 #ifdef FX_PLATFORM_PROFILE
         if(ids[r]==MANAGE_ID){s->rows[r].word[4]|=0x40u;s->rows[r].word[4]&=~1u;s->rows[r].word[6]=0x7ffcu;}
@@ -919,8 +945,7 @@ static int attach(void) {
         for(uint32_t i=0;i<=n;++i) {
             uint32_t e=(uint32_t)s->row_events[r][i].event&65535u;
             if(e==0x2b7u || e==0x2bcu || e==0x2d0u || e==0x2dfu) {
-                s->row_events[r][i].callback=ids[r]==ACTIVATE_ID?(uintptr_t)activate:ids[r]==USB_ID?(uintptr_t)usb_toggle:
-                    ids[r]==AUTO_ID?(uintptr_t)auto_toggle:
+                s->row_events[r][i].callback=ids[r]==ACTIVATE_ID?(uintptr_t)auto_toggle:ids[r]==USB_ID?(uintptr_t)usb_toggle:
 #ifdef FX_CARD_PORT_INPUTS
                     ids[r]==GUARD_ID?(uintptr_t)safe_format_toggle:
 #endif
@@ -1153,10 +1178,9 @@ uint32_t fx_c110_menu_row_state(uint32_t row_id,int *enabled) {
     }
     switch(row_id) {
     case 0x7ff1u:*enabled=!atomic_load(&s->startup.shutdown) &&
-        (boot==FX_STARTUP_READY || boot==FX_STARTUP_IO_ERROR || (boot==FX_STARTUP_ARMED && phase==9u));return VALUE_BASE;
+        (boot==FX_STARTUP_READY || boot==FX_STARTUP_ARMED || boot==FX_STARTUP_RUNNING);return VALUE_BASE;
     case 0x7ff2u:case 0x7ff6u:*enabled=active && fx_c110_module_loaded(s->demo,"demo");return 0;
-    case 0x7ff3u:*enabled=active;return VALUE_BASE+1u;
-    case 0x7ff8u:return VALUE_BASE+2u;
+    case 0x7ff3u:*enabled=fx_c110_menu_ptp_active();return VALUE_BASE+1u;
     case 0x7ff9u:return VALUE_BASE+3u;
 #ifdef FX_CARD_PORT_INPUTS
     case 0x7ffau:return VALUE_BASE+4u;
@@ -1172,6 +1196,8 @@ uint32_t fx_c110_menu_row_state(uint32_t row_id,int *enabled) {
 }
 static uint32_t page_opened(Page *p) {
     State *s=state();if(!s)return 1u;
+    if(p==&s->page && atomic_load(&s->startup.phase)==FX_STARTUP_IO_ERROR)
+        (void)fx_c110_startup_request(&s->startup,FX_BOOT_INSPECT);
     const Descriptor *descriptor=(const Descriptor *)p->descriptor;
     const Row *rows=(const Row *)descriptor->rows;uint32_t count=descriptor->count;
     for(uint32_t i=0;i<count;++i)
@@ -1230,7 +1256,7 @@ static void fx_c110_menu_text_impl(int32_t language,int32_t id,const uint16_t **
         switch((uint32_t)id) {
         case LABEL_ID:CHOOSE("Fenestra");break;
         case WONDER_LABEL_ID:CHOOSE("WonderLantern");break;
-        case ACTIVATE_ID:CHOOSE("Activate");break;
+        case ACTIVATE_ID:CHOOSE("Enable");break;
 #ifdef FX_C110_FAULT_TEST
         case DEMO_ID:CHOOSE("demo");break;
         case WRITE_ID:CHOOSE("Write text");break;
@@ -1238,7 +1264,6 @@ static void fx_c110_menu_text_impl(int32_t language,int32_t id,const uint16_t **
 #endif
         case USB_ID:CHOOSE("USB Debug");break;
         case BACK_ID:CHOOSE("Back");break;
-        case AUTO_ID:CHOOSE("Auto activate");break;
 #ifdef FX_CARD_PORT_INPUTS
         case GUARD_ID:CHOOSE("Safe format");break;
 #endif
@@ -1254,18 +1279,22 @@ static void fx_c110_menu_text_impl(int32_t language,int32_t id,const uint16_t **
 #ifdef FX_C110_FAULT_TEST
         case FAULT_ID:CHOOSE("Failsafe test");break;
 #endif
-        case VALUE_BASE:
+        case VALUE_BASE: {
+            uint32_t abnormal=atomic_load(&s->startup.abnormal_flag);
             if(atomic_load(&s->startup.shutdown)){CHOOSE("Stopping");}
             else if(boot==FX_STARTUP_UNCHECKED){CHOOSE("Checking card");}
             else if(boot==FX_STARTUP_IO_ERROR || phase==9u){CHOOSE("Card error");}
-            else if(s->demo && phase>=2u && phase<=4u){CHOOSE("Active");}
             else if(s->demo && phase==5u){CHOOSE("Error");}
-            else if(boot==FX_STARTUP_READY){CHOOSE("Ready");}
-            else {CHOOSE("Loading");}break;
+            else if(s->demo && phase>=2u && phase<=4u){
+                if(desired&FX_STARTUP_AUTO){CHOOSE("On");}else{CHOOSE("Next Off");}
+            } else if(boot==FX_STARTUP_ARMED || (s->demo && phase<2u)){CHOOSE("Loading");}
+            else if(desired&FX_STARTUP_AUTO){CHOOSE("Next On");}
+            else if(abnormal){CHOOSE("Safe mode");}
+            else {CHOOSE("Off");}
+            break;
+        }
         case VALUE_BASE+1u:
             if(fx_c110_menu_ptp_active() && atomic_load(&s->ptp.enabled)){CHOOSE("On");}else{CHOOSE("Off");}break;
-        case VALUE_BASE+2u:
-            if(desired&FX_STARTUP_AUTO){CHOOSE("On");}else{CHOOSE("Off");}break;
 #ifdef FX_CARD_PORT_INPUTS
         case VALUE_BASE+4u:
             if(!atomic_load_explicit(&s->safe_format_off,memory_order_acquire)){CHOOSE("On");}else{CHOOSE("Off");}break;

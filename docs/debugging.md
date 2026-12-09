@@ -2,7 +2,7 @@
 
 ## Connection and identity
 
-Start the camera normally, activate Fenestra as needed, and enable USB Debug. Host tools use native PTP vendor operations. No external root-shell utility or replacement Windows camera driver is required. Importing a Python module does not open a device; an explicit CLI command establishes the connection.
+Start the camera normally and enable `USB Debug` in the Fenestra menu. `USB Debug` is **decoupled from module activation** on both `zr-c110` and `z9-c532` — it can be toggled on and polled by the persistent port worker even when `Enable` is `Off` or the camera is in `Safe mode` (`B_<TAG6>.FLG`), while `zr-c110` module-specific demo diagnostics return `FX_PTP_CLOSED` whenever no module runtime is active. Host tools use native PTP vendor operations. No external root-shell utility or replacement Windows camera driver is required. Importing a Python module does not open a device; an explicit CLI command establishes the connection.
 
 Windows uses WPD; Linux uses PyUSB/libusb. Install `requirements-host.txt`. On Windows, COM type libraries are loaded from the system directory and generated caches go under the source tree's `build/` directory. Linux requires device access permissions. The tools do not automatically detach kernel drivers or close unrelated PTP sessions.
 

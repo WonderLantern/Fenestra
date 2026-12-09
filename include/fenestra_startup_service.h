@@ -2,7 +2,7 @@
 #define FENESTRA_STARTUP_SERVICE_H
 #include "fenestra_startup.h"
 #include <stdatomic.h>
-enum {FX_START_ACTIVATE=1,FX_START_AUTO_ON,FX_START_AUTO_OFF,FX_START_RESET};
+enum {FX_START_AUTO_ON=1,FX_START_AUTO_OFF,FX_START_RESET};
 typedef struct {
     void *context;
     FxResult (*activate)(void *);

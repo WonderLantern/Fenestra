@@ -199,19 +199,40 @@ static void test_startup_service_abnormal_and_auto_clear(void) {
     assert((atomic_load(&svc2.desired) & FX_STARTUP_AUTO) == 0u);
     assert(mock.activations == 0u);
 
-    /* Requesting FX_START_AUTO_ON automatically removes boot.flag and clears abnormal_flag! */
+    /* Enabling via FX_START_AUTO_ON removes boot.flag and clears abnormal_flag,
+     * arming Next On for the following boot without activating mid-session. */
     assert(fx_startup_service_request(&svc2, FX_START_AUTO_ON) == FX_OK);
     fx_startup_service_tick(&svc2);
     assert(atomic_load(&svc2.abnormal_flag) == 0u);
     assert(card.present[FX_STARTUP_FLAG] == 0);
     assert((atomic_load(&svc2.desired) & FX_STARTUP_AUTO) != 0u);
     assert(mock.activations == 0u);
+    assert(atomic_load(&svc2.phase) == FX_STARTUP_READY);
 
-    /* Manual FX_START_ACTIVATE still works immediately in the same session! */
-    assert(fx_startup_service_request(&svc2, FX_START_ACTIVATE) == FX_OK);
-    fx_startup_service_tick(&svc2);
+    /* Out-of-range service commands (including 0) are rejected cleanly. */
+    assert(fx_startup_service_request(&svc2, 0u) == FX_STATE);
+    assert(fx_startup_service_request(&svc2, FX_START_RESET + 1u) == FX_STATE);
+
+    /* Session 3: rebooting with Next On cleanly activates during early boot. */
+    FxStartupService svc3;
+    fx_startup_service_init(&svc3, 0x00090532u, backend);
+    svc3.io = (FxStartupIO){&card, card_read, card_create, card_remove};
+    fx_startup_service_tick(&svc3);
     assert(mock.activations == 1u);
-    assert(atomic_load(&svc2.phase) == FX_STARTUP_RUNNING);
+    assert(atomic_load(&svc3.phase) == FX_STARTUP_RUNNING);
+
+    /* Session 4: if early boot settled with automatic_attempted=1 after I/O
+     * failure, a later inspect_requested refreshes READY without activating. */
+    card.present[FX_STARTUP_FLAG] = 0;
+    FxStartupService svc4;
+    fx_startup_service_init(&svc4, 0x00090532u, backend);
+    svc4.io = (FxStartupIO){&card, card_read, card_create, card_remove};
+    svc4.automatic_attempted = 1u;
+    atomic_store(&svc4.inspect_requested, 1u);
+    fx_startup_service_tick(&svc4);
+    assert(atomic_load(&svc4.phase) == FX_STARTUP_READY);
+    assert((atomic_load(&svc4.desired) & FX_STARTUP_AUTO) != 0u);
+    assert(mock.activations == 1u);
 }
 
 static FxResult failing_create_config(void *ctx, uint32_t slot, const uint8_t *data, uint32_t bytes) {

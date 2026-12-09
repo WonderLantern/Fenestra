@@ -6,6 +6,7 @@ extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
 /* C5.32 native front end. All persistent code/data is immutable; ownership
  * lives in ordinary Nikon heap RAM. No ZR addresses or startup event IDs. */
 #include "fenestra_memory.h"
+#include "fenestra_nvm_guard.h"
 #include "fenestra_native_menu.h"
 #include "fenestra_native_text.h"
 #include "fenestra_native_ui_callbacks.h"
@@ -50,7 +51,7 @@ extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
 typedef struct {
     FxNativeDescriptor setup;
     uint32_t magic;
-    _Atomic uint32_t installed, menu_attached, menu_claiming, safe_format_off;
+    _Atomic uint32_t installed, menu_attached, menu_claiming, safe_format_off, nvm_guard_latched;
     _Atomic uint32_t activation, phase, error, shutdown, retry;
     FxNativeRow rows[FX_PORT_SETUP_STOCK_ROW_COUNT + 2u];
     uintptr_t events[FX_PORT_SETUP_STOCK_ROW_COUNT + 2u];
@@ -77,7 +78,6 @@ typedef struct {
     uint32_t skipped;
     FxStartupService startup;
     FxStartupFiles startup_files;
-    FxNativeMenu auto_menu;
     FxPtp ptp;
     FxRtos rtos;
     FxLinuxBridge linux;
@@ -139,8 +139,18 @@ FxPtp *fx_z9_menu_ptp(void) {State *s=state();return s?&s->ptp:0;}
 FxRtos *fx_z9_menu_rtos(void) {State *s=state();return s?&s->rtos:0;}
 FxLinuxBridge *fx_z9_menu_linux(void) {State *s=state();return s?&s->linux:0;}
 int fx_z9_menu_ptp_active(void) {
-    State *s=state();return s && atomic_load(&s->activation) &&
+    State *s=state();return s &&
         !atomic_load(&s->shutdown) && !atomic_load(&s->startup.shutdown);
+}
+void fx_port_nvm_guard_latch(void) {
+    State *s=state();
+    if(!s)return;
+    atomic_store_explicit(&s->nvm_guard_latched,1u,memory_order_release);
+    __asm__ volatile("dmb ish":::"memory");
+}
+int fx_port_nvm_guard_active(void) {
+    State *s=state();
+    return s && atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire)!=0u;
 }
 void fx_native_module_fault(FxPlatformOwner *owner,FxResult error) {
     if(error==FX_OK)error=FX_INTEGRITY;
@@ -344,15 +354,11 @@ static uint32_t page_opened(void *context) {
         if (u)
             value = fx_native_ui_value(u, row, &enabled);
         else if(row>=0x7b00u && row<=0x7b14u)value=fx_native_apps_value(s->apps,page,row,&enabled);
-        else if (row == 0x7ff1u)
-            enabled = !atomic_load(&s->activation) &&
-                (atomic_load(&s->startup.phase)==FX_STARTUP_READY || atomic_load(&s->startup.phase)==FX_STARTUP_IO_ERROR);
-        else if (row == 0x7ff2u)
-            value = TEXT + 10u;
         else if(row==0x7ff5u) {
-            value=TEXT+((atomic_load(&s->startup.desired)&FX_STARTUP_AUTO)?14u:15u);
+            value=TEXT+10u;
             uint32_t phase=atomic_load(&s->startup.phase);
-            enabled=phase==FX_STARTUP_READY || phase==FX_STARTUP_RUNNING;
+            enabled=!atomic_load(&s->shutdown) && !atomic_load(&s->startup.shutdown) &&
+                (phase==FX_STARTUP_READY || phase==FX_STARTUP_ARMED || phase==FX_STARTUP_RUNNING);
         } else if(row==0x7ff7u) {
             value=TEXT+(atomic_load(&s->ptp.enabled)?14u:15u);
             enabled=fx_z9_menu_ptp_active();
@@ -390,7 +396,7 @@ static void refresh_core(State *s) {
             void *row=FN(FX_PORT_GUI_FIND_ROW,void *(*)(uint32_t,void *))(rows[i].word[6],content);
             if(!row)continue;
             FN(FX_PORT_GUI_MARK_DIRTY,void (*)(void *,uint32_t))(row,1u);
-            if(rows[i].word[6]==0x7ff2u || rows[i].word[6]==0x7ff5u || rows[i].word[6]==0x7ff7u || rows[i].word[6]==0x7ff8u) {
+            if(rows[i].word[6]==0x7ff5u || rows[i].word[6]==0x7ff7u || rows[i].word[6]==0x7ff8u) {
                 void *value=FN(FX_PORT_GUI_ROW_CHILD,void *(*)(void *,uint32_t))(row,FX_PORT_GUI_VALUE_CHILD_ID);
                 if(value)FN(FX_PORT_GUI_MARK_DIRTY,void (*)(void *,uint32_t))(value,1u);
             }
@@ -668,6 +674,9 @@ static void load_once(State *s) {
                 ++s->skipped;
                 continue;
             }
+            if (entry->required & ~FX_SDK_CAPS)
+                continue;
+            fx_port_nvm_guard_latch();
             if(entry->entry_abi==FX_MODULE_ENTRY_NATIVE) {
                 FxResidentHost host=fx_native_resident_host(platform);host.context=s;host.prepare_owner=resident_owner_ready;
                 FxResult mod_r=fx_resident_start(&s->residents[i],platform,entry,i+1u,1u,&io,host);
@@ -758,6 +767,7 @@ static FxResult startup_stop(void *context) {
     State *s=context;
     atomic_store(&s->shutdown,1u);
     if(s->management)fx_module_manager_shutdown(&s->management->manager);
+    fx_ptp_enable(&s->ptp,0);
     fx_linux_revoke();
     int pending=!fx_rtos_quiesced() || !fx_linux_quiesced();
     for(uint32_t i=0;i<atomic_load(&s->modules);++i) {
@@ -789,13 +799,15 @@ static void loader(void *context) {
         card_mounted = fx_card_port_card_mounted();
 #endif
         uint32_t old_phase=atomic_load(&s->startup.phase),old_desired=atomic_load(&s->startup.desired),
-            old_error=atomic_load(&s->startup.error);
+            old_error=atomic_load(&s->startup.error),old_abnormal=atomic_load(&s->startup.abnormal_flag),
+            old_mphase=atomic_load(&s->phase);
         fx_startup_service_tick(&s->startup);
         if (!atomic_load_explicit(&s->boot_settled, memory_order_relaxed)) {
             uint32_t cur_phase = atomic_load_explicit(&s->startup.phase, memory_order_acquire);
             if (cur_phase == FX_STARTUP_READY || cur_phase == FX_STARTUP_RUNNING ||
                 (cur_phase == FX_STARTUP_IO_ERROR &&
                  (card_mounted || s->startup.journal.error != FX_IO || s->startup.inspect_attempts >= 100u))) {
+                s->startup.automatic_attempted = 1u;
                 atomic_store_explicit(&s->boot_settled, 1u, memory_order_release);
             }
         }
@@ -822,20 +834,20 @@ static void loader(void *context) {
             }
         if(!atomic_load(&s->startup.shutdown) &&
            (old_phase!=atomic_load(&s->startup.phase) || old_desired!=atomic_load(&s->startup.desired) ||
-            old_error!=atomic_load(&s->startup.error)))refresh_core(s);
+            old_error!=atomic_load(&s->startup.error) || old_abnormal!=atomic_load(&s->startup.abnormal_flag) ||
+            old_mphase!=atomic_load(&s->phase)))refresh_core(s);
         (void)fx_z9_task_delay_ticks(10u);
     }
 }
-static uint32_t activate(void *p) {
-    (void)p;
-    State *s = state();
-    if (!s)
-        return 0;
-    (void)fx_startup_service_request(&s->startup,FX_START_ACTIVATE);
+static uint32_t enable_toggle(void *p) {
+    (void)p;State *s=state();
+    if(!s || atomic_load(&s->shutdown) || atomic_load(&s->startup.shutdown))return 1u;
+    uint32_t phase=atomic_load(&s->startup.phase);
+    if(phase!=FX_STARTUP_READY && phase!=FX_STARTUP_ARMED && phase!=FX_STARTUP_RUNNING)return 1u;
+    uint32_t cmd=(atomic_load(&s->startup.desired)&FX_STARTUP_AUTO)?FX_START_AUTO_OFF:FX_START_AUTO_ON;
+    (void)fx_startup_service_request(&s->startup,cmd);
     return 1u;
 }
-static uint32_t auto_on(void *p) {(void)p;State *s=state();if(s)(void)fx_startup_service_request(&s->startup,FX_START_AUTO_ON);return 1u;}
-static uint32_t auto_off(void *p) {(void)p;State *s=state();if(s)(void)fx_startup_service_request(&s->startup,FX_START_AUTO_OFF);return 1u;}
 static uint32_t reset_settings(void *p) {
     (void)p;State *s=state();
     if(!s)return 0u;
@@ -965,10 +977,8 @@ static void try_install_menu(void) {
                                    {0x298u, 0x29du, 0x2b1u, 0x2c0u}, FX_PORT_MENU_STAY_SELECTOR, SETUP};
     uintptr_t callbacks[5] = {(uintptr_t)page_opened, (uintptr_t)fx_native_ui_page_close, UINT64_C(0x403b2748),
                               (uintptr_t)noop, (uintptr_t)noop};
-    FxNativeEntry core[] = {{TEXT + 2u, 0x7ff1u, 0, 0, (uintptr_t)activate, profile.stay},
-                            {TEXT + 3u, 0x7ff2u, 0, 1, (uintptr_t)noop, profile.stay},
+    FxNativeEntry core[] = {{TEXT + 12u, 0x7ff5u, 0, 1, (uintptr_t)enable_toggle, profile.stay},
                             {TEXT + 11u, 0x7ff4u, 1, 0, (uintptr_t)manage_modules, FX_NATIVE_MANAGER_PAGE_BASE},
-                            {TEXT + 12u, 0x7ff5u, 1, 1, (uintptr_t)noop, FX_NATIVE_STARTUP_AUTO_PAGE},
                             {TEXT + 20u, 0x7ff7u, 0, 1, (uintptr_t)usb_toggle, profile.stay},
 #ifdef FX_CARD_PORT_INPUTS
                             {TEXT + 23u, 0x7ff8u, 0, 1, (uintptr_t)safe_format_toggle, profile.stay},
@@ -980,13 +990,6 @@ static void try_install_menu(void) {
     if (fx_native_menu_build(&s->core, &profile, FENESTRA, TEXT, core,
                              (uint32_t)(sizeof(core) / sizeof(core[0])), callbacks) != FX_OK ||
         fx_native_menu_build(&s->wonder, &profile, WONDER, TEXT + 1u, wonder, 2u, callbacks) != FX_OK) {
-        atomic_store(&s->menu_claiming, 0u);
-        return;
-    }
-    FxNativeMenuProfile child=profile;child.back=FENESTRA;
-    FxNativeEntry automatic[]={{TEXT+14u,0x7fd0u,0,0,(uintptr_t)auto_on,FENESTRA},
-                              {TEXT+15u,0x7fd1u,0,0,(uintptr_t)auto_off,FENESTRA}};
-    if(fx_native_menu_build(&s->auto_menu,&child,FX_NATIVE_STARTUP_AUTO_PAGE,TEXT+12u,automatic,2u,callbacks)!=FX_OK) {
         atomic_store(&s->menu_claiming, 0u);
         return;
     }
@@ -1044,10 +1047,6 @@ FxNativePage *fx_z9_menu_page(uint32_t group, uint32_t id) {
     if (group == 2u && id >= FENESTRA && id < FX_NATIVE_EXTENSION_PAGE_LIMIT && !s)
         return 0;
     if (group == 2u && s) {
-        if(id==FX_NATIVE_STARTUP_AUTO_PAGE) {
-            s->auto_menu.page.selected=(uint16_t)((atomic_load(&s->startup.desired)&FX_STARTUP_AUTO)?0u:1u);
-            return &s->auto_menu.page;
-        }
         if(id>=FX_NATIVE_MANAGER_PAGE_BASE && id<FX_NATIVE_MANAGER_PAGE_BASE+FX_NATIVE_UI_PAGES) {
             FxNativeUi *u=module_ui(UINT32_MAX,0);return u?fx_native_ui_page(u,id):0;
         }
@@ -1103,7 +1102,7 @@ static void fx_z9_menu_text_impl(int32_t language, int32_t id, const uint16_t **
         case 11:
             LABEL("Modules");
             break;
-        case 12:LABEL("Auto activate");break;
+        case 12:LABEL("Enable");break;
         case 14:LABEL("On");break;
         case 15:LABEL("Off");break;
         case 16:LABEL("Reset settings");break;
@@ -1115,27 +1114,26 @@ static void fx_z9_menu_text_impl(int32_t language, int32_t id, const uint16_t **
 #endif
         case 24:LABEL("UI resources unavailable");break;
         case 25:LABEL("Retry");break;
-        case 10:
-            if(!atomic_load(&s->activation)) {
-                uint32_t phase=atomic_load(&s->startup.phase);
-                if(phase==FX_STARTUP_UNCHECKED){LABEL("Checking card");break;}
-                if(phase==FX_STARTUP_IO_ERROR){LABEL("Card error");break;}
-            }
-            switch (atomic_load(&s->phase)) {
-            case 0:
-                LABEL("Ready");
-                break;
-            case 1:
-                LABEL("Loading");
-                break;
-            case 2:
-                LABEL("Active");
-                break;
-            default:
-                LABEL("Card error");
+        case 10: {
+            uint32_t boot=atomic_load(&s->startup.phase);
+            uint32_t desired=atomic_load(&s->startup.desired);
+            uint32_t abnormal=atomic_load(&s->startup.abnormal_flag);
+            uint32_t act=atomic_load(&s->activation);
+            uint32_t mphase=atomic_load(&s->phase);
+            if(atomic_load(&s->shutdown) || atomic_load(&s->startup.shutdown)){LABEL("Stopping");break;}
+            if(boot==FX_STARTUP_UNCHECKED){LABEL("Checking card");break;}
+            if(boot==FX_STARTUP_IO_ERROR){LABEL("Card error");break;}
+            if(act && mphase>=3u){LABEL("Error");break;}
+            if(act && mphase==2u){
+                if(desired&FX_STARTUP_AUTO){LABEL("On");}else{LABEL("Next Off");}
                 break;
             }
+            if(boot==FX_STARTUP_ARMED || (act && mphase<2u)){LABEL("Loading");break;}
+            if(desired&FX_STARTUP_AUTO){LABEL("Next On");break;}
+            if(abnormal){LABEL("Safe mode");break;}
+            LABEL("Off");
             break;
+        }
         default:
             LABEL("Module");
             break;
