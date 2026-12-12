@@ -1,0 +1,187 @@
+"""Verify the ordinary resource pointer getter, independently per application.
+
+The direct caller list describes reachability, NOT a persistence classification.
+Modules select an exact read-only consumer; there is no wildcard override.
+"""
+import hashlib
+import struct
+
+BASE = 0x40160000
+PROFILES = {
+    'zr-c110': dict(getter=0x40f80fa4, getter2=0x40f80fb8, getter2_check=0x40f84d7c,
+                    getter2_rom=0x40f82cf8, inner=0x40f82cd0, descriptor=0x40f87680,
+                    describe=0x40f80f24, describe_inner=0x40f8207c,
+                    group=0x40f87664, bank_select=0x40f86214, limit=0x64, table=0xa029414a8,
+                    copy=0x40eb4694, copy_submit=0x40eb4a30, copy_xlate=0x40eb54d4,
+                    copy_wait=0x40eb4600, copy_event_wait=0x40f40980,
+                    latched=[
+                        (0x64, 0x41145810, 0x4114581c, True, 0x41355460, 0x413628a0, 0xa057b0340),
+                        (0x5a, 0x41145838, 0x41145840, True, 0x41361a1c, 0x4136f3e8, 0xa057b0eb0),
+                        (0x0c, 0x41145844, 0x4114584c, True, 0x41361a20, 0x4136f400, 0xa057b0ea0),
+                        (0x62, 0x41145850, 0x4114585c, False, 0x41361a18, 0x4136f3d0, 0xa057b0ea8),
+                    ]),
+    'z9-c532': dict(getter=0x40d700e0, getter2=0x40d700f4, getter2_check=0x40d739e4,
+                    getter2_rom=0x40d718d4, inner=0x40d718ac, descriptor=0x40d76084,
+                    describe=0x40d70060, describe_inner=0x40d7117c,
+                    group=0x40d76068, bank_select=0x40d74a94, limit=0x5f, table=0xa029256b8,
+                    copy=0x40caad00, copy_submit=0x40cab09c, copy_xlate=0x40cabb40,
+                    copy_wait=0x40caac6c, copy_event_wait=0x40d2fd54,
+                    latched=[
+                        (0x5f, 0x40f5c910, 0x40f5c918, True, 0x4115cbf4, 0x4116c430, 0xa04c22980),
+                        (0x55, 0x40f5c91c, 0x40f5c924, True, 0x4116a4b4, 0x4117bbe4, 0xa04c23258),
+                        (0x0b, 0x40f5c928, 0x40f5c930, True, 0x4116a4b8, 0x4117bbfc, 0xa04c23248),
+                        (0x5d, 0x40f5c934, 0x40f5c93c, True, 0x4116a4b0, 0x4117bbcc, 0xa04c23250),
+                    ]),
+}
+
+
+def verify_nor_resource(target, data):
+    p = PROFILES[target]
+
+    def word(pc):
+        if pc < BASE or pc - BASE + 4 > len(data):
+            raise ValueError('truncated original resource reader')
+        return struct.unpack_from('<I', data, pc - BASE)[0]
+
+    def exact(pc, expected):
+        if word(pc) != expected:
+            raise ValueError(f'original resource reader differs at {pc:#x}')
+
+    def branch(pc, destination, link):
+        exact(pc, (0x94000000 if link else 0x14000000) |
+              (((destination-pc)//4) & 0x3ffffff))
+
+    cmp = 0x7100001f | p['limit'] << 10
+    getter, getter2, inner, desc = (p[k] for k in ('getter', 'getter2', 'inner', 'descriptor'))
+    for start in (getter, inner):
+        for offset, value in enumerate((cmp, 0x54000069, 0xaa1f03e0, 0xd65f03c0)):
+            exact(start + offset*4, value)
+    branch(getter+16, inner, False)
+    # Verify the second public resource getter's cache-vs-ROM dispatch and tail B to inner.
+    exact(getter2+0x00, 0xa9bf7bf3)  # stp x19, x30, [sp, #-0x10]!
+    exact(getter2+0x08, 0x7100027f | p['limit'] << 10)  # cmp w19, #limit
+    branch(getter2+0x24, p['getter2_check'], True)
+    exact(getter2+0x28, 0x36000080)  # tbz w0, #0, +0x10
+    exact(getter2+0x30, 0xa8c17bf3)  # ldp x19, x30, [sp], #0x10
+    branch(getter2+0x34, inner, False)
+    branch(getter2+0x40, p['getter2_rom'], False)
+    exact(inner+16, 0xf81f0ffe)  # STR LR,[SP,#-16]!
+    branch(inner+20, desc, True)
+    for offset, value in enumerate((0xf84107fe, 0xb4000040, 0xf9400800, 0xd65f03c0)):
+        exact(inner+24+offset*4, value)
+    exact(desc, cmp)
+    exact(desc+4, 0x54000168)
+    for lane, offset in enumerate((8, 12, 16, 24)):
+        value = (p['table'] >> (16*lane)) & 65535
+        exact(desc+offset, (0xd2800000 if lane == 0 else 0xf2800000) |
+              lane << 21 | value << 5 | 8)
+    for offset, value in {20:0x321c07e9,28:0x9ba92008,32:0xb9400109,
+                          36:0x6b00013f,40:0x9a9f0100,44:0xd65f03c0,
+                          48:0xaa1f03e0,52:0xd65f03c0}.items():
+        exact(desc+offset, value)
+    # Verify the data flow, not just the final stores: the helper writes the
+    # resource size at +16 and selected bank size at +20 of its local result.
+    # The wrapper splits that 64-bit pair to output +20 and +24. Its padding
+    # at +28 is untouched. Bank selection can choose the alternate ROM bank.
+    describe=p['describe']
+    branch(describe+32, desc, True)
+    branch(describe+56,p['describe_inner'],True)
+    exact(describe+20,0x7100029f | p['limit'] << 10)
+    for offset,value in {12:0xaa0103f3,40:0xf9400408,52:0xb9001268,
+                         64:0x3dc007e0,72:0xf94013e9,76:0x3d8003e0,
+                         80:0xf94007e8,84:0xd360fd2a,88:0xf9000668,
+                         92:0xf94003e8,96:0x2902aa69,100:0xf9000268}.items():
+        exact(describe+offset,value)
+    helper=p['describe_inner']
+    exact(helper+28,0x7100029f | p['limit'] << 10)
+    branch(helper+48,desc,True)
+    branch(helper+76,p['group'],True)
+    branch(helper+168,p['bank_select'],True)
+    for offset,value in {16:0xaa0103f3,72:0xb94026a0,88:0xf9400aa8,
+                         92:0xaa1403f6,96:0xf9000268,100:0xb9401aa0,
+                         104:0xb9001260,108:0xf8408ec8,112:0xb4000288,
+                         148:0xf9400688,156:0xb8410ea8,172:0x7100041f,
+                         176:0x9a96b294,180:0x14000004,192:0x91004295,
+                         196:0xf9400288,204:0xf9000668,208:0xb94002a8,
+                         212:0xb9001668}.items():
+        exact(helper+offset,value)
+    # Verify the common synchronous DMA copier's public ABI and completion
+    # chain independently; destination=x0, source=x1, count=w2, zero=success.
+    from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+    decode=Cs(CS_ARCH_ARM64,CS_MODE_ARM)
+    def instruction(pc,expected):
+        decoded=list(decode.disasm_lite(data[pc-BASE:pc-BASE+4],pc))
+        if len(decoded)!=1 or decoded[0][2:]!=expected:
+            raise ValueError(f'original NOR copier ABI differs at {pc:#x}')
+    copy=p['copy'];submit=p['copy_submit'];wait=p['copy_wait'];xlate=p['copy_xlate']
+    instruction(copy,('sub','sp, sp, #0xa0'))
+    for offset,expected in {20:('mov','w19, w2'),24:('mov','x20, x1'),28:('mov','x21, x0'),
+                            0x30:('mov','x23, #0x40000000'),0x38:('mov','x24, #0xa00000000'),
+                            0x3c:('movk','x23, #8, lsl #32'),
+                            0x284:('mov','w19, #3'),0x288:('mov','w0, w19'),0x2a0:('ret','')}.items():
+        instruction(copy+offset,expected)
+    branch(copy+0x254,submit,True)
+    # Verify unified synchronous DMA copy_submit(channel, dst, src, bytes, desc) ABI.
+    for offset,expected in {0x00:('str','x24, [sp, #-0x40]!'),0x10:('mov','w21, w3'),
+                            0x1c:('mov','x23, x2'),0x24:('mov','x22, x1'),
+                            0x30:('mov','x20, x4'),0x34:('mov','w19, w0'),
+                            0xa0:('str','w0, [x20, #8]'),0xa4:('stp','w9, w23, [x20]'),
+                            0xec:('mov','w19, #3'),0x104:('ret','')}.items():
+        instruction(submit+offset,expected)
+    for off in (0x38, 0x4c, 0x64, 0x78):
+        branch(submit+off,xlate,True)
+    branch(submit+0xd4,wait,True)
+    branch(wait+0x64,p['copy_event_wait'],True)
+    instruction(wait+0x68,('ldr','d0, [x21, #0x10]'))
+    instruction(wait+0x70,('cmp','w8, #8'))
+    instruction(wait+0x78,('cset','w0, ne'))
+    # Verify early-boot latched CMOS sensor resource pointer slots so global
+    # SNOR_USER overrides atomically update already-latched BSS pointers too.
+    latched_slots=[]
+    for rid,call_pc,set_pc,set_link,thunk,setter,slot in p['latched']:
+        instruction(call_pc, ('mov', f'w0, #{rid:#x}'))
+        branch(call_pc+4, getter2, True)
+        branch(set_pc, thunk, set_link)
+        branch(thunk, setter, False)
+        for lane in range(4):
+            val=(slot >> (16*lane)) & 65535
+            exact(setter+lane*4, (0xd2800000 if lane==0 else 0xf2800000) | (lane << 21) | (val << 5) | 8)
+        exact(setter+16, 0xf9000100)  # str x0, [x8]
+        exact(setter+20, 0xd65f03c0)  # ret
+        latched_slots.append(dict(resource=rid, slot=slot))
+    # Only direct BL callers can be selected. Tail wrappers would retain the
+    # caller's LR and need a separate scope proof; do not treat them as BLs.
+    callers=[];copy_callers=[]
+    # Scan to the code/data boundary
+    # determined by the initialized-data source (not the full embedded data).
+    code_end=struct.unpack_from('<Q',data,0x8148)[0]
+    if not getter-BASE < code_end <= len(data):raise ValueError('original data boundary differs')
+    for offset in range(0, code_end & ~3, 4):
+        word_value=struct.unpack_from('<I',data,offset)[0]
+        if word_value >> 26 != 0x25:continue
+        delta=word_value & 0x3ffffff
+        if delta & 0x2000000:delta-=0x4000000
+        pc=BASE+offset
+        if pc+delta*4 in (getter,getter2):callers.append(pc+4)
+        if pc+delta*4==copy:copy_callers.append(pc+4)
+    if not callers:raise ValueError('no original resource pointer consumers')
+    return dict(schema='fenestra.nor-resource/v1', **{k:v for k,v in p.items() if k!='latched'},
+                latched_slots=latched_slots,
+                site=getter+16,
+                before=data[getter+16-BASE:getter+20-BASE].hex(),
+                site2=getter2+0x34,
+                before2=data[getter2+0x34-BASE:getter2+0x38-BASE].hex(),
+                site3=getter2+0x40,
+                before3=data[getter2+0x40-BASE:getter2+0x44-BASE].hex(),
+                callers=callers,
+                copy_before=data[copy-BASE:copy-BASE+4].hex(),
+                copy_submit_before=data[submit-BASE:submit-BASE+4].hex(),
+                copy_callers=copy_callers,
+                copy_sha256=hashlib.sha256(data[copy-BASE:copy-BASE+0x2a4]).hexdigest(),
+                copy_submit_sha256=hashlib.sha256(data[submit-BASE:submit-BASE+0x108]).hexdigest(),
+                copy_ram=[0xa00000000,0xa40000000],
+                copy_alt_ram=[0x880000000,0x8c0000000],
+                reader_sha256=hashlib.sha256(data[inner-BASE:inner-BASE+40]).hexdigest(),
+                descriptor_sha256=hashlib.sha256(data[describe-BASE:describe-BASE+128]).hexdigest(),
+                descriptor_helper_sha256=hashlib.sha256(data[helper-BASE:helper-BASE+236]).hexdigest(),
+                consumer_persistence_classified=False)

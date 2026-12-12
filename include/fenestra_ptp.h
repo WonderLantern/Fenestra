@@ -75,7 +75,9 @@ uint32_t fx_ptp_extend_operations(uint8_t *,uint32_t,const uint8_t *,uint32_t);
 FxPtp *fx_c110_menu_ptp(void);
 void fx_c110_ptp_init(FxPtp *);
 int fx_c110_menu_ptp_active(void);
+int fx_c110_menu_modules_active(void);
 struct FxC110Demo;
+struct FxC110Demo *fx_c110_menu_demo(void);
 void fx_c110_ptp_poll(struct FxC110Demo *);
 uint32_t fx_c110_rtos_debug(const uint8_t *,uint32_t,uint8_t *,uint32_t *);
 #endif

@@ -4,16 +4,17 @@
 
 Start with `examples/hello/module.c`. It creates a native PAGE and ACTION and receives input through the shared event queue. `modules/demo/sdk.c` also demonstrates display binding, capability queries, pages, foreground focus and batched animation frames.
 
-Place sources under `modules/<name>/` or `examples/<name>/`. The builder currently requires the main source, additional C files and output to reside within the source tree so it can record the complete dependency set. The tree can be copied to any working directory.
+Sources, additional C files (`--source`), static archives (`--library`), extra headers (`--include-dir`), and `--output-dir` may live either inside `modules/<name>/` / `examples/<name>/` or in an external project directory (both in-tree `python fenestra.py module` and the exported standalone SDK `build_module.py` support external paths). Module outputs are built in a sibling staging directory and published only after packaging, preflight validation (evaluating every registered target in sorted order under `preflight_targets` for `--portable` builds), and `module.json` succeed (pass `--timeout <seconds>` if a large translation unit needs more than the 60 s default). See [SDK, Core, and ABI compatibility policy](compatibility.md) for the formal `1.x` compatibility contract and version macros (`FX_SDK_VERSION_AT_LEAST`).
 
 ```sh
-python host/build_sdk_module.py examples/hello/module.c --id hello --target zr-c110 --output-dir build/hello-zr
-python host/build_sdk_module.py examples/hello/module.c --id hello --target z9-c532 --output-dir build/hello-z9
-python host/build_sdk_module.py modules/demo/sdk.c --id demo --target zr-c110 --output-dir build/demo-zr
-python host/build_sdk_module.py modules/demo/sdk.c --id demo --target z9-c532 --output-dir build/demo-z9
+python fenestra.py module examples/hello/module.c --id hello --portable --output-dir build/hello-portable
+python fenestra.py module examples/hello/module.c --id hello --target zr-c110 --output-dir build/hello-zr
+python fenestra.py module examples/hello/module.c --id hello --target z9-c532 --output-dir build/hello-z9
+python fenestra.py module modules/demo/sdk.c --id demo --target zr-c110 --output-dir build/demo-zr
+python fenestra.py module modules/demo/sdk.c --id demo --target z9-c532 --output-dir build/demo-z9
 ```
 
-Each output directory must be new. Outputs include `.wlm`, an intermediate ELF and `module.json`. The JSON file records the build; it is not a runtime module catalog. The camera discovers modules from the card directory without that file.
+Pass `--nor <relpath.nor>` (repeatable) to declare external `.nor` substitution files alongside a target-pinned module, or emit a standalone `.nor`-carrier `.wlm` (automatically carrying `FX_SDK_QUERY = 0x10000`) with `python fenestra.py nor-module --target <target> --nor <relpath.nor> [--pin <local.nor>] [--optional] --output <out.wlm>`. Each output directory must be new. Outputs include `.wlm`, an intermediate ELF and `module.json`. The JSON file records the build; it is not a runtime module catalog. The camera discovers modules from the card directory without that file.
 
 ## Entry contract
 
@@ -52,21 +53,34 @@ For a new platform capability, define a general data structure and operation con
 
 ## Large modules, memory and tasks
 
-The current native worker accepts packages up to 1 MiB, loaded images up to 4 MiB, at most 8 segments and 128 relocations. Discovery can enumerate many modules, but active instances also consume owners, stacks, heap, stock tasks and retained resources.
+The format and parser ceilings (`include/fenestra_module.h`) accept packages up to 64 MiB, loaded images up to 64 MiB (EL0) or 128 MiB (EL1 v4), at most 32 segments, and at most 65,536 strictly ascending relocations. Practical size is still bounded by available camera RAM at runtime. Discovery can enumerate many modules, but active instances also consume owners, stacks, heap, stock tasks and retained resources.
 
 Request a v3 package when explicit stack sizes are needed:
 
 ```sh
-python host/build_sdk_module.py examples/hello/module.c --id hello --target zr-c110 --native-stack-bytes 131072 --user-stack-bytes 131072 --output-dir build/hello-large-stack
+python fenestra.py module examples/hello/module.c --id hello --target zr-c110 --native-stack-bytes 131072 --user-stack-bytes 131072 --output-dir build/hello-large-stack
 ```
 
-Native stacks range from 32 KiB to 1 MiB; user stacks range from 4 KiB to 1 MiB. Both use 4 KiB alignment. v1/v2 default to 64 KiB for each stack. Use `--simd` for code that requires full SIMD context preservation; the capability requirement lets incompatible cores reject it.
+Native stacks range from 32 KiB to 8 MiB (with an unmapped 4 KiB guard page separating `user_tables` and `native_stack`); user stacks range from 4 KiB to 8 MiB (`FX_MODULE_STACK_MAX`). Both use 4 KiB alignment (`host/build_sdk_module.py` and the exported standalone `build_module.py` accept the exact same flags). v1/v2 default to 64 KiB for each stack; v4 native resident packages must leave both stack fields `0`. Use `--simd` for code that requires full SIMD context preservation; the capability requirement lets incompatible cores reject it.
 
 Store large data in allocated buffers or card files and access it through block reads or mapping services. Model weights need not occupy static `.wlm` segments. Keep asynchronous task data alive until the task completes. Closing a page does not permit reclamation of resources retained by an owner.
 
+## Module manifests and multi-camera card resolution
+
+While the camera discovers `.wlm` files directly from `A:\FENESTRA\` with zero runtime catalog overhead, multi-module and multi-camera card deployments can emit and check `fenestra.module-manifest/v1` descriptors (`host/module_manifest.py`, `include/fenestra_manifest.h`, `ROAD-01` / `ROAD-04`). Manifests decouple a stable cross-camera logical `feature_id` (e.g. `com.example.raw`) from the flat on-card `package_id` stem (e.g. `raw_zr` vs `raw_z9`), allowing target-pinned packages for different cameras to coexist cleanly on one shared card while rejecting same-target collisions, missing dependencies, version mismatches, conflicts, dependency cycles, missing `.nor` overlays, and incompatible SDK versions/capabilities:
+
+```sh
+python fenestra.py module examples/hello/module.c --id hello --portable \
+  --feature-id com.example.hello --version 1.0.0 \
+  --provides example.hello.v1 --emit-manifest --output-dir build/hello-portable
+python fenestra.py manifest build/manifests --target zr-c110 --card-dir build/card/FENESTRA
+```
+
 ## Distribution
 
-Copy `build/<name>/<id>.wlm` to `FENESTRA/` on the card. IDs are at most 15 characters and use lowercase letters, digits, underscores and hyphens. Enable or disable through module management or the `.wlm` / `.wlm.disabled` suffix. No additional discovery catalog is required.
+Copy `build/<name>/<id>.wlm` to `FENESTRA/` on your **slot 0 (`"A:"`)** memory card. IDs are at most 15 characters, use lowercase letters, digits, underscores and hyphens, and exclude Windows reserved device names (`con`, `prn`, `aux`, `nul`, `com1`–`com9`, `lpt1`–`lpt9`); keep IDs `<= 8` characters if the card is formatted as FAT32 (`8.3` short names). Because `A:\FENESTRA\` is a flat directory without an on-card catalog, when placing target-pinned builds of the same feature for multiple cameras on one shared card, give them distinct IDs (for example `cap_zr.wlm` and `cap_z9.wlm`, keeping stems `<= 8` chars for FAT32) — or ship a single `--portable` EL0 module. Enable or disable through module management or the `.wlm` / `.wlm.disabled` suffix (on FAT32 cards, the module catalog transparently maps direct children of `A:\FENESTRA\` to `<id>.off` across enumerate/open/rename/unlink without affecting ordinary `.off` files in `card.files`). If both `<id>.wlm` and `<id>.wlm.disabled` are present simultaneously, both Module Manager and early-boot discovery (`fx_modules_discover_accounted()`) isolate that identity regardless of directory enumeration order (marking it `FX_INTEGRITY` in Module Manager and activating neither copy) while keeping all unrelated valid modules usable. Single corrupt or incompatible packages are likewise isolated during discovery; only global directory/read/close I/O or allocation failures abort the entire scan. No additional discovery catalog is required.
+
+**Do not rely on internal Nikon NVM to persist module-driven settings:** on card-boot ports (`zr-c110` and `z9-c532`), Fenestra latches `fx_port_nvm_guard_latch()` right before the first enabled compatible `.wlm` loads, suppressing internal-NVM writes and erases for Nikon `DataService` blocks for the remainder of that boot so volatile extension-backed modes cannot survive into an unextended reboot (`FEN-CASE-0001`). Persist module-owned configuration on the memory card (under your own file or the settings binding) and re-apply extension-backed modes after loading instead.
 
 Document the SDK version, target profile, capabilities, memory requirements, license and supported features. Supply module source as part of the project distribution workflow. Firmware tables and external weights must be provided separately by users where required; do not bundle vendor resources, device logs or serial numbers in public source.
 

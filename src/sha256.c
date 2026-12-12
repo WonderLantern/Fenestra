@@ -19,6 +19,13 @@ static void block(uint32_t state[8], const uint8_t data[64]) {
     };
     uint32_t words[64], a,b,c,d,e,f,g,h;
     unsigned i;
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+    if (((uintptr_t)data & 3u) == 0u) {
+        typedef uint32_t FxShaWord __attribute__((__may_alias__));
+        const FxShaWord *wp = (const FxShaWord *)data;
+        for (i = 0u; i < 16u; ++i) words[i] = __builtin_bswap32(wp[i]);
+    } else
+#endif
     for (i = 0u; i < 16u; ++i) {
         const uint8_t *p = data + i * 4u;
         words[i] = (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 |

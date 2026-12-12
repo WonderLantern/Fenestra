@@ -180,7 +180,10 @@ static uint32_t dispatch(const uint8_t *in,uint32_t bytes,uint8_t out[LIMIT]) {
             if(bytes!=4){e=EINVAL;goto done;}
             if(!j->done){if(!j->cancel_at)j->cancel_at=milliseconds();signal_job(j,SIGTERM);}
         } else if(op==JOB_CLOSE) {
-            if(bytes!=4){e=EINVAL;goto done;}if(!j->done || j->output>=0 || j->error>=0){e=EBUSY;goto done;}
+            if(bytes!=4){e=EINVAL;goto done;}if(!j->done){e=EBUSY;goto done;}
+            /* Once the direct child has exited and been reaped, close any
+             * inherited pipe descriptors (e.g. held by a background grandchild)
+             * so a completed job can never wedge the JOBS table permanently. */
             close_fd(&j->input);close_fd(&j->output);close_fd(&j->error);memset(j,0,sizeof(*j));
         } else if(op==STREAM_READ) {
             if(bytes!=20){e=EINVAL;goto done;}uint32_t which=get32(in+4),count=get32(in+16);uint64_t offset=get64(in+8);

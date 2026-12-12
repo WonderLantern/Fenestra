@@ -1,4 +1,6 @@
 #include "fenestra_native_ui_editor.h"
+#include "platform_port_profile.h"
+#include "fenestra_port_card_shim.h"
 extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
 #include "fenestra_native_ui_reader.h"
 #include "fenestra_native_font.h"
@@ -9,6 +11,7 @@ extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
  */
 #include "fenestra_settings.h"
 #include "fenestra_memory.h"
+#include "fenestra_nvm_guard.h"
 #include "fenestra_shared_accounts.h"
 #include "fenestra_accounting_service.h"
 #include "fenestra_c110_demo.h"
@@ -18,6 +21,7 @@ extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
 #include "fenestra_c110_rtos.h"
 #include "fenestra_c110_observation.h"
 #include "fenestra_c110_startup.h"
+#include "fenestra_startup_ui.h"
 #include "fenestra_c110_display.h"
 #include "fenestra_native_namespace.h"
 #ifdef FX_PLATFORM_PROFILE
@@ -37,9 +41,9 @@ extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
 #include "fenestra_c110_scene.h"
 #endif
 #ifdef FX_C110_CAPTURE_EXPERIMENT
-#define UI_TEXT_BASE (3505u+FX_VIDEO_MAX_MODES)
+#define UI_TEXT_BASE (FX_PORT_STOCK_TEXT_COUNT+26u+FX_VIDEO_MAX_MODES)
 #else
-#define UI_TEXT_BASE 3507u
+#define UI_TEXT_BASE (FX_PORT_STOCK_TEXT_COUNT+28u)
 #endif
 #define MANAGE_ID (UI_TEXT_BASE+FX_NATIVE_UI_TEXTS)
 #define APPS_PREVIOUS_ID (MANAGE_ID+1u)
@@ -60,25 +64,26 @@ extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
 #include "fenestra_c110_capture_menu.h"
 #endif
 
-#define SETUP_ID 708u
+#define SETUP_ID FX_PORT_SETUP_PAGE_ID
 #define PAGE_ID FX_NATIVE_FENESTRA_PAGE
 #define WONDER_PAGE_ID FX_NATIVE_WONDER_PAGE
-#define STOCK_TEXT_COUNT 3479u
-#define STOCK_LANGUAGE_COUNT 30u
-#define LABEL_ID 3479u
-#define ACTIVATE_ID 3480u
-#define DEMO_ID 3481u
-#define USB_ID 3482u
-#define WRITE_ID 3483u
-#define BACK_ID 3484u
-#define FAULT_ID 3485u
-#define WONDER_LABEL_ID 3486u
-#define AUTO_ID 3487u
-#define MODULE_ID 3488u
-#define GUARD_ID 3489u
-#define VALUE_BASE 3490u
-#define PLUGIN_LABEL_BASE 3497u
-#define PLUGIN_VALUE_BASE 3501u
+#define STOCK_TEXT_COUNT FX_PORT_STOCK_TEXT_COUNT
+#define STOCK_LANGUAGE_COUNT FX_PORT_STOCK_LANGUAGE_COUNT
+#define LABEL_ID (STOCK_TEXT_COUNT+0u)
+#define ACTIVATE_ID (STOCK_TEXT_COUNT+1u)
+#define DEMO_ID (STOCK_TEXT_COUNT+2u)
+#define USB_ID (STOCK_TEXT_COUNT+3u)
+#define WRITE_ID (STOCK_TEXT_COUNT+4u)
+#define BACK_ID (STOCK_TEXT_COUNT+5u)
+#define FAULT_ID (STOCK_TEXT_COUNT+6u)
+#define WONDER_LABEL_ID (STOCK_TEXT_COUNT+7u)
+#define AUTO_ID (STOCK_TEXT_COUNT+8u)
+#define MODULE_ID (STOCK_TEXT_COUNT+9u)
+#define GUARD_ID (STOCK_TEXT_COUNT+10u)
+#define VALUE_BASE (STOCK_TEXT_COUNT+11u)
+#define RESET_ID (STOCK_TEXT_COUNT+17u)
+#define PLUGIN_LABEL_BASE (STOCK_TEXT_COUNT+18u)
+#define PLUGIN_VALUE_BASE (STOCK_TEXT_COUNT+22u)
 #ifdef FX_C110_CAPTURE_EXPERIMENT
 #define LEGACY_TEXT_COUNT (26u+FX_VIDEO_MAX_MODES)
 #else
@@ -90,18 +95,27 @@ extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
 #define CUSTOM_TEXT_COUNT LEGACY_TEXT_COUNT
 #endif
 #ifdef FX_C110_FAULT_TEST
-#define ROW_COUNT 6u
-#else
 #define ROW_COUNT 5u
+#else
+#define ROW_COUNT 4u
 #endif
 #ifdef FX_PLATFORM_PROFILE
 #undef ROW_COUNT
 #ifdef FX_C110_FAULT_TEST
-#define ROW_COUNT 7u
+#ifdef FX_CARD_PORT_INPUTS
+#define ROW_COUNT 8u
 #else
 #define ROW_COUNT 6u
 #endif
+#else
+#ifdef FX_CARD_PORT_INPUTS
+#define ROW_COUNT 7u
+#else
+#define ROW_COUNT 5u
 #endif
+#endif
+#endif
+_Static_assert(ROW_COUNT<=9u,"ZR menu rows fit");
 #define MAGIC 0x46584331u
 #define FN(a,t) ((t)(uintptr_t)(a))
 
@@ -111,11 +125,13 @@ typedef FxNativeDescriptor Descriptor;
 typedef FxNativePage Page;
 typedef struct {
     Descriptor setup;
-    uint32_t magic,installed,page_requests,text_requests,activation_requests;
+    uint32_t magic;
+    _Atomic uint32_t installed,menu_attached,menu_claiming,safe_format_off,nvm_guard_latched;
+    uint32_t page_requests,text_requests,activation_requests;
     uint32_t last_action;
     FxSettings settings;
-    Row setup_rows[55];
-    uint64_t setup_events[55];
+    Row setup_rows[FX_PORT_SETUP_STOCK_ROW_COUNT+2u];
+    uint64_t setup_events[FX_PORT_SETUP_STOCK_ROW_COUNT+2u];
     Event entry_events[2][18];
     Page page;
     Descriptor descriptor;
@@ -123,7 +139,6 @@ typedef struct {
     Row rows[9];
     uint64_t events[9],callbacks[5];
     Event row_events[9][18];
-    uint32_t notice_inserted;
     _Atomic(FxNativeTextBank *) text_bank;
     _Atomic(FxC110Demo *) demo;
     Page wonder_page;
@@ -180,18 +195,19 @@ _Static_assert(sizeof(FxSettings)<=32,"Dormant settings stub");
 
 static Page *stock_page(uint32_t group,uint32_t id) {
     if (group>6u) return 0;
-    uintptr_t base=((volatile uintptr_t *)(uintptr_t)UINT64_C(0xa034dfc20))[group];
+    uintptr_t base=((volatile uintptr_t *)(uintptr_t)FX_PORT_PAGE_ROOTS)[group];
     if (!base) return 0;
     return (Page *)(base+(id&65535u)*sizeof(Page));
 }
-static void *map_allocate(void *context,uint32_t bytes){(void)context;return FN(0x40f41084,void *(*)(uint32_t,uint32_t))(bytes,0u);}
-static void map_release(void *context,void *memory){(void)context;FN(0x40f410c4,void (*)(void *))(memory);}
+static void *map_allocate(void *context,uint32_t bytes){(void)context;return FN(FX_PORT_HEAP_ALLOCATE,void *(*)(uint32_t,uint32_t))(bytes,0u);}
+static void map_release(void *context,void *memory){(void)context;FN(FX_PORT_HEAP_RELEASE,void (*)(void *))(memory);}
 static int text_ensure(State *s,uint32_t required) {
+    if(!s || !atomic_load_explicit(&s->menu_attached,memory_order_acquire))return 0;
     FxNativeTextBank *old=atomic_load_explicit(&s->text_bank,memory_order_acquire),*bank=0;
     if(fx_native_text_bank_grow((FxIndexMemory){0,map_allocate,map_release},old,required,&bank)!=FX_OK)return 0;
     if(bank==old)return 1;
-    *(volatile uintptr_t *)(uintptr_t)UINT64_C(0xa030fafa8)=(uintptr_t)bank->fonts;
-    *(volatile uintptr_t *)(uintptr_t)UINT64_C(0xa030fafb8)=(uintptr_t)bank->attributes;
+    *(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT=(uintptr_t)bank->fonts;
+    *(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT=(uintptr_t)bank->attributes;
     __asm__ volatile("dmb ish":::"memory");
     atomic_store_explicit(&s->text_bank,bank,memory_order_seq_cst);
 #ifdef FX_PLATFORM_PROFILE
@@ -199,39 +215,54 @@ static int text_ensure(State *s,uint32_t required) {
 #endif
     return 1;
 }
+#ifdef FX_CARD_PORT_INPUTS
+extern uintptr_t fx_card_port_state_get(void);
+extern uintptr_t fx_card_port_state_publish(uintptr_t);
+#endif
 static State *state(void) {
+#ifdef FX_CARD_PORT_INPUTS
+    uintptr_t early=fx_card_port_state_get();
+    if(early && !(early&7u) && early>=UINT64_C(0xa00000000) && early<=UINT64_C(0xa40000000)-sizeof(State)) {
+        State *s=(State *)early;
+        if(s->magic==MAGIC && atomic_load_explicit(&s->installed,memory_order_acquire))return s;
+    }
+#endif
     Page *p=stock_page(2u,SETUP_ID);
     if ((uintptr_t)p<UINT64_C(0xa00000000) ||
         (uintptr_t)p>UINT64_C(0xa40000000)-sizeof(Page)) return 0;
-    if (!p || p->descriptor==UINT64_C(0xa028e70d0)) return 0;
+    if (!p || p->descriptor==FX_PORT_SETUP_DESCRIPTOR) return 0;
     uintptr_t a=(uintptr_t)p->descriptor;
     if ((a&7u) || a<UINT64_C(0xa00000000) || a>UINT64_C(0xa40000000)-sizeof(State)) return 0;
     __asm__ volatile("dmb ish":::"memory");
     State *s=(State *)a;
-    return s->magic==MAGIC && s->installed?s:0;
+    return s->magic==MAGIC && atomic_load_explicit(&s->installed,memory_order_acquire)?s:0;
+}
+int fx_c110_menu_ui_ready(void) {
+    State *s=state();
+    return s && atomic_load_explicit(&s->menu_attached,memory_order_acquire)!=0u;
 }
 static uint32_t noop(Page *p) { (void)p; return 1u; }
 void fx_c110_menu_observer_fault(FxResult error) {
+    (void)error;
     State *s=state();if(!s)return;
     fx_c110_observation_cancel(FX_OBS_SOURCE_ERROR);
-    fx_c110_demo_observer_fault(atomic_load_explicit(&s->demo,memory_order_acquire),error);
 }
 #ifdef FX_C110_CAPTURE_EXPERIMENT
 FxC110CaptureMenu *fx_c110_capture_menu(void) {State *s=state();return s?atomic_load_explicit(&s->capture,memory_order_acquire):0;}
 FxC110CaptureMenu *fx_c110_capture_create(void) {
-    State *s=state();if(!s || !fx_c110_menu_ptp_active())return 0;
+    State *s=state();if(!s || !fx_c110_menu_modules_active())return 0;
     FxC110CaptureMenu *current=atomic_load_explicit(&s->capture,memory_order_acquire);
     if(!current) {
         FxAllocationObserver observer={0};
 #ifdef FX_PLATFORM_PROFILE
         observer=fx_account_observer(fx_shared_account_row(&s->accounting.state,"video.adapter"));
 #endif
-        FxC110CaptureMenu *created=FN(UINT64_C(0x40f41084),void *(*)(uint32_t,uint32_t))((uint32_t)sizeof(*created),0u);
+        FxC110CaptureMenu *created=FN(FX_PORT_HEAP_ALLOCATE,void *(*)(uint32_t,uint32_t))((uint32_t)sizeof(*created),0u);
         if(!created)return 0;memset(created,0,sizeof(*created));
         created->allocation_observer=observer;
         fx_allocation_observe(observer,(uint32_t)sizeof(*created),FX_ALLOC_REQUESTED);
         if(!atomic_compare_exchange_strong_explicit(&s->capture,&current,created,memory_order_release,memory_order_acquire)) {
-            FN(UINT64_C(0x40f410c4),void (*)(void *))(created);
+            FN(FX_PORT_HEAP_RELEASE,void (*)(void *))(created);
             fx_allocation_observe(observer,(uint32_t)sizeof(*created),FX_ALLOC_FREE_PENDING);
         } else {
             fx_allocation_observe(observer,(uint32_t)sizeof(*created),FX_ALLOC_PUBLISHED);
@@ -268,9 +299,9 @@ static const FxNativeEvent ui_editor_events[]={
 static const FxNativeUiEditorProfile ui_editor_profile={
     (const FxNativePage *)(uintptr_t)UINT64_C(0xa02927188),ui_editor_events,
     13u,736u,687u,824u,
-    0x40641f9cu,0x40644098u,0x405341f4u,0x403bea80u,0x403e8e8cu};
-static const FxNativeUiReaderProfile ui_reader_profile={{0x403e8e8cu,0x40400330u,0x40337eecu,0x40401060u,0x40333038u,0x40330b98u,0x4fb7u},0x4032a618u,0x4032a4f4u,720u,480u};
-static const FxNativeTitleProfile ui_title={0x403e8e8cu,0x40400330u,0x40337eecu,0x40401060u,0x40333038u,0x40330b98u,0x4fb7u};
+    0x40641f9cu,0x40644098u,0x405341f4u,0x403bea80u,FX_PORT_GUI_CURRENT_PAGE};
+static const FxNativeUiReaderProfile ui_reader_profile={{FX_PORT_GUI_CURRENT_PAGE,FX_PORT_GUI_FIND_ROW,0x40337eecu,FX_PORT_GUI_MARK_DIRTY,0x40333038u,0x40330b98u,FX_PORT_GUI_TITLE_CHILD_ID},0x4032a618u,0x4032a4f4u,720u,480u};
+static const FxNativeTitleProfile ui_title={FX_PORT_GUI_CURRENT_PAGE,FX_PORT_GUI_FIND_ROW,0x40337eecu,FX_PORT_GUI_MARK_DIRTY,0x40333038u,0x40330b98u,FX_PORT_GUI_TITLE_CHILD_ID};
 typedef struct {FxPlatformOwner *owner;FxNativeUi *ui;uint32_t revision,destination;} UiRefresh;
 static FxResult refresh_ui_values(void *context,void *current,uint32_t *rows_changed) {
     UiRefresh *request=context;
@@ -318,6 +349,7 @@ static FxResult ui_presented(void *context) {
     return fx_native_ui_presented(request->ui,request->revision);
 }
 FxResult fx_native_ui_flush_owner(FxPlatformOwner *owner) {
+    if(!fx_c110_menu_ui_ready())return FX_EMPTY;
     UiRefresh request={.owner=owner};
     FxResult r=fx_c110_display_refresh_page(&request,refresh_ui_values,ui_presented);
     if(request.destination) {
@@ -332,6 +364,7 @@ static FxResult apps_prepare_navigation(void *context,void *page,uint32_t *chang
     return r==FX_OK?FX_EMPTY:r; /* Only prepare; the source remains untouched. */
 }
 FxResult fx_native_apps_flush_native(void) {
+    if(!fx_c110_menu_ui_ready())return FX_EMPTY;
     uint32_t destination=0u;
     FxResult r=fx_c110_display_refresh_page(&destination,apps_prepare_navigation,0);
     if(destination){(void)fx_c110_menu_navigate(destination);return FX_OK;}
@@ -341,9 +374,10 @@ FxNativeUiDispatch *fx_native_ui_dispatch_domain(void){State *s=state();return s
 const uint32_t fx_native_ui_dispatch_metadata[10]={0x46585544u,2u,offsetof(State,ui_dispatch),sizeof(FxNativeUiDispatch),
     offsetof(FxNativeUiDispatch,task),offsetof(FxNativeUiDispatch,pending),offsetof(FxNativeUiDispatch,running),
     offsetof(FxNativeUiDispatch,submitted),offsetof(FxNativeUiDispatch,completed),offsetof(FxNativeUiDispatch,last_task)};
-static void *ui_allocate(uint32_t bytes){return FN(UINT64_C(0x40f41084),void *(*)(uint32_t,uint32_t))(bytes,0u);}
+static void *ui_allocate(uint32_t bytes){return FN(FX_PORT_HEAP_ALLOCATE,void *(*)(uint32_t,uint32_t))(bytes,0u);}
 void fx_native_module_fault(FxPlatformOwner *owner,FxResult error) {
-    (void)owner;State *s=state();if(s)fx_c110_demo_observer_fault(atomic_load_explicit(&s->demo,memory_order_acquire),error);
+    State *s=state();
+    if(s)fx_c110_demo_fault_owner(atomic_load_explicit(&s->demo,memory_order_acquire),owner,error);
 }
 FxHookRegistry *fx_native_hooks(void) {State *s=state();return s?&s->hooks:0;}
 FxAccountState *fx_native_shared_accounts(void){State *s=state();return s && atomic_load_explicit(&s->accounting.ready,memory_order_acquire)?&s->accounting.state:0;}
@@ -362,7 +396,7 @@ FxModuleBus *fx_native_module_bus(void) {
     return b;
 }
 static const FxNativeLayoutProfile ui_layout={
-    (uintptr_t)FN(0x403e8e8c,void *(*)(void)),
+    (uintptr_t)FN(FX_PORT_GUI_CURRENT_PAGE,void *(*)(void)),
     (uintptr_t)FN(0x403bc3c8,uint32_t (*)(void *,uint32_t)),
     (uintptr_t)FN(0x403bc4dc,void (*)(void *,uint32_t,uint32_t)),
     (uintptr_t)FN(0x403bc630,void (*)(void *,uint32_t,uint32_t)),
@@ -372,10 +406,10 @@ static const FxNativeLayoutProfile ui_layout={
     (uintptr_t)FN(0x403bc924,void (*)(void *)),
     (uintptr_t)FN(0x403bb2cc,void (*)(void *))};
 static const FxNativeVisibilityProfile ui_visibility={
-    (uintptr_t)FN(UINT64_C(0x403e8e8c),void *(*)(void)),
-    (uintptr_t)FN(UINT64_C(0x40400330),void *(*)(uint32_t,void *)),
+    (uintptr_t)FN(FX_PORT_GUI_CURRENT_PAGE,void *(*)(void)),
+    (uintptr_t)FN(FX_PORT_GUI_FIND_ROW,void *(*)(uint32_t,void *)),
     (uintptr_t)FN(UINT64_C(0x404010b0),void (*)(void *,uint32_t)),
-    UINT64_C(0x4032b258),(uintptr_t)FN(0x404012d0,void *(*)(void *,uint32_t)),0x148u,0x4fb2u,0x4fb1u};
+    UINT64_C(0x4032b258),(uintptr_t)FN(FX_PORT_GUI_ROW_CHILD,void *(*)(void *,uint32_t)),FX_PORT_GUI_ROW_STRIDE,FX_PORT_GUI_ARROW_CHILD_ID,FX_PORT_GUI_VALUE_CHILD_ID};
 static uint32_t ui_opened(Page *p) {
     uint32_t id=p->identity>>16;FxNativeUi *u=fx_native_ui_find_page(id);if(!u || !fx_native_ui_page_matches(u,(FxNativePage *)p))return 1u;
     if(u)fx_native_ui_capture_task();
@@ -452,8 +486,8 @@ static FxNativeUi *instance_ui(State *s,uint32_t index,const FxNativePage *paren
     static const FxNativeDialogStyle dialog={
         (const FxNativeDescriptor *)(uintptr_t)UINT64_C(0xa028d2b30),
         (const FxNativeRow *)(uintptr_t)UINT64_C(0x43d3075c),340u,2u};
-    FxNativeMenuProfile profile={parent,(const FxNativeRow *)&s->setup_rows[52],
-        (const FxNativeEvent *)(uintptr_t)UINT64_C(0x43f77ce8),0x3fdu,0x2b6u,{0x2b7u,0x2bcu,0x2d0u,0x2dfu},0x749u,parent->identity>>16};
+    FxNativeMenuProfile profile={parent,(const FxNativeRow *)&s->setup_rows[FX_PORT_SETUP_TEMPLATE_ROW_INDEX+2u],
+        (const FxNativeEvent *)(uintptr_t)FX_PORT_MENU_NAV_TABLE,0x3fdu,0x2b6u,{0x2b7u,0x2bcu,0x2d0u,0x2dfu},FX_PORT_MENU_STAY_SELECTOR,parent->identity>>16};
     uintptr_t callbacks[5]={(uintptr_t)ui_opened,(uintptr_t)ui_closed,UINT64_C(0x403be9b4),(uintptr_t)noop,(uintptr_t)noop};
     uint32_t controls=0u,primary_pages=FX_NATIVE_UI_PAGES;int visible=0;
     if(fx_ui_presence(owner,&controls,&visible)==FX_OK && controls>FX_UI_CONTROLS)primary_pages=2u;
@@ -496,8 +530,8 @@ static FxResult apps_action(void *context,uint32_t index){State *s=context;retur
 static FxNativePage *apps_page(State *s,uint32_t page) {
     if(!s->apps) {
         FxNativeApps *apps=&s->apps_storage;
-    FxNativeMenuProfile profile={(FxNativePage *)stock_page(2u,SETUP_ID),(const FxNativeRow *)&s->setup_rows[52],
-        (const FxNativeEvent *)(uintptr_t)UINT64_C(0x43f77ce8),0x3fdu,0x2b6u,{0x2b7u,0x2bcu,0x2d0u,0x2dfu},0x749u,SETUP_ID};
+    FxNativeMenuProfile profile={(FxNativePage *)stock_page(2u,SETUP_ID),(const FxNativeRow *)&s->setup_rows[FX_PORT_SETUP_TEMPLATE_ROW_INDEX+2u],
+        (const FxNativeEvent *)(uintptr_t)FX_PORT_MENU_NAV_TABLE,0x3fdu,0x2b6u,{0x2b7u,0x2bcu,0x2d0u,0x2dfu},FX_PORT_MENU_STAY_SELECTOR,SETUP_ID};
     uintptr_t callbacks[5]={(uintptr_t)page_opened,(uintptr_t)page_closed,UINT64_C(0x403be9b4),(uintptr_t)noop,(uintptr_t)noop};
         if(fx_native_apps_init(apps,&profile,callbacks,s,ui_allocate,apps_count,apps_entry,apps_action,
             WONDER_LABEL_ID,APPS_PREVIOUS_ID,APPS_NEXT_ID,APPS_EMPTY_ID,BACK_ID,
@@ -506,9 +540,6 @@ static FxNativePage *apps_page(State *s,uint32_t page) {
         apps->embedded=1u;apps->account=fx_shared_ui_account(&s->accounting);s->apps=apps;fx_native_apps_account_retained(apps);
     }
     FxNativePage *result=fx_native_apps_page(s->apps,page);
-    if(s->apps->error && s->apps->error!=FX_BUDGET && s->apps->error!=FX_BUSY) {
-        fx_native_module_fault(0,(FxResult)s->apps->error);
-    }
     return result;
 }
 static int module_text(State *s,uint32_t id,const uint16_t **text,uint32_t *bytes) {
@@ -540,9 +571,9 @@ static uint32_t manage_modules(void *p) {
     (void)p;State *s=state();if(!s || atomic_load(&s->startup.shutdown))return 0u;
     if(!s->management) {
         FxNativeModules *m=ui_allocate((uint32_t)sizeof(*m));if(!m)return 0u;
-        FxNativeMenuProfile profile={(FxNativePage *)&s->page,(const FxNativeRow *)&s->setup_rows[52],
-            (const FxNativeEvent *)(uintptr_t)UINT64_C(0x43f77ce8),0x3fdu,0x2b6u,
-            {0x2b7u,0x2bcu,0x2d0u,0x2dfu},0x749u,PAGE_ID};
+        FxNativeMenuProfile profile={(FxNativePage *)&s->page,(const FxNativeRow *)&s->setup_rows[FX_PORT_SETUP_TEMPLATE_ROW_INDEX+2u],
+            (const FxNativeEvent *)(uintptr_t)FX_PORT_MENU_NAV_TABLE,0x3fdu,0x2b6u,
+            {0x2b7u,0x2bcu,0x2d0u,0x2dfu},FX_PORT_MENU_STAY_SELECTOR,PAGE_ID};
         uintptr_t callbacks[5]={(uintptr_t)ui_opened,(uintptr_t)ui_closed,UINT64_C(0x403be9b4),(uintptr_t)noop,(uintptr_t)noop};
         uint32_t phase=atomic_load(&s->startup.phase);
         if(fx_native_modules_init(m,fx_platform_target(),&profile,ui_allocate,
@@ -568,11 +599,10 @@ static FxResult start_core(void *context,uint32_t selection) {
     /* The retained demo bridge predates generic workers. Respect its normal
      * module filename state too; never interpret a disabled file as missing
      * mandatory code and Panic during activation. */
-    int32_t fd=FN(UINT64_C(0x402e883c),int32_t (*)(const char *,uint32_t,uint32_t))
-        ("A:\\FENESTRA\\demo.wlm.disabled",0u,0u);
+    int32_t fd=fx_port_card_open("A:\\FENESTRA\\demo.wlm.disabled",0u,0u);
     FxFileObserver observer=fx_capacity_file_observer(&s->capacity_registry);FxCapacityClaim claim=fx_file_observe_open(observer,fd);
     if(fd>=0) {
-        uint32_t closed=FN(UINT64_C(0x402e889c),uint32_t (*)(int32_t))(fd);
+        uint32_t closed=FN(FX_PORT_CARD_CLOSE,uint32_t (*)(int32_t))(fd);
         fx_file_observe_close(observer,&claim,closed);if(closed)return FX_CLOSE;
         selection&=~FX_STARTUP_DEMO;
     } else if((uint32_t)fd!=UINT32_C(0x80000010))return FX_IO;
@@ -604,6 +634,9 @@ static FxResult start_core(void *context,uint32_t selection) {
         atomic_fetch_or(&s->accounting.state.flags,FX_ACCOUNT_SEEDED);
     }
 #endif
+#ifdef FX_C110_FAULT_TEST
+    if(selection&FX_STARTUP_DEMO)fx_port_nvm_guard_latch();
+#endif
     FxResult result=fx_c110_demo_start(&s->settings,&d,&s->page,&s->wonder_page,selection);
     atomic_store_explicit(&s->demo,d,memory_order_release);
     return result;
@@ -625,6 +658,7 @@ static int stop_core(void *context) {
 }
 static void refresh_startup(void *context) {
     State *s=context;
+    if(!s || !atomic_load_explicit(&s->menu_attached,memory_order_acquire))return;
     for(uint32_t i=0;i<s->descriptor.count;++i)
         (void)fx_c110_display_refresh_text(&s->page,s->rows[i].word[6],s->rows[i].word[0]);
     for(uint32_t i=0;i<s->wonder_descriptor.count;++i)
@@ -637,15 +671,28 @@ static uint32_t startup_action(uint32_t command) {
     s->last_action=(uint32_t)r;
     return 1u;
 }
-static uint32_t activate(void *context) {
-    (void)context;State *s=state();if(s)++s->activation_requests;
-    return startup_action(FX_BOOT_ACTIVATE);
+static uint32_t auto_toggle(void *context) {
+    (void)context;State *s=state();
+    if(!s || atomic_load(&s->startup.shutdown))return s?1u:0u;
+    uint32_t boot=atomic_load(&s->startup.phase);
+    if(!fx_startup_enable_interactive(0,boot))return 1u;
+    uint32_t r=startup_action(FX_BOOT_AUTO_TOGGLE);
+    (void)fx_c110_display_refresh_text(&s->page,0x7ff1u,ACTIVATE_ID);
+    return r;
 }
-static uint32_t auto_toggle(void *context) {(void)context;return startup_action(FX_BOOT_AUTO_TOGGLE);}
+static uint32_t reset_settings(void *context) {
+    (void)context;State *s=state();
+    if(!s)return 0u;
+    if(atomic_load(&s->startup.phase)!=FX_STARTUP_IO_ERROR ||
+       atomic_load(&s->startup.error)!=(uint32_t)FX_INTEGRITY)
+        return 1u;
+    uint32_t r=startup_action(FX_BOOT_RESET);
+    (void)fx_c110_display_refresh_text(&s->page,0x7ff1u,ACTIVATE_ID);
+    return r;
+}
 #ifdef FX_C110_FAULT_TEST
 static uint32_t module_toggle(void *context) {(void)context;return startup_action(FX_BOOT_DEMO_TOGGLE);}
 #endif
-static uint32_t guard_clear(void *context) {(void)context;return startup_action(FX_BOOT_CLEAR);}
 #ifdef FX_C110_FAULT_TEST
 static uint32_t demo(void *context) {
     (void)context;State *s=state();
@@ -704,7 +751,7 @@ FxSensorTrace *fx_c110_menu_sensor_trace_create(void) {
     if(trace)return trace;
     uint32_t zero=0;
     if(!atomic_compare_exchange_strong_explicit(&s->sensor_trace_created,&zero,1u,memory_order_acquire,memory_order_relaxed))return 0;
-    trace=FN(UINT64_C(0x40f41084),FxSensorTrace *(*)(uint32_t,uint32_t))((uint32_t)sizeof(*trace),0u);
+    trace=FN(FX_PORT_HEAP_ALLOCATE,FxSensorTrace *(*)(uint32_t,uint32_t))((uint32_t)sizeof(*trace),0u);
     if(!trace)return 0; /* Retain the failed allocation attempt until reboot. */
     fx_sensor_trace_init(trace);atomic_store_explicit(&s->sensor_trace,trace,memory_order_release);return trace;
 }
@@ -718,17 +765,35 @@ FxEventTrace *fx_c110_menu_event_trace_create(void) {
     State *s=state();if(!s)return 0;FxEventTrace *trace=atomic_load_explicit(&s->event_trace,memory_order_acquire);
     if(trace)return trace;uint32_t zero=0;
     if(!atomic_compare_exchange_strong_explicit(&s->event_trace_created,&zero,1u,memory_order_acquire,memory_order_relaxed))return 0;
-    trace=FN(UINT64_C(0x40f41084),FxEventTrace *(*)(uint32_t,uint32_t))((uint32_t)sizeof(*trace),0u);
+    trace=FN(FX_PORT_HEAP_ALLOCATE,FxEventTrace *(*)(uint32_t,uint32_t))((uint32_t)sizeof(*trace),0u);
     if(!trace)return 0;fx_event_trace_init(trace);atomic_store_explicit(&s->event_trace,trace,memory_order_release);return trace;
 }
 const uint32_t fx_c110_event_trace_owner_metadata[]={0x4658454fu,1u,offsetof(State,event_trace),offsetof(State,event_trace_created)};
 #endif
 uint64_t fx_c110_observation_activation(void) {State *s=state();return s?s->startup.journal.token:0;}
+struct FxC110Demo *fx_c110_menu_demo(void) {
+    State *s=state();return s?atomic_load_explicit(&s->demo,memory_order_acquire):0;
+}
+int fx_c110_menu_modules_active(void) {
+    State *s=state();
+    FxC110Demo *d=s?atomic_load_explicit(&s->demo,memory_order_acquire):0;
+    if(!d || atomic_load(&s->startup.shutdown)) return 0;
+    uint32_t phase=fx_c110_demo_phase(d);
+    return phase==2u || phase==3u || phase==4u;
+}
 int fx_c110_menu_ptp_active(void) {
     State *s=state();
-    if(!s || !s->demo || atomic_load(&s->startup.shutdown)) return 0;
-    uint32_t phase=fx_c110_demo_phase(s->demo);
-    return phase==2u || phase==3u || phase==4u;
+    return s && !atomic_load(&s->startup.shutdown);
+}
+void fx_port_nvm_guard_latch(void) {
+    State *s=state();
+    if(!s)return;
+    atomic_store_explicit(&s->nvm_guard_latched,1u,memory_order_release);
+    __asm__ volatile("dmb ish":::"memory");
+}
+int fx_port_nvm_guard_active(void) {
+    State *s=state();
+    return s && atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire)!=0u;
 }
 static uint32_t usb_toggle(void *context) {
     (void)context;State *s=state();
@@ -740,32 +805,26 @@ static uint32_t usb_toggle(void *context) {
     }
     return s?1u:0u;
 }
+#ifdef FX_CARD_PORT_INPUTS
+int fx_port_safe_format_enabled(void) {
+    State *s=state();
+    return !s || !atomic_load_explicit(&s->safe_format_off,memory_order_acquire);
+}
+static uint32_t safe_format_toggle(void *context) {
+    (void)context;State *s=state();
+    if(s) {
+        uint32_t next=atomic_load_explicit(&s->safe_format_off,memory_order_acquire)?0u:1u;
+        atomic_store_explicit(&s->safe_format_off,next,memory_order_release);
+        (void)fx_c110_display_refresh_text(&s->page,0x7ffau,GUARD_ID);
+    }
+    return s?1u:0u;
+}
+#endif
 
-static int attach(void) {
-    if (state()) return 1;
-    Page *p=stock_page(2u,SETUP_ID);
-    if (!p || p->descriptor!=UINT64_C(0xa028e70d0)) return 0;
-    const Descriptor *d=(const Descriptor *)(uintptr_t)p->descriptor;
-    if (d->count!=53u || d->rows!=UINT64_C(0x4403fbf0) || d->events!=UINT64_C(0x44040510) ||
-        d->header!=UINT64_C(0x4403fae0)) return 0;
-    const Row *rows=(const Row *)(uintptr_t)d->rows;
-    const uint64_t *events=(const uint64_t *)(uintptr_t)d->events;
-    if (*(volatile uint32_t *)(uintptr_t)UINT64_C(0xa030faed8)>=STOCK_LANGUAGE_COUNT) return 0;
-    const uint8_t *font_map=*(const uint8_t *volatile *)(uintptr_t)UINT64_C(0xa030fafa8);
-    const uintptr_t *attribute_roots=*(const uintptr_t *volatile *)(uintptr_t)UINT64_C(0xa030fafb8);
-    if (!font_map || !attribute_roots) return 0;
-    /* C1.10 has 30 locale roots, not 31. Extend every valid locale before
-     * publishing custom IDs: a language change must not index a stock-sized
-     * attribute table with an extension ID. Original text stays unchanged. */
-    for(uint32_t language=0;language<STOCK_LANGUAGE_COUNT;++language)
-        if(!attribute_roots[language]) return 0;
-    if (rows[50].word[0]!=901u || rows[0].word[0]!=645u) return 0;
-    /* C1.10 compact navigation table, without unrelated Setup property events. */
-    const Event *source=(const Event *)(uintptr_t)UINT64_C(0x43f77ce8);
-    uint32_t n;
-    for(n=0;n<18u && (source[n].event&65535u)!=0x3fdu;++n) {}
-    if (n==18u) return 0;
-    State *s=FN(UINT64_C(0x40f41084),State *(*)(uint32_t,uint32_t))((uint32_t)sizeof(State),0u);
+static State *ensure_early_state(void) {
+    State *existing=state();
+    if(existing)return existing;
+    State *s=FN(FX_PORT_HEAP_ALLOCATE,State *(*)(uint32_t,uint32_t))((uint32_t)sizeof(State),0u);
     if (!s) return 0;
     memset(s,0,sizeof(*s));
     fx_c110_ptp_init(&s->ptp);
@@ -776,22 +835,74 @@ static int attach(void) {
 #endif
     s->startup.activate=start_core;s->startup.core_phase=core_phase;
     s->startup.stop=stop_core;s->startup.refresh=refresh_startup;
+    fx_settings_init(&s->settings);
+    if(fx_text_regions_add(&s->text_regions,&s->state_text_region,s,sizeof(*s))!=FX_OK ||
+       fx_text_regions_add(&s->text_regions,&s->image_text_region,__fx_core_code_begin,
+           (uintptr_t)__fx_core_code_end-(uintptr_t)__fx_core_code_begin)!=FX_OK) {
+        map_release(0,s);return 0;
+    }
+#ifdef FX_PLATFORM_PROFILE
+    s->ui_dispatch.text_regions=&s->text_regions;
+#endif
+    s->magic=MAGIC;
+    atomic_store_explicit(&s->installed,1u,memory_order_release);
+#ifdef FX_CARD_PORT_INPUTS
+    uintptr_t published=fx_card_port_state_publish((uintptr_t)s);
+    if(published!=(uintptr_t)s) {
+        map_release(0,s);
+        return (State *)published;
+    }
+#endif
+    return s;
+}
+
+static int attach(void) {
+    State *s=state();
+    if (s && atomic_load_explicit(&s->menu_attached,memory_order_acquire)) return 1;
+    Page *p=stock_page(2u,SETUP_ID);
+    if (!p || p->descriptor!=FX_PORT_SETUP_DESCRIPTOR) return s && atomic_load_explicit(&s->menu_attached,memory_order_acquire);
+    const Descriptor *d=(const Descriptor *)(uintptr_t)p->descriptor;
+    if (d->count!=FX_PORT_SETUP_STOCK_ROW_COUNT || d->rows!=FX_PORT_SETUP_ROWS || d->events!=FX_PORT_SETUP_EVENTS ||
+        d->header!=FX_PORT_SETUP_HEADER) return 0;
+    const Row *rows=(const Row *)(uintptr_t)d->rows;
+    const uint64_t *events=(const uint64_t *)(uintptr_t)d->events;
+    if (*(volatile uint32_t *)(uintptr_t)FX_PORT_LOCALE_INDEX_ADDR>=STOCK_LANGUAGE_COUNT) return 0;
+    const uint8_t *font_map=*(const uint8_t *volatile *)(uintptr_t)FX_PORT_FONT_MAP_ROOT;
+    const uintptr_t *attribute_roots=*(const uintptr_t *volatile *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT;
+    if (!font_map || !attribute_roots) return 0;
+    /* C1.10 has 30 locale roots, not 31. Extend every valid locale before
+     * publishing custom IDs: a language change must not index a stock-sized
+     * attribute table with an extension ID. Original text stays unchanged. */
+    for(uint32_t language=0;language<STOCK_LANGUAGE_COUNT;++language)
+        if(!attribute_roots[language]) return 0;
+    if (rows[FX_PORT_SETUP_TEMPLATE_ROW_INDEX].word[0]!=FX_PORT_SETUP_TEMPLATE_TEXT_ID ||
+        rows[0].word[0]!=FX_PORT_SETUP_FIRST_TEXT_ID) return 0;
+    /* C1.10 compact navigation table, without unrelated Setup property events. */
+    const Event *source=(const Event *)(uintptr_t)FX_PORT_MENU_NAV_TABLE;
+    uint32_t n;
+    for(n=0;n<18u && (source[n].event&65535u)!=0x3fdu;++n) {}
+    if (n==18u) return 0;
+    if (!s) s=ensure_early_state();
+    if (!s) return 0;
+    uint32_t claim=0u;
+    if (!atomic_compare_exchange_strong_explicit(&s->menu_claiming,&claim,1u,memory_order_acq_rel,memory_order_acquire))
+        return atomic_load_explicit(&s->menu_attached,memory_order_acquire)!=0u;
     memcpy(&s->setup,d,sizeof(*d));
-    memcpy(s->setup_rows+2,rows,53u*sizeof(Row));
-    memcpy(s->setup_events+2,events,53u*sizeof(uint64_t));
+    memcpy(s->setup_rows+2,rows,FX_PORT_SETUP_STOCK_ROW_COUNT*sizeof(Row));
+    memcpy(s->setup_events+2,events,FX_PORT_SETUP_STOCK_ROW_COUNT*sizeof(uint64_t));
     const uint32_t select_events[4]={0x2b7u,0x2bcu,0x2d0u,0x2dfu};
     for(uint32_t r=0;r<2u;++r) {
-        s->setup_rows[r]=rows[50];
+        s->setup_rows[r]=rows[FX_PORT_SETUP_TEMPLATE_ROW_INDEX];
         s->setup_rows[r].word[0]=r?WONDER_LABEL_ID:LABEL_ID;
         s->setup_rows[r].word[2]=65535u;
         s->setup_rows[r].word[6]=r?0x7ff7u:0x7ff0u;
         if(fx_native_menu_link(s->entry_events[r],source,0x3fdu,select_events,
-                              UINT64_C(0x403be318),r?WONDER_PAGE_ID:PAGE_ID)!=FX_OK)return 0;
+                              FX_PORT_MENU_BACK_CALLBACK,r?WONDER_PAGE_ID:PAGE_ID)!=FX_OK){atomic_store(&s->menu_claiming,0u);return 0;}
         s->setup_events[r]=(uintptr_t)s->entry_events[r];
     }
     s->setup.rows=(uintptr_t)s->setup_rows;
     s->setup.events=(uintptr_t)s->setup_events;
-    s->setup.count=55u;
+    s->setup.count=(uint16_t)(FX_PORT_SETUP_STOCK_ROW_COUNT+2u);
     for(uint32_t i=0;i<5u;++i) s->callbacks[i]=(uintptr_t)noop;
     s->callbacks[0]=(uintptr_t)page_opened;
     s->callbacks[1]=(uintptr_t)page_closed;
@@ -805,26 +916,36 @@ static int attach(void) {
     s->descriptor.header=(uintptr_t)s->header;
     s->descriptor.rows=(uintptr_t)s->rows;
     s->descriptor.events=(uintptr_t)s->events;
-    const uint32_t ids[]={ACTIVATE_ID,USB_ID,AUTO_ID,GUARD_ID,
+    const uint32_t ids[]={ACTIVATE_ID,
+#ifdef FX_CARD_PORT_INPUTS
+        AUTO_ID,
+#endif
 #ifdef FX_PLATFORM_PROFILE
         MANAGE_ID,
+#endif
+        USB_ID,
+#ifdef FX_CARD_PORT_INPUTS
+        GUARD_ID,
 #endif
 #ifdef FX_C110_FAULT_TEST
         FAULT_ID,
 #endif
+        RESET_ID,
         BACK_ID
     };
+    _Static_assert(sizeof(ids)/sizeof(ids[0])==ROW_COUNT,"ZR menu row count matches");
     for(uint32_t r=0;r<ROW_COUNT;++r) {
-        s->rows[r]=rows[50];
+        s->rows[r]=rows[FX_PORT_SETUP_TEMPLATE_ROW_INDEX];
         s->rows[r].word[0]=ids[r];
         s->rows[r].word[2]=65535u;
-        /* Original inline Setup rows omit bit6 (submenu chevron). Activate
-         * is an action/status row; retain its independently bound events. */
+        /* Original inline Setup rows omit bit6 (submenu chevron). Enable
+         * is a boot-time master switch and status row bound inline. */
         s->rows[r].word[4]&=~UINT32_C(0x40);
-        if(ids[r]!=BACK_ID && ids[r]!=FAULT_ID)
+        if(ids[r]!=BACK_ID && ids[r]!=FAULT_ID && ids[r]!=RESET_ID)
             s->rows[r].word[4]|=1u; /* Original value child, independent of label. */
-        s->rows[r].word[6]=ids[r]==ACTIVATE_ID?0x7ff1u:ids[r]==USB_ID?0x7ff3u:
-            ids[r]==AUTO_ID?0x7ff8u:ids[r]==GUARD_ID?0x7ffau:ids[r]==FAULT_ID?0x7ff6u:0x7ff5u;
+        s->rows[r].word[6]=ids[r]==ACTIVATE_ID?0x7ff1u:ids[r]==AUTO_ID?0x7ffdu:ids[r]==USB_ID?0x7ff3u:
+            ids[r]==GUARD_ID?0x7ffau:ids[r]==RESET_ID?0x7ffbu:
+            ids[r]==FAULT_ID?0x7ff6u:0x7ff5u;
 #ifdef FX_PLATFORM_PROFILE
         if(ids[r]==MANAGE_ID){s->rows[r].word[4]|=0x40u;s->rows[r].word[4]&=~1u;s->rows[r].word[6]=0x7ffcu;}
 #endif
@@ -832,17 +953,19 @@ static int attach(void) {
         for(uint32_t i=0;i<=n;++i) {
             uint32_t e=(uint32_t)s->row_events[r][i].event&65535u;
             if(e==0x2b7u || e==0x2bcu || e==0x2d0u || e==0x2dfu) {
-                s->row_events[r][i].callback=ids[r]==ACTIVATE_ID?(uintptr_t)activate:ids[r]==USB_ID?(uintptr_t)usb_toggle:
-                    ids[r]==AUTO_ID?(uintptr_t)auto_toggle:
-                    ids[r]==GUARD_ID?(uintptr_t)guard_clear:
+                s->row_events[r][i].callback=ids[r]==ACTIVATE_ID?(uintptr_t)auto_toggle:ids[r]==AUTO_ID?(uintptr_t)noop:ids[r]==USB_ID?(uintptr_t)usb_toggle:
+#ifdef FX_CARD_PORT_INPUTS
+                    ids[r]==GUARD_ID?(uintptr_t)safe_format_toggle:
+#endif
 #ifdef FX_PLATFORM_PROFILE
                     ids[r]==MANAGE_ID?(uintptr_t)manage_modules:
 #endif
 #ifdef FX_C110_FAULT_TEST
                     ids[r]==FAULT_ID?(uintptr_t)fault_test:
 #endif
-                    UINT64_C(0x403be318);
-                s->row_events[r][i].next=ids[r]==BACK_ID?0x74au:0x749u;
+                    ids[r]==RESET_ID?(uintptr_t)reset_settings:
+                    FX_PORT_MENU_BACK_CALLBACK;
+                s->row_events[r][i].next=ids[r]==BACK_ID?FX_PORT_MENU_BACK_SELECTOR:FX_PORT_MENU_STAY_SELECTOR;
 #ifdef FX_PLATFORM_PROFILE
                 if(ids[r]==MANAGE_ID)s->row_events[r][i].next=FX_NATIVE_MANAGER_PAGE_BASE;
 #endif
@@ -850,21 +973,6 @@ static int attach(void) {
         }
         s->events[r]=(uintptr_t)s->row_events[r];
     }
-    /* A full-width original text row keeps the abnormal-shutdown explanation
-     * separate from the Activate label and its short Disabled value. Insert it
-     * below Activate when opening a blocked page, before Nikon builds rows. */
-    s->rows[ROW_COUNT]=s->rows[ROW_COUNT-1u];
-    s->rows[ROW_COUNT].word[0]=VALUE_BASE+6u;
-    s->rows[ROW_COUNT].word[6]=0x7ffbu;
-    memcpy(s->row_events[ROW_COUNT],s->entry_events[0],(n+1u)*sizeof(Event));
-    for(uint32_t i=0;i<=n;++i) {
-        uint32_t e=(uint32_t)s->row_events[ROW_COUNT][i].event&65535u;
-        if(e==0x2b7u || e==0x2bcu || e==0x2d0u || e==0x2dfu) {
-            s->row_events[ROW_COUNT][i].callback=(uintptr_t)noop;
-            s->row_events[ROW_COUNT][i].next=0x749u;
-        }
-    }
-    s->events[ROW_COUNT]=(uintptr_t)s->row_events[ROW_COUNT];
     /* Separate native page and surface: plugin content never shares the core
      * page's selection, scroll or GUI object lifetime. */
     s->wonder_page=s->page;
@@ -884,10 +992,10 @@ static int attach(void) {
 #else
         (uintptr_t)noop,(uintptr_t)noop,(uintptr_t)noop,
 #endif
-        UINT64_C(0x403be318)};
+        FX_PORT_MENU_BACK_CALLBACK};
     const uint32_t wonder_widgets[4]={0x7ff2u,0x7ff9u,0x7ff4u,0x7ff5u};
     for(uint32_t r=0;r<4u;++r) {
-        s->wonder_rows[r]=rows[50];
+        s->wonder_rows[r]=rows[FX_PORT_SETUP_TEMPLATE_ROW_INDEX];
         s->wonder_rows[r].word[0]=wonder_ids[r];
         s->wonder_rows[r].word[2]=65535u;
         s->wonder_rows[r].word[4]&=~UINT32_C(0x40);
@@ -898,7 +1006,7 @@ static int attach(void) {
             uint32_t e=(uint32_t)s->wonder_row_events[r][i].event&65535u;
             if(e==0x2b7u || e==0x2bcu || e==0x2d0u || e==0x2dfu) {
                 s->wonder_row_events[r][i].callback=wonder_callbacks[r];
-                s->wonder_row_events[r][i].next=r==3u?0x74au:0x749u;
+                s->wonder_row_events[r][i].next=r==3u?FX_PORT_MENU_BACK_SELECTOR:FX_PORT_MENU_STAY_SELECTOR;
             }
         }
         s->wonder_events[r]=(uintptr_t)s->wonder_row_events[r];
@@ -918,33 +1026,54 @@ static int attach(void) {
     s->wonder_rows[0]=s->wonder_back;s->wonder_events[0]=s->wonder_back_event;
     s->wonder_descriptor.count=1u;
 #endif
-    fx_settings_init(&s->settings);
     FxNativeTextBank *bank=0;
     if(fx_native_text_bank_create((FxIndexMemory){0,map_allocate,map_release},font_map,attribute_roots,
-        STOCK_TEXT_COUNT,STOCK_LANGUAGE_COUNT,STOCK_TEXT_COUNT+CUSTOM_TEXT_COUNT,font_map[901],
-        ((const uint8_t *)attribute_roots[1])[645],&bank)!=FX_OK)return 0;
+        STOCK_TEXT_COUNT,STOCK_LANGUAGE_COUNT,STOCK_TEXT_COUNT+CUSTOM_TEXT_COUNT,font_map[FX_PORT_SETUP_TEMPLATE_TEXT_ID],
+        ((const uint8_t *)attribute_roots[1])[FX_PORT_SETUP_FIRST_TEXT_ID],&bank)!=FX_OK){atomic_store(&s->menu_claiming,0u);return 0;}
     atomic_store_explicit(&s->text_bank,bank,memory_order_seq_cst);
-    if(fx_text_regions_add(&s->text_regions,&s->state_text_region,s,sizeof(*s))!=FX_OK)return 0;
-    if(fx_text_regions_add(&s->text_regions,&s->image_text_region,__fx_core_code_begin,
-        (uintptr_t)__fx_core_code_end-(uintptr_t)__fx_core_code_begin)!=FX_OK)return 0;
 #ifdef FX_PLATFORM_PROFILE
-    s->ui_dispatch.text_regions=&s->text_regions;
+    if(atomic_load_explicit(&s->accounting.ready,memory_order_acquire))
+        fx_retained_account(fx_shared_text_account(&s->accounting),&bank->accounted,bank->bytes);
 #endif
-    s->magic=MAGIC;s->installed=1u;
+    uintptr_t prev_font_root=*(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT;
+    uintptr_t prev_attr_root=*(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT;
     __asm__ volatile("dmb ish":::"memory");
-    *(volatile uintptr_t *)(uintptr_t)UINT64_C(0xa030fafa8)=(uintptr_t)bank->fonts;
-    *(volatile uintptr_t *)(uintptr_t)UINT64_C(0xa030fafb8)=(uintptr_t)bank->attributes;
+    *(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT=(uintptr_t)bank->fonts;
+    *(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT=(uintptr_t)bank->attributes;
     __asm__ volatile("dmb ish":::"memory");
-    uint64_t expected=UINT64_C(0xa028e70d0);
+    uint64_t expected=FX_PORT_SETUP_DESCRIPTOR;
     if(!atomic_compare_exchange_strong_explicit((_Atomic uint64_t *)&p->descriptor,&expected,(uintptr_t)s,
         memory_order_release,memory_order_acquire)) {
-        /* Another native event/menu task won publication. Retain this tiny
-         * metadata allocation: a font root may already reference it. Only the
-         * published State can own the startup/core workers. */
-        return state()!=0;
+        if(!fx_c110_menu_ui_ready()) {
+            *(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT=prev_font_root;
+            *(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT=prev_attr_root;
+            __asm__ volatile("dmb ish":::"memory");
+            atomic_store_explicit(&s->menu_claiming,0u,memory_order_release);
+        }
+        return fx_c110_menu_ui_ready();
     }
+    atomic_store_explicit(&s->menu_attached,1u,memory_order_release);
     return 1;
 }
+
+void fx_c110_menu_try_attach(void) {
+    if(!attach())return;
+    State *s=state();
+    if(s)(void)fx_c110_startup_start(&s->startup);
+}
+#ifdef FX_CARD_PORT_INPUTS
+static FxResult wait_boot_ready_status(void);
+FxResult fx_c110_card_port_attach(void) {
+    State *s=ensure_early_state();
+    if(!s)return FX_BUDGET;
+    FxResult r=fx_c110_startup_start(&s->startup);
+    if(r!=FX_OK)return r;
+    r=wait_boot_ready_status();
+    /* GUI binding may legally defer until AllAppReadySyncHook / AppFirstStartComplete. */
+    fx_c110_menu_try_attach();
+    return r;
+}
+#endif
 
 extern uint64_t fx_c110_navigate_original(uint32_t);
 uint64_t fx_c110_menu_navigate(uint32_t page) {
@@ -953,14 +1082,15 @@ uint64_t fx_c110_menu_navigate(uint32_t page) {
     end=FX_NATIVE_EXTENSION_PAGE_LIMIT;
 #endif
     if(page>=PAGE_ID && page<end)
-        return FN(0x403b9c74,uint64_t (*)(uint32_t,uint32_t))(2u,page);
+        return FN(FX_PORT_MENU_NAVIGATE_GROUP,uint64_t (*)(uint32_t,uint32_t))(2u,page);
     return fx_c110_navigate_original(page);
 }
 
 Page *fx_c110_menu_page(uint32_t group,uint32_t id) {
     id&=65535u;
-#ifdef FX_PLATFORM_PROFILE
     State *custom=state();
+    if(custom && !atomic_load_explicit(&custom->menu_attached,memory_order_acquire))custom=0;
+#ifdef FX_PLATFORM_PROFILE
     if(group==2u && id>=PAGE_ID && id<FX_NATIVE_EXTENSION_PAGE_LIMIT && !custom)return 0;
     if(group==2u && custom && fx_native_apps_is_page(id))return (Page *)apps_page(custom,id);
     if(group==2u && id>=FX_NATIVE_MANAGER_PAGE_BASE && id<FX_NATIVE_MANAGER_PAGE_BASE+FX_NATIVE_UI_PAGES) {
@@ -971,26 +1101,11 @@ Page *fx_c110_menu_page(uint32_t group,uint32_t id) {
         return u?(Page *)fx_native_ui_page(u,id):0;
     }
 #endif
-    /* Lookup also runs during Nikon initialization. Only the completed
-     * AppFirstStartComplete event may install metadata; a lookup cannot
-     * allocate or publish Fenestra state while original boot is in progress. */
     if(group==2u && (id==PAGE_ID || id==WONDER_PAGE_ID)) {
-        State *s=state();
+        State *s=custom;
         if(s) {
             ++s->page_requests;
-            if(id==PAGE_ID) {
-                int notice=atomic_load(&s->startup.phase)==FX_STARTUP_ABNORMAL;
-                if(notice && !s->notice_inserted) {
-                    Row row=s->rows[ROW_COUNT];uint64_t event=s->events[ROW_COUNT];
-                    for(uint32_t i=ROW_COUNT;i>1u;--i) {s->rows[i]=s->rows[i-1u];s->events[i]=s->events[i-1u];}
-                    s->rows[1]=row;s->events[1]=event;s->notice_inserted=1u;
-                } else if(!notice && s->notice_inserted) {
-                    Row row=s->rows[1];uint64_t event=s->events[1];
-                    for(uint32_t i=1;i<ROW_COUNT;++i) {s->rows[i]=s->rows[i+1u];s->events[i]=s->events[i+1u];}
-                    s->rows[ROW_COUNT]=row;s->events[ROW_COUNT]=event;s->notice_inserted=0u;
-                }
-                s->descriptor.count=(uint16_t)(ROW_COUNT+s->notice_inserted);
-            }
+            if(id==PAGE_ID)s->descriptor.count=(uint16_t)ROW_COUNT;
             if(id==WONDER_PAGE_ID) {
                 uint32_t count=
 #ifdef FX_C110_FAULT_TEST
@@ -1013,7 +1128,7 @@ Page *fx_c110_menu_page(uint32_t group,uint32_t id) {
                     for(uint32_t j=0;j<18u;++j){uint32_t e=(uint32_t)s->plugin_events[i][j].event&65535u;
                         if(e==0x2b7u || e==0x2bcu || e==0x2d0u || e==0x2dfu)
                         {
-                            s->plugin_events[i][j].next=ui_page?u->page_base:0x749u;
+                            s->plugin_events[i][j].next=ui_page?u->page_base:FX_PORT_MENU_STAY_SELECTOR;
                             s->plugin_events[i][j].callback=ui_page?(uintptr_t)noop:native_plugin_callbacks[i];
                             s->plugin_events[i][j].condition=0u;
                         }
@@ -1044,7 +1159,7 @@ uint32_t fx_c110_menu_row_state(uint32_t row_id,int *enabled) {
     State *s=state();*enabled=1;if(!s)return 0;
 #ifdef FX_PLATFORM_PROFILE
     if(row_id>=0x7b00u && row_id<=0x7b14u)return fx_native_apps_value(s->apps,
-        FN(UINT64_C(0x403e8e8c),FxNativePage *(*)(void))(),row_id,enabled);
+        FN(FX_PORT_GUI_CURRENT_PAGE,FxNativePage *(*)(void))(),row_id,enabled);
 #endif
 #ifdef FX_PLATFORM_PROFILE
     if(row_id>=0x7d00u && row_id<0x7d40u) {
@@ -1070,20 +1185,27 @@ uint32_t fx_c110_menu_row_state(uint32_t row_id,int *enabled) {
         return PLUGIN_VALUE_BASE+row_id-0x7fc0u;
     }
     switch(row_id) {
-    case 0x7ff1u:*enabled=!atomic_load(&s->startup.shutdown) &&
-        (boot==FX_STARTUP_READY || boot==FX_STARTUP_IO_ERROR || (boot==FX_STARTUP_ARMED && phase==9u));return VALUE_BASE;
+    case 0x7ff1u:*enabled=fx_startup_enable_interactive((int)atomic_load(&s->startup.shutdown),boot);return VALUE_BASE;
     case 0x7ff2u:case 0x7ff6u:*enabled=active && fx_c110_module_loaded(s->demo,"demo");return 0;
-    case 0x7ff3u:*enabled=active;return VALUE_BASE+1u;
-    case 0x7ff8u:return VALUE_BASE+2u;
+    case 0x7ff3u:*enabled=fx_c110_menu_ptp_active();return VALUE_BASE+1u;
     case 0x7ff9u:return VALUE_BASE+3u;
-    case 0x7ffau:*enabled=boot==FX_STARTUP_ABNORMAL;return VALUE_BASE+4u;
+#ifdef FX_CARD_PORT_INPUTS
+    case 0x7ffau:return VALUE_BASE+4u;
+    case 0x7ffdu:*enabled=0;return VALUE_BASE+2u;
+#endif
+    case 0x7ffbu:
+        *enabled=!atomic_load(&s->startup.shutdown) &&
+            boot==FX_STARTUP_IO_ERROR &&
+            atomic_load(&s->startup.error)==(uint32_t)FX_INTEGRITY;
+        return 0;
     case 0x7ff4u:*enabled=active;return VALUE_BASE+5u;
-    case 0x7ffbu:*enabled=0;return 0;
     default:return 0;
     }
 }
 static uint32_t page_opened(Page *p) {
     State *s=state();if(!s)return 1u;
+    if(p==&s->page && atomic_load(&s->startup.phase)==FX_STARTUP_IO_ERROR)
+        (void)fx_c110_startup_request(&s->startup,FX_BOOT_INSPECT);
     const Descriptor *descriptor=(const Descriptor *)p->descriptor;
     const Row *rows=(const Row *)descriptor->rows;uint32_t count=descriptor->count;
     for(uint32_t i=0;i<count;++i)
@@ -1092,6 +1214,7 @@ static uint32_t page_opened(Page *p) {
 }
 static void fx_c110_menu_text_impl(int32_t language,int32_t id,const uint16_t **text,uint32_t *bytes) {
     State *s=state();
+    if(s && !atomic_load_explicit(&s->menu_attached,memory_order_acquire))s=0;
 #ifdef FX_C110_CAPTURE_EXPERIMENT
     if(s && id>=(int32_t)FX_C110_CAPTURE_TEXT0 && id<(int32_t)(FX_C110_CAPTURE_TEXT0+FX_VIDEO_MAX_MODES)) {
         FxC110CaptureMenu *capture=fx_c110_capture_menu();uint32_t index=(uint32_t)id-FX_C110_CAPTURE_TEXT0;
@@ -1141,7 +1264,7 @@ static void fx_c110_menu_text_impl(int32_t language,int32_t id,const uint16_t **
         switch((uint32_t)id) {
         case LABEL_ID:CHOOSE("Fenestra");break;
         case WONDER_LABEL_ID:CHOOSE("WonderLantern");break;
-        case ACTIVATE_ID:CHOOSE("Activate");break;
+        case ACTIVATE_ID:CHOOSE("Enable");break;
 #ifdef FX_C110_FAULT_TEST
         case DEMO_ID:CHOOSE("demo");break;
         case WRITE_ID:CHOOSE("Write text");break;
@@ -1149,7 +1272,11 @@ static void fx_c110_menu_text_impl(int32_t language,int32_t id,const uint16_t **
 #endif
         case USB_ID:CHOOSE("USB Debug");break;
         case BACK_ID:CHOOSE("Back");break;
-        case AUTO_ID:CHOOSE("Auto activate");break;
+#ifdef FX_CARD_PORT_INPUTS
+        case AUTO_ID:CHOOSE("Settings");break;
+        case GUARD_ID:CHOOSE("Safe format");break;
+#endif
+        case RESET_ID:CHOOSE("Reset settings");break;
 #ifdef FX_PLATFORM_PROFILE
         case MANAGE_ID:CHOOSE("Modules");break;
         case APPS_PREVIOUS_ID:CHOOSE("Previous");break;
@@ -1158,68 +1285,86 @@ static void fx_c110_menu_text_impl(int32_t language,int32_t id,const uint16_t **
         case APPS_UNAVAILABLE_ID:CHOOSE("UI resources unavailable");break;
         case APPS_RETRY_ID:CHOOSE("Retry");break;
 #endif
-        case GUARD_ID:CHOOSE("Shutdown guard");break;
+#ifdef FX_C110_FAULT_TEST
         case FAULT_ID:CHOOSE("Failsafe test");break;
-        case VALUE_BASE:
-            if(boot==FX_STARTUP_ABNORMAL){CHOOSE("Disabled");}
-            else if(atomic_load(&s->startup.shutdown)){CHOOSE("Stopping");}
-            else if(boot==FX_STARTUP_UNCHECKED){CHOOSE("Checking card");}
-            else if(boot==FX_STARTUP_IO_ERROR || phase==9u){CHOOSE("Card error");}
-            else if(boot==FX_STARTUP_FAULT || phase==5u){CHOOSE("Panic");}
-            else if(s->demo && phase>=2u && phase<=4u){CHOOSE("Active");}
-            else if(boot==FX_STARTUP_READY){CHOOSE("Ready");}
-            else {CHOOSE("Loading");}break;
+#endif
+        case VALUE_BASE: {
+            uint32_t cmd=atomic_load(&s->startup.command);
+            uint32_t eff_boot=(boot==FX_STARTUP_IO_ERROR || phase==9u)?FX_STARTUP_IO_ERROR:boot;
+            FxEnableState st=fx_startup_enable_state(
+                atomic_load(&s->startup.shutdown)!=0u,eff_boot,desired,
+                atomic_load(&s->startup.abnormal_flag),
+                cmd==FX_BOOT_AUTO_TOGGLE || cmd==FX_BOOT_DEMO_TOGGLE || cmd==FX_BOOT_RESET,
+                atomic_load(&s->startup.config_error),
+                s->demo && phase<2u,s->demo && phase>=2u && phase<=4u,s->demo && phase==5u);
+            switch(st) {
+            case FX_ENABLE_STOPPING:CHOOSE("Stopping");break;
+            case FX_ENABLE_CHECKING_CARD:CHOOSE("Checking card");break;
+            case FX_ENABLE_CARD_ERROR:CHOOSE("Card error");break;
+            case FX_ENABLE_SAVING:CHOOSE("Saving");break;
+            case FX_ENABLE_SAVE_ERROR:CHOOSE("Save error");break;
+            case FX_ENABLE_ERROR:CHOOSE("Error");break;
+            case FX_ENABLE_LOADING:CHOOSE("Loading");break;
+            case FX_ENABLE_ON:CHOOSE("On");break;
+            case FX_ENABLE_NEXT_OFF:CHOOSE("Next Off");break;
+            case FX_ENABLE_SAFE_MODE:CHOOSE("Safe mode");break;
+            case FX_ENABLE_NEXT_ON:CHOOSE("Next On");break;
+            default:CHOOSE("Off");break;
+            }
+            break;
+        }
         case VALUE_BASE+1u:
             if(fx_c110_menu_ptp_active() && atomic_load(&s->ptp.enabled)){CHOOSE("On");}else{CHOOSE("Off");}break;
+#ifdef FX_CARD_PORT_INPUTS
         case VALUE_BASE+2u:
-            if(desired&FX_STARTUP_AUTO){CHOOSE("On");}else{CHOOSE("Off");}break;
+            if(fx_port_nvm_guard_active()){CHOOSE("Volatile");}else{CHOOSE("Normal");}break;
+        case VALUE_BASE+4u:
+            if(!atomic_load_explicit(&s->safe_format_off,memory_order_acquire)){CHOOSE("On");}else{CHOOSE("Off");}break;
+#endif
 #ifdef FX_C110_FAULT_TEST
         case VALUE_BASE+3u:
             if((boot==FX_STARTUP_RUNNING || boot==FX_STARTUP_ARMED) && ((desired^current)&FX_STARTUP_DEMO)) {
                 if(desired&FX_STARTUP_DEMO){CHOOSE("Next On");}else{CHOOSE("Next Off");}
             }else if(desired&FX_STARTUP_DEMO){CHOOSE("On");}else{CHOOSE("Off");}break;
-#endif
-        case VALUE_BASE+4u:
-            if(boot==FX_STARTUP_ABNORMAL){CHOOSE("Clear");}
-            else if(boot==FX_STARTUP_RUNNING || boot==FX_STARTUP_ARMED){CHOOSE("Armed");}
-            else if(boot==FX_STARTUP_READY){CHOOSE("Ready");}
-            else{CHOOSE("Check card");}break;
-#ifdef FX_C110_FAULT_TEST
         case VALUE_BASE+5u:
             if(fx_c110_demo_text_state(s->demo)==FX_TEXT_SAVED){CHOOSE("Saved");}
             else if(fx_c110_demo_text_state(s->demo)==FX_TEXT_FAILED){CHOOSE("Failed");}
             else{CHOOSE("");}break;
 #endif
-        case VALUE_BASE+6u:
-            if(boot==FX_STARTUP_ABNORMAL){CHOOSE("Disabled due to abnormal shutdown");}else{CHOOSE("");}break;
         default:CHOOSE("");break;
         }
 #undef CHOOSE
         *text=v;*bytes=n;++s->text_requests;return;
     }
     /* Exact original getter: initialized language roots, bounded native ID. */
-    int32_t count=*(volatile int32_t *)(uintptr_t)UINT64_C(0xa028232bc);
-    int32_t index=count>id?id:0;
-    const uint32_t *offsets=((const uint32_t *const *)(uintptr_t)(*(volatile uintptr_t *)(uintptr_t)UINT64_C(0xa030fafb0)))[language];
-    const uint8_t *pool=((const uint8_t *const *)(uintptr_t)(*(volatile uintptr_t *)(uintptr_t)UINT64_C(0xa030fafa0)))[language];
+    if((uint32_t)language>=STOCK_LANGUAGE_COUNT)language=0;
+    int32_t count=*(volatile int32_t *)(uintptr_t)FX_PORT_TEXT_COUNT_ADDR;
+    uint32_t index=(count>0 && (uint32_t)id<(uint32_t)count)?(uint32_t)id:0u;
+    const uint32_t *offsets=((const uint32_t *const *)(uintptr_t)(*(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_OFFSETS_ROOT))[language];
+    const uint8_t *pool=((const uint8_t *const *)(uintptr_t)(*(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_POOL_ROOT))[language];
     *text=(const uint16_t *)(const void *)(pool+(int32_t)offsets[index]);
-    *bytes=offsets[index+1]-offsets[index];
+    *bytes=offsets[index+1u]-offsets[index];
 }
 const uint32_t fx_native_font_index_metadata[]={0x46584649u,1u,
     offsetof(State,text_regions),offsetof(State,font_scope),sizeof(FxTextRegions),
     offsetof(FxTextRegions,root),offsetof(FxTextRegions,count),offsetof(FxTextRegion,begin),offsetof(FxTextRegion,end),
     offsetof(FxTextRegionBranch,child),offsetof(FxTextRegionBranch,prefix),offsetof(FxTextRegionBranch,bit),
     offsetof(FxNativeFont,error),sizeof(uintptr_t)*8u};
-const FxNativeFontProfile fx_c110_font_profile={0x402f08f8u,0x402f090cu,UINT64_C(0xa0305bbe8),0x408d72b8u,0x408d67e8u,0x42ea7481u,170765u,0x408e2050u,0x408e17dcu};
+const FxNativeFontProfile fx_c110_font_profile={FX_PORT_FONT_LOCK_FN,FX_PORT_FONT_UNLOCK_FN,FX_PORT_FONT_ENGINE_PTR,FX_PORT_FONT_SELECT_FN,FX_PORT_FONT_PREPARE_FN,FX_PORT_FONT_FALLBACK_DATA,FX_PORT_FONT_FALLBACK_BYTES,FX_PORT_FONT_MEASURE_FN,FX_PORT_FONT_SET_LAYOUT_FN};
 void fx_c110_font_enter(const void *request) {
-    State *s=state();int enabled=s && (atomic_load(&s->demo)!=0);
+    State *s=state();
+    int enabled=s && atomic_load_explicit(&s->menu_attached,memory_order_acquire);
     fx_native_font_enter(enabled?&s->font_scope:0,&fx_c110_font_profile,enabled?&s->text_regions:0,request);
 }
 uint32_t fx_c110_font_line_metrics(uintptr_t engine,uintptr_t layout,int32_t dimensions[2]) {
-    State *s=state();return fx_native_font_line_metrics(s?&s->font_scope:0,&fx_c110_font_profile,engine,layout,dimensions);
+    State *s=state();
+    if(s && !atomic_load_explicit(&s->menu_attached,memory_order_acquire))s=0;
+    return fx_native_font_line_metrics(s?&s->font_scope:0,&fx_c110_font_profile,engine,layout,dimensions);
 }
 void fx_c110_font_leave(void) {
-    State *s=state();fx_native_font_leave(s?&s->font_scope:0,&fx_c110_font_profile);
+    State *s=state();
+    if(s && !atomic_load_explicit(&s->menu_attached,memory_order_acquire))s=0;
+    fx_native_font_leave(s?&s->font_scope:0,&fx_c110_font_profile);
 }
 void fx_c110_menu_text(int32_t language,int32_t id,const uint16_t **text,uint32_t *bytes) {
     fx_c110_menu_text_impl(language,id,text,bytes);
@@ -1258,12 +1403,12 @@ void fx_c110_menu_system_event(uint32_t event,int before) {
         }
         return;
     }
-    if(event==20u) {
+    if(event==FX_PORT_EVT_APP_READY) {
         /* Original AppFirstStartComplete handlers have already returned.
          * AllAppReadySyncHook and CardMountComplete are not substitutes:
          * their ordering depends on the original initialization schedule. */
         if(!attach())return;
-    } else if(event!=25u)return;
+    } else if(event!=FX_PORT_EVT_CARD_MOUNT)return;
     /* A mount notification can retry card inspection only after the ready
      * event installed state. It cannot bootstrap menus or create an early
      * owner when the card happens to mount before application readiness. */
@@ -1271,6 +1416,37 @@ void fx_c110_menu_system_event(uint32_t event,int before) {
         (void)fx_c110_startup_start(&s->startup);
         (void)fx_c110_startup_request(&s->startup,FX_BOOT_INSPECT);
     }
+}
+#ifdef FX_CARD_PORT_INPUTS
+static FxResult wait_boot_ready_status(void) {
+    extern int fx_card_port_boot_aborted(void);
+    State *s=state();
+    if(!s || s->startup.task<=0)return FX_STATE;
+    uint64_t start=0u,hz=0u;
+    __asm__ volatile("mrs %0,cntpct_el0; mrs %1,cntfrq_el0":"=r"(start),"=r"(hz));
+    uint64_t budget=hz?(hz*8u):0u;
+    for(uint32_t step=0u;step<1600u;++step) {
+        if(atomic_load_explicit(&s->startup.shutdown,memory_order_acquire) ||
+           fx_card_port_boot_aborted())return FX_INTERRUPTED;
+        if(atomic_load_explicit(&s->startup.boot_inspected,memory_order_acquire)) {
+            uint32_t boot=atomic_load_explicit(&s->startup.phase,memory_order_acquire);
+            if(boot!=FX_STARTUP_ARMED && boot!=FX_STARTUP_RUNNING)return FX_OK;
+            FxC110Demo *demo=atomic_load_explicit(&s->demo,memory_order_acquire);
+            if(!demo || fx_c110_demo_phase(demo)>=5u || fx_c110_modules_ready(demo))return FX_OK;
+        }
+        if(budget) {
+            uint64_t cur=0u;__asm__ volatile("mrs %0,cntpct_el0":"=r"(cur));
+            if(cur-start>=budget)return FX_TIMEOUT;
+        }
+        if(FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(5u)<0)return FX_IO;
+    }
+    return FX_TIMEOUT;
+}
+#endif
+void fx_c110_menu_wait_boot_ready(void) {
+#ifdef FX_CARD_PORT_INPUTS
+    (void)wait_boot_ready_status();
+#endif
 }
 const uint32_t fx_c110_startup_metadata[]={0x46584231u,1u,offsetof(State,startup),
     sizeof(FxC110Startup),offsetof(FxC110Startup,phase),offsetof(FxC110Startup,desired),

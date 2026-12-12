@@ -4,8 +4,8 @@
 #define FX_STARTUP_RECORD 64u
 #define FX_STARTUP_AUTO 1u
 #define FX_STARTUP_DEMO 2u
-enum { FX_STARTUP_UNCHECKED,FX_STARTUP_READY,FX_STARTUP_ABNORMAL,FX_STARTUP_IO_ERROR,
-       FX_STARTUP_ARMED,FX_STARTUP_RUNNING,FX_STARTUP_FAULT,FX_STARTUP_STOPPED };
+enum { FX_STARTUP_UNCHECKED,FX_STARTUP_READY,FX_STARTUP_IO_ERROR,
+       FX_STARTUP_ARMED,FX_STARTUP_RUNNING,FX_STARTUP_STOPPED };
 enum { FX_STARTUP_FLAG,FX_STARTUP_CFG0,FX_STARTUP_CFG1 };
 typedef struct {
     void *context;
@@ -15,7 +15,7 @@ typedef struct {
     FxResult (*remove)(void *,uint32_t);
 } FxStartupIO;
 typedef struct {
-    uint32_t phase,desired,activation,generation,slot,flag_known,owned;
+    uint32_t phase,desired,persisted_desired,activation,generation,slot,abnormal_flag,owned;
     FxResult error;
     uint64_t token;
     uint8_t owned_record[FX_STARTUP_RECORD];
@@ -26,10 +26,17 @@ void fx_startup_init(FxStartup *,int default_auto);
  * their own identity so a shared card cannot enable another camera's config. */
 void fx_startup_init_profile(FxStartup *,int default_auto,uint32_t record_identity);
 FxResult fx_startup_inspect(FxStartup *,const FxStartupIO *);
+/* Persists any config slot change before unlinking stale B_<TAG6>.FLG so a
+ * failed slot write never strips crash protection. If slot persistence succeeds
+ * but stale-flag removal fails, returns that error while persisted_desired and
+ * desired already reflect the committed slot and abnormal_flag remains set
+ * (retrying is safe and idempotent). UI/callers should read state from the
+ * struct fields rather than inferring slot status solely from the return code. */
 FxResult fx_startup_configure(FxStartup *,const FxStartupIO *,uint32_t desired);
+/* Explicit recovery when all present journal slots are corrupt (never overwrites
+ * a valid foreign-identity record). Transitions FX_STARTUP_IO_ERROR -> READY. */
+FxResult fx_startup_reset(FxStartup *,const FxStartupIO *,uint32_t desired);
 FxResult fx_startup_arm(FxStartup *,const FxStartupIO *,uint64_t token);
 void fx_startup_running(FxStartup *);
-void fx_startup_fault(FxStartup *,FxResult);
 FxResult fx_startup_clean_shutdown(FxStartup *,const FxStartupIO *,int quiesced);
-FxResult fx_startup_clear_abnormal(FxStartup *,const FxStartupIO *);
 #endif

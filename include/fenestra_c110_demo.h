@@ -24,4 +24,5 @@ uint32_t fx_c110_module_count(const FxC110Demo *);
 uint32_t fx_c110_module_capacity(const FxC110Demo *);
 const char *fx_c110_module_identity(const FxC110Demo *,uint32_t);
 void fx_c110_demo_observer_fault(FxC110Demo *,FxResult);
+void fx_c110_demo_fault_owner(FxC110Demo *,FxPlatformOwner *,FxResult);
 #endif

@@ -37,6 +37,8 @@ static inline FxResult fx_sdk_open(FxSdkClient *c,const FxServiceModule *a,const
     for(uint32_t i=0;i<n;++i)copied[i]=name[i];
     return fx_sdk_platform(c,a,FX_BIND_OPEN,version,0u,0u,copied,sizeof(copied));
 }
+/* observed=0 obtains an initial ticket without sleeping; save reply.value[0]
+ * and pass it as observed on subsequent waits so the worker actually sleeps. */
 static inline FxResult fx_sdk_wait(FxSdkClient *c,const FxServiceModule *a,uint64_t binding,uint64_t observed,uint32_t ticks) {
     FxScheduleWait r={observed,ticks,0u};
     return fx_sdk_platform(c,a,FX_BIND_CALL,binding,FX_SCHEDULE_WAIT,0u,&r,sizeof(r));

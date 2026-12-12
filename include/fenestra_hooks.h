@@ -1,6 +1,8 @@
 #ifndef FENESTRA_HOOKS_H
 #define FENESTRA_HOOKS_H
 #include "fenestra_platform.h"
+#include "fenestra_nor_redirect.h"
+#include "fenestra_nor_cpu_native.h"
 /* core.hooks/v1: synchronous interception of an aligned native RAM function
  * pointer slot, AAPCS64 integer/pointer x0..x7 -> x0. Executable trampolines
  * belong to core; callback policy is copied data, never an EL0 code pointer.
@@ -46,7 +48,8 @@ typedef struct FxHookPage FxHookPage;
 struct FxHookPage {FxHookPage *next;uint8_t *code;uint32_t ready,reserved;
     FxHookCell cells[FX_HOOK_GATES_PER_PAGE];};
 typedef struct { _Atomic(FxHookPage *) pages;_Atomic uint32_t growing,used,peak;
-    FxAllocationObserver page_observer;FxAllocationObserver (*owner_account)(FxPlatformOwner *);} FxHookRegistry;
+    FxAllocationObserver page_observer;FxAllocationObserver (*owner_account)(FxPlatformOwner *);
+    FxNorRedirectRegistry nor_pointers;FxNorCpuNativeState nor_cpu;} FxHookRegistry;
 /* Native backend seals an owned full page, preserving memory attributes.
  * Failure with retained=1 means permissions could not be restored: keep the
  * allocation pinned and never expose a gate from that page. */

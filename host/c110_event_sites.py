@@ -85,26 +85,33 @@ def emit(image):
     if hashlib.sha256(image).hexdigest()!=SHA:raise ValueError('fixed C110 official image required')
     from capstone import Cs,CS_ARCH_ARM64,CS_MODE_ARM
     cs=Cs(CS_ARCH_ARM64,CS_MODE_ARM)
-    lines=['.text','.macro save'];targets={}
+    lines=['.text']
+    targets={}
     def native(address):
         address=int(address.strip().lstrip('#'),0) if isinstance(address,str) else address
         name='fx_c110_event_pc_'+format(address,'x');targets[name]=address;return name
     def link_return(pc):
         return [f'movz x30,#{(pc+4)&65535}',f'movk x30,#{(pc+4)>>16},lsl #16']
-    for n in range(0,30,2):lines.append(f'stp x{n},x{n+1},[sp,#{n*8}]')
-    lines+=['str x30,[sp,#240]','mrs x9,nzcv','str x9,[sp,#248]',
+    # Shared save/observe/restore helper: stub already ran sub sp,#320, saved original
+    # x30 at [sp,#240], saved original x1 at [sp,#8], loaded w1=#index, and called via BL.
+    # Preserves every GP register x0..x29, NZCV, PAR_EL1, and exact 320-byte frame layout.
+    lines+=['.p2align 2','fx_c110_event_common:','str x0,[sp,#0]']
+    for n in range(2,30,2):lines.append(f'stp x{n},x{n+1},[sp,#{n*8}]')
+    lines+=['mov x19,x30','mrs x9,nzcv','str x9,[sp,#248]',
         'mrs x9,tpidrro_el0','str x9,[sp,#264]','mrs x9,mpidr_el1','str x9,[sp,#272]',
         'mrs x9,par_el1','str x9,[sp,#280]','mrs x9,tpidr_el1','str x9,[sp,#288]',
-        'mrs x9,daif','str x9,[sp,#296]','.endm','.macro restore',
-        'ldr x9,[sp,#280]','msr par_el1,x9','ldr x9,[sp,#248]','msr nzcv,x9']
+        'mrs x9,daif','str x9,[sp,#296]',
+        'mov x0,sp','bl fx_c110_event_trace_observe',
+        'mov x30,x19','ldr x9,[sp,#280]','msr par_el1,x9','ldr x9,[sp,#248]','msr nzcv,x9']
     for n in range(0,30,2):lines.append(f'ldp x{n},x{n+1},[sp,#{n*8}]')
-    lines+=['ldr x30,[sp,#240]','.endm']
+    lines+=['ret']
     for index,(pc,_,_,_,_) in enumerate(POINTS):
         name=HOOKS[pc];raw=image[pc-BASE:pc-BASE+4];ins=list(cs.disasm(raw,pc))
         if len(ins)!=1:raise ValueError('invalid original event instruction '+hex(pc))
         i=ins[0];op=i.mnemonic;args=i.op_str
-        lines+=['.global '+name,'.type '+name+',%function',name+':','sub sp,sp,#320','save',
-            'mov x0,sp',f'mov w1,#{index}','bl fx_c110_event_trace_observe','restore','add sp,sp,#320']
+        lines+=['.global '+name,'.type '+name+',%function',name+':','sub sp,sp,#320',
+            'str x30,[sp,#240]','str x1,[sp,#8]',f'mov w1,#{index}',
+            'bl fx_c110_event_common','ldr x30,[sp,#240]','add sp,sp,#320']
         if op=='b':lines+=['b '+native(args)]
         elif op=='bl':
             lines += link_return(pc)+['b '+native(args)]

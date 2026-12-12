@@ -58,7 +58,7 @@ FxResult fx_exec_layout_stacks(uint32_t metadata,uint32_t package,uint32_t image
     p.native_stack_bytes=stacks.native_bytes;p.user_stack_bytes=stacks.user_bytes;
     for(uint32_t attempt=0;attempt<16u;++attempt) {
         uint32_t at=page_up(metadata);
-        p.private_tables=at;at+=p.tables*4096u;p.user_tables=at;at+=p.tables*4096u;
+        p.private_tables=at;at+=p.tables*4096u;p.user_tables=at;at+=p.tables*4096u+4096u;
         p.native_stack=at;at+=stacks.native_bytes;p.api=at;at+=4096u;p.exchange=at;at+=exchange;
         p.extra=at;at+=extra+4096u;p.user_stack=at;at+=stacks.user_bytes+4096u;
         /* Package/file scratch is temporary and never part of either owned view. */
@@ -66,13 +66,14 @@ FxResult fx_exec_layout_stacks(uint32_t metadata,uint32_t package,uint32_t image
         p.expected=at;at+=p.image_bytes/4096u*8u;p.staging=at;at+=p.image_bytes/4096u*8u;
         p.image=page_up(at);p.bytes=p.image+p.image_bytes;
         uint32_t tables=6u+(p.bytes+2097151u)/2097152u;
-        if(tables>16u)return FX_BUDGET;
+        if(tables>64u)return FX_BUDGET;
         if(tables==p.tables){*out=p;return FX_OK;}p.tables=tables;
     }
     return FX_BUDGET;
 }
 
 #if defined(__aarch64__)
+#include "native_translation_impl.h"
 static FxResult context(uint64_t *root, uint64_t *tcr, uint64_t *mair) {
     uint64_t el, control;
     __asm__ volatile("mrs %0, CurrentEL" : "=r"(el));
@@ -87,8 +88,7 @@ static FxResult context(uint64_t *root, uint64_t *tcr, uint64_t *mair) {
 /* Probe using the CPU, before dereferencing a physical table address. Device
  * memory and non-identity aliases are not admissible table access backends. */
 static int translated(uint64_t va, uint64_t pa) {
-    uint64_t par;
-    __asm__ volatile("at s1e1r, %0; isb; mrs %1, par_el1" : "+r"(va), "=r"(par) : : "memory");
+    uint64_t par = fx_translation_probe(va, FX_TRANSLATE_EL1_READ);
     return !(par & 1u) && (par & FX_EXEC_PA_MASK) == pa && (par >> 56) == 255u;
 }
 static int table_readable(uint64_t pa) { return translated(pa, pa); }
@@ -116,12 +116,12 @@ static FxResult aliases(const FxExecArena *a) {
         e1 = ((volatile uint64_t *)(uintptr_t)root)[i]; if (!(e1 & 1u)) continue;
         p1 = e1 & FX_EXEC_PA_MASK;
         if ((e1 & 3u) == 1u) { if (overlap(p1, UINT64_C(1) << 30, a)) return FX_INTEGRITY; continue; }
-        if ((e1 & ~FX_EXEC_PA_MASK) != 3u || ++tables > 32u || !table_readable(p1)) return FX_CAPABILITY;
+        if ((e1 & ~FX_EXEC_PA_MASK) != 3u || ++tables > 128u || !table_readable(p1)) return FX_CAPABILITY;
         for (j = 0; j < 512u; ++j) {
             e2 = ((volatile uint64_t *)(uintptr_t)p1)[j]; if (!(e2 & 1u)) continue;
             p2 = e2 & FX_EXEC_PA_MASK;
             if ((e2 & 3u) == 1u) { if (overlap(p2, UINT64_C(1) << 21, a)) return FX_INTEGRITY; continue; }
-            if ((e2 & ~FX_EXEC_PA_MASK) != 3u || ++tables > 32u || !table_readable(p2)) return FX_CAPABILITY;
+            if ((e2 & ~FX_EXEC_PA_MASK) != 3u || ++tables > 128u || !table_readable(p2)) return FX_CAPABILITY;
             for (k = 0; k < 512u; ++k) {
                 e3 = ((volatile uint64_t *)(uintptr_t)p2)[k]; if (!(e3 & 1u)) continue;
                 if ((e3 & 3u) != 3u) return FX_INTEGRITY;

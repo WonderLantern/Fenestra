@@ -10,7 +10,7 @@ SECTIONS {
     .bss : { *(.bss*) *(COMMON) }
     __fx_core_code_end = .;
     __fx_c110_code_end = .;
-    ASSERT(__fx_c110_code_end <= 0x40200000, "Native core exceeds verified ROM padding")
+    ASSERT(__fx_c110_code_end <= 0x401ff000, "Native core exceeds verified ROM padding")
     ASSERT(SIZEOF(.data) == 0, "Native menu must not contain writable static data")
     ASSERT(SIZEOF(.bss) == 0, "Native menu must use normal heap ownership")
     /DISCARD/ : { *(.comment) *(.eh_frame*) *(.note*) }

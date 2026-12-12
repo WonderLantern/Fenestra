@@ -2,93 +2,109 @@
 
 ## 1. Choose a workflow
 
-To apply an existing trusted patch, you need Python 3.11 or later, the matching original firmware package, and a `.fxpatch` file. `patcher.py` uses the Python standard library. It does not connect to a camera or invoke a flashing utility.
-
-To generate a patch, you also need LLVM's `clang`, `ld.lld`, `llvm-objcopy`, and `llvm-nm`, plus the Python dependencies in `requirements.txt`. The compilation target is AArch64 bare-metal; host x86 binaries are not interchangeable. On Windows and Linux, the tools are located through PATH, without a required drive letter or WSL distribution.
-
-To develop modules, you need LLVM, Python, and this source tree. Original firmware and key material are not required. Each `.wlm` targets a specific firmware identity; build separately for ZR and Z9.
+- **Install a release on camera**: use **[AnyZCam](https://github.com/AnyZcam)** (**ZFlashKit** GUI or **ZFlashCli** CLI) to install the target's `.zplugin` file (`*-loader.zplugin` recommended, or standalone embedded `*.zplugin`) and copy `FENESTRA/` to your memory card. Neither Python, LLVM, nor keys are required to install prebuilt `.zplugin` deliverables. If upgrading from any pre-release v1.0 draft loader built prior to `c9639d5` (where `FNB2` CRC-32 covered only image bytes without the 16-byte header prefix), flash the matching v1.0 `*-loader.zplugin` together with the updated `BOOT.BIN` and `PORTS/P_<TAG6>.BIN` — card-only updates apply only between matching `FNB2` transport contracts. See [AnyZCam installation and `.zplugin` deliverables](anyzcam.md).
+- **Build AnyZCam deliverables from source**: install Python 3.11+, LLVM (`clang`, `ld.lld`, `llvm-objcopy`, `llvm-nm`), and `requirements.txt`, and supply the unencrypted stock `MAIN`/`EG` application image or a `128 MiB` `P0` SPI NOR dump (for example from `ZFlashCli dump P0`). **No firmware repacking and no secret keys are required.**
+- **Develop `.wlm` modules**: install Python 3.11+ and LLVM. Original firmware images and keys are not required. Build target-pinned modules with `--target zr-c110` / `--target z9-c532`, or cross-camera portable EL0 modules with `--portable`.
 
 ## 2. Prepare a workspace
 
-Create these directories in the extracted source tree:
+Create local input and build directories in the extracted source tree (both are gitignored; keep the build workspace on a host filesystem that supports hard links such as NTFS, ext4, or APFS rather than FAT32/exFAT):
 
 ```text
-inputs/      Original firmware packages or application components
-private/     Your key material; never commit this directory
-build/       Build outputs, private intermediate files, and generated patches
+inputs/      Unencrypted stock MAIN/EG images or 128 MiB P0 SPI NOR dumps
+build/       Build outputs, verification receipts, card bundles, and .zplugin files
 ```
 
-Create a virtual environment:
+Create a virtual environment and install build/test dependencies:
 
 ```sh
 python -m venv .venv
-```
-
-Activate it using the command appropriate to your shell, then install dependencies:
-
-```sh
 python -m pip install -r requirements.txt
 ```
 
-Alternatively, invoke the environment's Python executable directly. For USB host tools, also install `requirements-host.txt`. Linux PyUSB requires system libusb. Windows uses the existing WPD driver; replacing the camera driver is unnecessary.
+For USB/PTP host debugging tools, also install `requirements-host.txt`. Linux PyUSB requires system `libusb`; Windows uses the built-in WPD driver without replacing the camera USB driver.
 
-Check `clang --version`, `ld.lld --version`, `llvm-objcopy --version`, and `llvm-nm --version`. Build records identify the compiler and dependencies. Different LLVM versions can produce different patch bytes.
+Confirm that `clang --version`, `ld.lld --version`, `llvm-objcopy --version`, and `llvm-nm --version` are available on `PATH` and target `aarch64-none-elf`.
 
-## 3. Generate a ZR patch
+## 3. Build a complete AnyZCam distribution (`dist`)
 
-Supply the original C1.10 package, a 48-byte AES key/IV file, an 8-byte digest suffix, and an RSA public key in PEM format. The default mode reproduces the r3 firmware bytes. See [Repacker](repacker.md) for material formats and reproduction requirements. Filenames below are examples; these materials are not included in the source distribution.
-
-```sh
-python fenestra.py make-patch --target zr-c110 --firmware inputs/ZR__0110.bin --key private/zr-body-key.bin --digest-suffix private/zr-digest-suffix.bin --envelope-key private/zr-envelope-public.pem --work build/zr-local --output build/Fenestra-ZR.fxpatch
-```
-
-`build/zr-local` must not already exist. The generator verifies the original package, decoded body, and application component before compiling and independently checking the core. It then recomputes component CRCs, outer digests, and ciphertext replacement ranges. A failed run does not produce a final usable patch. Intermediate files remain available for local troubleshooting and must not be published.
-
-## 4. Generate a Z9 patch
-
-Z9 C5.32 uses a different body encoding. ZR AES material cannot be used for it. Supply the matching 16 MiB periodic XOR stream:
+Build all `.zplugin` installers and the shared multi-camera `card/FENESTRA/` directory in one command (supply one or more `--firmware TARGET=PATH` pairs):
 
 ```sh
-python fenestra.py make-patch --target z9-c532 --firmware inputs/Z_9_0532.bin --key private/z9-body-mask.bin --work build/z9-local --output build/Fenestra-Z9.fxpatch
+python fenestra.py dist \
+  --firmware zr-c110=inputs/zr-c110-main.bin \
+  --firmware z9-c532=inputs/z9-c532-main.bin \
+  --output build/dist
 ```
 
-Digest tables and seeds are read locally from the original application; they are not included in this distribution. Maintainers with a verified original plaintext/ciphertext pair can use `original_twins` in `host/z9_update_codec.py` to derive and validate the stream locally. That function does not access a device or retrieve device credentials.
+`build/dist` must not already exist. The packager builds inside a sibling temporary staging directory and publishes atomically only after every target and `manifest.json` succeed (deleting the staging directory on any failure so no partial bundle is left behind). It verifies each stock input's complete SHA-256, checks 24-bit `<TAG6>` uniqueness across profiles, compiles and verifies the card-boot loaders, the single shared `FNB2` `BOOT.BIN` Core, per-camera `PORTS/P_<TAG6>.BIN` Ports, and standalone embedded cores, replay-verifies every `.zplugin` against the stock image, and writes:
 
-## 5. Apply a patch
+- `build/dist/plugins/zr-fenestra-c110-loader.zplugin` and `z9-fenestra-c532-loader.zplugin` (recommended card-boot hooks)
+- `build/dist/plugins/zr-fenestra-c110.zplugin` and `z9-fenestra-c532.zplugin` (standalone embedded builds; omit with `--no-embedded`)
+- `build/dist/card/FENESTRA/` (single shared `BOOT.BIN`, plus `PORTS/P_606D61.BIN` and `PORTS/P_6380DE.BIN`)
+- `build/dist/manifest.json` (records `requires_card_files`, full `fenestra_install_files`, and per-target `arena_budget` sizes & headroom)
+
+## 4. Build individual targets
+
+Build only the lightweight card-boot loader `.zplugin` for a single target:
 
 ```sh
-python patcher.py --firmware inputs/ZR__0110.bin --patch build/Fenestra-ZR.fxpatch --output build/ZR__0110.bin
-python patcher.py --firmware inputs/Z_9_0532.bin --patch build/Fenestra-Z9.fxpatch --output build/Z_9_0532.bin
+python fenestra.py card-loader --target zr-c110 --firmware inputs/zr-c110-main.bin --output build/zr-loader
+python fenestra.py card-loader --target z9-c532 --firmware inputs/z9-c532-main.bin --output build/z9-loader
 ```
 
-The output must not already exist. In-place replacement of the original is not supported. The patcher prints the original and result SHA-256 digests and reads back the result for verification. A digest establishes byte identity, not a digital signature; obtain patches and their reference digests from a trusted release channel.
-
-The tool does not copy files to a card, connect to a camera, or initiate installation. Installation uses the target camera's normal firmware update procedure. Confirm the model, firmware version, power supply, and storage requirements before installing.
-
-## 6. Build only the core from an original application
+Build the shared card Core once and per-camera card Ports separately (`zr-c110` also accepts `--no-native-capture`, and opt-in `--sensor-trace` / `--event-trace`; default `fenestra.py dist` enables native capture and omits legacy hardcoded trace hooks to keep ~30 KiB of Port headroom, using the USB Debug `op=9` binary loader for custom on-demand diagnostics):
 
 ```sh
-python fenestra.py build --target zr-c110 --firmware inputs/zr-original-application.bin --output build/zr-core
-python fenestra.py build --target z9-c532 --firmware inputs/z9-original-application.bin --output build/z9-core
+python fenestra.py card-core --output build/card-core
+python fenestra.py card-port --target zr-c110 --firmware inputs/zr-c110-main.bin --core build/card-core --output build/zr-card
+python fenestra.py card-port --target z9-c532 --firmware inputs/z9-c532-main.bin --core build/card-core --output build/z9-card
 ```
 
-Here, `--firmware` denotes the complete original application component, not the encrypted update package. Its complete SHA-256 must match the profile. The output is an application image with local build checks; it is not an installable camera update package.
+Build only a standalone embedded `.zplugin` with full platform reconstruction and Unicorn namespace checks:
 
-## 7. Camera controls and modules
+```sh
+python fenestra.py build --target zr-c110 --firmware inputs/zr-c110-main.bin --output build/zr-embedded
+python fenestra.py build --target z9-c532 --firmware inputs/z9-c532-main.bin --output build/z9-embedded
+```
 
-The Fenestra menu provides Activate, Auto activate, Shutdown guard, module management, and USB Debug. WonderLantern hosts module pages. Auto activate is off by default; existing card settings remain effective. A flag left by an abnormal shutdown prevents automatic loading and displays `Disabled due to abnormal shutdown`. Clear the guard only after checking the device state. Reboot to restore the default execution state; general hot unloading is not supported.
+## 5. Inspect and verify `.zplugin` deliverables
 
-Place target-compatible `.wlm` files in `FENESTRA/` on the card. Disabled files use `.wlm.disabled`. Disabling an already activated module takes effect at the next boot and does not imply that native firmware has released its callback pointers. Do not enable two copies of the same module.
+Replay-verify any `.zplugin` file offline against the stock `MAIN`/`EG` image or `128 MiB` `P0` NOR dump:
 
-## 8. Troubleshooting
+```sh
+python fenestra.py zplugin-inspect build/dist/plugins/zr-fenestra-c110-loader.zplugin \
+  --target zr-c110 \
+  --original inputs/zr-c110-main.bin
+```
+
+## 6. Camera controls and modules
+
+The Fenestra menu provides `Enable`, `Settings` (card-boot read-only status), `Modules`, `USB Debug`, `Safe format` (card-boot), `Reset settings`, and `Back` on both `zr-c110` and `z9-c532` (standalone embedded builds omit the card-boot-only `Settings` and `Safe format` rows — see the mode comparison table in [anyzcam.md](anyzcam.md)):
+
+- **`Enable`** (unified boot-time master switch and live state, defaulting to `Off`): controls whether the **next boot** loads enabled `.wlm` / `.nor` modules in early boot (before Stage-4 `Create2nd`); modules no longer activate mid-session, so manage module switches in `Modules` first, toggle `Enable`, and reboot. Both ports share the canonical precedence table (`include/fenestra_startup_ui.h`) displaying `Off`, `Next On`, `Saving`, `Save error`, `Loading`, `On`, `Next Off`, `Safe mode`, `Checking card`, `Card error`, `Error`, or `Stopping`. If saving `Enable` encounters a card write or `B_<TAG6>.FLG` unlink failure, `Enable` shows `Save error` (never prematurely claiming `Next On`) and pressing `Enable` again retries the save/unlink cleanly. Existing strict-`8.3` per-firmware startup journals (`S_<TAG6>.0/1`) live on physical slot 0 (`"A:"`) and remain effective across updates.
+- **`Settings`** (read-only status row in card-boot mode): directly reads `fx_port_nvm_guard_active()` — displays `Normal` when stock camera settings write to internal NVM normally, or `Volatile` once the `DataService` NVM guard has latched for this boot. Because the guard is monotonic per boot, `Settings` stays `Volatile` for the remainder of the boot even if a module fails or stops after loading (it is never inferred from `Enable`).
+- **`Modules`**: enable/disable individual `.wlm` packages before booting with Fenestra enabled; WonderLantern hosts loaded module pages.
+- **`USB Debug`**: decoupled from module activation on both `zr-c110` and `z9-c532` — usable whenever the port is online and not shutting down, including when `Enable` is `Off` or the camera booted into `Safe mode`.
+- **`Safe format`**: `On` by default in card-boot mode — a Fenestra-preserving media-cleanup mode that wipes media directories instead of rebuilding the filesystem; switch `Off` when you need a true stock format to repair a card.
+- **`Reset settings`**: greyed out during normal operation and on raw I/O errors; enabled only when all present startup journal slots `S_<TAG6>.0/1` — whether a sole slot or both slots — report `FX_INTEGRITY` corruption, restoring defaults with `Enable: Off` without touching valid foreign-identity records. If a crash flag `B_<TAG6>.FLG` is also present, `Reset settings` intentionally preserves `B_<TAG6>.FLG` so `Enable` transitions to `Safe mode` until you explicitly re-enable it.
+
+If an abnormal shutdown leaves `FENESTRA\B_<TAG6>.FLG` on the card, Fenestra boots into `Safe mode` on the next boot (leaving modules unloaded while keeping `Modules` and `USB Debug` available). Toggling `Enable` from `Safe mode` clears `B_<TAG6>.FLG` and sets `Next On` for the following boot.
+
+**Stock settings persistence (NVM guard):** in card-boot mode, once at least one enabled compatible `.wlm` begins loading on a boot, Nikon's persistent `DataService` internal-NVM writes and erases are blocked (returning virtual success `1`) for the remainder of that boot including shutdown. Live settings still take effect in RAM during the session, preventing extension-only values (such as non-stock video modes, `FEN-CASE-0001`) from persisting into internal Flash and blocking the next boot. Whenever you want to permanently save ordinary stock camera settings, switch `Enable` to `Next Off`, reboot into clean stock mode (or disable all `.wlm` modules), make your changes, then switch `Enable` back to `Next On` and reboot.
+
+Place `.wlm` modules (keep stems `<= 8` chars for FAT32 cards; FAT32 SFN-mangled `~` `.wlm` names are skipped during discovery) and `.nor` overlays in `A:\FENESTRA\` on your slot 0 memory card. Disabled modules use `.wlm.disabled` on exFAT (or `.off` on FAT32, mapped transparently across both ASCII SFNs and UTF-16LE LFNs strictly for direct children of `A:\FENESTRA\` without affecting ordinary `.off` files in `card.files`). On a shared multi-camera card, each camera loads matching target-pinned `.wlm` files and cross-camera `--portable` EL0 `.wlm` files while marking foreign-target `.wlm` packages as `Incompatible`. Both Module Manager and early-boot discovery isolate single-module problems — duplicate `<id>.wlm` / `<id>.wlm.disabled` conflicts (activating neither copy regardless of directory enumeration order), corrupt files, or incompatible packages — so unrelated valid modules remain usable. Global directory/read/close I/O or memory exhaustion errors still abort discovery.
+
+## 7. Troubleshooting
 
 | Failure | Action |
 | --- | --- |
-| Original package SHA mismatch | Check the model, version, and download completeness. Do not edit the profile to bypass verification. |
-| Decoded body SHA mismatch | Check the key/IV or stream and target identity. A matching version label alone is insufficient. |
-| LLVM tool not found | Put all four tools from the same LLVM installation on PATH. |
-| Output directory already exists | Use a new build subdirectory and retain previous results for local comparison. |
-| SDK target mismatch | Rebuild the module with the correct `--target`. |
-| Unexpected native menu or camera behavior | Stop using that build and report the model, firmware digest, and reproduction steps. |
+| Wrong original firmware length or identity | Supply an unencrypted stock `MAIN`/`EG` image (`88,157,349` B for `zr-c110`, `81,823,629` B for `z9-c532`) or a `128 MiB` `P0` SPI NOR dump matching the exact target firmware version. |
+| AnyZCam `SAPPLED.BIN` does not boot | Confirm the card uses an MBR partition table (`<= 2 TB`, FAT32/exFAT), is in Slot 1, and (on Z9/Z8/Z6III/ZR) is CFexpress 2.0 (PCIe 3.0) rather than CFexpress 4.0 or 4 TB. |
+| LLVM tool not found | Put `clang`, `ld.lld`, `llvm-objcopy`, and `llvm-nm` from the same LLVM installation on `PATH`. |
+| Output directory already exists | Choose a new subdirectory beneath `build/`. |
+| SDK module shown as `Incompatible` | Rebuild with the camera's `--target` (or `--portable` if the module uses only portable EL0 SDK services). |
+| `Enable` shows `Card error` (corrupt journal) | If all present `S_<TAG6>.0` / `S_<TAG6>.1` slots are corrupt (`FX_INTEGRITY`, whether one slot or both are present), select `Reset settings` in the Fenestra menu to recreate defaults (`Enable: Off`). If a card contains a colliding valid foreign record or you prefer offline recovery, back up and remove only `A:\FENESTRA\S_<TAG6>.0` and `S_<TAG6>.1` on a host computer (if the cause is a card I/O fault, `Reset settings` stays disabled to avoid erasing valid settings). |
+| Unexpected native menu or camera behavior | Boot without `FENESTRA/` on the card (card-boot mode) or run AnyZCam **Revert** (`ZFlashKit` / `ZFlashCli revert`) to restore stock NOR flash, then report the model, digest, and reproduction steps. |
 
-Local build records can contain original firmware fragments, paths, and compiler commands. Share the relevant error, source revision, and nonsensitive identities instead of uploading the entire `build/` directory.
+Local build directories can contain displaced original firmware instructions and workstation paths. Share only the error message, source revision, and SHA-256 digests rather than uploading `build/`.

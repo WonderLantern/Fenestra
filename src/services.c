@@ -23,9 +23,10 @@ FxResult fx_module_directory_inspect(const FxModuleDirectory *io,const char *nam
         uint32_t capacity,FxModule *out,uint8_t digest[32]) {
     return fx_module_directory_inspect_accounted(io,name,size,firmware,capabilities,memory,scratch,capacity,out,digest,(FxAllocationObserver){0});
 }
-FxResult fx_module_directory_inspect_accounted(const FxModuleDirectory *io,const char *name,uint64_t size,
+static FxResult inspect_directory_entry(const FxModuleDirectory *io,const char *name,uint64_t size,
         const uint8_t firmware[32],uint64_t capabilities,FxIndexMemory memory,uint8_t *scratch,
-        uint32_t capacity,FxModule *out,uint8_t digest[32],FxAllocationObserver observer) {
+        uint32_t capacity,FxModule *out,uint8_t digest[32],FxAllocationObserver observer,int *foreign_out) {
+    if(foreign_out)*foreign_out=0;
     if(!io || !io->read || !firmware || !out || !digest || !name)return FX_ARGUMENT;
     char copied_name[32]={0};uint32_t name_bytes=0;
     while(name_bytes<31u && name[name_bytes]){copied_name[name_bytes]=name[name_bytes];++name_bytes;}
@@ -41,11 +42,19 @@ FxResult fx_module_directory_inspect_accounted(const FxModuleDirectory *io,const
     uint32_t bytes=0;FxModule module;
     FxResult r=io->read(io->context,copied_name,buffer,room,&bytes);
     if(r==FX_OK && bytes!=size)r=FX_INTEGRITY;
-    if(r==FX_OK && fx_module_header_entry(buffer,bytes)!=FX_MODULE_ENTRY_SERVICES)r=FX_CAPABILITY;
-    if(r==FX_OK)r=fx_module_inspect(buffer,bytes,firmware,capabilities,FX_NATIVE_MODULE_IMAGE_LIMIT,&module);
+    uint32_t entry_abi = r == FX_OK ? fx_module_header_entry(buffer, bytes) : UINT32_MAX;
+    if(r==FX_OK && entry_abi!=FX_MODULE_ENTRY_SERVICES && entry_abi!=FX_MODULE_ENTRY_NATIVE)r=FX_CAPABILITY;
+    if(r==FX_OK && foreign_out && fx_module_is_foreign_target(buffer,bytes,firmware))*foreign_out=1;
+    if(r==FX_OK)r=fx_module_inspect(buffer,bytes,firmware,capabilities,
+        entry_abi==FX_MODULE_ENTRY_NATIVE?FX_RESIDENT_IMAGE_LIMIT:FX_MODULE_MEMORY_LIMIT,&module);
     if(r==FX_OK){fx_sha256(buffer,bytes,digest);*out=module;}
     if(temporary){memory.release(memory.context,buffer);fx_allocation_observe(observer,room,FX_ALLOC_FREE_PENDING);}
     return r;
+}
+FxResult fx_module_directory_inspect_accounted(const FxModuleDirectory *io,const char *name,uint64_t size,
+        const uint8_t firmware[32],uint64_t capabilities,FxIndexMemory memory,uint8_t *scratch,
+        uint32_t capacity,FxModule *out,uint8_t digest[32],FxAllocationObserver observer) {
+    return inspect_directory_entry(io,name,size,firmware,capabilities,memory,scratch,capacity,out,digest,observer,0);
 }
 void fx_modules_destroy(FxModuleInventory *inventory) {
     if(!inventory)return;
@@ -76,18 +85,30 @@ FxResult fx_modules_discover_accounted(const FxModuleDirectory *io,const uint8_t
         FxModuleDirectoryEntry item={0};result=io->next(io->context,&item);
         if(result==FX_EMPTY){result=FX_OK;exhausted=1u;break;}
         if(result!=FX_OK)break;
-        if(item.attributes&0x18u || !item.name[0])continue;
+        if(item.attributes&0x18u || !item.name[0] || (item.name[0]=='.' && item.name[1]=='_'))continue;
         uint32_t n=0;while(n<32u && item.name[n])++n;
         uint32_t disabled=n>9u && !memcmp(item.name+n-9u,".disabled",9u);
         uint32_t end=n-(disabled?9u:0u);
         if(end<5u || memcmp(item.name+end-4u,".wlm",4u))continue;
-        if(!fx_service_name(item.name,32u,1)){result=FX_ARGUMENT;break;}
+        /* Skip unrelated/FAT32 SFN-mangled or overly long .wlm filenames
+         * instead of aborting discovery of all valid modules on the card. */
+        if(!fx_service_name(item.name,32u,1))continue;
         uint32_t id_bytes=end-4u;
-        if(id_bytes>=16u){result=FX_ARGUMENT;break;}
+        if(id_bytes>=16u)continue;
         char identity[16]={0};memcpy(identity,item.name,id_bytes);
-        if(!fx_service_name(identity,16u,0)){result=FX_ARGUMENT;break;}
+        if(!fx_service_name(identity,16u,0))continue;
         uint32_t identity_slot;
         result=fx_module_index_add(&seen,identity,&identity_slot);
+        if(result==FX_INTEGRITY) {
+            /* Enabled/disabled or duplicate-name conflict: isolate this identity
+             * regardless of directory enumeration order so neither copy activates,
+             * while leaving unrelated valid modules unaffected (R4-03 / FS-05). */
+            uint32_t existing_slot=0u;
+            if(fx_module_index_find(&found.index,identity,&existing_slot)==FX_OK)
+                ((FxDiscoveredModule *)found.index.records)[existing_slot].enabled=0u;
+            result=FX_OK;
+            continue;
+        }
         if(result!=FX_OK)break;
         /* Keep duplicate checks across every filename, but allocate runnable
          * owner slots only for enabled files. No disabled package read. */
@@ -96,12 +117,14 @@ FxResult fx_modules_discover_accounted(const FxModuleDirectory *io,const uint8_t
         memcpy(descriptor.id,identity,16u);memcpy(descriptor.file,item.name,32u);
         descriptor.enabled=1u;descriptor.period_ms=33u;descriptor.budget_ms=100u;
         FxModule module;
-        result=fx_module_directory_inspect_accounted(io,item.name,item.bytes,firmware,capabilities,memory,scratch,capacity,&module,descriptor.digest,packages);
-        if(result!=FX_OK)break;
+        result=inspect_directory_entry(io,item.name,item.bytes,firmware,capabilities,memory,scratch,capacity,&module,descriptor.digest,packages,0);
+        if(result==FX_IO || result==FX_CLOSE || result==FX_BUDGET)break;
+        if(result!=FX_OK){result=FX_OK;continue;}
+        if((module.required_capabilities & ~(uint64_t)FX_SDK_CAPS) != 0u)continue;
         uint32_t slot;
         result=fx_module_index_add(&found.index,identity,&slot);if(result!=FX_OK)break;
         descriptor.bytes=(uint32_t)item.bytes;descriptor.image_bytes=module.bytes;
-        descriptor.required=(uint32_t)module.required_capabilities;descriptor.stacks=module.stacks;
+        descriptor.required=(uint32_t)module.required_capabilities;descriptor.stacks=module.stacks;descriptor.entry_abi=module.entry_abi;
         found.entries=found.index.records;found.entries[slot]=descriptor;found.count=found.index.count;
     }
     FxResult closed=io->close(io->context);
@@ -109,6 +132,23 @@ FxResult fx_modules_discover_accounted(const FxModuleDirectory *io,const uint8_t
     if(closed!=FX_OK)result=closed;
     if(result==FX_OK && !exhausted)result=FX_BUDGET;
     if(result!=FX_OK){fx_modules_destroy(&found);return result;}
+    if(found.index.count) {
+        FxDiscoveredModule *records=found.index.records;
+        uint32_t kept=0u;
+        for(uint32_t i=0u;i<found.index.count;++i) {
+            if(!records[i].enabled)continue;
+            if(kept!=i)records[kept]=records[i];
+            ++kept;
+        }
+        if(!kept) {
+            fx_modules_destroy(&found);
+        } else if(kept!=found.index.count) {
+            found.index.count=kept;
+            found.count=kept;
+            found.entries=records;
+            fx_module_index_rehash(&found.index);
+        }
+    }
     *out=found;return FX_OK;
 }
 void fx_service_init(FxServiceOwner *s,uint32_t owner,uint32_t generation,uint32_t caps,FxServiceBackend backend) {

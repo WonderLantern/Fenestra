@@ -18,7 +18,7 @@ extern uint64_t fx_c110_original_capture_quick_initialize(uint32_t);
 extern uint64_t fx_c110_original_capture_quick_current(void);
 extern uint64_t fx_c110_original_capture_quick_commit(void);
 extern uint64_t fx_c110_original_capture_deferred(const uint32_t *,const uint32_t *,uint32_t);
-extern int fx_c110_menu_ptp_active(void);
+extern int fx_c110_menu_modules_active(void);
 
 static int lock(FxC110CaptureMenu *s) {
     uint32_t zero=0u;return atomic_compare_exchange_strong(&s->gate,&zero,UINT32_C(0x80000000));
@@ -30,7 +30,7 @@ static void fault(FxC110CaptureMenu *s,FxResult error) {
 }
 static int active(const FxC110CaptureMenu *s) {
     return s && atomic_load_explicit(&s->ready,memory_order_acquire) &&
-        fx_c110_menu_ptp_active() && !atomic_load(&s->stopping) && !atomic_load(&s->hooks.fault);
+        fx_c110_menu_modules_active() && !atomic_load(&s->stopping) && !atomic_load(&s->hooks.fault);
 }
 static uint32_t added(const FxC110CaptureMenu *s);
 static int ours(const FxC110CaptureMenu *s) {

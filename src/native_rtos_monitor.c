@@ -1,3 +1,4 @@
+#include "core_port_profiles.h"
 /* Native EL1 debugger. Direct reads/writes use the requested native address.
  * Address classification and memory permission policy are not admission gates. */
 #include "fenestra_ptp.h"
@@ -7,11 +8,23 @@
 static uint64_t translate(uint64_t address,int write) {
     return fx_translation_probe(address,write?FX_TRANSLATE_EL1_WRITE:FX_TRANSLATE_EL1_READ);
 }
-/* Debug access is deliberately unqualified: no region/MAIR/identity policy.
- * Hardware translation/access faults are not converted into guessed denials. */
+static int probe_range(uint64_t address,uint32_t count,int write,uint64_t *failed_par) {
+    if(!count || address>UINT64_MAX-count)return 0;
+    uint64_t first=address&~UINT64_C(4095);
+    uint64_t last=(address+(uint64_t)(count-1u))&~UINT64_C(4095);
+    for(uint64_t page=first;;page+=4096u) {
+        uint64_t p=translate(page,write);
+        if(p&1u){if(failed_par)*failed_par=p;return 0;}
+        if(page==last)break;
+    }
+    return 1;
+}
+/* Debug access is unqualified on memory type/region (MMIO/SRAM/XIP/DDR all
+ * allowed), but still probes EL1 page translation to avoid fatal Data Aborts. */
 int fx_rtos_read(uint64_t address,uint32_t count,uint8_t *out,uint64_t *par) {
     if(!out || !par || !count || count>1008u || address>UINT64_MAX-count)return 0;
     *par=0;
+    if(!probe_range(address,count,0,par))return 0;
     const volatile uint8_t *source=(const volatile uint8_t *)(uintptr_t)address;
     for(uint32_t i=0;i<count;++i)out[i]=source[i];
     return 1;
@@ -28,7 +41,11 @@ uint32_t fx_rtos_debug(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t *n
             :"=r"(r[0]),"=r"(r[1]),"=r"(r[2]),"=r"(r[3]),"=r"(r[4]),
              "=r"(r[5]),"=r"(r[6]),"=r"(r[7]),"=r"(r[8]),"=r"(r[9])::"memory");
         memset(out,0,96u);memcpy(out,"FXT1",4u);fx_ptp_put32(out+4,1u);
-        fx_ptp_put32(out+8,63u); /* monitor, native shell and native call */
+        uint32_t caps=63u;
+        if(fx_native_rtos_profile.allocate && fx_native_rtos_profile.release &&
+           fx_native_rtos_profile.mmu_attributes && fx_native_rtos_profile.mmu_protect &&
+           fx_native_rtos_profile.mmu_invalidate)caps|=64u; /* op=9 programmable binary loader */
+        fx_ptp_put32(out+8,caps);
         for(uint32_t i=0;i<10u;++i)fx_ptp_put64(out+16u+i*8u,r[i]);
         *n=96u;return FX_PTP_OK;
     }
@@ -41,6 +58,7 @@ uint32_t fx_rtos_debug(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t *n
         if(bytes<12u)return FX_PTP_ARGUMENT;
         uint64_t address=fx_ptp_get64(in);uint32_t count=fx_ptp_get32(in+8);
         if(count>1008u || (op==2u?bytes!=12u:bytes!=12u+count))return FX_PTP_ARGUMENT;
+        if(count && !probe_range(address,count,op==3u,NULL))return FX_PTP_ARGUMENT;
         /* Volatile byte accesses avoid compiler-generated overreads. */
         volatile uint8_t *memory=(volatile uint8_t *)(uintptr_t)address;
         if(op==2u){for(uint32_t i=0;i<count;++i)out[i]=memory[i];*n=count;}
@@ -48,6 +66,6 @@ uint32_t fx_rtos_debug(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t *n
             __asm__ volatile("dsb sy":::"memory");fx_ptp_put32(out,count);*n=4u;}
         return FX_PTP_OK;
     }
-    if(op>=4u && op<=8u)return fx_rtos_request(in-4u,bytes+4u,out,n);
+    if(op>=4u && op<=9u)return fx_rtos_request(in-4u,bytes+4u,out,n);
     return FX_PTP_UNSUPPORTED;
 }

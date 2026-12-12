@@ -1,4 +1,5 @@
 #include "fenestra_resources.h"
+#include "fenestra_extensions.h"
 #include "fenestra_hooks.h"
 #include "fenestra_machine.h"
 #include "fenestra_memory.h"
@@ -11,7 +12,7 @@
 #include "fenestra_worker_wait.h"
 #include "fenestra_capacity.h"
 typedef struct {void *address;uint64_t token;uint32_t bytes,released,escaped;FxCapacityClaim claim;} Buffer;
-typedef struct {int32_t fd;uint32_t uncertain,mode;uint64_t id;FxCapacityClaim claim;} File;
+typedef struct {int32_t fd;uint32_t uncertain,mode,directory;uint64_t id;FxCapacityClaim claim;} File;
 typedef struct {int32_t id;uint32_t released,escaped;uint64_t token;uintptr_t context,set,set_irq;FxPlatformOwner *owner;FxCapacityClaim claim;} Event;
 typedef struct FxNativeMappingLease Mapping;
 struct FxNativeMappingLease {Mapping *next;uint64_t token,address,physical,bytes;uintptr_t table;uint32_t released,root;uint64_t writer_lock;FxCapacityClaim claim;};
@@ -124,22 +125,34 @@ static Resources *resources(FxPlatformOwner *o) {
 static FxResult memory_call(FxPlatformOwner *o,Resources *s,const FxServiceRequest *q,FxServiceReply *a) {
     if(q->arg[2]==FX_MEMORY_QUERY) {
         if(q->bytes || q->arg[3])return FX_ARGUMENT;
-        FxMemoryInfo info={.abi=1u,.bytes=sizeof(info),.operations=0x1eu,.max_buffers=fx_slot_pool_limit(&s->buffer),.max_bytes=FX_NATIVE_BUFFER_MAX_BYTES};
+        FxMemoryInfo info={.abi=1u,.bytes=sizeof(info),.operations=0x1eu|(1u<<FX_MEMORY_COPY_BUFFER),.max_buffers=fx_slot_pool_limit(&s->buffer),.max_bytes=FX_NATIVE_BUFFER_MAX_BYTES};
         if(native(o,"rtos.memory.release"))info.operations|=0xe0u;
         if(o->module_image)info.operations|=(1u<<FX_MEMORY_FROM_MODULE)|(1u<<FX_MEMORY_TO_MODULE);
         info.retained_buffers=s->buffer.retained;info.active_buffers=s->buffer.used-s->buffer.retained;
         memcpy(a->data,&info,sizeof(info));a->bytes=sizeof(info);a->value[0]=info.abi;return FX_OK;
     }
+    if(q->arg[2]==FX_MEMORY_COPY_BUFFER) {
+        if(q->bytes!=sizeof(FxMemoryCopyRequest) || q->arg[3])return FX_ARGUMENT;
+        FxMemoryCopyRequest cp;memcpy(&cp,q->data,sizeof(cp));
+        if(cp.reserved || !cp.bytes)return FX_ARGUMENT;
+        Buffer *dst=fx_slot_pool_get(&s->buffer,cp.dst_handle),*src=fx_slot_pool_get(&s->buffer,cp.src_handle);
+        if(!dst || !src || dst->released || src->released)return FX_STALE;
+        if(cp.dst_offset>dst->bytes || cp.bytes>dst->bytes-cp.dst_offset ||
+           cp.src_offset>src->bytes || cp.bytes>src->bytes-cp.src_offset)return FX_BOUNDS;
+        memmove((uint8_t *)dst->address+cp.dst_offset,(const uint8_t *)src->address+cp.src_offset,cp.bytes);
+        a->value[0]=cp.bytes;return FX_OK;
+    }
     if(q->bytes<sizeof(FxMemoryRequest))return FX_ARGUMENT;
     FxMemoryRequest r;memcpy(&r,q->data,sizeof(r));uint64_t op=q->arg[2];
     if(op==FX_MEMORY_ALLOCATE || op==FX_MEMORY_COPY_ALLOCATE) {
+        if(q->arg[3]>1u)return FX_ARGUMENT;
         if(q->bytes!=sizeof(r) || !r.bytes || r.bytes>FX_NATIVE_BUFFER_MAX_BYTES ||
            r.bytes>FX_NATIVE_BUFFER_BUDGET-s->buffer_bytes || r.handle || r.offset)return FX_BUDGET;
         uintptr_t alloc=native(o,"rtos.memory.allocate");if(!alloc)return FX_CAPABILITY;
         if(op==FX_MEMORY_COPY_ALLOCATE && !native(o,"rtos.memory.release"))return FX_CAPABILITY;
         void *item=0;uint64_t handle=0u;FxResult result=resource_slot(o,&s->buffer,&item,&handle);Buffer *b=item;
         if(result!=FX_OK)return result;
-        void *p=((void *(*)(uint32_t,uint32_t))alloc)(r.bytes,0u);
+        void *p=((void *(*)(uint32_t,uint32_t))alloc)(r.bytes,(uint32_t)q->arg[3]);
         FxCapacityDomain *domain=fx_capacity_find(o->capacity,"rtos.memory.buffers.bytes");
         if(!p){fx_capacity_failed(domain,0u);(void)fx_slot_pool_release(&s->buffer,handle);return FX_BUDGET;}
         memset(p,0,r.bytes);*b=(Buffer){.address=p,.token=handle,.bytes=r.bytes,.escaped=(uint32_t)(op==FX_MEMORY_ALLOCATE),
@@ -186,14 +199,16 @@ static FxResult memory_call(FxPlatformOwner *o,Resources *s,const FxServiceReque
 static FxResult close_file(FxPlatformOwner *o,Resources *s,File *f,FxServiceReply *a) {
     if(!f)return FX_OK;
     if(f->uncertain)return FX_CLOSE;
-    uintptr_t cl=native(o,"camera.card.close");if(!cl)return FX_CAPABILITY;
+    uintptr_t cl=native(o,f->directory?"camera.card.directory.close":"camera.card.close");if(!cl)return FX_CAPABILITY;
     uint32_t r=((uint32_t (*)(int32_t))cl)(f->fd);
     if(a)a->value[3]=r;
     fx_capacity_release(&f->claim,r);
     if(r){f->uncertain=1u;(void)retain_object(&s->file,f->id,s->files,0u);return FX_CLOSE;}
     return release_object(&s->file,f->id,s->files,0u);
 }
+#include "native_files.inc"
 static FxResult file_call(FxPlatformOwner *o,Resources *s,const FxServiceRequest *q,FxServiceReply *a) {
+    if(q->arg[2]>=FX_FILE_QUERY)return extended_file_call(o,s,q,a);
     if(q->arg[2]==FX_FILE_SEEK) {
         if(q->bytes!=sizeof(FxFileSeekRequest))return FX_ARGUMENT;
         FxFileSeekRequest seek;memcpy(&seek,q->data,sizeof(seek));
@@ -201,6 +216,7 @@ static FxResult file_call(FxPlatformOwner *o,Resources *s,const FxServiceRequest
         File *file=fx_slot_pool_get(&s->file,seek.handle);
         if(!file)return FX_STALE;
         if(file->uncertain)return FX_CLOSE;
+        if(file->directory)return FX_ARGUMENT;
         uintptr_t fn=native(o,"camera.card.seek64");if(!fn)return FX_CAPABILITY;
         uint64_t position=0;
         /* This native API returns BOOL, unlike read/write's zero-success
@@ -214,13 +230,21 @@ static FxResult file_call(FxPlatformOwner *o,Resources *s,const FxServiceRequest
     if(q->bytes<sizeof(FxFileRequest))return FX_ARGUMENT;
     FxFileRequest r;memcpy(&r,q->data,sizeof(r));uint64_t op=q->arg[2];
     if(op==FX_FILE_OPEN) {
-        if(q->bytes!=sizeof(r) || r.handle || r.mode>FX_FILE_CREATE_EXCLUSIVE || !fx_service_name(r.name,64u,1))return FX_ARGUMENT;
-
-        char path[80]={0};memcpy(path,"A:\\FENESTRA\\",12u);uint32_t n=0;while(r.name[n])++n;memcpy(path+12u,r.name,n+1u);
+        if((q->bytes!=sizeof(r) && q->bytes!=sizeof(FxFileOriginalOpen)) || r.handle || r.mode>FX_FILE_READ_WRITE)return FX_ARGUMENT;
+        char path[80];
+        if(!card_path(path,r.name) || !path[3])return FX_ARGUMENT;
+        /* Hardware-verified Nikon exFAT open flags (ZR C1.10 0x4090c4f8 / Z9 C5.32 0x408b95d4):
+         *   0x001=WRONLY, 0x002=RDWR, 0x008=APPEND, 0x100=CREAT, 0x200=TRUNC. */
+        uint32_t flags=r.mode==FX_FILE_READ_ONLY?0u:r.mode==FX_FILE_CREATE_EXCLUSIVE?0x101u:
+            r.mode==FX_FILE_WRITE_TRUNCATE?0x301u:r.mode==FX_FILE_READ_WRITE?0x102u:0u;
+        uint32_t attributes=0u;
+        if(r.mode==FX_FILE_ORIGINAL_FLAGS){if(q->bytes!=sizeof(FxFileOriginalOpen))return FX_ARGUMENT;FxFileOriginalOpen original;memcpy(&original,q->data,sizeof(original));flags=original.flags;attributes=original.attributes;}
+        else if(q->bytes!=sizeof(r))return FX_ARGUMENT;
         uintptr_t fn=native(o,"camera.card.open");if(!fn)return FX_CAPABILITY;
         void *item=0;uint64_t handle=0u;FxResult result=resource_slot(o,&s->file,&item,&handle);File *f=item;
         if(result!=FX_OK)return result;
-        int32_t fd=((int32_t (*)(const char *,uint32_t,uint32_t))fn)(path,r.mode==FX_FILE_READ_ONLY?0u:0x101u,0u);
+        int32_t fd=((int32_t (*)(const char *,uint32_t,uint32_t))fn)(path,flags,attributes);
+        /* Nikon shares a single global 30-FCB pool across card slots A: and B:. */
         FxCapacityClaim claim=fx_capacity_file_open(fx_capacity_find(o->capacity,"camera.card.streams.a"),fd);
         if(fd<0){(void)fx_slot_pool_release(&s->file,handle);a->value[3]=(uint32_t)fd;return (uint32_t)fd==UINT32_C(0x80000010)?FX_EMPTY:FX_IO;}
         *f=(File){.fd=fd,.mode=r.mode,.id=handle,.claim=claim};acquired(s->files,0u);a->value[0]=f->id;return FX_OK;
@@ -228,15 +252,19 @@ static FxResult file_call(FxPlatformOwner *o,Resources *s,const FxServiceRequest
     File *f=fx_slot_pool_get(&s->file,r.handle);
     if(!f)return FX_STALE;
     if(f->uncertain)return FX_CLOSE;
+    if(f->directory)return FX_ARGUMENT;
     if(op==FX_FILE_CLOSE)return q->bytes==sizeof(r)?close_file(o,s,f,a):FX_ARGUMENT;
     if(!r.bytes || r.bytes>FX_SERVICE_BYTES-sizeof(r))return FX_BOUNDS;
     uint32_t done=0,result;
-    if(op==FX_FILE_READ && q->bytes==sizeof(r) && f->mode==FX_FILE_READ_ONLY) {
+    if(op==FX_FILE_READ && q->bytes==sizeof(r) &&
+       (f->mode==FX_FILE_READ_ONLY || f->mode==FX_FILE_ORIGINAL_FLAGS || f->mode==FX_FILE_READ_WRITE)) {
         uintptr_t fn=native(o,"camera.card.read");if(!fn)return FX_CAPABILITY;
         result=((uint32_t (*)(int32_t,void *,uint32_t,uint32_t *))fn)(f->fd,a->data,r.bytes,&done);
         if(done>r.bytes){f->uncertain=1u;fx_capacity_retain(&f->claim);(void)retain_object(&s->file,f->id,s->files,0u);return FX_INTEGRITY;}
         if(!result)a->bytes=done;
-    } else if(op==FX_FILE_WRITE && q->bytes==sizeof(r)+r.bytes && f->mode==FX_FILE_CREATE_EXCLUSIVE) {
+    } else if(op==FX_FILE_WRITE && q->bytes==sizeof(r)+r.bytes &&
+              (f->mode==FX_FILE_CREATE_EXCLUSIVE || f->mode==FX_FILE_ORIGINAL_FLAGS ||
+               f->mode==FX_FILE_WRITE_TRUNCATE || f->mode==FX_FILE_READ_WRITE)) {
         uintptr_t fn=native(o,"camera.card.write");if(!fn)return FX_CAPABILITY;
         result=((uint32_t (*)(int32_t,const void *,uint32_t,uint32_t *,void *))fn)(f->fd,q->data+sizeof(r),r.bytes,&done,0);
         if(done>r.bytes){f->uncertain=1u;fx_capacity_retain(&f->claim);(void)retain_object(&s->file,f->id,s->files,0u);return FX_INTEGRITY;}
@@ -309,6 +337,7 @@ FxResult fx_native_resource(void *context,uint32_t op,const FxNamedBinding *b,Fx
     return mappings?mapping_call(o,s,q,a):memory?memory_call(o,s,q,a):events?event_call(o,s,q,a):file_call(o,s,q,a);
 }
 void fx_platform_pulse(FxPlatformOwner *o,uint64_t time_ms) {
+    if(o)fx_extensions_pulse(o,time_ms);
     if(!o || !o->platform || o->phase!=FX_OWNER_RUNNING)return;
     uint32_t zero=0u,queued=0u;
     if(!atomic_compare_exchange_strong_explicit(&o->binding_lock,&zero,1u,memory_order_acquire,memory_order_relaxed))return;

@@ -1,3 +1,4 @@
+#include "core_port_profiles.h"
 /* Normal original Linux IPC, activated only by a local USB Debug gate.
  * No boot hook, maintenance mode or external shell tooling. Original receive
  * dispatcher is always called; only its otherwise discarded text is copied.
@@ -15,12 +16,33 @@ void fx_linux_account(FxLinuxBridge *bridge,FxAllocationObserver observer) {
 void fx_linux_account_packets(FxLinuxBridge *bridge,FxIndexMemory memory,FxAllocationObserver requests,FxAllocationObserver metadata) {
     if(bridge && !bridge->transfers.configured)(void)fx_transfers_init(&bridge->transfers,memory,requests,metadata,0u);
 }
-/* Only the typed bootstrap path can prove that no process has been launched.
- * Arbitrary legacy shell commands conservatively take ownership as well. */
 static char *append(char *p,const char *s) { while(*s)*p++=*s++;return p; }
 static char *hex(char *p,uint64_t value,uint32_t digits) {
     for(uint32_t i=digits;i;--i)*p++="0123456789abcdef"[(value>>((i-1u)*4u))&15u];
     return p;
+}
+static int contains_ci(const uint8_t *hay,uint32_t hlen,const char *needle) {
+    uint32_t nlen=0u;while(needle[nlen])++nlen;
+    if(!nlen || nlen>hlen)return 0;
+    for(uint32_t i=0u;i<=hlen-nlen;++i) {
+        uint32_t j=0u;
+        for(;j<nlen;++j) {
+            uint8_t a=hay[i+j],b=(uint8_t)needle[j];
+            if(a>='A' && a<='Z')a=(uint8_t)(a+32u);
+            if(b>='A' && b<='Z')b=(uint8_t)(b+32u);
+            if(a!=b)break;
+        }
+        if(j==nlen)return 1;
+    }
+    return 0;
+}
+static uint32_t raw_sh_may_map_shared(const FxLinuxBridge *s,const uint8_t *in,uint32_t bytes) {
+    char addr_hex[17];
+    char *end=hex(addr_hex,(uintptr_t)s->shared,16u);*end=0;
+    const char *trimmed=addr_hex;
+    while(*trimmed=='0' && trimmed[1])++trimmed;
+    return (uint32_t)(contains_ci(in,bytes,"memhelper") || contains_ci(in,bytes,"/dev/mem") ||
+                      contains_ci(in,bytes,trimmed));
 }
 static uint32_t bootstrap(FxLinuxBridge *s,const uint8_t *in,uint32_t bytes,char *out) {
     if(bytes<8u)return 0;
@@ -119,7 +141,7 @@ static int install(FxLinuxBridge *s) {
  * Nested original queue calls cannot wait on another core in this window. */
 static int send_command(const uint8_t *command,uint32_t bytes) {
     uintptr_t queue=*fx_native_linux_profile.queue;
-    if(queue<UINT64_C(0xa00000000) || queue>UINT64_C(0xa40000000)-16u)return 0;
+    if(!fx_native_ram_contains((const void *)queue,16u,1u))return 0;
     uintptr_t block=*(volatile uintptr_t *)(queue+8u);
     if(block<POOL || block>=fx_native_linux_profile.queue_block_end)return 0;
     void *lock=(void *)(block+0x30u);
@@ -208,7 +230,10 @@ uint32_t fx_linux_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t
     if(op==2u || op==7u) { /* Original sh queue, raw or typed bootstrap. */
         if(!s->hooked || !s->shared)return FX_PTP_CLOSED;
         if(atomic_load((_Atomic uint32_t *)(s->shared+72)))return FX_PTP_CLOSED;
-        char command[1024];uint32_t may_launch=op==2u || (bytes>=4u && fx_ptp_get32(in)==3u);
+        char command[1024];
+        uint32_t may_launch=(op==7u)
+            ?(uint32_t)(bytes>=4u && fx_ptp_get32(in)==3u)
+            :raw_sh_may_map_shared(s,in,bytes);
         if(op==7u) {
             if(atomic_load(&s->launch_possible))return FX_PTP_CLOSED;
             bytes=bootstrap(s,in,bytes,command);in=(const uint8_t *)command;

@@ -2,15 +2,29 @@
 
 ## Target definition and prerequisites
 
-A port targets a camera model, exact firmware version and original application identity. ZR and Z9 share the core, but have separately validated startup events, menu namespaces, function ABIs, MMU/task interfaces and update containers. A shared processor or similar firmware version is not evidence of identical bindings.
+A port targets a camera model, exact firmware version and original application identity. ZR and Z9 share the core, but have separately validated startup events, menu namespaces, function ABIs, and MMU/task interfaces. A shared processor or similar firmware version is not evidence of identical bindings.
 
-Prepare the original update package and application component, their hashes, instruction-analysis tools and a target test environment. Keep firmware, disassembly, device dumps, keys and vendor tables in local input directories. Profiles contain the required addresses, offsets, lengths, digests, ABI descriptions and structure semantics. Builds extract required original instructions from user-provided firmware.
+Prepare the unencrypted stock `MAIN`/`EG` application image (or `128 MiB` `P0` SPI NOR dump via AnyZCam), its SHA-256 digest, instruction-analysis tools and a target test environment. Keep firmware dumps, disassembly and vendor tables in local input directories. Profiles contain the required addresses, offsets, lengths, digests, ABI descriptions and structure semantics. Builds extract required original instructions from user-provided firmware with zero repacking or secret keys.
 
-## 1. Define identities and container boundaries
+## Architectural boundary rules (Loader / Core / Port)
 
-Add a profile to `host/platform_profiles.py` with target ID, model, version, application size, SHA-256, module identity and image base. Add the outer-package identity and codec integration to `host/repack.py`.
+When adding a new camera model or firmware version, respect the strict responsibility split between the three runtime layers:
 
-Distinguish the encrypted update package, decoded body and application component. Preserve other components and directory layout. If the outer format is not yet implemented, provide an application-only build path and label its output accordingly.
+- **Loader (`card-loader`, `src/card_boot_*`, `host/build_card_loader.py`) — per-model customization permitted**: each target builds its own `<= 8 KiB` loader (`0x401fd000..0x401ff000`, currently `5,230` bytes with `2,962` bytes headroom on ZR & Z9; control page at `0x401ff000..0x40200000`) and may customize target-specific details such as the verified slot 0 `boot_drive` (currently `'A'`; multi-drive `boot_drives` scanning is rejected), displaced `system_dispatch` prologue forms, or target memory-arena/MMU DDR-backing checks (`fx_card_boot_ensure_ddr`), while preserving `FNB2` IEEE CRC-32 verification (header prefix `[0, 16)` + image body), `FxCardPayloadBoot` (`loader_abi = 2`) handoff, `FX_BOOT_GATE_COMMITTING` / `ABORT` / `COMMIT_UNCERTAIN` linearization, bounded iteration caps, and fixed slot 0 marker + `core_stage`/`core_result` diagnostics (`0x401ff010..0x401ff018`).
+- **Core (`card-core`, `SHARED` sources in `host/build_card_fenestra.py` + `src/core_port.c`) — frozen for per-model porting, camera-agnostic**: avoid modifying Core when adding a new camera port; every supported EXPEED 7 target executes the exact same byte-identical compiled Core payload (stored once on the card at `FENESTRA/BOOT.BIN` in `[0x401a0000, 0x401fd000)`), with no model-specific branches or hardcoded camera addresses. Shared framework bug fixes and versioned cross-target capability updates still belong in Core (paired with rebuilt lockstep Ports at release time) rather than being duplicated across individual Ports.
+- **Port (`card-port`, `src/platform/<target>/`, `bindings/`, `include/fenestra_port_card_shim.h`, `src/card_safe_format.c`, `src/nvm_guard.c`, `host/platform_profiles.py`) — unrestricted per-target customization**: absorb all camera and firmware differences inside Port—including raw unmodified native symbol bindings, module-catalog FAT32 `8.3` & UTF-16LE LFN translation (`<stem>.off` ↔ `<stem>.wlm.disabled`), Safe Format card hooks (`host/inspect_card_format.py`), latched stock `DataService` internal-NVM guard specs (`host/inspect_nvm_guard.py`), UI/menu geometry, font locks, NOR resource tables, and hardware services.
+
+## 1. Define identities and AnyZCam `.zplugin` metadata
+
+Add a profile to `host/platform_profiles.py` with target ID, model, version, application size, SHA-256 (verified to have a unique 24-bit `<TAG6>` via `validate_unique_firmware_tags()`), module identity, `functions`, `tables`, `native_pages`, optional `boot_drive` (slot 0 exclusive, defaults to `'A'`), centralized `port` constants (emitted automatically into `bindings/platform_port_profile.h` as `FX_PORT_*` alongside shared `FENESTRA/BOOT.BIN` and strict FAT32 `8.3` per-firmware `<TAG6>` paths `PORTS/P_<TAG6>.BIN`, `B_<TAG6>.FLG`, and `S_<TAG6>.0/1`), `host/inspect_card_format.py` Safe Format entrypoints (`format_site`, `format_mbr_site`, `mkdir`, `rmdir`, `setattr`, `media_dirs`), `host/inspect_nvm_guard.py` `DataService` NVM write/erase entrypoints and block-ID table spec, `zplugin` metadata (`vendor`, `model`, `firmware`, `region='nor-eg'`, `base=0x160000`, `unit_bytes=0x20000`, `name`, and `loader_name`), and the centralized `BUILD-10` target descriptors (`ptp_identity`, `card_boot_hooks`, `card_capacity`, `capture_provider`, and `build` — validated by `validate_target_descriptors()`). Because shared host scripts (`build_dist.py`, `build_card_loader.py`, `build_card_fenestra.py`, `ptp_contract.py`, `verify_build_identity.py`, `verify_native_namespace.py`, `verify_platform_build.py`) read all target metadata dynamically from `PROFILES`, onboarding a new Day-0 camera target does not require duplicating hardcoded target `if/elif` chains across shared tooling.
+
+For EXPEED 7 `MAIN` images starting at `SOLID` (`0x40160000`), run the structural signature locator first to bootstrap and cross-check candidate offsets and bindings without manual hex-hunting:
+
+```sh
+python fenestra.py locate-profile --firmware inputs/new-main.bin --output build/located-profile.json
+```
+
+`host/locate_profile.py` directly accepts raw `MAIN`/`EG` images, `128 MiB` `P0` SPI NOR dumps, and `EG+CRC16` images. It locates the NOR partition table (`LOADER`/`SOLID`/`SNOR_USER`), `0x401a0000..0x40200000` RX reservation status, `system_dispatch` and all `eSyscCommandId_*` IDs, the 96-byte native page descriptor array, card FCB/drive readiness gates, all three NOR resource getter sites (`site`, `site2`, `site3`) plus the `copy_submit` / `copy_xlate` DMA chain, RTOS MMU/heap/task/locale/menu globals, the 5 main UI dispatch loops, and the 9 paired font-mutex request sites. Pass `--compare-target zr-c110` or `--compare-target z9-c532` to verify 100% agreement against an existing profile. Always verify every new target's displaced instruction windows and call ABIs independently before qualification.
 
 Relocate and describe every required native binding for the new version. Changing an old profile's expected hash does not validate its addresses or ABI against another firmware.
 
@@ -43,7 +57,7 @@ Create `src/platform/<profile>/` and reuse common `src/native_*.c` adapters wher
 | Display | Surfaces, coordinates, synchronization, lock order, submission completion |
 | PTP | Stock operation lookup, sessions, DeviceInfo extensions, cancellation/disconnect |
 | Linux/RTOS bridge | Channel availability, pointer address spaces, privileges, request ownership |
-| Panic/shutdown | First-fault retention, module execution stop, normal shutdown hook, flag cleanup |
+| Fault isolation and shutdown | Per-module fault isolation, uncertain resource retention, normal shutdown hook, flag cleanup |
 
 Report unsupported services as unavailable in capability queries. A no-op returning success is not a valid adapter for missing functionality.
 
@@ -61,7 +75,7 @@ Successful address translation does not establish DMA readiness. Pixel leases an
 
 ## 7. Integrate build and independent validation
 
-The common sequence is `profile → original identity check → binding generation → compilation → independent validation → container reconstruction → ciphertext patch`. Extend CLI target choices and builder dispatch without depending on historical development directories.
+The common sequence is `profile → original identity check → binding generation → compilation → independent validation → SAPLUGIN v6 .zplugin + card bundle packaging`. Extend CLI target choices and builder dispatch without depending on historical development directories.
 
 Independent checks should cover:
 
@@ -70,16 +84,16 @@ Independent checks should cover:
 3. Byte-for-byte reconstruction of the original application when declared patches are reversed, rejecting undeclared changes.
 4. Complete compiler dependency identity and consistent embedded identity copies.
 5. Stock page slots, empty slots and special navigation values, with no new-page conflicts.
-6. Container length, directory, CRC/digest rules and unchanged non-application components.
+6. AnyZCam SAPLUGIN v6 maximal changed-run coalescing, IEEE CRC-32 preimage and replacement verification, touched `128 KiB` NOR unit bounds, and full post-patch SHA-256 replay (`zplugin-inspect`).
 
 ## 8. Emulator and hardware testing
 
 QEMU is not bundled. Use an emulator matching the target firmware and keep generated images, recordings and snapshots in local build directories. Implement interfaces against native firmware APIs; emulator-only MMIO is not a substitute. Record missing device coverage, including touch, and exercise available input paths.
 
-Test in order: stock baseline boot; inactive cold boot and normal shutdown; manual activation; module discovery/management; touch and joystick navigation; USB enable/disable and disconnect; faults and abnormal-shutdown guard; restart recovery; memory pressure and concurrent modules.
+Test in order: stock baseline boot; inactive cold boot and normal shutdown; boot-time `Enable` toggle and reboot activation; module discovery/management; touch and joystick navigation; USB enable/disable and disconnect; faults and abnormal-shutdown guard; restart recovery; memory pressure and concurrent modules.
 
 Hardware tests must identify the exact build and begin with limited observations. Sensor modes, effective RAW bit depth, precapture buffers and decoded output files require separate feature testing. Distinguish static analysis, instruction-level emulation, full-system QEMU and physical-device results.
 
 ## Port deliverables
 
-Provide the profile, project-owned adapters, API differences, build commands and compatibility information. Supply original-package hashes and explicit input formats for local patch generation. Exclude vendor disassembly/tables, keys, card contents and identifying device logs. Run shared regressions for existing profiles as well as the new target.
+Provide the profile, project-owned adapters, API differences, build commands and compatibility information. Supply stock `MAIN`/`EG` SHA-256 hashes and explicit input formats for local keyless `.zplugin` and card-bundle generation. Exclude vendor disassembly/tables, firmware binaries, card contents and identifying device logs. Run shared regressions for existing profiles as well as the new target.

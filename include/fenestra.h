@@ -6,8 +6,8 @@
 
 #define FX_ABI 1u
 #define FX_MAX_LEASES 16u
-#define FX_CARD_LIMIT (1024u * 1024u)
-#define FX_READ_CALL_LIMIT 64u
+#define FX_CARD_LIMIT (64u * 1024u * 1024u)
+#define FX_READ_CALL_LIMIT 4096u
 
 typedef enum {
     FX_OK, FX_ARGUMENT, FX_STATE, FX_CAPABILITY, FX_BUDGET, FX_BUSY,

@@ -1,3 +1,4 @@
+#include "core_port_profiles.h"
 /* Privileged local USB debug. Native commands run on a dedicated Nikon task,
  * never on the USB/core worker. Explicitly cancelled tasks are retained while
  * native code may still hold locks. This is not a native-fault recovery sandbox. */
@@ -71,6 +72,133 @@ uint32_t fx_rtos_vprintf(const char *format,const void *ap,uintptr_t caller_sp) 
     atomic_store_explicit(&s->output_lock,0u,memory_order_release);
     return 1;
 }
+static uint32_t bin_crc32(const uint8_t *p,uint32_t bytes) {
+    uint32_t crc=UINT32_C(0xffffffff);
+    for(uint32_t i=0u;i<bytes;++i) {
+        crc^=p[i];
+        for(uint32_t b=0u;b<8u;++b)crc=(crc>>1u)^((crc&1u)?UINT32_C(0xedb88320):0u);
+    }
+    return ~crc;
+}
+static void bin_sync_icache(uint64_t address,uint32_t span) {
+#if defined(__aarch64__)
+    uint64_t ctr=0u;
+    __asm__ volatile("mrs %0,ctr_el0":"=r"(ctr));
+    uintptr_t line=(uintptr_t)4u<<((ctr>>16u)&15u);
+    uintptr_t end=(uintptr_t)address+span;
+    for(uintptr_t p=((uintptr_t)address)&~(line-1u);p<end;p+=line)
+        __asm__ volatile("dc cvau,%0"::"r"(p):"memory");
+    __asm__ volatile("dsb ish; ic ialluis; dsb ish; isb":::"memory");
+#else
+    (void)address;(void)span;
+#endif
+}
+static uint32_t bin_request(FxRtos *s,uint32_t phase,const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t *n) {
+    if(!fx_native_rtos_profile.allocate || !fx_native_rtos_profile.release ||
+       !fx_native_rtos_profile.mmu_attributes || !fx_native_rtos_profile.mmu_protect ||
+       !fx_native_rtos_profile.mmu_invalidate)
+        return FX_PTP_UNSUPPORTED;
+    if(bytes<4u)return FX_PTP_ARGUMENT;
+    uint32_t sub=fx_ptp_get32(in);in+=4u;bytes-=4u;
+    if(sub==FX_RTOS_BIN_INFO) {
+        if(bytes)return FX_PTP_ARGUMENT;
+        uint32_t active=0u;
+        for(uint32_t i=0u;i<FX_RTOS_BIN_SLOTS;++i)if(s->binaries[i].state!=FX_RTOS_BIN_EMPTY)++active;
+        fx_ptp_put32(out,FX_RTOS_BIN_SLOTS);fx_ptp_put32(out+4u,FX_RTOS_BIN_MAX_BYTES);
+        fx_ptp_put32(out+8u,4096u);fx_ptp_put32(out+12u,active);
+        for(uint32_t i=0u;i<FX_RTOS_BIN_SLOTS;++i) {
+            uint8_t *row=out+16u+i*24u;
+            const FxRtosBinary *b=&s->binaries[i];
+            fx_ptp_put64(row,b->address);fx_ptp_put32(row+8u,b->span);
+            fx_ptp_put32(row+12u,b->bytes);fx_ptp_put32(row+16u,b->state);fx_ptp_put32(row+20u,0u);
+        }
+        *n=16u+FX_RTOS_BIN_SLOTS*24u;return FX_PTP_OK;
+    }
+    if(sub==FX_RTOS_BIN_ALLOC) {
+        if(bytes!=4u)return FX_PTP_ARGUMENT;
+        if(atomic_load_explicit(&s->closed,memory_order_acquire))return FX_PTP_BUSY;
+        uint32_t req=fx_ptp_get32(in);
+        if(!req || req>FX_RTOS_BIN_MAX_BYTES)return FX_PTP_ARGUMENT;
+        uint32_t slot=FX_RTOS_BIN_SLOTS;
+        for(uint32_t i=0u;i<FX_RTOS_BIN_SLOTS;++i)
+            if(s->binaries[i].state==FX_RTOS_BIN_EMPTY){slot=i;break;}
+        if(slot==FX_RTOS_BIN_SLOTS)return FX_PTP_BUSY;
+        uint32_t span=(req+4095u)&~4095u;
+        void *raw=fx_native_rtos_profile.allocate(span+4096u,0u);
+        if(!raw)return FX_PTP_BUSY;
+        if((uintptr_t)raw>UINTPTR_MAX-4095u) {
+            fx_native_rtos_profile.release(raw);return FX_PTP_UNSUPPORTED;
+        }
+        uintptr_t aligned=((uintptr_t)raw+4095u)&~(uintptr_t)4095u;
+        uint32_t orig_attr=0u;
+        if(fx_native_rtos_profile.mmu_attributes((uint64_t)aligned,&orig_attr)!=0 || (orig_attr&1u)) {
+            fx_native_rtos_profile.release(raw);return FX_PTP_UNSUPPORTED;
+        }
+        for(uint32_t off=4096u;off<span;off+=4096u) {
+            uint32_t page_attr=0u;
+            if(fx_native_rtos_profile.mmu_attributes((uint64_t)aligned+off,&page_attr)!=0 ||
+               (page_attr&UINT32_C(0x9fffffff))!=(orig_attr&UINT32_C(0x9fffffff))) {
+                fx_native_rtos_profile.release(raw);return FX_PTP_UNSUPPORTED;
+            }
+        }
+        memset((void *)aligned,0,span);
+        FxRtosBinary *b=&s->binaries[slot];
+        b->raw=raw;b->address=(uint64_t)aligned;b->span=span;b->bytes=req;
+        b->orig_attr=orig_attr;b->state=FX_RTOS_BIN_RW;
+        fx_ptp_put32(out,slot);fx_ptp_put32(out+4u,span);fx_ptp_put64(out+8u,b->address);
+        *n=16u;return FX_PTP_OK;
+    }
+    if(sub==FX_RTOS_BIN_PREPARE) {
+        if(bytes!=12u)return FX_PTP_ARGUMENT;
+        uint32_t slot=fx_ptp_get32(in),flags=fx_ptp_get32(in+4u),want_crc=fx_ptp_get32(in+8u);
+        if(slot>=FX_RTOS_BIN_SLOTS || (flags&~3u))return FX_PTP_ARGUMENT;
+        if(atomic_load_explicit(&s->closed,memory_order_acquire) ||
+           (phase!=FX_RTOS_IDLE && phase!=FX_RTOS_DONE))
+            return FX_PTP_BUSY;
+        FxRtosBinary *b=&s->binaries[slot];
+        if(b->state==FX_RTOS_BIN_EMPTY)return FX_PTP_ARGUMENT;
+        uint32_t actual_crc=bin_crc32((const uint8_t *)(uintptr_t)b->address,b->bytes);
+        if((flags&1u) && actual_crc!=want_crc)return FX_PTP_ARGUMENT;
+        uint32_t perm=(flags&2u)?2u:3u; /* bit 1: RWX (2); default: RX (3) */
+        uint32_t attr=(b->orig_attr&UINT32_C(0x9ffffffc))|perm|UINT32_C(0x20000000);
+        if(fx_native_rtos_profile.mmu_protect(b->address,b->span,attr)!=0) {
+            /* Mark dirty so callers do not execute a half-protected slot and
+             * FREE must restore orig_attr across all roots before release(). */
+            b->state=FX_RTOS_BIN_DIRTY;
+            fx_native_rtos_profile.mmu_invalidate();
+            return FX_PTP_UNSUPPORTED;
+        }
+        fx_native_rtos_profile.mmu_invalidate();
+        bin_sync_icache(b->address,b->span);
+        b->state=FX_RTOS_BIN_RX;
+        fx_ptp_put64(out,b->address);fx_ptp_put32(out+8u,b->bytes);fx_ptp_put32(out+12u,actual_crc);
+        *n=16u;return FX_PTP_OK;
+    }
+    if(sub==FX_RTOS_BIN_FREE) {
+        if(bytes!=4u)return FX_PTP_ARGUMENT;
+        uint32_t slot=fx_ptp_get32(in);
+        if(slot>=FX_RTOS_BIN_SLOTS)return FX_PTP_ARGUMENT;
+        /* Never free staged code while a debug worker job may still be executing it. */
+        if(atomic_load_explicit(&s->closed,memory_order_acquire) ||
+           (phase!=FX_RTOS_IDLE && phase!=FX_RTOS_DONE))
+            return FX_PTP_BUSY;
+        FxRtosBinary *b=&s->binaries[slot];
+        if(b->state==FX_RTOS_BIN_EMPTY)return FX_PTP_ARGUMENT;
+        if(b->state==FX_RTOS_BIN_RX || b->state==FX_RTOS_BIN_DIRTY) {
+            uint32_t restore=(b->orig_attr&UINT32_C(0x9fffffff))|UINT32_C(0x20000000);
+            if(fx_native_rtos_profile.mmu_protect(b->address,b->span,restore)!=0) {
+                b->state=FX_RTOS_BIN_DIRTY;
+                fx_native_rtos_profile.mmu_invalidate();
+                return FX_PTP_UNSUPPORTED; /* Retain slot rather than returning RX pages to heap. */
+            }
+            fx_native_rtos_profile.mmu_invalidate();
+        }
+        fx_native_rtos_profile.release(b->raw);
+        memset(b,0,sizeof(*b));
+        *n=0u;return FX_PTP_OK;
+    }
+    return FX_PTP_UNSUPPORTED;
+}
 uint32_t fx_rtos_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t *n) {
     FxRtos *s=fx_native_rtos_profile.state();if(!s || bytes<4u)return FX_PTP_ARGUMENT;
     uint32_t op=fx_ptp_get32(in);in+=4u;bytes-=4u;
@@ -103,6 +231,7 @@ uint32_t fx_rtos_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t 
         if(bytes!=4u || !s->job || fx_ptp_get32(in)!=s->job)return FX_PTP_ARGUMENT;
         fx_rtos_revoke();*n=0;return FX_PTP_OK;
     }
+    if(op==9u)return bin_request(s,phase,in,bytes,out,n);
     if(op!=5u)return FX_PTP_UNSUPPORTED;
     if(bytes<8u)return FX_PTP_ARGUMENT;
     uint32_t kind=fx_ptp_get32(in),timeout=fx_ptp_get32(in+4);in+=8u;bytes-=8u;

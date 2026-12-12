@@ -16,7 +16,7 @@ typedef struct {
 } FxNativeFontProfile;
 typedef struct {
     uintptr_t engine, face, saved;
-    uint32_t active, error;
+    uint32_t active, error, depth, saved_valid, active_mask;
 } FxNativeFont;
 
 /* GUI-writer owned native resource maps. A published generation is retained:

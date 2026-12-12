@@ -44,20 +44,27 @@ void fx_native_font_enter(FxNativeFont *s, const FxNativeFontProfile *p,
     ((void (*)(void))p->lock)();
     if (!s)
         return;
-    s->active = 0u;
-    if (!request || !regions)
+    uint32_t level = s->depth;
+    ++s->depth;
+    int want_fallback = 0;
+    uintptr_t engine = 0u;
+    if (request && regions) {
+        /* All adapted requests take the original font configuration, whose
+         * source text pointer is at +0x20. No module address is dereferenced. */
+        uintptr_t text = *(const uintptr_t *)((const uint8_t *)request + 0x20u);
+        if (text && !(text & 1u) && fx_text_regions_contains(regions, text, sizeof(uint16_t), 0)) {
+            engine = *(const uintptr_t *)p->engine_root;
+            if (engine) want_fallback = 1;
+        }
+    }
+    if (!want_fallback) {
+        if (level < 32u) s->active_mask &= ~(1u << level);
+        if (s->saved_valid && s->active) {
+            s->error = ((uint32_t (*)(uintptr_t, uintptr_t, uint32_t))p->select_font)(s->engine, s->saved, 3u);
+            s->active = 0u;
+        }
         return;
-    /* All adapted requests take the original font configuration, whose
-     * source text pointer is at +0x20. No module address is dereferenced. */
-    uintptr_t text = *(const uintptr_t *)((const uint8_t *)request + 0x20u);
-    if (!text)
-        return;
-    /* Retained core UI storage also covers queued requests/substrings after
-     * a row changes. No per-ID scan, publication, candidate-text read or heap. */
-    if((text&1u) || !fx_text_regions_contains(regions,text,sizeof(uint16_t),0))return;
-    uintptr_t engine = *(const uintptr_t *)p->engine_root;
-    if (!engine)
-        return;
+    }
     /* The native engine and its font contexts live for the camera session.
      * Keep the fallback context alive while native layouts can reference it. */
     if (s->engine != engine) {
@@ -69,21 +76,45 @@ void fx_native_font_enter(FxNativeFont *s, const FxNativeFontProfile *p,
             engine, 0u, p->fallback_data, p->fallback_bytes);
     if (!s->face) {
         s->error = 1u;
+        if (level < 32u) s->active_mask &= ~(1u << level);
         return;
     }
-    /* A fixed last slot keeps cached glyph indices stable across requests.
-     * The original primary font and earlier fallback priorities are retained.
-     * Restore the previous last slot before releasing the native mutex. */
-    s->saved = *(const uintptr_t *)(engine + 0x100u);
-    uint32_t result = ((uint32_t (*)(uintptr_t, uintptr_t, uint32_t))p->select_font)(engine, s->face, 3u);
-    s->error = result;
-    s->active = result == 0u;
+    /* Capture original slot 3 ONLY on the outermost fallback activation so
+     * nested recursive font calls never overwrite s->saved with s->face. */
+    if (!s->saved_valid) {
+        s->saved = *(const uintptr_t *)(engine + 0x100u);
+        s->saved_valid = 1u;
+    }
+    if (!s->active) {
+        uint32_t result = ((uint32_t (*)(uintptr_t, uintptr_t, uint32_t))p->select_font)(engine, s->face, 3u);
+        s->error = result;
+        s->active = result == 0u;
+    }
+    if (s->active && level < 32u) s->active_mask |= (1u << level);
 }
 
 void fx_native_font_leave(FxNativeFont *s, const FxNativeFontProfile *p) {
-    if (s && s->active) {
-        s->error = ((uint32_t (*)(uintptr_t, uintptr_t, uint32_t))p->select_font)(s->engine, s->saved, 3u);
-        s->active = 0u;
+    if (s && s->depth > 0u) {
+        --s->depth;
+        if (s->depth < 32u) s->active_mask &= ~(1u << s->depth);
+        if (s->depth == 0u) {
+            if (s->saved_valid) {
+                if (s->active)
+                    s->error = ((uint32_t (*)(uintptr_t, uintptr_t, uint32_t))p->select_font)(s->engine, s->saved, 3u);
+                s->active = 0u;
+                s->saved_valid = 0u;
+            }
+        } else if (s->saved_valid) {
+            uint32_t parent_want = (s->depth <= 32u) ? ((s->active_mask >> (s->depth - 1u)) & 1u) : 0u;
+            if (parent_want && !s->active && s->face) {
+                uint32_t result = ((uint32_t (*)(uintptr_t, uintptr_t, uint32_t))p->select_font)(s->engine, s->face, 3u);
+                s->error = result;
+                s->active = result == 0u;
+            } else if (!parent_want && s->active) {
+                s->error = ((uint32_t (*)(uintptr_t, uintptr_t, uint32_t))p->select_font)(s->engine, s->saved, 3u);
+                s->active = 0u;
+            }
+        }
     }
     ((void (*)(void))p->unlock)();
 }

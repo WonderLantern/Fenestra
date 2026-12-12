@@ -33,28 +33,40 @@ FxResult fx_z9_space_init(FxZ9AddressSpace *s,void *tables,uint32_t capacity,
     memset(tables,0,(size_t)capacity*PAGE);
     *s=(FxZ9AddressSpace){tables,1u,capacity,0u,0u,context,probe};return FX_OK;
 }
-FxResult fx_z9_space_map(FxZ9AddressSpace *s,uintptr_t begin,uint32_t bytes,uint32_t flags) {
+FxResult fx_z9_space_map_resolved(FxZ9AddressSpace *s,uintptr_t begin,uint32_t bytes,uint32_t flags,
+                                  int (*resolve)(void *,uintptr_t,uint32_t,uint64_t *)) {
     if(!s || !s->tables || !bytes || (begin&(PAGE-1u)) || (bytes&(PAGE-1u)) ||
        begin>=LIMIT || bytes>LIMIT-begin || !(flags&FX_Z9_MAP_READ) || (flags&~15u) ||
        ((flags&FX_Z9_MAP_WRITE) && (flags&FX_Z9_MAP_EXECUTE)))return FX_ARGUMENT;
     if(s->sealed)return FX_STATE;
     uintptr_t pool=(uintptr_t)s->tables,pool_end=pool+(uintptr_t)s->capacity*PAGE;
     if((flags&(FX_Z9_MAP_USER|FX_Z9_MAP_EXECUTE)) && begin<pool_end && pool<begin+bytes)return FX_CAPABILITY;
-    for(uintptr_t va=begin;va<begin+bytes;va+=PAGE)
-        if(!s->owned_identity(s->context,va,flags))return FX_CAPABILITY;
-    /* MAIR0=0xff in the private gate: normal WB, inner-shareable, AF. */
-    uint64_t attributes=UINT64_C(3)|(UINT64_C(3)<<8)|(UINT64_C(1)<<10)|UXN|PXN;
+    for(uintptr_t va=begin;va<begin+bytes;va+=PAGE) {
+        if(resolve) {
+            uint64_t pa=0u;
+            if(!resolve(s->context,va,flags,&pa) || (pa&(PAGE-1u)) || pa>=(UINT64_C(1)<<48))return FX_CAPABILITY;
+        } else if(!s->owned_identity(s->context,va,flags))return FX_CAPABILITY;
+    }
+    /* MAIR0=0xff in the private gate: normal WB, inner-shareable, AF, non-global (ASID-scoped). */
+    uint64_t attributes=UINT64_C(3)|(UINT64_C(3)<<8)|(UINT64_C(1)<<10)|(UINT64_C(1)<<11)|UXN|PXN;
     if(!(flags&FX_Z9_MAP_WRITE))attributes|=UINT64_C(2)<<6;
     if(flags&FX_Z9_MAP_USER)attributes|=UINT64_C(1)<<6;
     if(flags&FX_Z9_MAP_EXECUTE)attributes&=~((flags&FX_Z9_MAP_USER)?UXN:PXN);
     for(uintptr_t va=begin;va<begin+bytes;va+=PAGE) {
+        uint64_t pa=va;
+        if(resolve && (!resolve(s->context,va,flags,&pa) || (pa&(PAGE-1u)) || pa>=(UINT64_C(1)<<48))) {
+            s->sealed=2u;return FX_CAPABILITY;
+        }
         uint64_t *pte=leaf(s,va);
         /* Failure poisons the unpublished view; the caller must discard it.
          * Never silently override an existing permission or keep building. */
         if(!pte || *pte){s->sealed=2u;return pte?FX_INTEGRITY:FX_BUDGET;}
-        *pte=va|attributes;
+        *pte=pa|attributes;
     }
     return FX_OK;
+}
+FxResult fx_z9_space_map(FxZ9AddressSpace *s,uintptr_t begin,uint32_t bytes,uint32_t flags) {
+    return fx_z9_space_map_resolved(s,begin,bytes,flags,0);
 }
 FxResult fx_z9_space_seal(FxZ9AddressSpace *s,uintptr_t *root) {
     if(!s || !root || !s->tables)return FX_ARGUMENT;

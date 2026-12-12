@@ -37,6 +37,7 @@ def main():
     parser.add_argument('--sensor-trace',action='store_true',
         help='link bounded passive native sensor submit/return tracing; no active sensor commands')
     parser.add_argument('--event-trace',action='store_true',help='fixed consumed-input/native event templates; implies --sensor-trace')
+    parser.add_argument('--card-port-inputs',action='store_true',help='compile native inputs for a card Port')
     parser.set_defaults(qemu_test=False,capture_experiment=False,native_file_test_backend=False,fault_case=None,fault_module_dir='',fault_on_shooting=False)
     args=parser.parse_args()
     if args.event_trace:args.sensor_trace=True
@@ -115,16 +116,18 @@ def main():
              "src/platform/zr_c110/user_call.S",
              "src/platform/zr_c110/display.c","src/scene.c","src/platform/zr_c110/scene.c",
              "src/native_display.c","src/native_scene.c","src/native_vg_call.S","src/platform/zr_c110/display_profile.c",
-             "src/platform/zr_c110/panic.c","src/panic.c","src/native_panic.c",
              "src/platform/zr_c110/vg_call.S",
              "src/module_load_buffer.c","src/accounting.c","src/file_card.c",
              "src/loader.c","src/exec.c","src/module.c","src/memory.c","src/sha256.c","src/card.c",
              "src/text.c","src/platform/zr_c110/text.c"]
+    sources+=['src/nor.c','src/native_nor.c','src/overlay_ranges.c','src/nor_redirect.c','src/native_nor_redirect.c','src/nor_cpu.c','src/native_nor_cpu.c',
+              'src/audio.c','src/extensions.c','src/extensions_native.c','src/resident.c','src/resident_native.c','src/stream.c']
     if fault_case:sources.append('modules/card_test/menu.c')
     hooks=dict(HOOKS)
     ui_hooks=ui_sites('zr-c110');font_hooks=font_sites('zr-c110');hooks.update(ui_hooks);hooks.update(font_hooks)
     sources+=['src/ui_dispatch.c','src/native_ui_dispatch.c','src/platform/zr_c110/ui_dispatch_profile.c','src/tasks.c','src/native_tasks.c']
-    generated_headers=[(out/'bindings/platform_bindings.h').relative_to(ROOT).as_posix()];host_inputs=['host/build_c110_menu.py','host/inspect_c110_display_abi.py','host/inspect_c110_file_abi.py','host/target_c110.py','targets/nikon-zr.json','host/compiler_dependencies.py','host/platform_profiles.py','host/native_binding_inventory.py','emulation/c110_menu.ld','emulation/native_ui_dispatch_sites.py','emulation/native_font_sites.py']
+    generated_headers=[(out/'bindings/platform_bindings.h').relative_to(ROOT).as_posix(),
+                       (out/'bindings/platform_port_profile.h').relative_to(ROOT).as_posix()];host_inputs=['host/build_c110_menu.py','host/inspect_c110_display_abi.py','host/inspect_c110_file_abi.py','host/inspect_nor_layout.py','host/inspect_nor_access.py','host/inspect_nor_resource.py','host/inspect_nor_cpu.py','host/target_c110.py','targets/nikon-zr.json','host/compiler_dependencies.py','host/platform_profiles.py','host/native_binding_inventory.py','emulation/c110_menu.ld','emulation/native_ui_dispatch_sites.py','emulation/native_font_sites.py']
     from c110_menu_image import SENSOR_TRACE_HOOKS,SENSOR_TRACE_PREIMAGES,direct_branch
     if args.sensor_trace:
         sources += ['src/platform/zr_c110/sensor_trace.c','src/platform/zr_c110/sensor_trace_native.c',
@@ -191,6 +194,7 @@ def main():
              "-mstrict-align","-fno-stack-protector","-fno-unwind-tables",
              "-fno-asynchronous-unwind-tables","-ffunction-sections","-fdata-sections",
              "-DFX_FREESTANDING=1","-DFX_PLATFORM_PROFILE=1","-DFX_NATIVE_SCENE=1","-DFX_NATIVE_TASKS=1","-DFX_NATIVE_UI_INPUT=1","-I","include","-I",str(out),"-I",str(out/'bindings')]
+        if args.card_port_inputs:flags += ['-DFX_CARD_NOR_REDIRECT=1','-DFX_CARD_PORT_INPUTS=1']
         if args.native_file_test_backend:flags += ['-DFX_NATIVE_FILE_TEST_BACKEND=1','-I','emulation']
         if args.qemu_test:flags += ['-DFX_C110_QEMU_TEST=1']
         if capture:flags += ['-DFX_C110_CAPTURE_EXPERIMENT=1']
@@ -211,6 +215,8 @@ def main():
         lambda source:run(compilations[source]))
     compiled_inputs=sorted({name for group in dependency_graph.values() for name in group})
     elf=out / "menu.elf"
+    obj_rsp=out / "objects.rsp"
+    obj_rsp.write_text("\n".join('"' + Path(o).as_posix() + '"' for o in objects) + "\n", encoding="utf-8")
     run([linker,"-m","aarch64elf","-T","emulation/c110_menu.ld","--gc-sections",
          "--undefined=fx_c110_menu_page",
          "--undefined=fx_c110_rtos_printf","--undefined=fx_native_rtos_metadata",
@@ -224,7 +230,6 @@ def main():
          "--undefined=fx_c110_demo_display_metadata",
          "--undefined=fx_c110_demo_text_metadata",
          "--undefined=fx_c110_storage_metadata",
-         "--undefined=fx_c110_panic_metadata",
          "--undefined=fx_c110_isolation_metadata",
          "--undefined=fx_c110_preemption_metadata","--undefined=fx_c110_simd_metadata","--undefined=fx_c110_services_metadata",
          "--undefined=fx_c110_scene_metadata",
@@ -240,9 +245,17 @@ def main():
          *['--undefined='+name for name in sorted(set(hooks.values()))],
          *(['--undefined=fx_c110_capture_menu_metadata'] if capture else []),
          *(['--undefined=fx_c110_file_test_metadata'] if args.native_file_test_backend else []),
+         *(['--undefined=fx_c110_card_port_attach',
+            '--defsym=fx_card_nor_cpu_profile=0',
+            '--defsym=fx_card_port_wait_boot=0',
+            '--defsym=fx_card_port_notify_shutdown=0',
+            '--defsym=fx_card_port_boot_aborted=0',
+            '--defsym=fx_card_port_state_get=0',
+            '--defsym=fx_card_port_state_publish=0'] if args.card_port_inputs else []),
          "--undefined=fx_c110_menu_text","--undefined=fx_c110_menu_metadata",
          '--undefined=fx_native_modules_metadata','--undefined=fx_c110_menu_ui_metadata','--undefined=fx_c110_manager_ui_metadata',
-         '--undefined=fx_native_load_buffer_metadata','--undefined=fx_native_load_owner_metadata','--undefined=fx_worker_wait_metadata','--undefined=fx_native_font_index_metadata','--undefined=fx_native_ui_dispatch_metadata','--undefined=fx_native_ui_topology_metadata','--undefined=fx_native_ui_editor_metadata','--undefined=fx_native_ui_reader_metadata','--undefined=fx_ui_controls_metadata','--undefined=fx_native_ui_pager_metadata',*objects,"-o",str(elf)])
+         '--undefined=fx_native_load_buffer_metadata','--undefined=fx_native_load_owner_metadata','--undefined=fx_worker_wait_metadata','--undefined=fx_native_font_index_metadata','--undefined=fx_native_ui_dispatch_metadata','--undefined=fx_native_ui_topology_metadata','--undefined=fx_native_ui_editor_metadata','--undefined=fx_native_ui_reader_metadata','--undefined=fx_ui_controls_metadata','--undefined=fx_native_ui_pager_metadata',f"@{obj_rsp}","-o",str(elf)])
+    link=commands[-1]
     binary=out / "menu.bin"
     run([objcopy,"-O","binary","--only-section=.text","--only-section=.rodata",str(elf),str(binary)])
     symbols={}
@@ -256,6 +269,10 @@ def main():
         offset=symbols[trampoline]-CODE
         if original[address-BASE:address-BASE+16]!=expected or extension[offset:offset+16]!=expected:
             raise ValueError('C1.10 PTP displaced instructions differ')
+    if args.card_port_inputs:
+        from card_port_inputs import write
+        write(out,'zr-c110',original,compilations,link,hooks,ui_hooks.keys() | font_hooks.keys())
+        return
     # The existing pinned padding capacity is independent of trace features.
     # Larger generic SDK builds must not force unrelated debugger hooks on.
     reserved=0x60000 if args.sensor_trace or len(extension)>0x20000 else 0x20000
@@ -293,7 +310,7 @@ def main():
               "file":path.name,"code_address":hex(CODE),"code_bytes":len(extension),
               "changes":changes,"symbols":{k:hex(v) for k,v in symbols.items()},
               "source_sha256":{p:hashlib.sha256((ROOT/p).read_bytes()).hexdigest() for p in sources+[
-                  'include/fenestra_c110_demo.h','include/fenestra_c110_display.h','include/fenestra_c110_panic.h',
+                  'include/fenestra_c110_demo.h','include/fenestra_c110_display.h',
                   'include/fenestra_interrupt.h','include/fenestra_fault_test.h','include/fenestra_file_card.h',
                   'include/fenestra_startup.h','include/fenestra_c110_startup.h','include/fenestra_c110_usb.h',
                   'include/fenestra_c110_rtos.h',
@@ -357,7 +374,6 @@ def main():
     manifest['display_metadata']=list(struct.unpack_from('<7I',extension,symbols['fx_c110_demo_display_metadata']-CODE))
     manifest['scene_metadata']=list(struct.unpack_from('<18I',extension,symbols['fx_c110_scene_metadata']-CODE))
     manifest['demo_frame_limit']=args.demo_frames
-    manifest['panic_metadata']=list(struct.unpack_from('<14I',extension,symbols['fx_c110_panic_metadata']-CODE))
     manifest['isolation_metadata']=list(struct.unpack_from('<10I',extension,symbols['fx_c110_isolation_metadata']-CODE))
     shooting_version=struct.unpack_from('<I',extension,symbols['fx_c110_shooting_metadata']-CODE+4)[0]
     manifest['shooting_metadata']=list(struct.unpack_from('<5I' if shooting_version==3 else '<4I',extension,symbols['fx_c110_shooting_metadata']-CODE))
@@ -395,23 +411,22 @@ def main():
     manifest['menu_row_count']=6 if fault_case else 5
     manifest['ptp_owner_metadata']=list(struct.unpack_from('<4I',extension,symbols['fx_c110_ptp_owner_metadata']-CODE))
     manifest['startup_metadata']=list(struct.unpack_from('<8I',extension,symbols['fx_c110_startup_metadata']-CODE))
-    manifest['startup_policy']={'default_auto':False,'flag':'A:\\FENESTRA\\boot.flag','config_slots':['startup.0','startup.1'],'abnormal_blocks_activation':True,'normal_shutdown_requires_quiesced':True,
-        'attach_after_original_event':20,'early_ready_or_mount_cannot_initialize':True,'menu_lookup_cannot_initialize':True}
+    manifest['startup_policy']={'default_auto':False,'flag':'A:\\FENESTRA\\B_606D61.FLG','config_slots':['S_606D61.0','S_606D61.1'],'abnormal_blocks_activation':False,'abnormal_suppresses_next_auto_only':True,'auto_activate_clears_abnormal':True,'normal_shutdown_requires_quiesced':True,
+        'attach_after_original_event':20,'early_ready_or_mount_cannot_initialize':False,'menu_lookup_cannot_initialize':True}
     manifest['module_simd_layout']=list(struct.unpack_from('<7I',extension,symbols['fx_c110_simd_metadata']-CODE))
     manifest['preemption_metadata']=list(struct.unpack_from('<5I',extension,symbols['fx_c110_preemption_metadata']-CODE))
     manifest['services_metadata']=list(struct.unpack_from('<12I',extension,symbols['fx_c110_services_metadata']-CODE))
     manifest['module_services']={'abi':1,'catalog':None,'discovery':'FENESTRA/*.wlm','additional_modules':4,'video_capture_transaction':bool(args.native_capture)}
     manifest['menu_layout']=list(struct.unpack_from('<12I',extension,symbols['fx_c110_menu_layout']-CODE))
-    manifest['menu_organization']={'revision':2,'setup_entries':['Fenestra','WonderLantern'],
-        'fenestra':['Activate','USB Debug (Off/On)','Auto activate','Shutdown guard',*(['Failsafe test'] if fault_case else []),'Back'],
+    manifest['menu_organization']={'revision':3,'setup_entries':['Fenestra','WonderLantern'],
+        'fenestra':['Enable','Modules','USB Debug (Off/On)',*(['Failsafe test'] if fault_case else []),'Reset settings','Back'],
         'wonderlantern':['demo','Module demo','Write text','Back'] if fault_case else ['module contributions','Back'],
         'plugin_contributions':['modules/card_test/menu.c'] if fault_case else [],
         'card_test_scope':'historical trusted fixture' if fault_case else 'independent service-ABI module',
         'dynamic_plugin_menu_registration':True}
     manifest['demo_before_fault']=bool(fault_case and args.fault_case=='software-panic' and not args.fault_on_shooting)
     manifest['fault_action_stage']=(26 if manifest['demo_before_fault'] else 24) if fault_case else None
-    manifest['panic_page']='owned error scene on Nikon foreground; OK dismisses, Panic stays latched'
-    manifest['software_interrupt']={'svc_immediate':'0x464e','scope':'terminal software Panic from isolated EL0 module',
+    manifest['software_interrupt']={'svc_immediate':'0x464e','scope':'isolated EL0 module software fault trap',
         'native_vbar_restored':True,'hardware_irq_or_preemption':False}
     manifest['text_write']={'path':'A:\\FENESTRA\\fenestra.txt','replace_existing':False,
         'backend':'C1.10 native filesystem wrappers','success_requires':'close and exact readback'}

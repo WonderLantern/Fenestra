@@ -2,6 +2,32 @@
 #include "fenestra_native_namespace.h"
 #include "fenestra_native_ui_callbacks.h"
 #include "fenestra_memory.h"
+#include "fenestra_port_card_shim.h"
+
+static int32_t module_open_read(uintptr_t op,const char *p) {
+    int32_t fd=((int32_t (*)(const char *,uint32_t,uint32_t))op)(p,0u,0u);
+    if(fd<0) {
+        uint32_t err=(uint32_t)fd;
+        if(err==UINT32_C(0x80001001) || err==UINT32_C(0x80000010)) {
+            char alt[64];
+            if(fx_port_disabled_to_off(p,alt,sizeof(alt))) {
+                int32_t fd2=((int32_t (*)(const char *,uint32_t,uint32_t))op)(alt,0u,0u);
+                if(fd2>=0 || err==UINT32_C(0x80001001))return fd2;
+            }
+        }
+    }
+    return fd;
+}
+static uint32_t module_rename_raw(uintptr_t rn,const char *a,const char *b) {
+    uint32_t r=((uint32_t (*)(const char *,const char *))rn)(a,b);
+    if(!r)return 0u;
+    char aalt[64],balt[64];
+    int ao=fx_port_disabled_to_off(a,aalt,sizeof(aalt));
+    int bo=fx_port_disabled_to_off(b,balt,sizeof(balt));
+    if((ao || bo) && (r==UINT32_C(0x80001001) || (r==UINT32_C(0x80000010) && ao)))
+        return ((uint32_t (*)(const char *,const char *))rn)(ao?aalt:a,bo?balt:b);
+    return r;
+}
 static uintptr_t function(const FxNativeModules *m,const char *name) {
     const FxPlatform *p=m->manager.ui.platform;
     for(uint32_t i=0;i<p->count;++i) {
@@ -31,6 +57,9 @@ static FxResult next_directory(void *ctx,FxModuleDirectoryEntry *out) {
     uint32_t r=((uint32_t (*)(int32_t,void *))fn)(m->directory,data);
     if(r==UINT32_C(0x80000030))return FX_EMPTY;
     if(r)return FX_IO;
+    /* Translate FAT32 8.3 <stem>.off -> <stem>.wlm.disabled strictly inside
+     * the module catalog enumeration (A:\FENESTRA), leaving public card.files raw. */
+    fx_port_translate_module_dirent(data);
     memset(out,0,sizeof(*out));out->attributes=data[0x20e];out->bytes=(uint64_t)u32(data+0x218)|(uint64_t)u32(data+0x21c)<<32;
     for(uint32_t i=0;i<256u;++i) {
         uint32_t ch=(uint32_t)data[14u+2u*i]|(uint32_t)data[15u+2u*i]<<8;
@@ -44,6 +73,7 @@ static FxResult next_directory(void *ctx,FxModuleDirectoryEntry *out) {
         /* Unrelated long/non-ASCII names are ignored, never truncated into
          * a valid module name. Complete native enumeration still advances. */
         if(ch>127u || i>=31u){out->name[0]=0;return FX_OK;}
+        if(ch>='A' && ch<='Z')ch+=32u;
         out->name[i]=(char)ch;
     }
     out->name[0]=0;return FX_OK;
@@ -60,12 +90,11 @@ static FxResult read_module(void *ctx,const char *file,uint8_t *out,uint32_t cap
     if(!path(name,file) || !capacity || capacity>FX_NATIVE_MODULE_PACKAGE_LIMIT+1u)return FX_ARGUMENT;
     uintptr_t op=function(m,"camera.card.open"),rd=function(m,"camera.card.read"),cl=function(m,"camera.card.close");
     if(!op || !rd || !cl)return FX_CAPABILITY;
-    int32_t fd=((int32_t (*)(const char *,uint32_t,uint32_t))op)(name,0u,0u);
+    int32_t fd=module_open_read(op,name);
     FxCapacityClaim claim=fx_file_observe_open(m->file_observer,fd);if(fd<0)return FX_IO;
-    uint32_t error=0,calls=0;
+    uint32_t error=0;
     while(*bytes<capacity) {
         uint32_t done=0,room=capacity-*bytes;
-        if(++calls>FX_READ_CALL_LIMIT){error=1u;break;}
         error=((uint32_t (*)(int32_t,void *,uint32_t,uint32_t *))rd)(fd,out+*bytes,room,&done);
         if(error || done>room){error=1u;break;}
         *bytes+=done;if(!done)break;
@@ -81,22 +110,23 @@ static FxResult rename_module(void *ctx,const char *from,const char *to) {
     if(!path(a,from) || !path(b,to))return FX_ARGUMENT;
     uintptr_t op=function(m,"camera.card.open"),cl=function(m,"camera.card.close"),rn=function(m,"camera.card.rename");
     if(!op || !cl || !rn)return FX_CAPABILITY;
-    int32_t fd=((int32_t (*)(const char *,uint32_t,uint32_t))op)(b,0u,0u);
+    int32_t fd=module_open_read(op,b);
     FxCapacityClaim claim=fx_file_observe_open(m->file_observer,fd);
     if(fd>=0) {
         uint32_t closed=((uint32_t (*)(int32_t))cl)(fd);fx_file_observe_close(m->file_observer,&claim,closed);
         if(closed){m->poisoned=1u;return FX_CLOSE;}
         return FX_INTEGRITY; /* Never replace an existing destination. */
     }
-    if((uint32_t)fd!=UINT32_C(0x80000010))return FX_IO;
-    uint32_t r=((uint32_t (*)(const char *,const char *))rn)(a,b);
+    if((uint32_t)fd!=UINT32_C(0x80000010) && (uint32_t)fd!=UINT32_C(0x80001001))return FX_IO;
+    uint32_t r=module_rename_raw(rn,a,b);
+    if(r==UINT32_C(0x80001001))return FX_ARGUMENT;
     if(r){m->poisoned=1u;return FX_CLOSE;}
     /* Verify the on-card metadata, not just the native return code. */
-    fd=((int32_t (*)(const char *,uint32_t,uint32_t))op)(a,0u,0u);
+    fd=module_open_read(op,a);
     claim=fx_file_observe_open(m->file_observer,fd);
     if(fd>=0){uint32_t closed=((uint32_t (*)(int32_t))cl)(fd);fx_file_observe_close(m->file_observer,&claim,closed);m->poisoned=1u;return FX_CLOSE;}
     if((uint32_t)fd!=UINT32_C(0x80000010)){m->poisoned=1u;return FX_CLOSE;}
-    fd=((int32_t (*)(const char *,uint32_t,uint32_t))op)(b,0u,0u);
+    fd=module_open_read(op,b);
     claim=fx_file_observe_open(m->file_observer,fd);
     if(fd<0){m->poisoned=1u;return FX_CLOSE;}
     uint32_t closed=((uint32_t (*)(int32_t))cl)(fd);fx_file_observe_close(m->file_observer,&claim,closed);

@@ -11,17 +11,59 @@ from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
 BASE=0x40160000
+FENESTRA_VERSION='1.0.0'
+FENESTRA_RELEASE='v1.0'
+PORTABLE_MODULE_IDENTITY='291935340688d84ad805ade415ed1e13c18f760129bf3d2f228a91183d4281c7'
+
+SHARED_BOOT_FILENAME='BOOT.BIN'
+
+def firmware_tag(sha256_hex:str)->str:
+    if not isinstance(sha256_hex,str) or len(sha256_hex)!=64:raise ValueError('expected 64-hex SHA-256')
+    bytes.fromhex(sha256_hex)
+    return sha256_hex[:6].upper()
+
+def boot_filename(sha256_hex:str='')->str:
+    """Single shared byte-identical Core filename on slot 0 (FENESTRA/BOOT.BIN)."""
+    if sha256_hex:
+        firmware_tag(sha256_hex)
+    return SHARED_BOOT_FILENAME
+
+def port_target_tag(target:str,sha256_hex:str)->str:
+    return f'P_{firmware_tag(sha256_hex)}'
+
+def validate_unique_firmware_tags(profiles=None)->dict:
+    """Reject colliding 24-bit per-firmware card tags across profiles (DIST-03)."""
+    table=PROFILES if profiles is None else profiles
+    seen={}
+    for name,cfg in sorted(table.items()):
+        tag=firmware_tag(cfg['sha256'])
+        if tag in seen and table[seen[tag]]['sha256']!=cfg['sha256']:
+            raise ValueError(f'24-bit firmware tag collision {tag}: {seen[tag]} vs {name}')
+        seen[tag]=name
+    return seen
 def native_optimization(source):
     """Shared size policy for cold control/UI code; native hot paths stay O2."""
-    cold=('src/platform.c','src/binding_store.c','src/native_ui.c',
+    cold=('src/platform.c','src/platform_native.c','src/binding_store.c','src/native_ui.c',
         'src/native_ui_routes.c','src/native_ui_pager.c','src/native_ui_editor.c','src/tasks.c',
         'src/native_resources.c','src/worker_wait.c','src/capacity.c','src/slot_pool.c',
         'src/module_manager.c','src/native_modules.c','src/platform/z9_c532/menu.c',
-        'src/platform/zr_c110/menu.c','src/startup.c','src/startup_files.c','src/startup_service.c')
-    return '-Os' if source in cold else '-O2'
+        'src/platform/zr_c110/menu.c','src/startup.c','src/startup_files.c','src/startup_service.c',
+        'src/platform/zr_c110/demo_worker.c','src/platform/zr_c110/capture_menu.c',
+        'src/platform/zr_c110/capture_hooks.c','src/platform/zr_c110/capture_quick.c',
+        'src/platform/zr_c110/services.c','src/platform/zr_c110/text.c',
+        'src/platform/zr_c110/startup_files.c','src/platform/z9_c532/startup_files.c',
+        'src/platform/zr_c110/event_trace.c','src/platform/zr_c110/event_trace_native.c',
+        'src/platform/zr_c110/sensor_trace.c','src/platform/zr_c110/sensor_trace_native.c',
+        'src/platform/zr_c110/frame_debug.c','src/platform/zr_c110/display.c',
+        'src/platform/zr_c110/observation.c','src/platform/zr_c110/startup.c',
+        'src/debug.c','src/observation.c','src/settings.c',
+        'src/platform/zr_c110/rtos_shell.c','src/platform/zr_c110/rtos_debug.c',
+        'src/platform/zr_c110/ptp.c','src/platform/zr_c110/usb_debug.c')
+    return '-Oz' if source in cold else '-O2'
 
 PROFILES={
  'zr-c110':dict(model='Nikon ZR',version='C 1.10',bytes=88157349,
+  nor_layout_offset=0x53b3280,
   sha256='606d6116dc8e1560fb1608743a18840e0f7ab2617d11bcf02af025405aca1542',
   module_identity='43bf4f5f1278fa6b0a551ceb6fa4ee749dc74bbc8a5ef4fba19b30062184e546',
   functions={'rtos.memory.allocate':0x40f41084,'rtos.task.create':0x4018507c,'rtos.task.resume':0x401855f8,'rtos.task.delay':0x40187b18,
@@ -58,11 +100,59 @@ PROFILES={
    'rtos.semaphore.wait-timeout':0x40181898,
    'rtos.context.is-irq':0x401834a8,'rtos.event.create':0x4017b254,'rtos.event.delete':0x4017b420,
    'rtos.event.set':0x4017b5dc,'rtos.event.set-irq':0x4017b79c,
-   'rtos.event.clear-keep':0x4017b95c,'rtos.event.clear-keep-irq':0x4017ba74,'rtos.event.wait':0x4017c040},
-  tables={'camera.ui.editor.template':(0xa02927188,96),'rtos.irq.controller':(0xa059a2ec0,0x2338),'rtos.mmu.context':(0xa059aa3a0,0x58),'camera.menu.page-roots':(0xa034dfc20,56),'camera.locale.font-root':(0xa030fafa8,8),'camera.video.correction.records':(0xa029c96d0,64)},
+   'rtos.event.clear-keep':0x4017b95c,'rtos.event.clear-keep-irq':0x4017ba74,'rtos.event.wait':0x4017c040,
+   'camera.sensor.resource.set':0x41355460,'camera.sensor.power':0x4114bad0,
+   'camera.sensor.cold-init':0x4135ecf4,'camera.sensor.spi.write':0x413521d4,'camera.sensor.spi.read':0x41352370},
+  tables={'camera.ui.editor.template':(0xa02927188,96),'rtos.irq.controller':(0xa059a2ec0,0x2338),'rtos.mmu.context':(0xa059aa3a0,0x58),'camera.menu.page-roots':(0xa034dfc20,56),'camera.locale.font-root':(0xa030fafa8,8),'camera.video.correction.records':(0xa029c96d0,64),'camera.sensor.table-pointer':(0xa057b0340,8)},
   native_pages=dict(first=84296264,stop=0x749,kinds={2:1518,0:3,3:147,5:196}),
+  port=dict(
+   HEAP_ALLOCATE=0x40f41084,HEAP_RELEASE=0x40f410c4,
+   TASK_CREATE=0x4018507c,TASK_RESUME=0x401855f8,TASK_DELAY=0x40187b18,
+   CARD_OPEN=0x402e883c,CARD_READ=0x402e8a0c,CARD_WRITE=0x402e8ad0,
+   CARD_CLOSE=0x402e889c,CARD_UNLINK=0x402e8d98,
+   CARD_DIR_OPEN=0x402e8fb8,CARD_DIR_NEXT=0x402e9068,CARD_DIR_CLOSE=0x402e90b8,
+   EVT_CREATE_2ND=1,EVT_INIT_2ND=6,EVT_SHUTDOWN=11,
+   EVT_ALL_APP_READY=18,EVT_APP_READY_SYNC=19,EVT_APP_READY=20,EVT_CARD_MOUNT=25,
+   SETUP_PAGE_ID=708,SETUP_DESCRIPTOR=0xa028e70d0,SETUP_HEADER=0x4403fae0,
+   SETUP_ROWS=0x4403fbf0,SETUP_EVENTS=0x44040510,
+   SETUP_STOCK_ROW_COUNT=53,SETUP_TEMPLATE_ROW_INDEX=50,
+   SETUP_FIRST_TEXT_ID=645,SETUP_TEMPLATE_TEXT_ID=901,
+   STOCK_TEXT_COUNT=3479,STOCK_LANGUAGE_COUNT=30,
+   PAGE_ROOTS=0xa034dfc20,TEXT_COUNT_ADDR=0xa028232bc,LOCALE_INDEX_ADDR=0xa030faed8,
+   TEXT_POOL_ROOT=0xa030fafa0,FONT_MAP_ROOT=0xa030fafa8,
+   TEXT_OFFSETS_ROOT=0xa030fafb0,TEXT_ATTR_ROOT=0xa030fafb8,
+   MENU_NAV_TABLE=0x43f77ce8,MENU_STAY_SELECTOR=0x749,MENU_BACK_SELECTOR=0x74a,
+   MENU_BACK_CALLBACK=0x403be318,MENU_NAVIGATE_GROUP=0x403b9c74,
+   GUI_MUTEX=0xa034e7200,GUI_LOCK_FN=0x40f40c30,GUI_UNLOCK_FN=0x40f40bdc,
+   GUI_CURRENT_PAGE=0x403e8e8c,GUI_FIND_ROW=0x40400330,GUI_ROW_CHILD=0x404012d0,
+   GUI_MARK_DIRTY=0x40401060,GUI_COMPOSITOR_SUBMIT=0x403ff6b0,GUI_COMPOSITOR_CTX=0x403ff64c,
+   GUI_VALUE_CHILD_ID=0x4fb1,GUI_ARROW_CHILD_ID=0x4fb2,GUI_TITLE_CHILD_ID=0x4fb7,
+   GUI_ROW_STRIDE=0x148,GUI_VALUE_STRIDE=0x120,
+   FONT_LOCK_FN=0x402f08f8,FONT_UNLOCK_FN=0x402f090c,FONT_ENGINE_PTR=0xa0305bbe8,
+   FONT_SELECT_FN=0x408d72b8,FONT_PREPARE_FN=0x408d67e8,
+   FONT_FALLBACK_DATA=0x42ea7481,FONT_FALLBACK_BYTES=170765,
+   FONT_MEASURE_FN=0x408e2050,FONT_SET_LAYOUT_FN=0x408e17dc),
+  zplugin=dict(vendor='Nikon',model='ZR',firmware=(1<<16)|10,region='nor-eg',region_id=1,
+   base=0x160000,unit_bytes=0x20000,name='zr-fenestra-c110.zplugin',loader_name='zr-fenestra-c110-loader.zplugin'),
+  ptp_identity=(('ZR',),('1.10','V1.10')),
+  card_boot_hooks=(0x4090e1f0,0x40913680,0x40913620),
+  card_capacity=dict(
+   chain=[(0x402e8878,0x4090c41c),(0x4090c45c,0x4090e1c0),(0x4090e210,0x4090fd2c)],
+   loop=0x4090fd7c,error=0x4090e238),
+  capture_provider=dict(name='camera.video.configuration',symbol='fx_c110_capture_resource',
+   version=3,conditional='FX_C110_CAPTURE_EXPERIMENT'),
+  build=dict(
+   builder='build_c110_menu.py',candidate_file='c110-menu.snapshot',candidate_sha_key='sha256',
+   elf_file='menu.elf',bin_file='menu.bin',
+   debug_identity_header='c110_debug_identity.h',debug_identity_symbol='fx_c110_debug_identity',
+   supports_native_capture=True,supports_trace_hooks=True,
+   capture_trampolines_module='c110_capture_trampolines',boot_is_zr=True,
+   verify_mode='c110-menu',
+   native_namespace=dict(root=0xa034dfc20,navigate=0x403bba78,apply=0x403b9c74,prefix='fx_c110',
+    image='c110-menu.snapshot',code='c110-menu.bin')),
   abi_evidence=['docs/porting.md','host/verify_platform_build.py','host/verify_native_namespace.py']),
  'z9-c532':dict(model='Nikon Z9',version='C 5.32',bytes=81823629,
+  nor_layout_offset=0x4db9d80,
   sha256='6380ded18395ce11cb327c766721274c85127d2cf1a1e887ee60e3d156810bdd',
   module_identity='6380ded18395ce11cb327c766721274c85127d2cf1a1e887ee60e3d156810bdd',
   functions={'rtos.memory.allocate':0x40d30458,'rtos.task.create':0x40185064,'rtos.task.resume':0x401855e0,'rtos.task.delay':0x40187b00,
@@ -99,10 +189,107 @@ PROFILES={
    'rtos.semaphore.wait-timeout':0x40181880,
    'rtos.context.is-irq':0x40183490,'rtos.event.create':0x4017b254,'rtos.event.delete':0x4017b420,
    'rtos.event.set':0x4017b5dc,'rtos.event.set-irq':0x4017b79c,
-   'rtos.event.clear-keep':0x4017b95c,'rtos.event.clear-keep-irq':0x4017ba74,'rtos.event.wait':0x4017c040},
-  tables={'camera.ui.editor.template':(0xa0290c7f0,96),'rtos.irq.controller':(0xa04e05820,0x2338),'rtos.mmu.context':(0xa04e0cd00,0x58),'camera.menu.page-roots':(0xa032d5de8,56),'camera.locale.font-root':(0xa02f4ab30,8)},
+   'rtos.event.clear-keep':0x4017b95c,'rtos.event.clear-keep-irq':0x4017ba74,'rtos.event.wait':0x4017c040,
+   'camera.sensor.resource.set':0x4115cbf4,'camera.sensor.power':0x40f5f1bc,
+   'camera.sensor.cold-init':0x41166c78,'camera.sensor.spi.write':0x4117cd20,'camera.sensor.spi.read':0x4117cebc},
+  tables={'camera.ui.editor.template':(0xa0290c7f0,96),'rtos.irq.controller':(0xa04e05820,0x2338),'rtos.mmu.context':(0xa04e0cd00,0x58),'camera.menu.page-roots':(0xa032d5de8,56),'camera.locale.font-root':(0xa02f4ab30,8),'camera.sensor.table-pointer':(0xa04c22980,8)},
   native_pages=dict(first=79632912,stop=0x6b8,kinds={2:1396,0:3,3:143,5:177}),
+  port=dict(
+   HEAP_ALLOCATE=0x40d30458,HEAP_RELEASE=0x40d30498,
+   TASK_CREATE=0x40185064,TASK_RESUME=0x401855e0,TASK_DELAY=0x40187b00,
+   CARD_OPEN=0x402dc960,CARD_READ=0x402dcb30,CARD_WRITE=0x402dcbf4,
+   CARD_CLOSE=0x402dc9c0,CARD_UNLINK=0x402dceb4,
+   CARD_DIR_OPEN=0x402dd0d4,CARD_DIR_NEXT=0x402dd184,CARD_DIR_CLOSE=0x402dd1d4,
+   EVT_CREATE_2ND=0,EVT_INIT_2ND=5,EVT_SHUTDOWN=7,
+   EVT_ALL_APP_READY=17,EVT_APP_READY_SYNC=18,EVT_APP_READY=19,EVT_CARD_MOUNT=24,
+   SETUP_PAGE_ID=638,SETUP_DESCRIPTOR=0xa028d1a10,SETUP_HEADER=0x4317e310,
+   SETUP_ROWS=0x4317e420,SETUP_EVENTS=0x4317ebe0,
+   SETUP_STOCK_ROW_COUNT=45,SETUP_TEMPLATE_ROW_INDEX=42,
+   SETUP_FIRST_TEXT_ID=651,SETUP_TEMPLATE_TEXT_ID=906,
+   STOCK_TEXT_COUNT=3204,STOCK_LANGUAGE_COUNT=29,
+   PAGE_ROOTS=0xa032d5de8,TEXT_COUNT_ADDR=0xa02822824,LOCALE_INDEX_ADDR=0,
+   TEXT_POOL_ROOT=0xa02f4ab28,FONT_MAP_ROOT=0xa02f4ab30,
+   TEXT_OFFSETS_ROOT=0xa02f4ab38,TEXT_ATTR_ROOT=0xa02f4ab40,
+   MENU_NAV_TABLE=0x43014bb8,MENU_STAY_SELECTOR=0x6b8,MENU_BACK_SELECTOR=0x6b9,
+   MENU_BACK_CALLBACK=0,MENU_NAVIGATE_GROUP=0x403adbac,
+   GUI_MUTEX=0xa032dcb98,GUI_LOCK_FN=0x40d30004,GUI_UNLOCK_FN=0x40d2ffb0,
+   GUI_CURRENT_PAGE=0x403d6d38,GUI_FIND_ROW=0x40325fac,GUI_ROW_CHILD=0x4031fa5c,
+   GUI_MARK_DIRTY=0x403ec980,GUI_COMPOSITOR_SUBMIT=0x403eb0dc,GUI_COMPOSITOR_CTX=0x403eb078,
+   GUI_VALUE_CHILD_ID=0x4bec,GUI_ARROW_CHILD_ID=0x4bed,GUI_TITLE_CHILD_ID=0x4bf1,
+   GUI_ROW_STRIDE=0x140,GUI_VALUE_STRIDE=0x118,
+   FONT_LOCK_FN=0x402e4364,FONT_UNLOCK_FN=0x402e4378,FONT_ENGINE_PTR=0xa02eac0e8,
+   FONT_SELECT_FN=0x40884508,FONT_PREPARE_FN=0x40883a38,
+   FONT_FALLBACK_DATA=0x42271338,FONT_FALLBACK_BYTES=170765,
+   FONT_MEASURE_FN=0x4088f2a0,FONT_SET_LAYOUT_FN=0x4088ea2c),
+  zplugin=dict(vendor='Nikon',model='Z9',firmware=(5<<16)|32,region='nor-eg',region_id=1,
+   base=0x160000,unit_bytes=0x20000,name='z9-fenestra-c532.zplugin',loader_name='z9-fenestra-c532-loader.zplugin'),
+  ptp_identity=(('Z 9','Z9'),('5.32','V5.32')),
+  card_boot_hooks=(0x408bb228,0x408c0674,0x408c0614),
+  card_capacity=dict(
+   chain=[(0x402dc99c,0x408b94f8),(0x408b9538,0x408bb1f8),(0x408bb248,0x408bcd54)],
+   loop=0x408bcda4,error=0x408bb270),
+  capture_provider=None,
+  build=dict(
+   builder='build_z9_core.py',candidate_file='z9-core.main',candidate_sha_key='candidate_sha256',
+   elf_file='core.elf',bin_file='core.bin',
+   debug_identity_header='z9_debug_identity.h',debug_identity_symbol='fx_z9_debug_build',
+   supports_native_capture=False,supports_trace_hooks=False,
+   capture_trampolines_module=None,boot_is_zr=False,
+   verify_mode='standard-core',
+   core_hooks=dict(
+    base={0x403d6618:'fx_z9_menu_page',0x4032e57c:'fx_z9_menu_text',
+          0x40d65a98:'fx_z9_system_dispatch',0x403afa44:'fx_z9_menu_navigate'},
+    ptp={0x407e2e0c:('fx_z9_ptp_lookup','fx_z9_ptp_original_lookup'),
+         0x407e1834:('fx_z9_ptp_session','fx_z9_ptp_original_session'),
+         0x4035705c:('fx_z9_ptp_operations','fx_z9_ptp_original_operations')},
+    rtos=(0x40c05714,'fx_z9_rtos_printf','fx_z9_rtos_original_printf')),
+   native_namespace=dict(root=0xa032d5de8,navigate=0x403afa44,apply=0x403adbac,prefix='fx_z9',
+    image='z9-core.main',code='core.bin')),
   abi_evidence=['docs/porting.md','host/verify_platform_build.py','host/verify_native_namespace.py'])}
+
+REQUIRED_BUILD_DESCRIPTOR_KEYS=(
+ 'builder','candidate_file','candidate_sha_key','elf_file','bin_file',
+ 'debug_identity_header','debug_identity_symbol','supports_native_capture',
+ 'supports_trace_hooks','capture_trampolines_module','boot_is_zr',
+ 'verify_mode','native_namespace')
+
+def target_build_descriptor(target:str)->dict:
+    if target not in PROFILES or 'build' not in PROFILES[target]:
+        raise ValueError(f'missing build descriptor for target {target!r}')
+    desc=PROFILES[target]['build']
+    missing=[k for k in REQUIRED_BUILD_DESCRIPTOR_KEYS if k not in desc]
+    if missing:
+        raise ValueError(f'incomplete build descriptor for {target!r}: {missing}')
+    return desc
+
+def validate_target_descriptors(profiles=None)->dict:
+    """Validate that every registered profile declares a complete BUILD-10 target descriptor."""
+    table=PROFILES if profiles is None else profiles
+    validate_unique_firmware_tags(table)
+    out={}
+    for name,cfg in sorted(table.items()):
+        desc=cfg.get('build')
+        if not isinstance(desc,dict):
+            raise ValueError(f'target {name!r} missing build descriptor')
+        missing=[k for k in REQUIRED_BUILD_DESCRIPTOR_KEYS if k not in desc]
+        if missing:
+            raise ValueError(f'target {name!r} build descriptor missing keys: {missing}')
+        if desc['verify_mode']=='standard-core' and 'core_hooks' not in desc:
+            raise ValueError(f'standard-core target {name!r} missing core_hooks')
+        if 'card_boot_hooks' not in cfg or len(cfg['card_boot_hooks'])!=3:
+            raise ValueError(f'target {name!r} missing 3-tuple card_boot_hooks')
+        if 'card_capacity' not in cfg:
+            raise ValueError(f'target {name!r} missing card_capacity')
+        if 'ptp_identity' not in cfg:
+            raise ValueError(f'target {name!r} missing ptp_identity')
+        if desc['verify_mode']=='standard-core' and not desc.get('core_hooks'):
+            raise ValueError(f'target {name!r} standard-core verify_mode requires non-empty core_hooks')
+        ns=desc['native_namespace']
+        for nk in ('root','navigate','apply','prefix','image','code'):
+            if nk not in ns:
+                raise ValueError(f'target {name!r} native_namespace missing {nk!r}')
+        out[name]=desc
+    return out
 
 # Independently observed original dispatcher ABI. These are mid-function
 # instruction windows, never exported as callable named bindings. The source
@@ -134,17 +321,13 @@ def verify_page_namespace(profile,data):
     if counts!=layout['kinds']:raise ValueError('native page kinds/counts differ')
     return dict(first_file=layout['first'],native_slots=layout['stop']-1,kinds=counts,gaps=gaps,
                 fenestra=0x7000,wonderlantern=0x7001,module_base=0x7100,module_limit=0x9500,
-                manager_base=0x704a,startup_auto=0x705c,startup_guard=0x705d,extension_limit=0x9500,collision_free=True)
+                manager_base=0x704a,startup_auto=0x705c,extension_limit=0x9500,collision_free=True)
 
 def verify_card_capacity(target,data):
     """Independent original call chain and FCB bound, not a runtime free count."""
-    if target=='zr-c110':
-        chain=[(0x402e8878,0x4090c41c),(0x4090c45c,0x4090e1c0),(0x4090e210,0x4090fd2c)]
-        loop,error=0x4090fd7c,0x4090e238
-    elif target=='z9-c532':
-        chain=[(0x402dc99c,0x408b94f8),(0x408b9538,0x408bb1f8),(0x408bb248,0x408bcd54)]
-        loop,error=0x408bcda4,0x408bb270
-    else:raise ValueError('unverified native card capacity profile')
+    cfg=PROFILES.get(target,{}).get('card_capacity')
+    if not cfg:raise ValueError('unverified native card capacity profile')
+    chain,loop,error=cfg['chain'],cfg['loop'],cfg['error']
     for address,destination in chain:
         word=struct.unpack_from('<I',data,address-BASE)[0]
         displacement=word&0x03ffffff
@@ -158,11 +341,33 @@ def verify_card_capacity(target,data):
         call_chain=[dict(call=hex(a),target=hex(b)) for a,b in chain],loop=hex(loop),error=hex(error),
         coverage='partial; original callers and raw native calls untracked',free_capacity_known=False)
 
+def read_stock_application(profile,firmware):
+    """Read an installed EG/MAIN image, a 128 MiB P0 NOR dump, or an EG+CRC16 member."""
+    path=Path(firmware)
+    size=path.stat().st_size
+    expected_len=profile['bytes']
+    chip_base=BASE-0x40000000
+    with path.open('rb') as f:
+        if size==0x8000000:
+            f.seek(chip_base)
+            data=f.read(expected_len)
+        elif size==expected_len:
+            data=f.read(expected_len)
+        elif size==expected_len+2:
+            from binascii import crc_hqx
+            data=f.read(expected_len)
+            tail=f.read(2)
+            if len(tail)!=2 or crc_hqx(tail,crc_hqx(data,0))!=0:
+                raise ValueError('application CRC16 member check failed')
+        else:
+            raise ValueError('wrong original application length')
+    if len(data)!=expected_len:raise ValueError('wrong original application length')
+    return data
+
 def load(target,firmware):
     if target not in PROFILES:raise ValueError('unknown platform profile')
-    p=PROFILES[target];path=Path(firmware)
-    if path.stat().st_size!=p['bytes']:raise ValueError('wrong original application length')
-    data=path.read_bytes()
+    p=PROFILES[target]
+    data=read_stock_application(p,firmware)
     if hashlib.sha256(data).hexdigest()!=p['sha256']:raise ValueError('wrong original firmware identity')
     verify_page_namespace(p,data)
     verify_ui_condition_abi(target,data)
@@ -170,11 +375,69 @@ def load(target,firmware):
     return p,data
 
 def generate(target,firmware,output):
+    from inspect_nor_layout import decode_layout
+    from inspect_nor_access import verify_nor_access
+    from inspect_nor_resource import verify_nor_resource
+    from inspect_nor_cpu import verify_nor_cpu
     p,data=load(target,firmware);out=Path(output)
     if not out.resolve().is_relative_to(ROOT) or out.exists():raise ValueError('new owned binding output required')
     out.mkdir(parents=True)
     records=[];lines=['/* Generated from a complete pinned original image. */',
                      'static const FxNamedBinding fx_target_bindings[]={']
+    nor=decode_layout(data,p['nor_layout_offset'],BASE)
+    nor_access=verify_nor_access(target,data)
+    nor_resource=verify_nor_resource(target,data)
+    nor_cpu=verify_nor_cpu(target,data)
+    origin=nor[0]['mapped_start'];length=nor[-1]['mapped_end']-origin
+    [solid_end]=[row['mapped_end'] for row in nor if row['name']=='SOLID']
+    lines.insert(1, '#include "fenestra_nor_sdk.h"\n'
+        'static const FxNorNative fx_target_nor={.window={'
+        f'{{UINT64_C({origin}),UINT64_C({origin}),0u,UINT64_C({length})}},'
+        '{(void *)&fx_target_nor.guard,fx_nor_guarded_words}},.guard={'
+        f'(const volatile int32_t *)UINT64_C({nor_access["request_mutex"]}),'
+        f'(int32_t (*)(int32_t))UINT64_C({nor_access["try_lock"]}),'
+        f'(int32_t (*)(int32_t))UINT64_C({nor_access["unlock"]}),'
+        '{NULL,fx_native_nor_read_words}}};\n'
+        'static FxResult fx_target_nor_resource(void *context,uint32_t op,const FxNamedBinding *binding,'
+        'FxPlatformOwner *owner,uint64_t token,uint64_t *cookie,const FxServiceRequest *q,FxServiceReply *a) {\n'
+        '    (void)context;return fx_native_nor_resource(&fx_target_nor,op,binding,owner,token,cookie,q,a);\n}')
+    lines.append('{"camera.nor",FX_BIND_DEVICE,FX_CALL_DEVICE,1,FX_BIND_PROVIDER,FX_SDK_BINDING,0,(uintptr_t)fx_target_nor_resource,{0}},')
+    records.append(dict(name='camera.nor',kind='device',abi='device',version=1,native_provider=True,
+                        origin='src/native_nor.c:fx_native_nor_resource',read_only=True))
+    lines.append('{"camera.nor.window",FX_BIND_TABLE,FX_CALL_BYTES,1,FX_BIND_READ|FX_BIND_ESCAPE,FX_SDK_BINDING,'
+                 'sizeof(FxNorWindow),(uintptr_t)&fx_target_nor.window,{0}},')
+    records.append(dict(name='camera.nor.window',kind='table',abi='native-FxNorWindow',version=1,
+                        bytes=48,native_provider=True,read_only=True,lifetime='Port; retained through reboot'))
+    lines.append('{"camera.nor.api",FX_BIND_TABLE,FX_CALL_BYTES,1,FX_BIND_READ|FX_BIND_ESCAPE,FX_SDK_BINDING|FX_SDK_NATIVE,'
+                 'sizeof(FxNorApi),(uintptr_t)&fx_native_nor_api,{0}},')
+    records.append(dict(name='camera.nor.api',kind='table',abi='native-FxNorApi',version=1,
+                        bytes=160,native_provider=True,read_only=True,lifetime='Core; retained through reboot'))
+    # Card Ports install the independently checked getter, copier, and XIP routes.
+    # Legacy monolithic builds do not advertise a device whose routes are absent.
+    latched_entries=','.join(f'{{{row["resource"]}u,0u,(uintptr_t)UINT64_C({row["slot"]:#x})}}'
+                             for row in nor_resource['latched_slots'])
+    lines.insert(2, '#ifdef FX_CARD_NOR_REDIRECT\n#include "fenestra_nor_redirect.h"\n'
+        '#include "fenestra_nor_cpu_native.h"\n'
+        'extern const FxNorCpuNativeProfile fx_card_nor_cpu_profile;\n'
+        f'static const FxNorLatchedSlot fx_target_nor_latched_slots[]={{{latched_entries}}};\n'
+        'static const FxNorRedirectPort fx_target_nor_redirect={&fx_target_nor.window,'
+        f'(uint32_t (*)(uint32_t,FxNorResourceInfo *))UINT64_C({nor_resource["describe"]}),'
+        f'{nor_resource["limit"]}u,'
+        f'fx_native_nor_cpu_make_port,&fx_card_nor_cpu_profile,'
+        f'UINT64_C({nor_cpu["code_begin"]}),UINT64_C({solid_end}),'
+        f'fx_target_nor_latched_slots,{len(nor_resource["latched_slots"])}u,'
+        f'fx_native_nor_bulk_read,&fx_target_nor}};\n'
+        'static FxResult fx_target_nor_redirect_resource(void *context,uint32_t op,const FxNamedBinding *binding,'
+        'FxPlatformOwner *owner,uint64_t token,uint64_t *cookie,const FxServiceRequest *q,FxServiceReply *a) {\n'
+        '    (void)context;(void)binding;return fx_native_nor_redirect_resource(&fx_target_nor_redirect,op,owner,token,cookie,q,a);\n}'
+        '\n#endif')
+    lines+=['#ifdef FX_CARD_NOR_REDIRECT',
+        '{"camera.nor.redirect",FX_BIND_DEVICE,FX_CALL_DEVICE,1,FX_BIND_PROVIDER,FX_SDK_BINDING|FX_SDK_NATIVE,0,(uintptr_t)fx_target_nor_redirect_resource,{0}},',
+        '#endif']
+    records.append(dict(name='camera.nor.redirect',kind='device',abi='device',version=1,
+        native_provider=True,conditional='FX_CARD_NOR_REDIRECT',origin='src/nor_redirect.c',
+        scope='unified rootless global SOLID + SNOR_USER NOR substitution (CPU XIP, DMA copy_submit, resource cache + latched pointers, external .nor)'))
+    lines.insert(1, '#include "platform_port_profile.h"\n#include "fenestra_port_card_shim.h"')
     for name,address in p['functions'].items():
         at=address-BASE;original=data[at:at+16]
         if at<0 or len(original)!=16 or not any(original):raise ValueError('missing native function '+name)
@@ -204,6 +467,9 @@ def generate(target,firmware,output):
     lines.append('{"core.translation",FX_BIND_FUNCTION,FX_CALL_U64_8,1,FX_BIND_ESCAPE,FX_SDK_NATIVE,0,(uintptr_t)fx_native_translation,{0}},')
     records.append(dict(name='core.translation',kind='function',abi='aapcs64-u64x8',version=1,native_builtin=True,
                         origin='src/platform_native.c:fx_native_translation',original=None))
+    for name in ('core.providers','core.streams','core.logs','core.time','core.self'):
+        lines.append('{"%s",FX_BIND_DEVICE,FX_CALL_DEVICE,1,FX_BIND_PROVIDER,FX_SDK_BINDING,0,(uintptr_t)fx_extensions_resource,{0}},'%name)
+        records.append(dict(name=name,kind='device',abi='device',version=1,native_provider=True))
     for name,kind,abi,cap in [('core.schedule','DEVICE','DEVICE','QUERY'),('core.critical','DEVICE','DEVICE','NATIVE'),('rtos.mappings','DEVICE','DEVICE','NATIVE'),('rtos.events','DEVICE','DEVICE','NATIVE'),('core.machine','DEVICE','DEVICE','NATIVE'),('core.memory','DEVICE','DEVICE','MEMORY'),('card.files','DEVICE','DEVICE','FILES'),('core.hooks','HOOK','EVENTS','NATIVE'),('core.tick','HOOK','EVENTS','QUERY'),('core.services','DEVICE','DEVICE','BINDING')]:
         records.append(dict(name=name,kind=kind.lower(),abi=abi.lower(),version=1,native_provider=True))
         lines.append('{'+json.dumps(name)+',FX_BIND_'+kind+',FX_CALL_'+abi+',1,0,FX_SDK_'+cap+',0,1,{0}},')
@@ -215,15 +481,17 @@ def generate(target,firmware,output):
     lines.append('{"core.capacity",FX_BIND_DEVICE,FX_CALL_DEVICE,1,FX_BIND_PROVIDER,FX_SDK_QUERY,0,(uintptr_t)fx_capacity_resource,{0}},')
     records.append(dict(name='core.capacity',kind='device',abi='device',version=1,native_provider=True,
                         origin='src/capacity.c:fx_capacity_resource'))
-    if target=='zr-c110':
+    cap_prov=p.get('capture_provider')
+    if cap_prov:
         # The generic registry routes model providers by the checked profile's
         # callback pointer, not a camera-specific branch in common services.
-        lines+=['#ifdef FX_C110_CAPTURE_EXPERIMENT',
-                '{"camera.video.configuration",FX_BIND_DEVICE,FX_CALL_DEVICE,3,FX_BIND_PROVIDER,FX_SDK_BINDING,0,(uintptr_t)fx_c110_capture_resource,{0}},',
+        cond=cap_prov['conditional'];sym=cap_prov['symbol']
+        lines+=[f'#ifdef {cond}',
+                f'{{{json.dumps(cap_prov["name"])},FX_BIND_DEVICE,FX_CALL_DEVICE,{cap_prov["version"]},FX_BIND_PROVIDER,FX_SDK_BINDING,0,(uintptr_t){sym},{{0}}}},',
                 '#endif']
-        lines.insert(1,'#ifdef FX_C110_CAPTURE_EXPERIMENT\nextern FxResult fx_c110_capture_resource(void *,uint32_t,const FxNamedBinding *,FxPlatformOwner *,uint64_t,uint64_t *,const FxServiceRequest *,FxServiceReply *);\n#endif')
-        records.append(dict(name='camera.video.configuration',kind='device',abi='device',version=3,
-                            native_provider=True,conditional='FX_C110_CAPTURE_EXPERIMENT'))
+        lines.insert(1,f'#ifdef {cond}\nextern FxResult {sym}(void *,uint32_t,const FxNamedBinding *,FxPlatformOwner *,uint64_t,uint64_t *,const FxServiceRequest *,FxServiceReply *);\n#endif')
+        records.append(dict(name=cap_prov['name'],kind='device',abi='device',version=cap_prov['version'],
+                            native_provider=True,conditional=cond))
     lines+=['#ifdef FX_NATIVE_SCENE',
             '{"camera.display.scene",FX_BIND_DEVICE,FX_CALL_DEVICE,1,FX_BIND_PROVIDER,FX_SDK_MENU,0,(uintptr_t)fx_native_scene_resource,{0}},',
             '#endif']
@@ -250,17 +518,46 @@ def generate(target,firmware,output):
     lines.insert(1,'#ifdef FX_NATIVE_TASKS\nextern FxResult fx_native_tasks_resource(void *,uint32_t,const FxNamedBinding *,FxPlatformOwner *,uint64_t,uint64_t *,const FxServiceRequest *,FxServiceReply *);\n#endif')
     records.append(dict(name='core.tasks',kind='device',abi='device',version=1,
                         native_provider=True,conditional='FX_NATIVE_TASKS'))
+    tag=firmware_tag(p['sha256'])
     lines+=['};', '#define FX_TARGET_IDENTITY {'+','.join(map(str,bytes.fromhex(p['sha256'])))+'}',
             '#define FX_TARGET_MODULE_IDENTITY {'+','.join(map(str,bytes.fromhex(p['module_identity'])))+'}',
             '#define FX_TARGET_MODEL '+json.dumps(p['model']), '#define FX_TARGET_VERSION '+json.dumps(p['version']),
+            '#define FX_TARGET_TAG '+json.dumps(tag),
+            f'#define FX_TARGET_BOOT_FLAG_PATH "A:\\\\FENESTRA\\\\B_{tag}.FLG"',
+            f'#define FX_TARGET_STARTUP_SLOT0_PATH "A:\\\\FENESTRA\\\\S_{tag}.0"',
+            f'#define FX_TARGET_STARTUP_SLOT1_PATH "A:\\\\FENESTRA\\\\S_{tag}.1"',
             '#define FX_TARGET_CARD_STREAM_LIMIT 30u','#define FX_TARGET_CARD_STREAM_EXHAUSTED UINT32_C(0x80000901)']
     (out/'platform_bindings.h').write_text('\n'.join(lines)+'\n')
+    port_header=[
+        '/* Generated per-target Port constants from a complete pinned original image. */',
+        '#ifndef FX_PLATFORM_PORT_PROFILE_H',
+        '#define FX_PLATFORM_PORT_PROFILE_H',
+        '#define FX_TARGET_TAG '+json.dumps(tag),
+        f'#define FX_TARGET_BOOT_FILE "FENESTRA/{boot_filename(p["sha256"])}"',
+        f'#define FX_TARGET_PORT_FILE "FENESTRA/PORTS/{port_target_tag(target,p["sha256"])}.BIN"',
+        f'#define FX_TARGET_BOOT_FLAG_PATH "A:\\\\FENESTRA\\\\B_{tag}.FLG"',
+        f'#define FX_TARGET_STARTUP_SLOT0_PATH "A:\\\\FENESTRA\\\\S_{tag}.0"',
+        f'#define FX_TARGET_STARTUP_SLOT1_PATH "A:\\\\FENESTRA\\\\S_{tag}.1"',
+        f'#define FX_PORT_CARD_RENAME UINT64_C({p["functions"]["camera.card.rename"]:#x})',
+    ]
+    for k,v in sorted(p.get('port',{}).items()):
+        if v>=0x40000000:
+            port_header.append(f'#define FX_PORT_{k} UINT64_C({v:#x})')
+        else:
+            port_header.append(f'#define FX_PORT_{k} {v}u')
+    port_header.append('#endif')
+    (out/'platform_port_profile.h').write_text('\n'.join(port_header)+'\n')
     result=dict(schema='fenestra.named-platform/v1',target=target,model=p['model'],version=p['version'],
+                firmware_tag=tag,
                 application_sha256=p['sha256'],module_identity=p['module_identity'],bindings=records,
                 abi_evidence=p['abi_evidence'],native_namespace=verify_page_namespace(p,data),
                 native_condition_abi=verify_ui_condition_abi(target,data),
                 native_card_capacity=verify_card_capacity(target,data),
+                native_nor_layout=nor,
+                native_nor_access=nor_access,
+                native_nor_resource=nor_resource,
+                native_nor_cpu=nor_cpu,
                 runtime_hooks_and_devices_qualified=False,
-                registered_native_providers=['core.schedule','core.resources','core.capacity','rtos.mappings','rtos.events','core.machine','core.memory','card.files','core.hooks','core.tick','core.services'])
+                registered_native_providers=['core.schedule','core.resources','core.capacity','rtos.mappings','rtos.events','core.machine','core.memory','card.files','core.hooks','core.tick','core.services','camera.nor'])
     (out/'bindings.json').write_text(json.dumps(result,indent=2)+'\n')
     return result

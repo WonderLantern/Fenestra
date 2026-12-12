@@ -2,6 +2,9 @@
  * claim until RECLAIM. The registry lock also serializes shared pool bitmaps
  * used by selected-root views; original writers still need caller exclusion. */
 #include "fenestra_mmu_context.h"
+#if defined(__aarch64__)
+#include "fenestra_nor_cpu_native.h"
+#endif
 static uintptr_t mapping_state(FxPlatformOwner *o) {
     const FxNamedBinding *b=fx_platform_find(o,"rtos.mmu.context");
     return b && b->kind==FX_BIND_TABLE && b->bytes>=0x39u?(uintptr_t)b->address:0;
@@ -35,11 +38,14 @@ static void mapping_view(const MappingBackend *b,FxNativeMmuContext *view) {
     /* Original operations use root/pool pointers and physical_pool. The view
      * is not installed in TTBR; physical_root is never used for these calls. */
 }
-static void mapping_commit(const MappingBackend *b,const FxNativeMmuContext *view) {
-    /* Allocations can survive an error. Copy every allocator bitmap byte,
-     * never the selected root, mode flag or another task's context fields. */
+static void mapping_commit(const MappingBackend *b,const FxNativeMmuContext *before,const FxNativeMmuContext *view) {
+    /* Only OR newly allocated table bits back so concurrent MMU writers or
+     * NOR overlay splits are never clobbered. */
     FxNativeMmuContext *source=(void *)b->state;
-    memcpy(source->allocated,view->allocated,sizeof(source->allocated));
+    for(uint32_t k=0u;k<sizeof(source->allocated);++k) {
+        uint8_t added=(uint8_t)(view->allocated[k]&~before->allocated[k]);
+        if(added)source->allocated[k]|=added;
+    }
 }
 static int32_t mapping_translate(const MappingBackend *b,uint64_t va,uint64_t *pa) {
     if(!b->root)return ((int32_t (*)(uint64_t,uint64_t *))native(b->owner,"rtos.mmu.translate"))(va,pa);
@@ -64,11 +70,31 @@ static uint32_t mapping_protection_attributes(uint32_t attributes) {
 static int32_t mapping_mutate(const MappingBackend *b,uint32_t op,uint64_t va,uint64_t bytes,uint64_t pa,uint32_t attributes) {
     FxNativeMmuContext view;int32_t code;
     if(b->root || mapping_root_capable(b->owner)) {
-        mapping_view(b,&view);
+        FxNativeMmuContext before;
+        mapping_view(b,&view);before=view;
+        uint64_t tok=0u;
+#if defined(__aarch64__)
+        FxNativeMmuContext *source=(void *)b->state;
+        uintptr_t spin_try=native(b->owner,"rtos.spinlock.try-lock");
+        uintptr_t spin_unlock=native(b->owner,"rtos.spinlock.unlock");
+        if(spin_try && spin_unlock) {
+            tok=fx_native_mmu_lock_enter((int32_t (*)(void *))spin_try,source,&view);
+            if(tok>>63)return (int32_t)(int64_t)tok;
+        }
+#endif
         if(op==FX_MAPPING_MAP)code=((int32_t (*)(void *,uint64_t,uint64_t,uint64_t,uint32_t,uint32_t,int32_t))native(b->owner,"rtos.mmu.context.map"))(&view,va,bytes,pa,attributes&0x9fffffffu,0u,-1);
         else if(op==FX_MAPPING_PROTECT)code=((int32_t (*)(void *,uint64_t,uint64_t,uint32_t,uint32_t,int32_t))native(b->owner,"rtos.mmu.context.protect"))(&view,va,bytes,mapping_protection_attributes(attributes),0u,-1);
         else code=((int32_t (*)(void *,uint64_t,uint64_t,uint32_t,int32_t))native(b->owner,"rtos.mmu.context.unmap"))(&view,va,bytes,0u,-1);
-        mapping_commit(b,&view);return code;
+#if defined(__aarch64__)
+        if(tok) {
+            int64_t ur=fx_native_mmu_lock_leave(tok,(int32_t (*)(void *))spin_unlock,source,&view);
+            if(!code && ur)code=(int32_t)ur;
+            return code;
+        }
+#else
+        (void)tok;
+#endif
+        mapping_commit(b,&before,&view);return code;
     }
     if(op==FX_MAPPING_MAP)return ((int32_t (*)(uint64_t,uint64_t,uint64_t,uint32_t))native(b->owner,"rtos.mmu.map"))(va,bytes,pa,attributes&0x9fffffffu);
     if(op==FX_MAPPING_PROTECT)return ((int32_t (*)(uint64_t,uint64_t,uint32_t))native(b->owner,"rtos.mmu.protect"))(va,bytes,(attributes&0x9fffffffu)|0x20000000u);
@@ -98,7 +124,7 @@ static FxResult mapping_locked(FxPlatformOwner *o,Resources *s,uint32_t op,uint3
     uintptr_t invalidate=native(o,"rtos.mmu.invalidate");if(!invalidate || !native(o,"rtos.mmu.translate"))return FX_CAPABILITY;
     MappingBackend b;Mapping *m=0;FxResult result;
     if(op==FX_MAPPING_MAP) {
-        if(r->handle || !r->bytes || r->bytes>1024u*1024u || ((r->address|r->physical|r->bytes)&4095u) ||
+        if(r->handle || !r->bytes || r->bytes>64u*1024u*1024u || ((r->address|r->physical|r->bytes)&4095u) ||
            r->address>UINT64_C(0x8000000000)-r->bytes || r->physical>UINT64_C(0x1000000000)-r->bytes)return FX_BOUNDS;
         result=mapping_backend(o,root,&b);if(result!=FX_OK)return result;
         if(!root && mapping_private(b.state))return FX_STATE;
@@ -157,7 +183,7 @@ static FxResult mapping_call(FxPlatformOwner *o,Resources *s,const FxServiceRequ
     if(op==FX_MAPPING_QUERY) {
         if(q->bytes || q->arg[3])return FX_ARGUMENT;
         FxMappingInfo info={.abi=1u,.bytes=sizeof(info),.operations=0x7eu,.capacity=fx_slot_pool_limit(&s->mapping),
-            .max_bytes=1024u*1024u,.page_bytes=4096u,.private_roots=mapping_private(state)};
+            .max_bytes=64u*1024u*1024u,.page_bytes=4096u,.private_roots=mapping_private(state)};
         if(mapping_root_capable(o))info.operations|=(1u<<FX_MAPPING_MAP_ROOT)|(1u<<FX_MAPPING_TRANSLATE_ROOT);
         if(native(o,"rtos.spinlock.try-lock") && native(o,"rtos.spinlock.unlock"))
             info.operations|=(1u<<FX_MAPPING_MAP_LOCKED)|(1u<<FX_MAPPING_TRANSLATE_LOCKED);

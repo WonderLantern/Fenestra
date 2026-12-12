@@ -2,7 +2,7 @@
 
 ## Connection and identity
 
-Start the camera normally, activate Fenestra as needed, and enable USB Debug. Host tools use native PTP vendor operations. No external root-shell utility or replacement Windows camera driver is required. Importing a Python module does not open a device; an explicit CLI command establishes the connection.
+Start the camera normally and enable `USB Debug` in the Fenestra menu. `USB Debug` is **decoupled from module activation** on both `zr-c110` and `z9-c532` — it can be toggled on and polled by the persistent port worker even when `Enable` is `Off` or the camera is in `Safe mode` (`B_<TAG6>.FLG`), while `zr-c110` module-specific demo diagnostics return `FX_PTP_CLOSED` whenever no module runtime is active. Host tools use native PTP vendor operations. No external root-shell utility or replacement Windows camera driver is required. Importing a Python module does not open a device; an explicit CLI command establishes the connection.
 
 Windows uses WPD; Linux uses PyUSB/libusb. Install `requirements-host.txt`. On Windows, COM type libraries are loaded from the system directory and generated caches go under the source tree's `build/` directory. Linux requires device access permissions. The tools do not automatically detach kernel drivers or close unrelated PTP sessions.
 
@@ -22,15 +22,31 @@ A disconnect or mismatched reply can leave execution status unknown. Query retai
 
 ## RTOS
 
-`host/ptp_rtos.py` supports registers, address translation, memory reads and writes, dumps, native execution, shell/call operations and job management. Consult `--help` for arguments. Addresses accept hexadecimal notation.
+`host/ptp_rtos.py` supports registers, address translation, memory reads and writes, dumps, native execution, shell/call operations and job management. Consult `--help` for arguments. Addresses accept hexadecimal notation. `fx_rtos_read` and `fx_rtos_debug` probe each 4 KiB page via `fx_translation_probe()` before dereferencing, returning `FX_PTP_ARGUMENT` cleanly on unmapped pages instead of faulting EL1.
 
 ```sh
 python host/ptp_rtos.py registers
 python host/ptp_rtos.py status
 python host/ptp_rtos.py execute --line "echo Fenestra"
+python host/ptp_rtos.py load-exec --binary build/my_probe.bin --arg 0x1 --arg 0x2
+python host/ptp_rtos.py bin-list
+python host/ptp_rtos.py bin-free --slot 0
 ```
 
-MMIO reads can have device side effects. Native calls require the correct ABI, execution context, locks and object lifetime. Debug privileges do not establish a boundary that prevents Flash writes.
+### Programmable USB Debug binary loader (`op = 9`)
+
+To keep default camera Ports compact (~30 KiB headroom on `zr-c110` instead of embedding redundant hardcoded trace hooks), legacy `--sensor-trace` and `--event-trace` hooks are **off by default** in `fenestra.py dist` (still opt-in for custom `card-port` / `build_c110_menu.py` builds). Instead, PTP query `7` (`FX_PTP_RTOS_MONITOR`) exposes a lightweight 4-slot executable binary loader (`op = 9`, advertised by capability bit `6` / `0x40` in `FXT1`, `max_bytes = 1 MiB` per slot) on **both** `zr-c110` and `z9-c532`:
+
+- `subop = 0` (`INFO`): returns slot count, max size, page size, active count, and per-slot address/span/bytes/state (`0` `empty`, `1` `rw`, `2` `rx`, `3` `dirty`).
+- `subop = 1` (`ALLOC`): refuses with `FX_PTP_BUSY` when the RTOS debug state is `closed`/revoked; allocates `span + 4096` bytes to page-isolate the 4 KiB-aligned `[aligned, aligned + span)` region (`bytes <= 1 MiB`) from neighboring stock heap metadata, and checks that every 4 KiB page in `span` is writable (`(attr & 1) == 0`) and shares uniform base MMU attributes before recording `orig_attr`. Upload binary chunks with standard `op = 3` (`write`).
+- `subop = 2` (`PREPARE`): refuses with `FX_PTP_BUSY` while any debug job is running or `closed`/revoked; optionally verifies IEEE CRC-32 (`flags & 1`), updates all SMP MMU roots under `fx_native_mmu_lock` to RX (default) or RWX (`flags & 2`), invalidates TLBs, cleans D-cache (`dc cvau`), and executes `dsb ish; ic ialluis; dsb ish; isb`. If `mmu_protect` fails partway through pages or SMP MMU roots, the slot transitions to `dirty` (`3`) and TLBs are invalidated so callers do not execute a half-protected region and `FREE` is forced to restore `orig_attr` before releasing heap memory.
+- `subop = 3` (`FREE`): refuses with `FX_PTP_BUSY` while any debug job is queued/running or `closed`/revoked; for `rx` and `dirty` slots, restores `orig_attr` across all SMP MMU roots and invalidates TLBs before returning memory to the heap, marking the slot `dirty` and retaining it if attribute restoration fails (never returning read-only/executable pages to the stock heap).
+
+`host/ptp_rtos.py load-exec` wraps `ALLOC` → chunked upload → `PREPARE` (with mandatory CRC-32 check) → `submit_call` on the dedicated RTOS worker task (capturing `printf` output) → `acknowledge` → `FREE` (pass `--keep` to leave a resident helper loaded across repeated `call` invocations, or `--writable` for self-contained RWX globals). Pre-submit failures (upload, CRC mismatch, or `PREPARE` error) trigger automatic `bin_free(slot)`; post-submit timeouts or disconnects leave the job, output, and slot retained until inspected/freed by the caller.
+
+**Lifetime and serialization contract (`op = 9`):** all PTP requests execute serially on the single polling owner (`fx_ptp_poll()`). Slots are intentionally **not** auto-freed on PTP session disconnect or `fx_rtos_revoke()`, so pages potentially referenced by a revoked worker task or resident helper stay mapped until reboot or an explicit post-quiesce `FREE`. Because `op = 9` runs arbitrary privileged EL1 machine code (equivalent to `op = 3` write + `op = 5 kind = 1` call), firmware cannot detect hooks, saved callbacks, or background tasks spawned inside an uploaded binary; callers loading code that outlives its entry return **must** pass `--keep` and leave the slot allocated until those callbacks/tasks have stopped or the camera reboots.
+
+MMIO reads can have device side effects. Native calls require the correct ABI, execution context, locks and object lifetime. Debug privileges do not establish a boundary that prevents Flash writes. Turning `USB Debug` to `Off` in the Setup menu immediately revokes active USB/Linux debug sessions on both ZR and Z9.
 
 ## Linux agent
 
@@ -42,7 +58,7 @@ python host/ptp_linux.py --agent build/linux-agent/fenestra-agent info
 python host/ptp_linux.py --agent build/linux-agent/fenestra-agent exec -- /bin/uname -a
 ```
 
-Run the builder in Linux or supply an available cross-compiler. It does not select a WSL distribution, container or remote host. Bootstrap checks that `/tmp` is tmpfs before creating a directory there. Access is limited by the native process's UID/GID. The agent provides shell, exec, file and process-memory access under those permissions.
+Run the builder in Linux or supply an available cross-compiler. It does not select a WSL distribution, container or remote host. Bootstrap checks that `/tmp` is tmpfs before creating a directory there. Access is limited by the native process's UID/GID. The agent provides shell, exec, file and process-memory access under those permissions. Once a direct child exits and is reaped (`j->done`), `JOB_CLOSE` closes any remaining inherited pipe descriptors (e.g. held by a background grandchild) so job slots cannot wedge. Ordinary raw `sh` commands that do not reference `memhelper`, `/dev/mem`, or the shared memory window quiesce cleanly on revoke.
 
 ## Observation and pixel data
 
