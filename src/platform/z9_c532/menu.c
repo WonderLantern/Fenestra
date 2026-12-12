@@ -7,6 +7,7 @@ extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
  * lives in ordinary Nikon heap RAM. No ZR addresses or startup event IDs. */
 #include "fenestra_memory.h"
 #include "fenestra_nvm_guard.h"
+#include "fenestra_startup_ui.h"
 #include "fenestra_native_menu.h"
 #include "fenestra_native_text.h"
 #include "fenestra_native_ui_callbacks.h"
@@ -357,8 +358,7 @@ static uint32_t page_opened(void *context) {
         else if(row==0x7ff5u) {
             value=TEXT+10u;
             uint32_t phase=atomic_load(&s->startup.phase);
-            enabled=!atomic_load(&s->shutdown) && !atomic_load(&s->startup.shutdown) &&
-                (phase==FX_STARTUP_READY || phase==FX_STARTUP_ARMED || phase==FX_STARTUP_RUNNING);
+            enabled=fx_startup_enable_interactive(atomic_load(&s->shutdown) || atomic_load(&s->startup.shutdown),phase);
         } else if(row==0x7ff7u) {
             value=TEXT+(atomic_load(&s->ptp.enabled)?14u:15u);
             enabled=fx_z9_menu_ptp_active();
@@ -366,6 +366,9 @@ static uint32_t page_opened(void *context) {
         } else if(row==0x7ff8u) {
             value=TEXT+(!atomic_load(&s->safe_format_off)?14u:15u);
             enabled=1;
+        } else if(row==0x7ffau) {
+            value=TEXT+(fx_port_nvm_guard_active()?3u:13u);
+            enabled=0;
 #endif
         } else if(row==0x7ff9u) {
             enabled=!atomic_load(&s->shutdown) && !atomic_load(&s->startup.shutdown) &&
@@ -396,7 +399,7 @@ static void refresh_core(State *s) {
             void *row=FN(FX_PORT_GUI_FIND_ROW,void *(*)(uint32_t,void *))(rows[i].word[6],content);
             if(!row)continue;
             FN(FX_PORT_GUI_MARK_DIRTY,void (*)(void *,uint32_t))(row,1u);
-            if(rows[i].word[6]==0x7ff5u || rows[i].word[6]==0x7ff7u || rows[i].word[6]==0x7ff8u) {
+            if(rows[i].word[6]==0x7ff5u || rows[i].word[6]==0x7ff7u || rows[i].word[6]==0x7ff8u || rows[i].word[6]==0x7ffau) {
                 void *value=FN(FX_PORT_GUI_ROW_CHILD,void *(*)(void *,uint32_t))(row,FX_PORT_GUI_VALUE_CHILD_ID);
                 if(value)FN(FX_PORT_GUI_MARK_DIRTY,void (*)(void *,uint32_t))(value,1u);
             }
@@ -800,7 +803,8 @@ static void loader(void *context) {
 #endif
         uint32_t old_phase=atomic_load(&s->startup.phase),old_desired=atomic_load(&s->startup.desired),
             old_error=atomic_load(&s->startup.error),old_abnormal=atomic_load(&s->startup.abnormal_flag),
-            old_mphase=atomic_load(&s->phase);
+            old_cfg_err=atomic_load(&s->startup.config_error),old_cmd=atomic_load(&s->startup.command),
+            old_mphase=atomic_load(&s->phase),old_nvm=(uint32_t)fx_port_nvm_guard_active();
         fx_startup_service_tick(&s->startup);
         if (!atomic_load_explicit(&s->boot_settled, memory_order_relaxed)) {
             uint32_t cur_phase = atomic_load_explicit(&s->startup.phase, memory_order_acquire);
@@ -835,7 +839,8 @@ static void loader(void *context) {
         if(!atomic_load(&s->startup.shutdown) &&
            (old_phase!=atomic_load(&s->startup.phase) || old_desired!=atomic_load(&s->startup.desired) ||
             old_error!=atomic_load(&s->startup.error) || old_abnormal!=atomic_load(&s->startup.abnormal_flag) ||
-            old_mphase!=atomic_load(&s->phase)))refresh_core(s);
+            old_cfg_err!=atomic_load(&s->startup.config_error) || old_cmd!=atomic_load(&s->startup.command) ||
+            old_mphase!=atomic_load(&s->phase) || old_nvm!=(uint32_t)fx_port_nvm_guard_active()))refresh_core(s);
         (void)fx_z9_task_delay_ticks(10u);
     }
 }
@@ -843,9 +848,10 @@ static uint32_t enable_toggle(void *p) {
     (void)p;State *s=state();
     if(!s || atomic_load(&s->shutdown) || atomic_load(&s->startup.shutdown))return 1u;
     uint32_t phase=atomic_load(&s->startup.phase);
-    if(phase!=FX_STARTUP_READY && phase!=FX_STARTUP_ARMED && phase!=FX_STARTUP_RUNNING)return 1u;
+    if(!fx_startup_enable_interactive(0,phase))return 1u;
     uint32_t cmd=(atomic_load(&s->startup.desired)&FX_STARTUP_AUTO)?FX_START_AUTO_OFF:FX_START_AUTO_ON;
     (void)fx_startup_service_request(&s->startup,cmd);
+    refresh_core(s);
     return 1u;
 }
 static uint32_t reset_settings(void *p) {
@@ -855,6 +861,7 @@ static uint32_t reset_settings(void *p) {
        atomic_load(&s->startup.error)!=(uint32_t)FX_INTEGRITY)
         return 1u;
     (void)fx_startup_service_request(&s->startup,FX_START_RESET);
+    refresh_core(s);
     return 1u;
 }
 static uint32_t usb_toggle(void *p) {
@@ -978,6 +985,9 @@ static void try_install_menu(void) {
     uintptr_t callbacks[5] = {(uintptr_t)page_opened, (uintptr_t)fx_native_ui_page_close, UINT64_C(0x403b2748),
                               (uintptr_t)noop, (uintptr_t)noop};
     FxNativeEntry core[] = {{TEXT + 12u, 0x7ff5u, 0, 1, (uintptr_t)enable_toggle, profile.stay},
+#ifdef FX_CARD_PORT_INPUTS
+                            {TEXT + 2u, 0x7ffau, 0, 1, (uintptr_t)noop, profile.stay},
+#endif
                             {TEXT + 11u, 0x7ff4u, 1, 0, (uintptr_t)manage_modules, FX_NATIVE_MANAGER_PAGE_BASE},
                             {TEXT + 20u, 0x7ff7u, 0, 1, (uintptr_t)usb_toggle, profile.stay},
 #ifdef FX_CARD_PORT_INPUTS
@@ -1088,10 +1098,10 @@ static void fx_z9_menu_text_impl(int32_t language, int32_t id, const uint16_t **
             LABEL("WonderLantern");
             break;
         case 2:
-            LABEL("Activate");
+            LABEL("Settings");
             break;
         case 3:
-            LABEL("Status");
+            LABEL("Volatile");
             break;
         case 4:
             LABEL("Back");
@@ -1103,6 +1113,7 @@ static void fx_z9_menu_text_impl(int32_t language, int32_t id, const uint16_t **
             LABEL("Modules");
             break;
         case 12:LABEL("Enable");break;
+        case 13:LABEL("Normal");break;
         case 14:LABEL("On");break;
         case 15:LABEL("Off");break;
         case 16:LABEL("Reset settings");break;
@@ -1117,21 +1128,29 @@ static void fx_z9_menu_text_impl(int32_t language, int32_t id, const uint16_t **
         case 10: {
             uint32_t boot=atomic_load(&s->startup.phase);
             uint32_t desired=atomic_load(&s->startup.desired);
-            uint32_t abnormal=atomic_load(&s->startup.abnormal_flag);
             uint32_t act=atomic_load(&s->activation);
             uint32_t mphase=atomic_load(&s->phase);
-            if(atomic_load(&s->shutdown) || atomic_load(&s->startup.shutdown)){LABEL("Stopping");break;}
-            if(boot==FX_STARTUP_UNCHECKED){LABEL("Checking card");break;}
-            if(boot==FX_STARTUP_IO_ERROR){LABEL("Card error");break;}
-            if(act && mphase>=3u){LABEL("Error");break;}
-            if(act && mphase==2u){
-                if(desired&FX_STARTUP_AUTO){LABEL("On");}else{LABEL("Next Off");}
-                break;
+            uint32_t cmd=atomic_load(&s->startup.command);
+            FxEnableState st=fx_startup_enable_state(
+                atomic_load(&s->shutdown) || atomic_load(&s->startup.shutdown),
+                boot,desired,atomic_load(&s->startup.abnormal_flag),
+                cmd==FX_START_AUTO_ON || cmd==FX_START_AUTO_OFF || cmd==FX_START_RESET,
+                atomic_load(&s->startup.config_error),
+                act && mphase<2u,act && mphase==2u,act && mphase>=3u);
+            switch(st) {
+            case FX_ENABLE_STOPPING:LABEL("Stopping");break;
+            case FX_ENABLE_CHECKING_CARD:LABEL("Checking card");break;
+            case FX_ENABLE_CARD_ERROR:LABEL("Card error");break;
+            case FX_ENABLE_SAVING:LABEL("Saving");break;
+            case FX_ENABLE_SAVE_ERROR:LABEL("Save error");break;
+            case FX_ENABLE_ERROR:LABEL("Error");break;
+            case FX_ENABLE_LOADING:LABEL("Loading");break;
+            case FX_ENABLE_ON:LABEL("On");break;
+            case FX_ENABLE_NEXT_OFF:LABEL("Next Off");break;
+            case FX_ENABLE_SAFE_MODE:LABEL("Safe mode");break;
+            case FX_ENABLE_NEXT_ON:LABEL("Next On");break;
+            default:LABEL("Off");break;
             }
-            if(boot==FX_STARTUP_ARMED || (act && mphase<2u)){LABEL("Loading");break;}
-            if(desired&FX_STARTUP_AUTO){LABEL("Next On");break;}
-            if(abnormal){LABEL("Safe mode");break;}
-            LABEL("Off");
             break;
         }
         default:

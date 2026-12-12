@@ -11,7 +11,7 @@ from build_card_loader import LOADER, RESERVATION_END, branch, native_inputs
 from card_payload import ADDRESS, pack
 from card_port_inputs import LINK_ROOT, SYMBOL
 from file_io import sha
-from platform_profiles import BASE, PROFILES as TARGETS, ROOT, boot_filename, firmware_tag, load, port_target_tag
+from platform_profiles import BASE, PROFILES as TARGETS, ROOT, boot_filename, firmware_tag, load, port_target_tag, target_build_descriptor
 
 PAGE = 4096
 HEADER = struct.Struct('<4I32s32s17Q')
@@ -151,16 +151,16 @@ def sha_from_elf(out):
 
 
 def native_link(target,firmware,out,*,native_capture=True,sensor_trace=False,event_trace=False):
-    script = 'build_c110_menu.py' if target=='zr-c110' else 'build_z9_core.py'
+    desc = target_build_descriptor(target)
     features = []
-    if target=='zr-c110':
-        if native_capture:
-            features.append('--native-capture')
+    if desc['supports_native_capture'] and native_capture:
+        features.append('--native-capture')
+    if desc['supports_trace_hooks']:
         if sensor_trace:
             features.append('--sensor-trace')
         if event_trace:
             features.append('--event-trace')
-    run(sys.executable,'-B',ROOT/'host'/script,'--firmware',firmware,'--output-dir',out,
+    run(sys.executable,'-B',ROOT/'host'/desc['builder'],'--firmware',firmware,'--output-dir',out,
         '--card-port-inputs',*features)
     return json.loads((out/'port-inputs.json').read_bytes())
 
@@ -218,10 +218,12 @@ def make_port_source(out,plan,core,original,boot_site):
     nor_layout=decode_layout(original,TARGETS[target]['nor_layout_offset'],BASE)
     [code_end]=[row['mapped_end'] for row in nor_layout if row['name']=='SOLID']
     nor_end=nor_layout[-1]['mapped_end']
+    desc=target_build_descriptor(target)
     displaced_16=set(DISPLACED_SITES[target].values())
-    if target=='zr-c110':
-        from c110_capture_trampolines import HOOKS as CAP_HOOKS, RUNTIME_HOOKS as CAP_RUNTIME_HOOKS
-        displaced_16.update(addr for addr,_ in (*CAP_HOOKS.values(),*CAP_RUNTIME_HOOKS.values()))
+    if desc['capture_trampolines_module']:
+        import importlib
+        cap_mod=importlib.import_module(desc['capture_trampolines_module'])
+        displaced_16.update(addr for addr,_ in (*cap_mod.HOOKS.values(),*cap_mod.RUNTIME_HOOKS.values()))
     functions=TARGETS[target]['functions']
     tables=TARGETS[target]['tables']
     routes=[*routes,
@@ -485,9 +487,10 @@ def build_port(target,firmware,core_dir,destination,*,native_capture=True,sensor
     at=core['port_address']
     safe_fmt_port=(out/'card_safe_format_port.c').relative_to(ROOT).as_posix()
     nvm_guard_port=(out/'card_nvm_guard_port.c').relative_to(ROOT).as_posix()
+    desc=target_build_descriptor(target)
     image,table=link(out,'port',(source,imports,'src/card_boot_native.c','src/card_port_install.c',
         'src/card_safe_format.c',safe_fmt_port,'src/nvm_guard.c',nvm_guard_port),
-        at,'fx_card_port_install',objects=objects,defines=(f'FX_BOOT_ZR={int(target=="zr-c110")}',),
+        at,'fx_card_port_install',objects=objects,defines=(f'FX_BOOT_ZR={int(bool(desc["boot_is_zr"]))}',),
         flags=('--gc-sections',*plan['roots'],*definitions,f'--defsym=__fx_core_code_begin={ADDRESS:#x}'),
         tail='__fx_core_code_end = .; __fx_c110_code_end = .;')
     entries=tuple(table[name][0] for name in ('fx_card_port_install','fx_card_port_attach',dispatch,*IMPORTS))

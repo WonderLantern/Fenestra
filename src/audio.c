@@ -55,49 +55,57 @@ FxResult fx_audio_provider(void *context, const FxProviderClient *owner, uint64_
             r = FX_ARGUMENT;
             goto done;
         }
-        /* Query device capabilities only for QUERY and OPEN so transient/fault
-         * query failures cannot block STOP or CLOSE of an already-owned device (AUDIO-01). */
-        r = d->driver.query(d->driver.context, &info);
-        if (r != FX_OK)
-            goto done;
         FxAudioOpen p;
         memcpy(&p, data, sizeof(p));
-        if (d->owner && memcmp(&d->request, &p, sizeof(p))) {
-            r = FX_BUSY;
-            goto done;
+        if (d->owner) {
+            /* Continuation of an already-validated pending OPEN: skip driver.query()
+             * and stream_lookup() so transient capability-probe failures during
+             * asynchronous device bring-up cannot stall continuation (AUDIO-03). */
+            if (memcmp(&d->request, &p, sizeof(p))) {
+                r = FX_BUSY;
+                goto done;
+            }
+            r = d->driver.open(d->driver.context, &d->request, d->stream);
+            d->state = r == FX_OK ? FX_AUDIO_OPENED : r == FX_BUSY ? FX_AUDIO_OPENING : FX_AUDIO_FAILED;
+        } else {
+            /* Query device capabilities only for QUERY and initial OPEN so transient/fault
+             * query failures cannot block continuation, STOP, or CLOSE (AUDIO-01, AUDIO-03). */
+            r = d->driver.query(d->driver.context, &info);
+            if (r != FX_OK)
+                goto done;
+            uint32_t sample = fx_audio_sample_bytes(p.format.format);
+            if (p.reserved || !sample || !(info.formats & (1u << p.format.format)) || !p.direction ||
+                (p.direction & (p.direction - 1u)) || !(info.directions & p.direction) || !p.format.channels ||
+                p.format.channels > info.channels_max || p.format.rate < info.rate_min ||
+                p.format.rate > info.rate_max || p.format.period_frames < info.period_min ||
+                p.format.period_frames > info.period_max) {
+                r = FX_ARGUMENT;
+                goto done;
+            }
+            FxStreamInfo stream;
+            if (!d->stream_lookup) {
+                r = FX_CAPABILITY;
+                goto done;
+            }
+            r = d->stream_lookup(d->lookup_context, p.stream, &stream);
+            if (r != FX_OK)
+                goto done;
+            uint64_t n = (uint64_t)p.format.channels * p.format.period_frames * sample;
+            if (stream.owner != owner->owner || stream.generation != owner->generation || n > stream.payload) {
+                r = FX_BOUNDS;
+                goto done;
+            }
+            /* Retain BEFORE entering a driver: even an error can leave an async
+             * hardware reference. Only an acknowledged CLOSE releases this owner. */
+            d->owner = owner->owner;
+            d->generation = owner->generation;
+            d->stream = (void *)(uintptr_t)stream.address;
+            d->format = p.format;
+            d->request = p;
+            d->state = FX_AUDIO_OPENING;
+            r = d->driver.open(d->driver.context, &p, d->stream);
+            d->state = r == FX_OK ? FX_AUDIO_OPENED : r == FX_BUSY ? FX_AUDIO_OPENING : FX_AUDIO_FAILED;
         }
-        uint32_t sample = fx_audio_sample_bytes(p.format.format);
-        if (p.reserved || !sample || !(info.formats & (1u << p.format.format)) || !p.direction ||
-            (p.direction & (p.direction - 1u)) || !(info.directions & p.direction) || !p.format.channels ||
-            p.format.channels > info.channels_max || p.format.rate < info.rate_min ||
-            p.format.rate > info.rate_max || p.format.period_frames < info.period_min ||
-            p.format.period_frames > info.period_max) {
-            r = FX_ARGUMENT;
-            goto done;
-        }
-        FxStreamInfo stream;
-        if (!d->stream_lookup) {
-            r = FX_CAPABILITY;
-            goto done;
-        }
-        r = d->stream_lookup(d->lookup_context, p.stream, &stream);
-        if (r != FX_OK)
-            goto done;
-        uint64_t n = (uint64_t)p.format.channels * p.format.period_frames * sample;
-        if (stream.owner != owner->owner || stream.generation != owner->generation || n > stream.payload) {
-            r = FX_BOUNDS;
-            goto done;
-        }
-        /* Retain BEFORE entering a driver: even an error can leave an async
-         * hardware reference. Only an acknowledged CLOSE releases this owner. */
-        d->owner = owner->owner;
-        d->generation = owner->generation;
-        d->stream = (void *)(uintptr_t)stream.address;
-        d->format = p.format;
-        d->request = p;
-        d->state = FX_AUDIO_OPENING;
-        r = d->driver.open(d->driver.context, &p, d->stream);
-        d->state = r == FX_OK ? FX_AUDIO_OPENED : r == FX_BUSY ? FX_AUDIO_OPENING : FX_AUDIO_FAILED;
     } else {
         if (d->owner != owner->owner || d->generation != owner->generation) {
             r = FX_STATE;

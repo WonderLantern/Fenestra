@@ -190,14 +190,23 @@ static uint32_t clear_tree(const FxSafeFormatIO *io, SafeFormatWork *w, const ch
             if (!join_path(w->scratch, cur, w->files[i])) return FX_SAFE_FORMAT_ERROR;
             if (!fx_safe_format_path_allowed(w->scratch, io->media_dirs, io->media_dir_count))
                 return FX_SAFE_FORMAT_ERROR;
-            if ((w->file_attr[i] & 0x01u) && io->setattr)
+            int cleared_attr = 0;
+            if ((w->file_attr[i] & 0x01u) && io->setattr) {
                 (void)io->setattr(w->scratch, 0u);
+                cleared_attr = 1;
+            }
             uint32_t ur = io->unlink(w->scratch);
             if (ur != 0u && io->setattr) {
                 (void)io->setattr(w->scratch, 0u);
+                cleared_attr = 1;
                 ur = io->unlink(w->scratch);
             }
-            if (ur != 0u) return ur;
+            if (ur != 0u) {
+                /* Best-effort restoration of prior FAT attributes when unlink fails (FS-14). */
+                if (cleared_attr && w->file_attr[i] != 0u && io->setattr)
+                    (void)io->setattr(w->scratch, w->file_attr[i]);
+                return ur;
+            }
         }
         if (file_count > 0u) continue;
 

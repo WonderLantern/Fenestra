@@ -15,7 +15,7 @@ typedef struct {
 typedef struct {
     FxStartup journal;FxStartupIO io;FxStartupBackend backend;
     _Atomic uint32_t command,shutdown,cleanup_window,shutdown_done,inspect_requested;
-    _Atomic uint32_t phase,desired,error,abnormal_flag;
+    _Atomic uint32_t phase,desired,error,abnormal_flag,config_error;
     uint32_t inspect_attempts,automatic_attempted;
 } FxStartupService;
 void fx_startup_service_init(FxStartupService *,uint32_t identity,FxStartupBackend);

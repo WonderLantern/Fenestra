@@ -73,12 +73,16 @@ static void worker(void *argument) {
             if((command==FX_BOOT_INSPECT || inspect) && (s->journal.phase==FX_STARTUP_UNCHECKED || s->journal.phase==FX_STARTUP_IO_ERROR))
                 (void)fx_startup_inspect(&s->journal,&s->io);
             if(command==FX_BOOT_RESET && s->journal.phase==FX_STARTUP_IO_ERROR && s->journal.error==FX_INTEGRITY) {
-                if(fx_startup_reset(&s->journal,&s->io,FX_STARTUP_DEMO)==FX_OK)
+                if(fx_startup_reset(&s->journal,&s->io,FX_STARTUP_DEMO)==FX_OK) {
                     s->automatic_attempted=1u;
+                    atomic_store_explicit(&s->config_error,0u,memory_order_release);
+                }
             }
-            if(command==FX_BOOT_AUTO_TOGGLE || command==FX_BOOT_DEMO_TOGGLE)
-                (void)fx_startup_configure(&s->journal,&s->io,s->journal.desired^
+            if(command==FX_BOOT_AUTO_TOGGLE || command==FX_BOOT_DEMO_TOGGLE) {
+                FxResult cr=fx_startup_configure(&s->journal,&s->io,s->journal.desired^
                     (command==FX_BOOT_AUTO_TOGGLE?FX_STARTUP_AUTO:FX_STARTUP_DEMO));
+                atomic_store_explicit(&s->config_error,(uint32_t)cr,memory_order_release);
+            }
             if(s->journal.phase==FX_STARTUP_ARMED) {
                 uint32_t phase=s->core_phase(s->context);
                 if(phase>=2u && phase<=4u)fx_startup_running(&s->journal);
@@ -86,6 +90,7 @@ static void worker(void *argument) {
             } else if(s->journal.phase==FX_STARTUP_RUNNING && s->core_phase(s->context)==5u)
                 s->journal.error=FX_INTEGRITY;
             if(command || inspect || atomic_load(&s->phase)!=s->journal.phase ||
+               atomic_load(&s->error)!=(uint32_t)s->journal.error ||
                atomic_load(&s->abnormal_flag)!=s->journal.abnormal_flag)publish(s);
         }
         uint32_t delay=(ptp && fx_c110_menu_ptp_active() &&

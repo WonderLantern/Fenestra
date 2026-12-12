@@ -1,4 +1,4 @@
-"""Unit tests for simplified boot.flag / Auto activate startup journal semantics."""
+"""Unit tests for simplified boot.flag / Enable startup journal semantics."""
 import shutil
 import subprocess
 import tempfile

@@ -19,6 +19,8 @@ from platform_profiles import (
     ROOT,
     SHARED_BOOT_FILENAME,
     load,
+    target_build_descriptor,
+    validate_target_descriptors,
     validate_unique_firmware_tags,
 )
 from zplugin import build_target_zplugin
@@ -36,56 +38,55 @@ def build_embedded(
     out = Path(output).resolve()
     if not out.is_relative_to(ROOT / 'build') or out == ROOT / 'build' or out.exists():
         raise ValueError('choose a new output directory beneath build/')
-    validate_unique_firmware_tags()
+    validate_target_descriptors()
     profile, original = load(target, firmware)
-    # Stage the normalized stock application image inside a sibling temp or pass directly if size==bytes;
-    # all underlying builders call platform_profiles.load() which handles EG, 128 MiB P0, and EG+CRC16.
+    desc = target_build_descriptor(target)
     fw_arg = str(Path(firmware).resolve(strict=True))
-    if target == 'zr-c110':
-        command = [
-            'build_c110_menu.py', '--firmware', fw_arg, '--output-dir', str(out),
-            '--native-capture',
-        ]
+    command = [desc['builder'], '--firmware', fw_arg, '--output-dir', str(out)]
+    if desc['supports_native_capture']:
+        command.append('--native-capture')
+    if desc['supports_trace_hooks']:
         if sensor_trace:
             command.append('--sensor-trace')
         if event_trace:
             command.append('--event-trace')
-        candidate_path = out / 'c110-menu.snapshot'
-    elif target == 'z9-c532':
-        command = ['build_z9_core.py', '--firmware', fw_arg, '--output-dir', str(out)]
-        candidate_path = out / 'z9-core.main'
-    else:
-        raise ValueError(f'unknown target {target!r}')
+    candidate_path = out / desc['candidate_file']
 
-    subprocess.run([sys.executable, '-B', str(ROOT / 'host' / command[0]), *command[1:]], cwd=ROOT, check=True)
-    subprocess.run([
-        sys.executable, '-B', str(ROOT / 'host/verify_platform_build.py'),
-        '--target', target, '--firmware', fw_arg,
-        '--build', str(out), '--output', str(out / 'verification.json'),
-    ], cwd=ROOT, check=True)
+    try:
+        subprocess.run([sys.executable, '-B', str(ROOT / 'host' / command[0]), *command[1:]], cwd=ROOT, check=True)
+        subprocess.run([
+            sys.executable, '-B', str(ROOT / 'host/verify_platform_build.py'),
+            '--target', target, '--firmware', fw_arg,
+            '--build', str(out), '--output', str(out / 'verification.json'),
+        ], cwd=ROOT, check=True)
 
-    candidate = candidate_path.read_bytes()
-    zplugin_name = profile['zplugin']['name']
-    zp = build_target_zplugin(target, original, candidate, out / zplugin_name)
-    receipt = dict(
-        schema='fenestra.anyzcam-embedded/v1',
-        fenestra_version=FENESTRA_VERSION,
-        target=target,
-        model=zp['model'],
-        firmware=zp['firmware_label'],
-        original_sha256=profile['sha256'],
-        candidate_sha256=sha(candidate),
-        zplugin_file=zplugin_name,
-        zplugin_bytes=zp['file_bytes'],
-        zplugin_sha256=zp['file_sha256'],
-        zplugin_records=zp['records'],
-        zplugin_literal_bytes=zp['literal_bytes'],
-        zplugin_touched_units=zp['touched_units'],
-        verification_file='verification.json',
-        flashable=False,
-    )
-    atomic_new(out / 'zplugin.json', (json.dumps(receipt, indent=2) + '\n').encode('utf-8'))
-    return receipt
+        candidate = candidate_path.read_bytes()
+        zplugin_name = profile['zplugin']['name']
+        zp = build_target_zplugin(target, original, candidate, out / zplugin_name)
+        receipt = dict(
+            schema='fenestra.anyzcam-embedded/v1',
+            fenestra_version=FENESTRA_VERSION,
+            target=target,
+            model=zp['model'],
+            firmware=zp['firmware_label'],
+            original_sha256=profile['sha256'],
+            candidate_sha256=sha(candidate),
+            zplugin_file=zplugin_name,
+            zplugin_bytes=zp['file_bytes'],
+            zplugin_sha256=zp['file_sha256'],
+            zplugin_records=zp['records'],
+            zplugin_literal_bytes=zp['literal_bytes'],
+            zplugin_touched_units=zp['touched_units'],
+            verification_file='verification.json',
+            safe_format_protection=False,
+            nvm_persistence_guard=False,
+            flashable=False,
+        )
+        atomic_new(out / 'zplugin.json', (json.dumps(receipt, indent=2) + '\n').encode('utf-8'))
+        return receipt
+    except BaseException:
+        shutil.rmtree(out, ignore_errors=True)
+        raise
 
 
 def build_dist(
@@ -147,13 +148,14 @@ def build_dist(
             loader_zp_dst = plugins_dir / loader_report['zplugin_file']
             atomic_new(loader_zp_dst, loader_zp_src.read_bytes())
 
+            desc = target_build_descriptor(target)
             # 2. Per-firmware Port (FENESTRA/PORTS/P_<TAG6>.BIN) linked against the single shared Core.
             port_dir = work / f'port-{target}'
             port_report = build_card_port(
                 target, fw_resolved, core_dir, port_dir,
-                native_capture=True,
-                sensor_trace=(sensor_trace and target == 'zr-c110'),
-                event_trace=(event_trace and target == 'zr-c110'),
+                native_capture=bool(desc['supports_native_capture']),
+                sensor_trace=bool(sensor_trace and desc['supports_trace_hooks']),
+                event_trace=bool(event_trace and desc['supports_trace_hooks']),
             )
             if port_report['boot_file'] != shared_boot_rel or port_report['boot_sha256'] != shared_boot_sha:
                 raise ValueError(f'shared BOOT.BIN mismatch for {target}')
@@ -167,6 +169,8 @@ def build_dist(
                 file=f'card/{port_rel}',
                 bytes=len(port_raw),
                 sha256=sha(port_raw),
+                safe_format_protection=bool(port_report.get('safe_format_protection')),
+                nvm_persistence_guard=bool(port_report.get('nvm_persistence_guard')),
             ))
 
             plugin_entries.append(dict(
@@ -183,6 +187,8 @@ def build_dist(
                 loader_headroom_bytes=loader_report['loader_headroom_bytes'],
                 requires_card_files=[loader_report['boot_file']],
                 fenestra_install_files=[shared_boot_rel, port_rel],
+                safe_format_protection=bool(port_report.get('safe_format_protection')),
+                nvm_persistence_guard=bool(port_report.get('nvm_persistence_guard')),
             ))
             target_budgets[target] = dict(
                 firmware_tag=port_report['firmware_tag'],
@@ -213,6 +219,8 @@ def build_dist(
                     sha256=emb_report['zplugin_sha256'],
                     records=emb_report['zplugin_records'],
                     touched_units=emb_report['zplugin_touched_units'],
+                    safe_format_protection=False,
+                    nvm_persistence_guard=False,
                 ))
 
         shutil.rmtree(work)

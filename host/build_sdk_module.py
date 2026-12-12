@@ -45,6 +45,15 @@ def main(argv=None):
     p.add_argument('--target', choices=tuple(PROFILES), default='zr-c110')
     p.add_argument('--portable', action='store_true',
                    help='build a cross-target portable EL0 service-ABI .wlm (no --native, FX_SDK_NATIVE, or --nor)')
+    p.add_argument('--feature-id', help='logical cross-body feature ID for <id>.manifest.json (ROAD-01 / ROAD-04)')
+    p.add_argument('--version', default='1.0.0', help='module SemVer version for manifest output (default: 1.0.0)')
+    p.add_argument('--sdk-min', help='minimum Fenestra SDK version for manifest output (default: current SDK)')
+    p.add_argument('--sdk-max', help='exclusive maximum Fenestra SDK version for manifest output')
+    p.add_argument('--requires', action='append', default=[],
+                   help='dependency spec [optional:]<feature_id>[>=min][,<max] or [optional:]service:<name>')
+    p.add_argument('--provides', action='append', default=[], help='named service exported by this module (repeatable)')
+    p.add_argument('--conflicts', action='append', default=[], help='mutually exclusive feature_id (repeatable)')
+    p.add_argument('--emit-manifest', action='store_true', help='write <id>.manifest.json (fenestra.module-manifest/v1)')
     args = p.parse_args(argv)
     if args.required is None:
         args.required = 0x370000 if args.portable else 0x3f0000
@@ -118,23 +127,55 @@ def main(argv=None):
         if args.portable:
             if data[24:56] != PORTABLE_IDENTITY:
                 raise ValueError('portable module identity differs')
-            preflight = None
-            for profile in PROFILES.values():
-                preflight = validate_package(data, bytes.fromhex(profile['module_identity']))
+            preflight_targets = {
+                name: validate_package(data, bytes.fromhex(profile['module_identity']))
+                for name, profile in sorted(PROFILES.items())
+            }
+            preflight = preflight_targets[next(iter(preflight_targets))]
         else:
             if args.target == 'zr-c110':
                 require_module_target(data)
             elif data[24:56] != bytes.fromhex(identity):
                 raise ValueError('module target identity differs')
             preflight = validate_package(data, bytes.fromhex(identity))
+            preflight_targets = {args.target: preflight}
         row.update(sha256=hashlib.sha256(data).hexdigest(), bytes=len(data), portable=bool(args.portable))
         (stage / row['file']).write_bytes(data)
         sources = [source, *support, *libraries, *sorted(dependencies),
                    ROOT / 'host/build_sdk_module.py', ROOT / 'host/pack_module.py', ROOT / 'host/nor_file.py',
                    ROOT / 'host/target_c110.py', ROOT / 'host/module_header.py', ROOT / 'host/platform_profiles.py', ROOT / 'src/memory.c']
         report = dict(modules=[row], target='portable' if args.portable else args.target, portable=bool(args.portable),
-                      preflight=preflight, simd=args.simd, optimize=args.optimize,
+                      preflight=preflight, preflight_targets=preflight_targets, simd=args.simd, optimize=args.optimize,
                       sources={(f.relative_to(ROOT).as_posix() if f.is_relative_to(ROOT) else 'external/' + hashlib.sha256(str(f.parent).encode()).hexdigest()[:12] + '/' + f.name): hashlib.sha256(f.read_bytes()).hexdigest() for f in sources})
+        want_manifest = bool(args.emit_manifest or args.feature_id or args.requires or args.provides or args.conflicts or args.sdk_min or args.sdk_max or args.version != '1.0.0')
+        if want_manifest:
+            from module_manifest import build_manifest, parse_requirement_spec
+            from platform_profiles import FENESTRA_VERSION
+            manifest_nor = [
+                dict(path=d['path'], sha256=d['sha256'].hex() if d['sha256'] else None, optional=bool(d['optional']))
+                for d in (nor_decls or [])
+            ]
+            manifest_doc = build_manifest(
+                package_id=args.id,
+                feature_id=args.feature_id or args.id,
+                version=args.version,
+                target='portable' if args.portable else args.target,
+                file_name=row['file'],
+                entry_abi=2 if args.native else 1,
+                sha256=row['sha256'],
+                byte_size=row['bytes'],
+                required_capabilities=args.required,
+                optional_capabilities=args.optional,
+                sdk_min=args.sdk_min or FENESTRA_VERSION,
+                sdk_max=args.sdk_max,
+                requires=[parse_requirement_spec(s) for s in args.requires],
+                provides_services=args.provides,
+                conflicts=args.conflicts,
+                nor_overlays=manifest_nor,
+            )
+            manifest_file = f'{args.id}.manifest.json'
+            (stage / manifest_file).write_text(json.dumps(manifest_doc, indent=2) + '\n', encoding='utf-8')
+            report['manifest'] = manifest_file
         (stage / 'module.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
         if out.exists() or out.is_symlink():
             raise FileExistsError(f'output directory already exists: {out}')

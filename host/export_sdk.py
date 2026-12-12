@@ -8,8 +8,9 @@ import tempfile
 from platform_profiles import FENESTRA_RELEASE, FENESTRA_VERSION
 
 ROOT=Path(__file__).resolve().parents[1]
-FILES=('LICENSE','EXCEPTIONS.md','NOTICE','src/memory.c','src/stream.c','src/audio.c',
-       'host/build_sdk_module.py','host/pack_module.py','host/nor_file.py','host/module_header.py','host/symbolize_module.py',
+FILES=('LICENSE','EXCEPTIONS.md','NOTICE','docs/compatibility.md',
+       'src/memory.c','src/stream.c','src/audio.c','src/frame_broker.c','src/hud.c',
+       'host/build_sdk_module.py','host/module_manifest.py','host/pack_module.py','host/nor_file.py','host/module_header.py','host/symbolize_module.py',
        'host/target_c110.py','host/platform_profiles.py','targets/nikon-zr.json')
 
 def export(output):
@@ -30,8 +31,11 @@ def export(output):
         '`--native-stack-bytes` / `--user-stack-bytes` for v3 stack sizing, '
         '`--source` for additional C translation units, '
         '`--library` for static archives, `--include-dir` for external headers, and `--debug` for local symbols. '
-        'Include `fenestra_version.h` for version macros, and use `src/stream.c` (`fx_stream_*_bounded`) '
-        'and `src/audio.c` as optional module-side libraries. '
+        'Include `fenestra_version.h` for version/ABI macros (see `docs/compatibility.md`), '
+        'use `src/stream.c` (`fx_stream_*_bounded`), `src/audio.c`, `src/frame_broker.c` (zero-copy multi-consumer leases), '
+        'and `src/hud.c` (interactive shooting HUD over `FxScene`) as optional module-side libraries, and pass '
+        '`--feature-id` / `--requires` / `--provides` / `--conflicts` to emit `fenestra.module-manifest/v1` metadata '
+        'resolved via `host/module_manifest.py`. '
         'Native callbacks and code remain resident until restart.\n'
     ).encode()
     output.parent.mkdir(parents=True,exist_ok=True)

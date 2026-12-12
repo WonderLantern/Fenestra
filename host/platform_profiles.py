@@ -134,6 +134,22 @@ PROFILES={
    FONT_MEASURE_FN=0x408e2050,FONT_SET_LAYOUT_FN=0x408e17dc),
   zplugin=dict(vendor='Nikon',model='ZR',firmware=(1<<16)|10,region='nor-eg',region_id=1,
    base=0x160000,unit_bytes=0x20000,name='zr-fenestra-c110.zplugin',loader_name='zr-fenestra-c110-loader.zplugin'),
+  ptp_identity=(('ZR',),('1.10','V1.10')),
+  card_boot_hooks=(0x4090e1f0,0x40913680,0x40913620),
+  card_capacity=dict(
+   chain=[(0x402e8878,0x4090c41c),(0x4090c45c,0x4090e1c0),(0x4090e210,0x4090fd2c)],
+   loop=0x4090fd7c,error=0x4090e238),
+  capture_provider=dict(name='camera.video.configuration',symbol='fx_c110_capture_resource',
+   version=3,conditional='FX_C110_CAPTURE_EXPERIMENT'),
+  build=dict(
+   builder='build_c110_menu.py',candidate_file='c110-menu.snapshot',candidate_sha_key='sha256',
+   elf_file='menu.elf',bin_file='menu.bin',
+   debug_identity_header='c110_debug_identity.h',debug_identity_symbol='fx_c110_debug_identity',
+   supports_native_capture=True,supports_trace_hooks=True,
+   capture_trampolines_module='c110_capture_trampolines',boot_is_zr=True,
+   verify_mode='c110-menu',
+   native_namespace=dict(root=0xa034dfc20,navigate=0x403bba78,apply=0x403b9c74,prefix='fx_c110',
+    image='c110-menu.snapshot',code='c110-menu.bin')),
   abi_evidence=['docs/porting.md','host/verify_platform_build.py','host/verify_native_namespace.py']),
  'z9-c532':dict(model='Nikon Z9',version='C 5.32',bytes=81823629,
   nor_layout_offset=0x4db9d80,
@@ -207,7 +223,73 @@ PROFILES={
    FONT_MEASURE_FN=0x4088f2a0,FONT_SET_LAYOUT_FN=0x4088ea2c),
   zplugin=dict(vendor='Nikon',model='Z9',firmware=(5<<16)|32,region='nor-eg',region_id=1,
    base=0x160000,unit_bytes=0x20000,name='z9-fenestra-c532.zplugin',loader_name='z9-fenestra-c532-loader.zplugin'),
+  ptp_identity=(('Z 9','Z9'),('5.32','V5.32')),
+  card_boot_hooks=(0x408bb228,0x408c0674,0x408c0614),
+  card_capacity=dict(
+   chain=[(0x402dc99c,0x408b94f8),(0x408b9538,0x408bb1f8),(0x408bb248,0x408bcd54)],
+   loop=0x408bcda4,error=0x408bb270),
+  capture_provider=None,
+  build=dict(
+   builder='build_z9_core.py',candidate_file='z9-core.main',candidate_sha_key='candidate_sha256',
+   elf_file='core.elf',bin_file='core.bin',
+   debug_identity_header='z9_debug_identity.h',debug_identity_symbol='fx_z9_debug_build',
+   supports_native_capture=False,supports_trace_hooks=False,
+   capture_trampolines_module=None,boot_is_zr=False,
+   verify_mode='standard-core',
+   core_hooks=dict(
+    base={0x403d6618:'fx_z9_menu_page',0x4032e57c:'fx_z9_menu_text',
+          0x40d65a98:'fx_z9_system_dispatch',0x403afa44:'fx_z9_menu_navigate'},
+    ptp={0x407e2e0c:('fx_z9_ptp_lookup','fx_z9_ptp_original_lookup'),
+         0x407e1834:('fx_z9_ptp_session','fx_z9_ptp_original_session'),
+         0x4035705c:('fx_z9_ptp_operations','fx_z9_ptp_original_operations')},
+    rtos=(0x40c05714,'fx_z9_rtos_printf','fx_z9_rtos_original_printf')),
+   native_namespace=dict(root=0xa032d5de8,navigate=0x403afa44,apply=0x403adbac,prefix='fx_z9',
+    image='z9-core.main',code='core.bin')),
   abi_evidence=['docs/porting.md','host/verify_platform_build.py','host/verify_native_namespace.py'])}
+
+REQUIRED_BUILD_DESCRIPTOR_KEYS=(
+ 'builder','candidate_file','candidate_sha_key','elf_file','bin_file',
+ 'debug_identity_header','debug_identity_symbol','supports_native_capture',
+ 'supports_trace_hooks','capture_trampolines_module','boot_is_zr',
+ 'verify_mode','native_namespace')
+
+def target_build_descriptor(target:str)->dict:
+    if target not in PROFILES or 'build' not in PROFILES[target]:
+        raise ValueError(f'missing build descriptor for target {target!r}')
+    desc=PROFILES[target]['build']
+    missing=[k for k in REQUIRED_BUILD_DESCRIPTOR_KEYS if k not in desc]
+    if missing:
+        raise ValueError(f'incomplete build descriptor for {target!r}: {missing}')
+    return desc
+
+def validate_target_descriptors(profiles=None)->dict:
+    """Validate that every registered profile declares a complete BUILD-10 target descriptor."""
+    table=PROFILES if profiles is None else profiles
+    validate_unique_firmware_tags(table)
+    out={}
+    for name,cfg in sorted(table.items()):
+        desc=cfg.get('build')
+        if not isinstance(desc,dict):
+            raise ValueError(f'target {name!r} missing build descriptor')
+        missing=[k for k in REQUIRED_BUILD_DESCRIPTOR_KEYS if k not in desc]
+        if missing:
+            raise ValueError(f'target {name!r} build descriptor missing keys: {missing}')
+        if desc['verify_mode']=='standard-core' and 'core_hooks' not in desc:
+            raise ValueError(f'standard-core target {name!r} missing core_hooks')
+        if 'card_boot_hooks' not in cfg or len(cfg['card_boot_hooks'])!=3:
+            raise ValueError(f'target {name!r} missing 3-tuple card_boot_hooks')
+        if 'card_capacity' not in cfg:
+            raise ValueError(f'target {name!r} missing card_capacity')
+        if 'ptp_identity' not in cfg:
+            raise ValueError(f'target {name!r} missing ptp_identity')
+        if desc['verify_mode']=='standard-core' and not desc.get('core_hooks'):
+            raise ValueError(f'target {name!r} standard-core verify_mode requires non-empty core_hooks')
+        ns=desc['native_namespace']
+        for nk in ('root','navigate','apply','prefix','image','code'):
+            if nk not in ns:
+                raise ValueError(f'target {name!r} native_namespace missing {nk!r}')
+        out[name]=desc
+    return out
 
 # Independently observed original dispatcher ABI. These are mid-function
 # instruction windows, never exported as callable named bindings. The source
@@ -243,13 +325,9 @@ def verify_page_namespace(profile,data):
 
 def verify_card_capacity(target,data):
     """Independent original call chain and FCB bound, not a runtime free count."""
-    if target=='zr-c110':
-        chain=[(0x402e8878,0x4090c41c),(0x4090c45c,0x4090e1c0),(0x4090e210,0x4090fd2c)]
-        loop,error=0x4090fd7c,0x4090e238
-    elif target=='z9-c532':
-        chain=[(0x402dc99c,0x408b94f8),(0x408b9538,0x408bb1f8),(0x408bb248,0x408bcd54)]
-        loop,error=0x408bcda4,0x408bb270
-    else:raise ValueError('unverified native card capacity profile')
+    cfg=PROFILES.get(target,{}).get('card_capacity')
+    if not cfg:raise ValueError('unverified native card capacity profile')
+    chain,loop,error=cfg['chain'],cfg['loop'],cfg['error']
     for address,destination in chain:
         word=struct.unpack_from('<I',data,address-BASE)[0]
         displacement=word&0x03ffffff
@@ -403,15 +481,17 @@ def generate(target,firmware,output):
     lines.append('{"core.capacity",FX_BIND_DEVICE,FX_CALL_DEVICE,1,FX_BIND_PROVIDER,FX_SDK_QUERY,0,(uintptr_t)fx_capacity_resource,{0}},')
     records.append(dict(name='core.capacity',kind='device',abi='device',version=1,native_provider=True,
                         origin='src/capacity.c:fx_capacity_resource'))
-    if target=='zr-c110':
+    cap_prov=p.get('capture_provider')
+    if cap_prov:
         # The generic registry routes model providers by the checked profile's
         # callback pointer, not a camera-specific branch in common services.
-        lines+=['#ifdef FX_C110_CAPTURE_EXPERIMENT',
-                '{"camera.video.configuration",FX_BIND_DEVICE,FX_CALL_DEVICE,3,FX_BIND_PROVIDER,FX_SDK_BINDING,0,(uintptr_t)fx_c110_capture_resource,{0}},',
+        cond=cap_prov['conditional'];sym=cap_prov['symbol']
+        lines+=[f'#ifdef {cond}',
+                f'{{{json.dumps(cap_prov["name"])},FX_BIND_DEVICE,FX_CALL_DEVICE,{cap_prov["version"]},FX_BIND_PROVIDER,FX_SDK_BINDING,0,(uintptr_t){sym},{{0}}}},',
                 '#endif']
-        lines.insert(1,'#ifdef FX_C110_CAPTURE_EXPERIMENT\nextern FxResult fx_c110_capture_resource(void *,uint32_t,const FxNamedBinding *,FxPlatformOwner *,uint64_t,uint64_t *,const FxServiceRequest *,FxServiceReply *);\n#endif')
-        records.append(dict(name='camera.video.configuration',kind='device',abi='device',version=3,
-                            native_provider=True,conditional='FX_C110_CAPTURE_EXPERIMENT'))
+        lines.insert(1,f'#ifdef {cond}\nextern FxResult {sym}(void *,uint32_t,const FxNamedBinding *,FxPlatformOwner *,uint64_t,uint64_t *,const FxServiceRequest *,FxServiceReply *);\n#endif')
+        records.append(dict(name=cap_prov['name'],kind='device',abi='device',version=cap_prov['version'],
+                            native_provider=True,conditional=cond))
     lines+=['#ifdef FX_NATIVE_SCENE',
             '{"camera.display.scene",FX_BIND_DEVICE,FX_CALL_DEVICE,1,FX_BIND_PROVIDER,FX_SDK_MENU,0,(uintptr_t)fx_native_scene_resource,{0}},',
             '#endif']

@@ -62,7 +62,9 @@ static FxResult write_config_slot(FxStartup *s,const FxStartupIO *io,uint32_t de
     r=io->create(io->context,FX_STARTUP_CFG0+slot,next,64u);if(r!=FX_OK)return failure(s,r);
     r=io->read(io->context,FX_STARTUP_CFG0+slot,old,65u,&bytes);
     if(r!=FX_OK || bytes!=64u || memcmp(old,next,64u))return failure(s,r==FX_OK?FX_INTEGRITY:r);
-    s->desired=desired;s->persisted_desired=desired;s->slot=slot;++s->generation;return FX_OK;
+    /* Commit persisted slot metadata only; callers advance s->desired once any
+     * follow-up step (such as clearing stale boot.flag) also succeeds (START-01). */
+    s->persisted_desired=desired;s->slot=slot;++s->generation;return FX_OK;
 }
 FxResult fx_startup_inspect(FxStartup *s,const FxStartupIO *io) {
     if(!s || !io_valid(io) || (s->phase!=FX_STARTUP_UNCHECKED && s->phase!=FX_STARTUP_IO_ERROR))return FX_STATE;
@@ -87,8 +89,7 @@ FxResult fx_startup_inspect(FxStartup *s,const FxStartupIO *io) {
     }
     if(selected!=UINT32_MAX){s->desired=u32(rows[selected]+16);s->generation=u32(rows[selected]+12);s->slot=selected;}
     s->persisted_desired=s->desired;
-    /* boot.flag only suppresses Auto activate on the next boot; manual Activate
-     * remains unconditionally available in FX_STARTUP_READY. */
+    /* A stale boot.flag suppresses early-boot activation until cleared by Enable. */
     if(flag_present) {
         s->abnormal_flag=1u;
         s->desired&=~FX_STARTUP_AUTO;

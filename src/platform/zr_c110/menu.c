@@ -21,6 +21,7 @@ extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
 #include "fenestra_c110_rtos.h"
 #include "fenestra_c110_observation.h"
 #include "fenestra_c110_startup.h"
+#include "fenestra_startup_ui.h"
 #include "fenestra_c110_display.h"
 #include "fenestra_native_namespace.h"
 #ifdef FX_PLATFORM_PROFILE
@@ -102,13 +103,13 @@ extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
 #undef ROW_COUNT
 #ifdef FX_C110_FAULT_TEST
 #ifdef FX_CARD_PORT_INPUTS
-#define ROW_COUNT 7u
+#define ROW_COUNT 8u
 #else
 #define ROW_COUNT 6u
 #endif
 #else
 #ifdef FX_CARD_PORT_INPUTS
-#define ROW_COUNT 6u
+#define ROW_COUNT 7u
 #else
 #define ROW_COUNT 5u
 #endif
@@ -674,8 +675,10 @@ static uint32_t auto_toggle(void *context) {
     (void)context;State *s=state();
     if(!s || atomic_load(&s->startup.shutdown))return s?1u:0u;
     uint32_t boot=atomic_load(&s->startup.phase);
-    if(boot!=FX_STARTUP_READY && boot!=FX_STARTUP_ARMED && boot!=FX_STARTUP_RUNNING)return 1u;
-    return startup_action(FX_BOOT_AUTO_TOGGLE);
+    if(!fx_startup_enable_interactive(0,boot))return 1u;
+    uint32_t r=startup_action(FX_BOOT_AUTO_TOGGLE);
+    (void)fx_c110_display_refresh_text(&s->page,0x7ff1u,ACTIVATE_ID);
+    return r;
 }
 static uint32_t reset_settings(void *context) {
     (void)context;State *s=state();
@@ -683,7 +686,9 @@ static uint32_t reset_settings(void *context) {
     if(atomic_load(&s->startup.phase)!=FX_STARTUP_IO_ERROR ||
        atomic_load(&s->startup.error)!=(uint32_t)FX_INTEGRITY)
         return 1u;
-    return startup_action(FX_BOOT_RESET);
+    uint32_t r=startup_action(FX_BOOT_RESET);
+    (void)fx_c110_display_refresh_text(&s->page,0x7ff1u,ACTIVATE_ID);
+    return r;
 }
 #ifdef FX_C110_FAULT_TEST
 static uint32_t module_toggle(void *context) {(void)context;return startup_action(FX_BOOT_DEMO_TOGGLE);}
@@ -912,6 +917,9 @@ static int attach(void) {
     s->descriptor.rows=(uintptr_t)s->rows;
     s->descriptor.events=(uintptr_t)s->events;
     const uint32_t ids[]={ACTIVATE_ID,
+#ifdef FX_CARD_PORT_INPUTS
+        AUTO_ID,
+#endif
 #ifdef FX_PLATFORM_PROFILE
         MANAGE_ID,
 #endif
@@ -935,7 +943,7 @@ static int attach(void) {
         s->rows[r].word[4]&=~UINT32_C(0x40);
         if(ids[r]!=BACK_ID && ids[r]!=FAULT_ID && ids[r]!=RESET_ID)
             s->rows[r].word[4]|=1u; /* Original value child, independent of label. */
-        s->rows[r].word[6]=ids[r]==ACTIVATE_ID?0x7ff1u:ids[r]==USB_ID?0x7ff3u:
+        s->rows[r].word[6]=ids[r]==ACTIVATE_ID?0x7ff1u:ids[r]==AUTO_ID?0x7ffdu:ids[r]==USB_ID?0x7ff3u:
             ids[r]==GUARD_ID?0x7ffau:ids[r]==RESET_ID?0x7ffbu:
             ids[r]==FAULT_ID?0x7ff6u:0x7ff5u;
 #ifdef FX_PLATFORM_PROFILE
@@ -945,7 +953,7 @@ static int attach(void) {
         for(uint32_t i=0;i<=n;++i) {
             uint32_t e=(uint32_t)s->row_events[r][i].event&65535u;
             if(e==0x2b7u || e==0x2bcu || e==0x2d0u || e==0x2dfu) {
-                s->row_events[r][i].callback=ids[r]==ACTIVATE_ID?(uintptr_t)auto_toggle:ids[r]==USB_ID?(uintptr_t)usb_toggle:
+                s->row_events[r][i].callback=ids[r]==ACTIVATE_ID?(uintptr_t)auto_toggle:ids[r]==AUTO_ID?(uintptr_t)noop:ids[r]==USB_ID?(uintptr_t)usb_toggle:
 #ifdef FX_CARD_PORT_INPUTS
                     ids[r]==GUARD_ID?(uintptr_t)safe_format_toggle:
 #endif
@@ -1177,13 +1185,13 @@ uint32_t fx_c110_menu_row_state(uint32_t row_id,int *enabled) {
         return PLUGIN_VALUE_BASE+row_id-0x7fc0u;
     }
     switch(row_id) {
-    case 0x7ff1u:*enabled=!atomic_load(&s->startup.shutdown) &&
-        (boot==FX_STARTUP_READY || boot==FX_STARTUP_ARMED || boot==FX_STARTUP_RUNNING);return VALUE_BASE;
+    case 0x7ff1u:*enabled=fx_startup_enable_interactive((int)atomic_load(&s->startup.shutdown),boot);return VALUE_BASE;
     case 0x7ff2u:case 0x7ff6u:*enabled=active && fx_c110_module_loaded(s->demo,"demo");return 0;
     case 0x7ff3u:*enabled=fx_c110_menu_ptp_active();return VALUE_BASE+1u;
     case 0x7ff9u:return VALUE_BASE+3u;
 #ifdef FX_CARD_PORT_INPUTS
     case 0x7ffau:return VALUE_BASE+4u;
+    case 0x7ffdu:*enabled=0;return VALUE_BASE+2u;
 #endif
     case 0x7ffbu:
         *enabled=!atomic_load(&s->startup.shutdown) &&
@@ -1265,6 +1273,7 @@ static void fx_c110_menu_text_impl(int32_t language,int32_t id,const uint16_t **
         case USB_ID:CHOOSE("USB Debug");break;
         case BACK_ID:CHOOSE("Back");break;
 #ifdef FX_CARD_PORT_INPUTS
+        case AUTO_ID:CHOOSE("Settings");break;
         case GUARD_ID:CHOOSE("Safe format");break;
 #endif
         case RESET_ID:CHOOSE("Reset settings");break;
@@ -1280,22 +1289,35 @@ static void fx_c110_menu_text_impl(int32_t language,int32_t id,const uint16_t **
         case FAULT_ID:CHOOSE("Failsafe test");break;
 #endif
         case VALUE_BASE: {
-            uint32_t abnormal=atomic_load(&s->startup.abnormal_flag);
-            if(atomic_load(&s->startup.shutdown)){CHOOSE("Stopping");}
-            else if(boot==FX_STARTUP_UNCHECKED){CHOOSE("Checking card");}
-            else if(boot==FX_STARTUP_IO_ERROR || phase==9u){CHOOSE("Card error");}
-            else if(s->demo && phase==5u){CHOOSE("Error");}
-            else if(s->demo && phase>=2u && phase<=4u){
-                if(desired&FX_STARTUP_AUTO){CHOOSE("On");}else{CHOOSE("Next Off");}
-            } else if(boot==FX_STARTUP_ARMED || (s->demo && phase<2u)){CHOOSE("Loading");}
-            else if(desired&FX_STARTUP_AUTO){CHOOSE("Next On");}
-            else if(abnormal){CHOOSE("Safe mode");}
-            else {CHOOSE("Off");}
+            uint32_t cmd=atomic_load(&s->startup.command);
+            uint32_t eff_boot=(boot==FX_STARTUP_IO_ERROR || phase==9u)?FX_STARTUP_IO_ERROR:boot;
+            FxEnableState st=fx_startup_enable_state(
+                atomic_load(&s->startup.shutdown)!=0u,eff_boot,desired,
+                atomic_load(&s->startup.abnormal_flag),
+                cmd==FX_BOOT_AUTO_TOGGLE || cmd==FX_BOOT_DEMO_TOGGLE || cmd==FX_BOOT_RESET,
+                atomic_load(&s->startup.config_error),
+                s->demo && phase<2u,s->demo && phase>=2u && phase<=4u,s->demo && phase==5u);
+            switch(st) {
+            case FX_ENABLE_STOPPING:CHOOSE("Stopping");break;
+            case FX_ENABLE_CHECKING_CARD:CHOOSE("Checking card");break;
+            case FX_ENABLE_CARD_ERROR:CHOOSE("Card error");break;
+            case FX_ENABLE_SAVING:CHOOSE("Saving");break;
+            case FX_ENABLE_SAVE_ERROR:CHOOSE("Save error");break;
+            case FX_ENABLE_ERROR:CHOOSE("Error");break;
+            case FX_ENABLE_LOADING:CHOOSE("Loading");break;
+            case FX_ENABLE_ON:CHOOSE("On");break;
+            case FX_ENABLE_NEXT_OFF:CHOOSE("Next Off");break;
+            case FX_ENABLE_SAFE_MODE:CHOOSE("Safe mode");break;
+            case FX_ENABLE_NEXT_ON:CHOOSE("Next On");break;
+            default:CHOOSE("Off");break;
+            }
             break;
         }
         case VALUE_BASE+1u:
             if(fx_c110_menu_ptp_active() && atomic_load(&s->ptp.enabled)){CHOOSE("On");}else{CHOOSE("Off");}break;
 #ifdef FX_CARD_PORT_INPUTS
+        case VALUE_BASE+2u:
+            if(fx_port_nvm_guard_active()){CHOOSE("Volatile");}else{CHOOSE("Normal");}break;
         case VALUE_BASE+4u:
             if(!atomic_load_explicit(&s->safe_format_off,memory_order_acquire)){CHOOSE("On");}else{CHOOSE("Off");}break;
 #endif

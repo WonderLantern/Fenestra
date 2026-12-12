@@ -1,5 +1,6 @@
 #include "fenestra_startup.h"
 #include "fenestra_startup_service.h"
+#include "fenestra_startup_ui.h"
 #include <assert.h>
 #include <string.h>
 
@@ -55,7 +56,7 @@ static void test_clean_boot_and_shutdown(void) {
     assert(s.abnormal_flag == 0u);
     assert((s.desired & FX_STARTUP_AUTO) == 0u);
 
-    /* Enable Auto activate, arm, run, and shut down cleanly. */
+    /* Enable boot-time auto-enable, arm, run, and shut down cleanly. */
     assert(fx_startup_configure(&s, &io, FX_STARTUP_DEMO | FX_STARTUP_AUTO) == FX_OK);
     assert(s.desired == (FX_STARTUP_DEMO | FX_STARTUP_AUTO));
     assert(fx_startup_arm(&s, &io, 0x12345678ULL) == FX_OK);
@@ -65,7 +66,7 @@ static void test_clean_boot_and_shutdown(void) {
     assert(fx_startup_clean_shutdown(&s, &io, 1) == FX_OK);
     assert(card.present[FX_STARTUP_FLAG] == 0);
 
-    /* Next boot sees Auto = On with no boot.flag. */
+    /* Next boot sees Enable armed (AUTO=1) with no boot.flag. */
     FxStartup next;
     fx_startup_init(&next, 0);
     assert(fx_startup_inspect(&next, &io) == FX_OK);
@@ -74,7 +75,7 @@ static void test_clean_boot_and_shutdown(void) {
     assert((next.desired & FX_STARTUP_AUTO) != 0u);
 }
 
-static void test_boot_flag_only_suppresses_auto_and_auto_activate_clears_it(void) {
+static void test_boot_flag_only_suppresses_auto_and_enable_clears_it(void) {
     FakeCard card;
     memset(&card, 0, sizeof(card));
     FxStartupIO io = {&card, card_read, card_create, card_remove};
@@ -88,7 +89,7 @@ static void test_boot_flag_only_suppresses_auto_and_auto_activate_clears_it(void
     /* Simulate sudden battery pull: no clean_shutdown, boot.flag remains on card! */
     assert(card.present[FX_STARTUP_FLAG] == 1);
 
-    /* Boot 2: boot.flag suppresses Auto activate ONLY, phase is READY (not disabled!). */
+    /* Boot 2: boot.flag suppresses boot-time activation ONLY, phase is READY (Safe mode). */
     FxStartup boot2;
     fx_startup_init(&boot2, 0);
     assert(fx_startup_inspect(&boot2, &io) == FX_OK);
@@ -96,13 +97,13 @@ static void test_boot_flag_only_suppresses_auto_and_auto_activate_clears_it(void
     assert(boot2.abnormal_flag == 1u);
     assert((boot2.desired & FX_STARTUP_AUTO) == 0u);
 
-    /* Enabling Auto activate automatically deletes stale boot.flag and clears abnormal_flag! */
+    /* Toggling Enable On automatically deletes stale boot.flag and clears abnormal_flag. */
     assert(fx_startup_configure(&boot2, &io, FX_STARTUP_DEMO | FX_STARTUP_AUTO) == FX_OK);
     assert(boot2.abnormal_flag == 0u);
     assert(card.present[FX_STARTUP_FLAG] == 0);
     assert((boot2.desired & FX_STARTUP_AUTO) != 0u);
 
-    /* Boot 3: clean auto-activate proceeds normally. */
+    /* Boot 3: clean boot-time activation proceeds normally. */
     FxStartup boot3;
     fx_startup_init(&boot3, 0);
     assert(fx_startup_inspect(&boot3, &io) == FX_OK);
@@ -292,12 +293,103 @@ static void test_configure_failed_slot_write_preserves_boot_flag(void) {
     assert(next.abnormal_flag == 1u);
 }
 
+static FxResult failing_remove_flag(void *ctx, uint32_t slot) {
+    if (slot == FX_STARTUP_FLAG) return FX_IO;
+    return card_remove(ctx, slot);
+}
+
+static void test_partial_recovery_preserves_desired_and_allows_retry(void) {
+    FakeCard card;
+    memset(&card, 0, sizeof(card));
+    ServiceMock mock = {0u, FX_OK, FX_OK, 500u};
+    FxStartupBackend backend = {&mock, mock_activate, mock_health, mock_stop, mock_token};
+
+    /* Establish persisted AUTO=1 config and leave a stale boot.flag on card. */
+    FxStartup setup;
+    FxStartupIO io = {&card, card_read, card_create, card_remove};
+    fx_startup_init(&setup, 0x00090532u);
+    assert(fx_startup_inspect(&setup, &io) == FX_OK);
+    assert(fx_startup_configure(&setup, &io, FX_STARTUP_DEMO | FX_STARTUP_AUTO) == FX_OK);
+    assert(fx_startup_arm(&setup, &io, 0x55667788ULL) == FX_OK);
+    assert(card.present[FX_STARTUP_FLAG] == 1);
+
+    /* Next boot enters Safe mode (READY, abnormal_flag=1, desired without AUTO). */
+    FxStartupService svc;
+    fx_startup_service_init(&svc, 0x00090532u, backend);
+    svc.io = (FxStartupIO){&card, card_read, card_create, failing_remove_flag};
+    fx_startup_service_tick(&svc);
+    assert(atomic_load(&svc.phase) == FX_STARTUP_READY);
+    assert(atomic_load(&svc.abnormal_flag) == 1u);
+    assert((atomic_load(&svc.desired) & FX_STARTUP_AUTO) == 0u);
+    assert(atomic_load(&svc.config_error) == (uint32_t)FX_OK);
+    assert(fx_startup_enable_state(0, atomic_load(&svc.phase), atomic_load(&svc.desired),
+           atomic_load(&svc.abnormal_flag), 0, atomic_load(&svc.config_error), 0, 0, 0) == FX_ENABLE_SAFE_MODE);
+
+    /* START-01 / START-02: config write succeeds, boot.flag unlink fails with FX_IO.
+     * In-memory desired MUST NOT advance to AUTO, abnormal_flag stays 1, and
+     * config_error surfaces FX_IO -> Save error (never Next On!). */
+    assert(fx_startup_service_request(&svc, FX_START_AUTO_ON) == FX_OK);
+    fx_startup_service_tick(&svc);
+    assert((atomic_load(&svc.desired) & FX_STARTUP_AUTO) == 0u);
+    assert(atomic_load(&svc.abnormal_flag) == 1u);
+    assert(card.present[FX_STARTUP_FLAG] == 1);
+    assert(atomic_load(&svc.config_error) == (uint32_t)FX_IO);
+    assert(fx_startup_enable_state(0, atomic_load(&svc.phase), atomic_load(&svc.desired),
+           atomic_load(&svc.abnormal_flag), 0, atomic_load(&svc.config_error), 0, 0, 0) == FX_ENABLE_SAVE_ERROR);
+    /* Even with config_error cleared, stale abnormal_flag prevents Next On. */
+    assert(fx_startup_enable_state(0, atomic_load(&svc.phase), FX_STARTUP_AUTO,
+           atomic_load(&svc.abnormal_flag), 0, FX_OK, 0, 0, 0) == FX_ENABLE_SAFE_MODE);
+
+    /* Clearing the unlink fault and retrying Enable naturally unlinks boot.flag and clears config_error. */
+    svc.io.remove = card_remove;
+    assert(fx_startup_service_request(&svc, FX_START_AUTO_ON) == FX_OK);
+    fx_startup_service_tick(&svc);
+    assert((atomic_load(&svc.desired) & FX_STARTUP_AUTO) != 0u);
+    assert(atomic_load(&svc.abnormal_flag) == 0u);
+    assert(card.present[FX_STARTUP_FLAG] == 0);
+    assert(atomic_load(&svc.config_error) == (uint32_t)FX_OK);
+    assert(fx_startup_enable_state(0, atomic_load(&svc.phase), atomic_load(&svc.desired),
+           atomic_load(&svc.abnormal_flag), 0, atomic_load(&svc.config_error), 0, 0, 0) == FX_ENABLE_NEXT_ON);
+}
+
+static void test_reset_preserves_abnormal_flag(void) {
+    FakeCard card;
+    memset(&card, 0, sizeof(card));
+    FxStartupIO io = {&card, card_read, card_create, card_remove};
+
+    /* Corrupt BOTH config slots (so inspect fails with FX_INTEGRITY) AND leave boot.flag present. */
+    memcpy(card.files[FX_STARTUP_CFG0], "BAD0", 4u);
+    card.sizes[FX_STARTUP_CFG0] = 4u;
+    card.present[FX_STARTUP_CFG0] = 1;
+    memcpy(card.files[FX_STARTUP_CFG1], "BAD1", 4u);
+    card.sizes[FX_STARTUP_CFG1] = 4u;
+    card.present[FX_STARTUP_CFG1] = 1;
+    memcpy(card.files[FX_STARTUP_FLAG], "CRASH", 5u);
+    card.sizes[FX_STARTUP_FLAG] = 5u;
+    card.present[FX_STARTUP_FLAG] = 1;
+
+    FxStartup s;
+    fx_startup_init(&s, 0x00090532u);
+    assert(fx_startup_inspect(&s, &io) == FX_INTEGRITY);
+    assert(s.phase == FX_STARTUP_IO_ERROR && s.error == FX_INTEGRITY);
+
+    /* START-04: Reset settings rewrites clean AUTO=0 config while preserving abnormal_flag=1 (Safe mode). */
+    assert(fx_startup_reset(&s, &io, FX_STARTUP_DEMO) == FX_OK);
+    assert(s.phase == FX_STARTUP_READY);
+    assert((s.desired & FX_STARTUP_AUTO) == 0u);
+    assert(s.abnormal_flag == 1u);
+    assert(card.present[FX_STARTUP_FLAG] == 1);
+    assert(fx_startup_enable_state(0, s.phase, s.desired, s.abnormal_flag, 0, FX_OK, 0, 0, 0) == FX_ENABLE_SAFE_MODE);
+}
+
 int main(void) {
     test_clean_boot_and_shutdown();
-    test_boot_flag_only_suppresses_auto_and_auto_activate_clears_it();
+    test_boot_flag_only_suppresses_auto_and_enable_clears_it();
     test_corrupt_boot_flag_allows_immediate_manual_activate();
     test_startup_service_abnormal_and_auto_clear();
     test_torn_inactive_config_slot_recovers_cleanly();
     test_configure_failed_slot_write_preserves_boot_flag();
+    test_partial_recovery_preserves_desired_and_allows_retry();
+    test_reset_preserves_abnormal_flag();
     return 0;
 }

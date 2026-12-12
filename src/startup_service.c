@@ -39,13 +39,16 @@ void fx_startup_service_tick(FxStartupService *s) {
             if(s->journal.phase==FX_STARTUP_READY && (s->journal.desired&FX_STARTUP_AUTO))activate(s);
         }
         if(command==FX_START_RESET && s->journal.phase==FX_STARTUP_IO_ERROR && s->journal.error==FX_INTEGRITY) {
-            if(fx_startup_reset(&s->journal,&s->io,FX_STARTUP_DEMO)==FX_OK)
+            if(fx_startup_reset(&s->journal,&s->io,FX_STARTUP_DEMO)==FX_OK) {
                 s->automatic_attempted=1u;
+                atomic_store_explicit(&s->config_error,0u,memory_order_release);
+            }
         }
         if(command==FX_START_AUTO_ON || command==FX_START_AUTO_OFF) {
             uint32_t desired=s->journal.desired&~FX_STARTUP_AUTO;
             if(command==FX_START_AUTO_ON)desired|=FX_STARTUP_AUTO;
-            (void)fx_startup_configure(&s->journal,&s->io,desired);
+            FxResult cr=fx_startup_configure(&s->journal,&s->io,desired);
+            atomic_store_explicit(&s->config_error,(uint32_t)cr,memory_order_release);
         }
         if(s->journal.phase==FX_STARTUP_ARMED || s->journal.phase==FX_STARTUP_RUNNING) {
             FxResult r=s->backend.health(s->backend.context);

@@ -8,7 +8,7 @@ typedef struct {
     FxStartup journal;
     FxStartupIO io;
     FxStartupFiles files;
-    _Atomic uint32_t phase,desired,activation,error,abnormal_flag,command,shutdown,shutdown_done;
+    _Atomic uint32_t phase,desired,activation,error,abnormal_flag,config_error,command,shutdown,shutdown_done;
     _Atomic uint32_t cleanup_window;
     _Atomic uint32_t inspect_requested;
     _Atomic uint32_t started;

@@ -25,7 +25,7 @@ Why card-boot mode is recommended:
 2. **Card-only upgrades**: updating Fenestra Core, camera Ports, `.wlm` modules, or `.nor` overlays only requires copying files to `FENESTRA/` on the slot 0 (`"A:"`) memory card—no re-flashing required. When updating `BOOT.BIN`, update matching `PORTS/P_<TAG6>.BIN` files from the same build.
 3. **Single-card multi-camera coexistence (exFAT & FAT32, slot 0 `"A:"` exclusive)**: one shared `BOOT.BIN` paired with strict `8.3` per-firmware `<TAG6>` Port and journal filenames (`<TAG6>` = first 6 uppercase hex digits of `application_sha256`) lets one card move between ZR C1.10 and Z9 C5.32 without duplicate Core files or collisions. In dual-card bodies, Fenestra boots exclusively from physical slot 0 (`"A:"`) so slot 1 (`"B:"`) never introduces a competing installation (ordinary dual-card shooting and explicit `"B:"` I/O stay enabled).
 4. **In-camera Safe Format protection (media-cleanup mode)**: on slot 0 (`"A:"`), when `Safe format` is `On` (default, toggleable in the Fenestra menu) and `A:\FENESTRA\` exists (probe errors fail closed rather than falling through), in-camera format (`PrFILE2` `cmd 0x18` and `cmd 0x1e`) wipes only media directories (`A:\DCIM`, `A:\CLIPDATA` on ZR, `A:\MISC`, including read-only locked photos/videos) and verifies/recreates empty `A:\DCIM`, preserving `A:\FENESTRA\` and `A:\SAPPLED.BIN`. It does not rebuild filesystem metadata or partitions; switch `Safe format` to `Off` for true stock formatting. Slot 1 (`"B:"`) and cards confirmed without `A:\FENESTRA\` pass straight through to stock format.
-5. **Latched stock `DataService` NVM guard**: in card-boot mode, as soon as any enabled `.wlm` begins loading during early boot, writes and erases targeting Nikon's persistent `DataService` internal-NVM blocks are suppressed (returning stock success `1`) for the rest of that boot including shutdown. Live RAM remains writable for the session, while internal camera Flash stays untouched so extension-only settings (such as non-stock video modes, `FEN-CASE-0001`) cannot trigger a next-boot loop when the card is removed, Fenestra is `Off`, or the module is disabled. To persist ordinary stock camera settings permanently, switch `Enable` to `Next Off` and reboot first.
+5. **Latched stock `DataService` NVM guard**: in card-boot mode, as soon as any enabled `.wlm` begins loading during early boot, writes and erases targeting Nikon's persistent `DataService` internal-NVM blocks are suppressed (returning stock success `1`) for the rest of that boot including shutdown — even if a module faults or stops after starting. Live RAM remains writable for the session, while internal camera Flash stays untouched so extension-only settings (such as non-stock video modes, `FEN-CASE-0001`) cannot trigger a next-boot loop when the card is removed, Fenestra is `Off`, or the module is disabled. The read-only `Settings` menu row displays `Volatile` when the guard is latched and `Normal` on clean stock boots. To persist ordinary stock camera settings permanently, switch `Enable` to `Next Off` and reboot first.
 6. **Fail-safe stock fallback**: booting without a card in slot 0 (or without valid `FENESTRA/BOOT.BIN` and matching `PORTS/P_<TAG6>.BIN`) bypasses the loader barrier cleanly and runs stock firmware without probing slot 1.
 
 ### B. Standalone embedded mode
@@ -35,6 +35,19 @@ Why card-boot mode is recommended:
   - `z9-fenestra-c532.zplugin` (`Nikon Z9`, `C 5.32`)
 
 Embeds the compiled Fenestra core directly into the stock `MAIN` RX reservation (`0x401a0000`) and patches the declared native hook sites. `.wlm` modules, `.nor` overlays, and startup settings (`B_<TAG6>.FLG`, `S_<TAG6>.0/1`) still reside in `FENESTRA/` on the memory card.
+
+### C. Delivery mode comparison (`manifest.json` capabilities)
+
+| Feature | Card-boot (`*-loader.zplugin` + `FENESTRA/`) | Standalone Embedded (`*.zplugin`) |
+| --- | --- | --- |
+| NOR erase units touched (`128 KiB`) | **2** | 14 (`z9-c532`) / 25 (`zr-c110`) |
+| Card-only Core/Port upgrades | **Yes** | No (re-flash `.zplugin`) |
+| In-camera `Safe format` protection (`safe_format_protection`) | **Yes** (default `On`) | **No** (`false` in `manifest.json`) |
+| Latched `DataService` NVM guard (`nvm_persistence_guard`) | **Yes** (`Settings: Volatile / Normal`) | **No** (`false` in `manifest.json`) |
+| Unified `SOLID + SNOR_USER` `.nor` redirect | **Yes** | Read-only `camera.nor` only |
+| Decoupled `USB Debug` + boot-time `Enable` | **Yes** | **Yes** |
+
+Standalone embedded mode intentionally omits Card Port format and NVM-guard hooks (`safe_format_protection: false`, `nvm_persistence_guard: false` in `manifest.json` and `zplugin.json`). Use **Card-boot mode** whenever running modules that modify camera video/shooting settings or when you want in-camera Safe Format protection.
 
 ## 2. Memory card requirements for AnyZCam service boot
 

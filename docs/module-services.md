@@ -140,8 +140,16 @@ bits. OPEN binds a caller-owned stream to S16, packed S24, S32 or F32 periods.
 START/STOP/STATUS/CONTROL/CLOSE govern the driver. BUSY leaves explicit pending
 open/start/stop/close state so the same operation can continue. The driver must
 make these retries continuation-safe. Changed OPEN parameters while pending
-are rejected. Acknowledged CLOSE releases the device's owner; failed or pending
-operations retain it. A running/starting/stopping device must stop before close.
+are rejected (`FX_BUSY`); a matching `FX_AUDIO_OPENING` continuation skips
+`driver.query()` and `stream_lookup()` and invokes `driver.open()` directly so
+transient capability-probe faults cannot stall bring-up (`AUDIO-03`). Acknowledged
+CLOSE releases the device's owner; failed or pending operations retain it. A
+running/starting/stopping device must stop before close — if `driver.stop()`
+returns a permanent non-`FX_OK` error, the device intentionally remains
+fail-closed in `FX_AUDIO_STOPPING` surfacing the exact driver error and blocking
+`CLOSE` until stop succeeds (`AUDIO-04`). `FX_AUDIO_STATUS` propagates any
+non-`FX_OK` `driver.status()` error directly with zero reply bytes rather than
+synthesizing a partial status payload (`AUDIO-05`).
 
 The helper validates format sizes and stream ownership and preserves client
 identity by value. It does not program a Nikon audio controller, add a mixer,
@@ -149,3 +157,33 @@ handle headphone routing or infer microphone gain registers. Providers must
 declare concrete controls and their units. Synthetic PCM tests validate sample
 data transport and pending-operation lifetime; they do not qualify a physical
 capture/playback path.
+
+## Zero-copy multi-consumer frame broker (`FxFrameBroker`)
+
+`include/fenestra_frame_broker.h` and `src/frame_broker.c` provide an optional
+**module-side** zero-copy multi-consumer frame lease library (`FX_FRAME_BROKER_ABI = 1`,
+zero Core arena cost) complementing SPSC `FxStream` (`ROAD-02`). One producer
+publishes descriptors (`FxFrameDescriptor`, 56 B) into up to 16 slots after
+completing DMA and cache maintenance; up to 8 subscribers concurrently lease
+published frames under either `FX_FRAME_POLICY_LATEST` (HUD/analyzer skips to
+newest) or `FX_FRAME_POLICY_ORDERED` (recorder/encoder consumes sequentially
+with per-consumer drop counters). Each slot packs `[generation | state | refcount]`
+into a single `_Atomic uint64_t` so the producer never overwrites an actively
+leased slot (returning `FX_BUSY` and incrementing `dropped_publish` under
+backpressure), double-release and stale-generation leases fail closed with
+`FX_STALE`, and `fx_frame_broker_close()` + `fx_frame_broker_quiesced()` gate
+backing-buffer reclamation until every active lease returns.
+
+## Interactive shooting HUD (`FxHudDocument`)
+
+`include/fenestra_hud.h` and `src/hud.c` provide an optional **module-side**
+shooting HUD layout and input library (`FX_HUD_ABI = 1`, zero Core arena cost,
+`ROAD-03`). Modules compose up to 64 typed widgets (`RECT`, `LABEL`, `BAR` with
+horizontal/vertical fill and peak markers, `HISTOGRAM`, `IMAGE`, and `BUTTON`)
+across 4 explicit z-layers (`UNDERLAY`, `METERS`, `WIDGETS`, `ALERT`).
+`fx_hud_compile()` emits clipped, z-ordered `FxSceneCommand[]` records onto the
+existing `camera.display.scene` ABI (failing closed with `FX_BOUNDS` if caller
+command capacity is exceeded), while `fx_hud_handle_input()` performs reverse-z
+topmost touch hit-testing, focus cycling (`KEY_NEXT`/`KEY_PREV`), signed dial
+stepping (`DIAL_STEP`), and `FX_STALE` revision fencing without touching Nikon's
+Setup menu widget hierarchy.

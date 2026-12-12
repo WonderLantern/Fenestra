@@ -89,6 +89,12 @@ def main():
     locator.add_argument('--compare-target', choices=targets)
     locator.add_argument('--output', type=Path)
 
+    manifest_cmd = commands.add_parser('manifest', help='resolve module manifests, dependencies, conflicts, and multi-target identities for a card')
+    manifest_cmd.add_argument('inputs', nargs='+', type=Path, help='manifest JSON file(s) or directory containing *.manifest.json')
+    manifest_cmd.add_argument('--target', choices=targets, required=True)
+    manifest_cmd.add_argument('--card-dir', type=Path, help='optional FENESTRA/ directory to check referenced .wlm and .nor files')
+    manifest_cmd.add_argument('--sdk-version', default=FENESTRA_VERSION)
+
     for c in (build, loader, port):
         c.add_argument('--target', choices=targets, required=True)
         c.add_argument('--firmware', type=Path, required=True,
@@ -243,6 +249,18 @@ def main():
         from export_sdk import export as export_sdk
         res = export_sdk(args.output)
         print(json.dumps({'version': FENESTRA_VERSION, 'files': len(res['files']), 'output': str(args.output)}, indent=2))
+        return
+    if args.command == 'manifest':
+        from module_manifest import load_manifests, resolve_card_set
+        manifests = load_manifests(args.inputs)
+        card_files = None
+        if args.card_dir is not None:
+            cdir = args.card_dir.resolve(strict=True)
+            card_files = {p.relative_to(cdir).as_posix() for p in cdir.rglob('*') if p.is_file()}
+        res = resolve_card_set(manifests, args.target, sdk_version=args.sdk_version, card_files=card_files)
+        print(json.dumps(res, indent=2))
+        if not res['passed']:
+            raise SystemExit(1)
         return
     if args.command == 'build':
         from build_dist import build_embedded

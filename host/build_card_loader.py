@@ -7,17 +7,14 @@ import subprocess
 from card_payload import ADDRESS, CAPACITY
 from displaced import SITES
 from file_io import sha
-from platform_profiles import BASE, FENESTRA_VERSION, ROOT, boot_filename, load, port_target_tag
+from platform_profiles import BASE, FENESTRA_VERSION, PROFILES, ROOT, boot_filename, load, port_target_tag
 from zplugin import build_target_zplugin
 
 LOADER = ADDRESS+CAPACITY
 CONTROL = 0x401ff000
 RESERVATION_END = 0x40200000
-# drive query call, lookup, readiness
-BOOT_DRIVE = {
-    'zr-c110': (0x4090e1f0, 0x40913680, 0x40913620),
-    'z9-c532': (0x408bb228, 0x408c0674, 0x408c0614),
-}
+# Derived from PROFILES[target]['card_boot_hooks'] (drive query call, lookup, readiness).
+BOOT_DRIVE = {name: cfg['card_boot_hooks'] for name, cfg in PROFILES.items() if 'card_boot_hooks' in cfg}
 NATIVE = {
     'DELAY': 'rtos.task.delay',
     'TASK_CREATE': 'rtos.task.create',
@@ -52,7 +49,7 @@ def _is_pc_independent_sp_stp(word: int) -> bool:
 
 
 def native_inputs(target, profile, original, out):
-    probe, lookup, status = BOOT_DRIVE[target]
+    probe, lookup, status = profile.get('card_boot_hooks') or BOOT_DRIVE[target]
     port_cfg = profile['port']
     create_2nd, init_2nd = port_cfg['EVT_CREATE_2ND'], port_cfg['EVT_INIT_2ND']
     all_ready, ready_sync, ready = port_cfg['EVT_ALL_APP_READY'], port_cfg['EVT_APP_READY_SYNC'], port_cfg['EVT_APP_READY']

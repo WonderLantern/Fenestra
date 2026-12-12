@@ -4,7 +4,7 @@
 
 Start with `examples/hello/module.c`. It creates a native PAGE and ACTION and receives input through the shared event queue. `modules/demo/sdk.c` also demonstrates display binding, capability queries, pages, foreground focus and batched animation frames.
 
-Sources, additional C files (`--source`), static archives (`--library`), extra headers (`--include-dir`), and `--output-dir` may live either inside `modules/<name>/` / `examples/<name>/` or in an external project directory (both in-tree `python fenestra.py module` and the exported standalone SDK `build_module.py` support external paths). Module outputs are built in a sibling staging directory and published only after packaging, preflight validation, and `module.json` succeed (pass `--timeout <seconds>` if a large translation unit needs more than the 60 s default).
+Sources, additional C files (`--source`), static archives (`--library`), extra headers (`--include-dir`), and `--output-dir` may live either inside `modules/<name>/` / `examples/<name>/` or in an external project directory (both in-tree `python fenestra.py module` and the exported standalone SDK `build_module.py` support external paths). Module outputs are built in a sibling staging directory and published only after packaging, preflight validation (evaluating every registered target in sorted order under `preflight_targets` for `--portable` builds), and `module.json` succeed (pass `--timeout <seconds>` if a large translation unit needs more than the 60 s default). See [SDK, Core, and ABI compatibility policy](compatibility.md) for the formal `1.x` compatibility contract and version macros (`FX_SDK_VERSION_AT_LEAST`).
 
 ```sh
 python fenestra.py module examples/hello/module.c --id hello --portable --output-dir build/hello-portable
@@ -64,6 +64,17 @@ python fenestra.py module examples/hello/module.c --id hello --target zr-c110 --
 Native stacks range from 32 KiB to 8 MiB (with an unmapped 4 KiB guard page separating `user_tables` and `native_stack`); user stacks range from 4 KiB to 8 MiB (`FX_MODULE_STACK_MAX`). Both use 4 KiB alignment (`host/build_sdk_module.py` and the exported standalone `build_module.py` accept the exact same flags). v1/v2 default to 64 KiB for each stack; v4 native resident packages must leave both stack fields `0`. Use `--simd` for code that requires full SIMD context preservation; the capability requirement lets incompatible cores reject it.
 
 Store large data in allocated buffers or card files and access it through block reads or mapping services. Model weights need not occupy static `.wlm` segments. Keep asynchronous task data alive until the task completes. Closing a page does not permit reclamation of resources retained by an owner.
+
+## Module manifests and multi-camera card resolution
+
+While the camera discovers `.wlm` files directly from `A:\FENESTRA\` with zero runtime catalog overhead, multi-module and multi-camera card deployments can emit and check `fenestra.module-manifest/v1` descriptors (`host/module_manifest.py`, `include/fenestra_manifest.h`, `ROAD-01` / `ROAD-04`). Manifests decouple a stable cross-camera logical `feature_id` (e.g. `com.example.raw`) from the flat on-card `package_id` stem (e.g. `raw_zr` vs `raw_z9`), allowing target-pinned packages for different cameras to coexist cleanly on one shared card while rejecting same-target collisions, missing dependencies, version mismatches, conflicts, dependency cycles, missing `.nor` overlays, and incompatible SDK versions/capabilities:
+
+```sh
+python fenestra.py module examples/hello/module.c --id hello --portable \
+  --feature-id com.example.hello --version 1.0.0 \
+  --provides example.hello.v1 --emit-manifest --output-dir build/hello-portable
+python fenestra.py manifest build/manifests --target zr-c110 --card-dir build/card/FENESTRA
+```
 
 ## Distribution
 
