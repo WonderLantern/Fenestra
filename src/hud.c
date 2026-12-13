@@ -46,25 +46,38 @@ static int emit_border(const FxHudDocument *doc, FxSceneCommand *out, uint32_t c
 }
 
 static int emit_label(const FxHudDocument *doc, FxSceneCommand *out, uint32_t capacity, uint32_t *used,
-                      uint32_t x, uint32_t y, uint32_t scale, uint32_t rgb, const char *text) {
+                      uint32_t x, uint32_t y, uint32_t max_w, uint32_t max_h,
+                      uint32_t scale, uint32_t rgb, const char *text) {
     if (!scale)
         scale = 1u;
     if (scale > 32u)
         scale = 32u;
+    uint32_t glyph_w = 5u * scale;
+    uint32_t glyph_h = 7u * scale;
     uint32_t step = 8u * scale;
-    if (x >= doc->width || y >= doc->height || step > doc->height - y)
+    if (x >= doc->width || y >= doc->height)
         return 1;
+    uint32_t avail_w = doc->width - x;
+    uint32_t avail_h = doc->height - y;
+    if (max_w && max_w < avail_w)
+        avail_w = max_w;
+    if (max_h && max_h < avail_h)
+        avail_h = max_h;
+    if (glyph_h > avail_h)
+        return 1;
+    uint32_t col = 0u;
     for (uint32_t i = 0u; i < FX_HUD_LABEL_MAX && text[i]; ++i) {
         uint8_t ch = (uint8_t)text[i];
         if (ch < 0x20u || ch > 0x7eu)
             continue;
-        uint32_t off = i * step;
-        if (off > doc->width - x || step > doc->width - x - off)
+        uint32_t off = col * step;
+        if (off > avail_w || glyph_w > avail_w - off)
             break;
         uint32_t gx = x + off;
         FxSceneCommand cmd = {FX_SCENE_GLYPH, (uint16_t)gx, (uint16_t)y, (uint16_t)ch, scale, rgb & 0xffffffu};
         if (!emit(out, capacity, used, cmd))
             return 0;
+        ++col;
     }
     return 1;
 }
@@ -114,8 +127,12 @@ FxResult fx_hud_upsert(FxHudDocument *doc, const FxHudWidget *widget) {
     }
     doc->widgets[idx] = *widget;
     doc->widgets[idx].label[FX_HUD_LABEL_MAX - 1u] = '\0';
-    if (doc->focused_id == widget->id && !widget_interactive(&doc->widgets[idx]))
-        doc->focused_id = 0u;
+    if (!widget_interactive(&doc->widgets[idx])) {
+        if (doc->focused_id == widget->id)
+            doc->focused_id = 0u;
+        if (doc->pressed_id == widget->id)
+            doc->pressed_id = 0u;
+    }
     ++doc->revision;
     return FX_OK;
 }
@@ -179,8 +196,9 @@ FxResult fx_hud_compile(const FxHudDocument *doc, FxSceneCommand *out, uint32_t 
         return FX_ARGUMENT;
     uint32_t used = 0u;
     {
-        uint32_t bg = doc->clear_enabled ? (doc->clear_rgb & 0xffffffu) : 0u;
-        FxSceneCommand clr = {FX_SCENE_CLEAR, 0u, 0u, 0u, 0u, bg};
+        FxSceneCommand clr = doc->clear_enabled
+                                 ? (FxSceneCommand){FX_SCENE_CLEAR, 0u, 0u, 0u, 0u, doc->clear_rgb & 0xffffffu}
+                                 : (FxSceneCommand){FX_SCENE_CLEAR, 0u, 0u, 0u, FX_SCENE_CLEAR_TRANSPARENT, 0u};
         if (!emit(out, capacity, &used, clr))
             return FX_BOUNDS;
     }
@@ -202,7 +220,7 @@ FxResult fx_hud_compile(const FxHudDocument *doc, FxSceneCommand *out, uint32_t 
                 if ((w->flags & FX_HUD_FLAG_FILLED) &&
                     !emit_rect_clipped(doc, out, capacity, &used, w->x, w->y, w->w, w->h, w->bg_rgb))
                     return FX_BOUNDS;
-                if (!emit_label(doc, out, capacity, &used, w->x, w->y, w->scale, w->fg_rgb, w->label))
+                if (!emit_label(doc, out, capacity, &used, w->x, w->y, w->w, w->h, w->scale, w->fg_rgb, w->label))
                     return FX_BOUNDS;
             } else if (w->kind == FX_HUD_BAR) {
                 if (!emit_rect_clipped(doc, out, capacity, &used, w->x, w->y, w->w, w->h, w->bg_rgb))
@@ -217,8 +235,11 @@ FxResult fx_hud_compile(const FxHudDocument *doc, FxSceneCommand *out, uint32_t 
                         if (w->peak_value) {
                             uint32_t pv = (w->peak_value > denom) ? denom : w->peak_value;
                             uint32_t ph = (uint32_t)(((uint64_t)w->h * pv) / denom);
-                            uint32_t py = ph ? ((uint32_t)w->y + w->h - ph) : ((uint32_t)w->y + w->h - 1u);
-                            if (!emit_rect_clipped(doc, out, capacity, &used, w->x, py, w->w, 2u, w->focus_rgb))
+                            uint32_t line_h = w->h < 2u ? w->h : 2u;
+                            uint32_t py = ph ? ((uint32_t)w->y + w->h - ph) : ((uint32_t)w->y + w->h - line_h);
+                            if (py + line_h > (uint32_t)w->y + w->h)
+                                py = (uint32_t)w->y + w->h - line_h;
+                            if (!emit_rect_clipped(doc, out, capacity, &used, w->x, py, w->w, line_h, w->focus_rgb))
                                 return FX_BOUNDS;
                         }
                     } else {
@@ -228,8 +249,11 @@ FxResult fx_hud_compile(const FxHudDocument *doc, FxSceneCommand *out, uint32_t 
                         if (w->peak_value) {
                             uint32_t pv = (w->peak_value > denom) ? denom : w->peak_value;
                             uint32_t pw = (uint32_t)(((uint64_t)w->w * pv) / denom);
+                            uint32_t line_w = w->w < 2u ? w->w : 2u;
                             uint32_t px = pw ? ((uint32_t)w->x + pw - 1u) : (uint32_t)w->x;
-                            if (!emit_rect_clipped(doc, out, capacity, &used, px, w->y, 2u, w->h, w->focus_rgb))
+                            if (px + line_w > (uint32_t)w->x + w->w)
+                                px = (uint32_t)w->x + w->w - line_w;
+                            if (!emit_rect_clipped(doc, out, capacity, &used, px, w->y, line_w, w->h, w->focus_rgb))
                                 return FX_BOUNDS;
                         }
                     }
@@ -275,9 +299,12 @@ FxResult fx_hud_compile(const FxHudDocument *doc, FxSceneCommand *out, uint32_t 
                     return FX_BOUNDS;
                 if (!emit_border(doc, out, capacity, &used, w->x, w->y, w->w, w->h, bpx, bcol))
                     return FX_BOUNDS;
-                if (!emit_label(doc, out, capacity, &used, (uint32_t)w->x + bpx + 2u, (uint32_t)w->y + bpx + 2u,
-                                w->scale, w->fg_rgb, w->label))
-                    return FX_BOUNDS;
+                uint32_t inset = bpx + 2u;
+                if (w->w > inset + bpx && w->h > inset + bpx) {
+                    if (!emit_label(doc, out, capacity, &used, (uint32_t)w->x + inset, (uint32_t)w->y + inset,
+                                    w->w - inset - bpx, w->h - inset - bpx, w->scale, w->fg_rgb, w->label))
+                        return FX_BOUNDS;
+                }
             }
         }
     }
@@ -285,16 +312,28 @@ FxResult fx_hud_compile(const FxHudDocument *doc, FxSceneCommand *out, uint32_t 
     return FX_OK;
 }
 
+static int widget_opaque(const FxHudWidget *w) {
+    if (!(w->flags & FX_HUD_FLAG_VISIBLE))
+        return 0;
+    if (w->kind == FX_HUD_BUTTON || w->kind == FX_HUD_BAR || w->kind == FX_HUD_IMAGE)
+        return 1;
+    return (w->flags & FX_HUD_FLAG_FILLED) != 0u;
+}
+
 static uint32_t hit_test_topmost(const FxHudDocument *doc, uint16_t x, uint16_t y) {
     for (int layer = (int)FX_HUD_MAX_LAYERS - 1; layer >= 0; --layer) {
         for (int i = (int)doc->count - 1; i >= 0; --i) {
             const FxHudWidget *w = &doc->widgets[i];
-            if ((int)w->layer != layer || !widget_interactive(w))
+            if ((int)w->layer != layer || !(w->flags & FX_HUD_FLAG_VISIBLE))
                 continue;
             if (x >= w->x && y >= w->y &&
                 (uint32_t)x < (uint32_t)w->x + w->w &&
-                (uint32_t)y < (uint32_t)w->y + w->h)
-                return w->id;
+                (uint32_t)y < (uint32_t)w->y + w->h) {
+                if (widget_interactive(w))
+                    return w->id;
+                if (widget_opaque(w))
+                    return 0u;
+            }
         }
     }
     return 0u;
@@ -331,6 +370,7 @@ FxResult fx_hud_handle_input(FxHudDocument *doc, const FxHudInput *input, FxHudA
     action_out->revision = doc->revision;
 
     if (input->kind == FX_HUD_INPUT_TOUCH_DOWN) {
+        uint32_t was_pressed = doc->pressed_id;
         uint32_t hit = hit_test_topmost(doc, input->x, input->y);
         doc->pressed_id = hit;
         if (hit) {
@@ -338,6 +378,9 @@ FxResult fx_hud_handle_input(FxHudDocument *doc, const FxHudInput *input, FxHudA
             ++doc->revision;
             action_out->kind = FX_HUD_ACTION_FOCUS;
             action_out->widget_id = hit;
+            action_out->revision = doc->revision;
+        } else if (was_pressed) {
+            ++doc->revision;
             action_out->revision = doc->revision;
         }
         return FX_OK;
@@ -388,7 +431,11 @@ FxResult fx_hud_handle_input(FxHudDocument *doc, const FxHudInput *input, FxHudA
         return FX_OK;
     }
     if (input->kind == FX_HUD_INPUT_KEY_DISMISS) {
-        doc->pressed_id = 0u;
+        if (doc->pressed_id) {
+            doc->pressed_id = 0u;
+            ++doc->revision;
+            action_out->revision = doc->revision;
+        }
         action_out->kind = FX_HUD_ACTION_DISMISS;
         return FX_OK;
     }

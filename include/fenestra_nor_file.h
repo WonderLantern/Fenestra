@@ -11,9 +11,12 @@
 #define FX_NOR_FILE_MAGIC "FNOR"
 #define FX_NOR_FILE_VERSION 1u
 #define FX_NOR_FILE_HEADER_BYTES 96u
+#define FX_NOR_FILE_HEADER_MAX 256u
+#define FX_NOR_FILE_FLAG_MANDATORY_MASK UINT32_C(0x0000ffff)
 #define FX_NOR_ENTRY_BYTES 64u
 #define FX_NOR_FILE_MAX_ENTRIES 4096u
 #define FX_NOR_ENTRY_HAS_ORIG_SHA 1u
+#define FX_NOR_ENTRY_FLAG_MANDATORY_MASK UINT32_C(0x0000ffff)
 
 typedef struct {
     uint8_t magic[4];
@@ -58,20 +61,25 @@ typedef struct {
 } FxNorDeclEntry;
 _Static_assert(sizeof(FxNorDeclEntry) == FX_NOR_DECL_ENTRY_BYTES, "FND1 v1 entry");
 
-/* Validates a declared relative .nor path and builds "A:\FENESTRA\<path>".
+/* Validates a declared relative .nor path and builds "<drive>:\FENESTRA\<path>".
  * Allows ASCII subpaths like "patch.nor" or "mods/dcg.nor", rejects "..",
+ * empty stems (".nor" / "dir/.nor"), non-zero padding after NUL,
  * leading/trailing/double slashes, drive colons, control chars, or non-.nor suffix. */
-static inline int fx_nor_decl_native_path(const char path[FX_NOR_DECL_PATH_BYTES], char out[160]) {
-    if (!path || !out) return 0;
+static inline int fx_nor_decl_native_path_drive(char drive, const char path[FX_NOR_DECL_PATH_BYTES], char out[160]) {
+    if (!path || !out || drive < 'A' || drive > 'Z') return 0;
     uint32_t len = 0u;
     while (len < FX_NOR_DECL_PATH_BYTES && path[len]) ++len;
     if (len < 5u || len >= FX_NOR_DECL_PATH_BYTES) return 0;
+    /* Require canonical zero-padded tail after NUL (P1-10). */
+    for (uint32_t i = len; i < FX_NOR_DECL_PATH_BYTES; ++i)
+        if (path[i]) return 0;
     /* Require .nor suffix (case-insensitive ASCII). */
     char e0 = path[len - 4u], e1 = path[len - 3u], e2 = path[len - 2u], e3 = path[len - 1u];
     if (e0 != '.' || (e1 != 'n' && e1 != 'N') || (e2 != 'o' && e2 != 'O') || (e3 != 'r' && e3 != 'R'))
         return 0;
-    static const char prefix[] = "A:\\FENESTRA\\";
-    for (uint32_t i = 0u; i < 12u; ++i) out[i] = prefix[i];
+    out[0] = drive;
+    static const char suffix[] = ":\\FENESTRA\\";
+    for (uint32_t i = 0u; i < 11u; ++i) out[1u + i] = suffix[i];
     uint32_t seg_start = 0u;
     for (uint32_t i = 0u; i < len; ++i) {
         unsigned char c = (unsigned char)path[i];
@@ -91,11 +99,15 @@ static inline int fx_nor_decl_native_path(const char path[FX_NOR_DECL_PATH_BYTES
         }
     }
     uint32_t last_len = len - seg_start;
-    if (!last_len || (last_len == 1u && path[seg_start] == '.') ||
-        (last_len == 2u && path[seg_start] == '.' && path[seg_start + 1u] == '.'))
+    /* Require non-empty filename stem before ".nor" (rejects ".nor" / "dir/.nor"). */
+    if (last_len <= 4u)
         return 0;
     out[12u + len] = '\0';
     return 1;
+}
+
+static inline int fx_nor_decl_native_path(const char path[FX_NOR_DECL_PATH_BYTES], char out[160]) {
+    return fx_nor_decl_native_path_drive('A', path, out);
 }
 
 #endif

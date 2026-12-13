@@ -100,7 +100,7 @@ def build_dist(
     """Atomically produce an AnyZCam installation bundle: plugins/*.zplugin + shared card/FENESTRA/."""
     if not targets_firmwares:
         raise ValueError('at least one target firmware is required')
-    validate_unique_firmware_tags()
+    validate_target_descriptors()
     for target in targets_firmwares:
         if target not in PROFILES:
             raise ValueError(f'unknown target {target!r}')
@@ -177,6 +177,7 @@ def build_dist(
                 kind='card-loader',
                 target=target,
                 boot_drive=loader_report['boot_drive'],
+                loader_abi=loader_report['loader_abi'],
                 file=f'plugins/{loader_zp_dst.name}',
                 bytes=loader_report['zplugin_bytes'],
                 sha256=loader_report['zplugin_sha256'],
@@ -230,7 +231,8 @@ def build_dist(
             schema='fenestra.anyzcam-dist/v1',
             fenestra_version=FENESTRA_VERSION,
             installer='https://github.com/AnyZcam',
-            boot_drive=boot_drives[0] if len(boot_drives) == 1 else boot_drives,
+            boot_drive=boot_drives[0] if len(boot_drives) == 1 else 'per-target',
+            boot_drives=boot_drives,
             payload_format='FNB3',
             shared_boot_file=shared_boot_rel,
             targets=sorted(targets_firmwares.keys()),

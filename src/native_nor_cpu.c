@@ -120,7 +120,7 @@ static FxResult callback_submit(void (*cb)(void),const FxNorCpuNativeProfile *p,
     err=p->wait(event,0x8000u,1u,&received);
     if(err || !(received&0x8000u)){if(native_error)*native_error=err?err:-1;return FX_CLOSE;}
     err=p->clear(event,0x8000u);
-    if(err){if(native_error)*native_error=err;return FX_CLOSE;}
+    if(err){(void)p->mutex_unlock(mutex);if(native_error)*native_error=err;return FX_CLOSE;}
     err=p->mutex_unlock(mutex);
     if(err){if(native_error)*native_error=err;return FX_CLOSE;}
     if(native_error)*native_error=0;
@@ -189,18 +189,28 @@ static FxResult native_snapshot(void *context,FxResult (*body)(void *),void *arg
 }
 static FxResult roots(void *context,uint64_t *out,uint32_t capacity,uint32_t *required) {
     const FxNorCpuNativeProfile *p=context;const FxNativeMmuContext *m=p->mmu;
-    uint32_t count=m->private_roots?3u:1u;*required=count;
+    /* Unified deduplicated 1..4 root collection including m->root (P0-13). */
+    uint64_t unique[4]={m->root,0u,0u,0u};
+    uint32_t count=1u;
+    if(!unique[0] || (unique[0]&4095u))return FX_STATE;
+    if(m->private_roots) {
+        for(uint32_t i=0u;i<3u;++i) {
+            uint64_t r=m->roots[i];
+            if(!r || (r&4095u))return FX_STATE;
+            uint32_t seen=0u;
+            for(uint32_t j=0u;j<count;++j)if(unique[j]==r)seen=1u;
+            if(!seen)unique[count++]=r;
+        }
+    }
+    *required=count;
     if(capacity<count)return FX_BUDGET;
     if(!out)return FX_ARGUMENT;
-    for(uint32_t i=0u;i<count;++i) {
-        out[i]=m->private_roots?m->roots[i]:m->root;
-        if(!out[i] || (out[i]&4095u))return FX_STATE;
-    }
+    for(uint32_t i=0u;i<count;++i)out[i]=unique[i];
     return FX_OK;
 }
 static FxResult view(const FxNorCpuNativeProfile *p,uint64_t root,FxNativeMmuContext *out) {
-    uint64_t current[3];uint32_t count=0u;
-    FxResult result=roots((void *)p,current,3u,&count);if(result!=FX_OK)return result;
+    uint64_t current[FX_NOR_CPU_MAX_ROOTS];uint32_t count=0u;
+    FxResult result=roots((void *)p,current,FX_NOR_CPU_MAX_ROOTS,&count);if(result!=FX_OK)return result;
     uint32_t found=0u;for(uint32_t i=0u;i<count;++i)if(current[i]==root)found=1u;
     if(!found)return FX_STALE;
     *out=*p->mmu;out->root=(uintptr_t)root;out->private_roots=0u;out->pages=fx_native_mmu_view_pages(out);return FX_OK;
@@ -218,7 +228,7 @@ static FxResult read_page(void *context,uint64_t va,void *destination,uint32_t b
     const FxNorCpuNativeProfile *p=context;
     if(!p || !bytes || va>UINT64_MAX-bytes)return FX_ARGUMENT;
     FxNativeMmuContext v;
-    if(view(p,p->mmu->private_roots?p->mmu->roots[0]:p->mmu->root,&v)!=FX_OK)return FX_STALE;
+    if(view(p,p->mmu->root,&v)!=FX_OK)return FX_STALE;
     for(uint64_t at=va;at<va+bytes;) {
         uint64_t page=at&~(uint64_t)(FX_NOR_CPU_PAGE-1u),expected_pa=0u;
         if(p->translate(&v,page,&expected_pa,-1))return FX_STATE;
@@ -229,8 +239,14 @@ static FxResult read_page(void *context,uint64_t va,void *destination,uint32_t b
         if(step>(va+bytes)-at)step=(va+bytes)-at;
         at+=step;
     }
-    const volatile uint8_t *source=(const volatile uint8_t *)(uintptr_t)va;
-    for(uint32_t i=0u;i<bytes;++i)((uint8_t *)destination)[i]=source[i];
+    if((((uintptr_t)va | (uintptr_t)destination | bytes) & 7u) == 0u) {
+        const volatile uint64_t *src64=(const volatile uint64_t *)(uintptr_t)va;
+        uint64_t *dst64=(uint64_t *)destination;
+        for(uint32_t i=0u;i<bytes/8u;++i)dst64[i]=src64[i];
+    } else {
+        const volatile uint8_t *source=(const volatile uint8_t *)(uintptr_t)va;
+        for(uint32_t i=0u;i<bytes;++i)((uint8_t *)destination)[i]=source[i];
+    }
     return FX_OK;
 }
 static uint32_t free_tables(void *context) {

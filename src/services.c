@@ -25,15 +25,27 @@ FxResult fx_module_directory_inspect(const FxModuleDirectory *io,const char *nam
 }
 static FxResult inspect_directory_entry(const FxModuleDirectory *io,const char *name,uint64_t size,
         const uint8_t firmware[32],uint64_t capabilities,FxIndexMemory memory,uint8_t *scratch,
-        uint32_t capacity,FxModule *out,uint8_t digest[32],FxAllocationObserver observer,int *foreign_out) {
+        uint32_t capacity,FxModule *out,uint8_t *digest,FxAllocationObserver observer,int *foreign_out) {
     if(foreign_out)*foreign_out=0;
-    if(!io || !io->read || !firmware || !out || !digest || !name)return FX_ARGUMENT;
+    if(!io || !io->read || !firmware || !out || !name)return FX_ARGUMENT;
     char copied_name[32]={0};uint32_t name_bytes=0;
     while(name_bytes<31u && name[name_bytes]){copied_name[name_bytes]=name[name_bytes];++name_bytes;}
     if(name[name_bytes] || !fx_service_name(copied_name,32u,1))return FX_ARGUMENT;
     if(size<=FX_MODULE_HEADER || size>FX_NATIVE_MODULE_PACKAGE_LIMIT)return FX_BOUNDS;
     uint32_t room=(uint32_t)size+1u;uint8_t *buffer=scratch;int temporary=0;
+    /* 128-byte header preflight before allocating/reading a multi-MB package (P0-15).
+     * Rejects foreign-target, corrupt-header, or incompatible .wlm files in O(1). */
     if(!buffer || capacity<room) {
+        uint8_t hdr[FX_MODULE_HEADER];
+        uint32_t hbytes=0u;
+        FxResult pre=io->read(io->context,copied_name,hdr,FX_MODULE_HEADER,&hbytes);
+        if(pre==FX_CLOSE)return FX_CLOSE;
+        if(pre==FX_OK && hbytes==FX_MODULE_HEADER) {
+            uint32_t pre_abi=UINT32_MAX;
+            FxResult chk=fx_module_preflight_header(hdr,size,firmware,capabilities,&pre_abi,foreign_out);
+            if(chk!=FX_OK)return chk;
+            if(pre_abi!=FX_MODULE_ENTRY_SERVICES && pre_abi!=FX_MODULE_ENTRY_NATIVE)return FX_CAPABILITY;
+        }
         if(!memory.allocate || !memory.release)return FX_ARGUMENT;
         buffer=memory.allocate(memory.context,room);if(!buffer)return FX_BUDGET;
         fx_allocation_observe(observer,room,FX_ALLOC_REQUESTED);
@@ -43,11 +55,12 @@ static FxResult inspect_directory_entry(const FxModuleDirectory *io,const char *
     FxResult r=io->read(io->context,copied_name,buffer,room,&bytes);
     if(r==FX_OK && bytes!=size)r=FX_INTEGRITY;
     uint32_t entry_abi = r == FX_OK ? fx_module_header_entry(buffer, bytes) : UINT32_MAX;
-    if(r==FX_OK && entry_abi!=FX_MODULE_ENTRY_SERVICES && entry_abi!=FX_MODULE_ENTRY_NATIVE)r=FX_CAPABILITY;
+    if(r==FX_OK && entry_abi==UINT32_MAX)r=FX_BOUNDS;
+    else if(r==FX_OK && entry_abi!=FX_MODULE_ENTRY_SERVICES && entry_abi!=FX_MODULE_ENTRY_NATIVE)r=FX_CAPABILITY;
     if(r==FX_OK && foreign_out && fx_module_is_foreign_target(buffer,bytes,firmware))*foreign_out=1;
-    if(r==FX_OK)r=fx_module_inspect(buffer,bytes,firmware,capabilities,
-        entry_abi==FX_MODULE_ENTRY_NATIVE?FX_RESIDENT_IMAGE_LIMIT:FX_MODULE_MEMORY_LIMIT,&module);
-    if(r==FX_OK){fx_sha256(buffer,bytes,digest);*out=module;}
+    if(r==FX_OK)r=fx_module_inspect_digest(buffer,bytes,firmware,capabilities,
+        entry_abi==FX_MODULE_ENTRY_NATIVE?FX_RESIDENT_IMAGE_LIMIT:FX_MODULE_MEMORY_LIMIT,&module,digest);
+    if(r==FX_OK)*out=module;
     if(temporary){memory.release(memory.context,buffer);fx_allocation_observe(observer,room,FX_ALLOC_FREE_PENDING);}
     return r;
 }
@@ -124,7 +137,9 @@ FxResult fx_modules_discover_accounted(const FxModuleDirectory *io,const uint8_t
         uint32_t slot;
         result=fx_module_index_add(&found.index,identity,&slot);if(result!=FX_OK)break;
         descriptor.bytes=(uint32_t)item.bytes;descriptor.image_bytes=module.bytes;
-        descriptor.required=(uint32_t)module.required_capabilities;descriptor.stacks=module.stacks;descriptor.entry_abi=module.entry_abi;
+        descriptor.required=(uint32_t)module.required_capabilities;
+        descriptor.optional=(uint32_t)module.optional_capabilities;
+        descriptor.stacks=module.stacks;descriptor.entry_abi=module.entry_abi;
         found.entries=found.index.records;found.entries[slot]=descriptor;found.count=found.index.count;
     }
     FxResult closed=io->close(io->context);
@@ -285,18 +300,35 @@ static FxResult execute(FxServiceOwner *s,const FxServiceRequest *q,FxServiceRep
 }
 FxResult fx_service_dispatch(FxServiceOwner *s,const FxServiceRequest *request,FxServiceReply *reply) {
     if(!s || !request || !reply)return FX_ARGUMENT;
-    FxServiceRequest q;fx_ram_copy(&q,request,sizeof(q));fx_ram_zero(reply,sizeof(*reply));reply->sequence=q.sequence;
+    /* Compact IPC copy: copy only request/reply header + active payload bytes
+     * instead of 3.2 KiB per dispatch (P2-5). */
+    const uint32_t req_hdr=(uint32_t)offsetof(FxServiceRequest,data);
+    const uint32_t rep_hdr=(uint32_t)offsetof(FxServiceReply,data);
+    FxServiceRequest q;
+    fx_ram_copy(&q,request,req_hdr);
+    uint32_t copy_req=q.bytes<=FX_SERVICE_BYTES?q.bytes:0u;
+    if(copy_req)fx_ram_copy(q.data,request->data,copy_req);
+    fx_ram_zero(reply,rep_hdr);
+    reply->sequence=q.sequence;
     FxResult r;
     if(!s->active)r=FX_STATE;
     else if(q.generation!=s->generation)r=FX_STALE;
     else if(!q.sequence || q.bytes>FX_SERVICE_BYTES)r=FX_BOUNDS;
     else if(q.sequence==s->last_sequence) {
-        if(!fx_ram_equal(&q,&s->last_request,sizeof(q)))r=FX_INTEGRITY;
-        else {fx_ram_copy(reply,&s->last_reply,sizeof(*reply));return (FxResult)reply->result;}
+        if(!fx_ram_equal(&q,&s->last_request,req_hdr+q.bytes))r=FX_INTEGRITY;
+        else {
+            uint32_t rep_bytes=s->last_reply.bytes<=FX_SERVICE_BYTES?s->last_reply.bytes:0u;
+            fx_ram_copy(reply,&s->last_reply,rep_hdr+rep_bytes);
+            return (FxResult)reply->result;
+        }
     } else if(q.sequence!=s->last_sequence+1u)r=FX_STALE;
     else {
         r=execute(s,&q,reply);reply->result=(uint32_t)r;
-        s->last_sequence=q.sequence;fx_ram_copy(&s->last_request,&q,sizeof(q));fx_ram_copy(&s->last_reply,reply,sizeof(*reply));return r;
+        uint32_t rep_bytes=reply->bytes<=FX_SERVICE_BYTES?reply->bytes:0u;
+        s->last_sequence=q.sequence;
+        fx_ram_copy(&s->last_request,&q,req_hdr+q.bytes);
+        fx_ram_copy(&s->last_reply,reply,rep_hdr+rep_bytes);
+        return r;
     }
     reply->result=(uint32_t)r;return r;
 }

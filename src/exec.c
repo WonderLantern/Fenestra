@@ -18,9 +18,12 @@ FxResult fx_exec_plan(const FxModule *m,uint64_t va,uint64_t pa,uint32_t capacit
      * avoids a maximum-size automatic plan on the original RTOS task stack. */
     for(uint32_t i=0;i<m->segment_count;++i) {
         const FxSegment *a=&m->segments[i];
+        uint32_t perms=a->flags&FX_SEG_PERM_MASK;
         if(!a->memory_bytes || a->image_offset>=m->bytes || a->memory_bytes>m->bytes-a->image_offset ||
-           a->file_bytes>a->memory_bytes || (a->flags!=FX_READ && a->flags!=(FX_READ|FX_WRITE) &&
-                                          a->flags!=(FX_READ|FX_EXECUTE)))return FX_BOUNDS;
+           a->file_bytes>a->memory_bytes || (a->flags&~FX_SEG_FLAG_MASK) ||
+           ((a->flags&FX_SEG_NOR_DECL) && perms!=FX_READ) ||
+           (perms!=FX_READ && perms!=(FX_READ|FX_WRITE) &&
+            perms!=(FX_READ|FX_EXECUTE)))return FX_BOUNDS;
         uint32_t first=a->image_offset/FX_EXEC_PAGE,last=(a->image_offset+a->memory_bytes-1u)/FX_EXEC_PAGE;
         for(uint32_t j=0;j<i;++j) {
             const FxSegment *b=&m->segments[j];

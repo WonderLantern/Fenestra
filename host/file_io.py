@@ -31,6 +31,23 @@ def atomic_new(path: Path | str, data: bytes | bytearray | memoryview) -> None:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.link(temporary, dest)
+        try:
+            os.link(temporary, dest)
+        except FileExistsError:
+            raise
+        except OSError:
+            # FAT32 / exFAT filesystems do not support hard links; fall back to
+            # atomic exclusive creation so existing files are never overwritten.
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0)
+            out_fd = os.open(dest, flags, 0o644)
+            try:
+                with os.fdopen(out_fd, 'wb') as out_stream:
+                    out_stream.write(data)
+                    out_stream.flush()
+                    os.fsync(out_stream.fileno())
+            except BaseException:
+                dest.unlink(missing_ok=True)
+                raise
     finally:
-        os.unlink(temporary)
+        if os.path.exists(temporary):
+            os.unlink(temporary)

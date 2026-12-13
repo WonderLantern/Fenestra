@@ -3,6 +3,9 @@
 #include "fenestra.h"
 
 #define FX_MODULE_HEADER 128u
+#define FX_MODULE_HEADER_EXT_MIN 144u
+#define FX_MODULE_HEADER_MAX 256u
+#define FX_MODULE_HEADER_FLAG_MANDATORY_MASK UINT32_C(0x0000ffff)
 #define FX_MODULE_SEGMENTS 32u
 #define FX_MODULE_RELOCATIONS 65536u
 #define FX_MODULE_MEMORY_LIMIT (64u * 1024u * 1024u)
@@ -45,7 +48,14 @@ static inline uint32_t fx_module_header_entry(const uint8_t *p,uint32_t bytes) {
     }
     return ((uint32_t)p[110]|(uint32_t)p[111]<<8)&0x3fu?FX_MODULE_ENTRY_SERVICES:FX_MODULE_ENTRY_LEGACY;
 }
-enum { FX_READ = 1u, FX_WRITE = 2u, FX_EXECUTE = 4u };
+enum {
+    FX_READ = 1u,
+    FX_WRITE = 2u,
+    FX_EXECUTE = 4u,
+    FX_SEG_NOR_DECL = 8u
+};
+#define FX_SEG_PERM_MASK 7u
+#define FX_SEG_FLAG_MASK 15u
 
 typedef struct {
     uint32_t image_offset, file_offset, file_bytes, memory_bytes, flags, alignment;
@@ -54,6 +64,8 @@ typedef struct {
 typedef struct {
     uint32_t abi, isa, bytes, entry_offset, segment_count, relocation_count;
     uint64_t required_capabilities;
+    uint64_t optional_capabilities;
+    uint32_t header_bytes, header_flags;
     FxSegment segments[FX_MODULE_SEGMENTS];
     uint32_t prepared;
     uint32_t entry_abi;
@@ -71,11 +83,31 @@ typedef struct {
 extern const uint8_t fx_module_portable_identity[32];
 int fx_module_is_foreign_target(const uint8_t *package, uint32_t package_bytes, const uint8_t firmware[32]);
 
+/* Read-only 128-byte header preflight before allocating or reading a full
+ * multi-MB package. Checks magic, version, header_bytes, size, ABI/ISA, target
+ * identity, capabilities, and entry ABI without hashing the body. */
+FxResult fx_module_preflight_header(const uint8_t header[FX_MODULE_HEADER], uint64_t package_size,
+                                    const uint8_t firmware[32], uint64_t verified_capabilities,
+                                    uint32_t *entry_abi_out, int *foreign_out);
+
 /* Read-only package preflight against a page-aligned prospective image.
  * Returns the same descriptor/relocation metadata with prepared=0. Callers
  * must independently bind the full package digest before later execution. */
 FxResult fx_module_inspect(const uint8_t *,uint32_t package_bytes,const uint8_t firmware[32],
                            uint64_t verified_capabilities,uint32_t image_capacity,FxModule *out);
+
+/* Single-pass package preflight that also computes the full-package SHA-256
+ * when whole_digest_out is non-NULL (skipping the second hash pass when NULL). */
+FxResult fx_module_inspect_digest(const uint8_t *, uint32_t package_bytes, const uint8_t firmware[32],
+                                  uint64_t verified_capabilities, uint32_t image_capacity,
+                                  FxModule *out, uint8_t *whole_digest_out);
+
+/* Copy and relocate an already-inspected package buffer into private aligned
+ * image memory without repeating SHA-256 verification. Caller must hold a
+ * private immutable copy of package verified by fx_module_inspect_digest(). */
+FxResult fx_module_load_inspected(const uint8_t *package, uint32_t package_bytes,
+                                  const FxModule *inspected, uint8_t *image,
+                                  uint32_t capacity, FxModule *out);
 
 /* Validates/copies/relocates into private memory. Does not create executable
  * mappings or invoke the entry. Caller must supply the independently verified

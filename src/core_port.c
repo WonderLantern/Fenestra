@@ -1,24 +1,50 @@
 #include "fenestra_core_port.h"
 #include "fenestra_memory.h"
+#include "fenestra_version.h"
 #include "fenestra_native_display.h"
 #include "fenestra_native_linux.h"
 #include "fenestra_native_ptp.h"
 #include "fenestra_native_rtos.h"
 #include "fenestra_native_ui_dispatch.h"
 
+_Static_assert(FX_CORE_PORT_ABI == FX_CORE_PORT_ABI_VER, "core-port ABI constant sync");
+
 static int native_entry(uint64_t address,uintptr_t base,uint32_t bytes) {
     return !(address&3u) && address>=base+sizeof(FxCorePort)+4u && address<=base+bytes-4u;
+}
+
+static uint32_t crc32_chunk(uint32_t crc,const uint8_t *p,uint32_t bytes) {
+    static const uint32_t tbl[16]={
+        UINT32_C(0x00000000),UINT32_C(0x1db71064),UINT32_C(0x3b6e20c8),UINT32_C(0x26d930ac),
+        UINT32_C(0x76dc4190),UINT32_C(0x6b6b51f4),UINT32_C(0x4db26158),UINT32_C(0x5005713c),
+        UINT32_C(0xedb88320),UINT32_C(0xf00f9344),UINT32_C(0xd6d6a3e8),UINT32_C(0xcb61b38c),
+        UINT32_C(0x9b64c2b0),UINT32_C(0x86d3d2d4),UINT32_C(0xa00ae278),UINT32_C(0xbdbdf21c)
+    };
+    for(uint32_t i=0u;i<bytes;++i) {
+        crc^=p[i];
+        crc=(crc>>4u)^tbl[crc&15u];
+        crc=(crc>>4u)^tbl[crc&15u];
+    }
+    return crc;
+}
+
+uint32_t fx_core_port_crc32(const void *data,uint32_t bytes) {
+    const uint8_t *p=(const uint8_t *)data;
+    if(!p || bytes<sizeof(FxCorePort))return 0u;
+    uint32_t crc=crc32_chunk(UINT32_C(0xffffffff),p,12u);
+    return ~crc32_chunk(crc,p+16u,bytes-16u);
 }
 
 FxResult fx_core_port_validate(const void *data,uint32_t bytes,uintptr_t base,
                                const uint8_t application[32],const uint8_t core[32]) {
     if(!data || !application || !core || !base || (base&7u) ||
-       bytes<sizeof(FxCorePort)+8u || bytes>FX_CARD_PAYLOAD_CAPACITY || base>UINTPTR_MAX-bytes)
+       bytes<sizeof(FxCorePort)+8u || bytes>FX_CARD_READ_MAX || base>UINTPTR_MAX-bytes)
         return FX_ARGUMENT;
     FxCorePort port;
     memcpy(&port,data,sizeof(port));
     if(port.magic!=FX_CORE_PORT_MAGIC || port.abi!=FX_CORE_PORT_ABI ||
-       port.header_bytes!=sizeof(port) || port.reserved ||
+       port.header_bytes!=sizeof(port) ||
+       port.crc32!=fx_core_port_crc32(data,bytes) ||
        memcmp(port.application,application,32u) || memcmp(port.core,core,32u))
         return FX_INTEGRITY;
     if(!native_entry(port.install,base,bytes) || !native_entry(port.attach,base,bytes) ||
@@ -86,22 +112,40 @@ void fx_universal_core_start(const FxCardPayloadBoot *boot) {
     uintptr_t control_ro=FX_BOOT_CONTROL_ADDRESS;
     uintptr_t arena_base=FX_CARD_PAYLOAD_ADDRESS;
     char boot_drive='A';
-    if(boot && boot->bytes>=sizeof(*boot)) {
+    /* Validate boot pointer, ABI, and v2 control/drive fields BEFORE touching control_alias (F-14). */
+    if(!boot || boot->abi!=FX_CARD_PAYLOAD_ABI || boot->bytes<FX_CARD_BOOT_V1_BYTES) {
+        record_boot_status(control_alias,FX_BOOT_STAGE_CORE_ENTERED,FX_ARGUMENT);
+        return;
+    }
+    if(boot->bytes>=FX_CARD_BOOT_V2_MIN_BYTES) {
+        if((boot->alias_address&3u) || (boot->control_address&3u) || (boot->arena_address&7u)) {
+            record_boot_status(control_alias,FX_BOOT_STAGE_CORE_ENTERED,FX_ARGUMENT);
+            return;
+        }
         if(boot->alias_address)control_alias=(uintptr_t)boot->alias_address;
         if(boot->control_address)control_ro=(uintptr_t)boot->control_address;
         if(boot->arena_address)arena_base=(uintptr_t)boot->arena_address;
-        if(boot->boot_drive>=(uint32_t)'A' && boot->boot_drive<=(uint32_t)'Z')
+        if(boot->boot_drive) {
+            if(boot->boot_drive<(uint32_t)'A' || boot->boot_drive>(uint32_t)'Z') {
+                record_boot_status(control_alias,FX_BOOT_STAGE_CORE_ENTERED,FX_ARGUMENT);
+                return;
+            }
             boot_drive=(char)boot->boot_drive;
+        }
     }
     record_boot_status(control_alias,FX_BOOT_STAGE_CORE_ENTERED,FX_OK);
+    /* Non-PIE Core links against fixed FX_CARD_PAYLOAD_ADDRESS; fail closed on mismatched arena (P0-03). */
+    if(arena_base!=(uintptr_t)FX_CARD_PAYLOAD_ADDRESS) {
+        record_boot_status(control_alias,FX_BOOT_STAGE_CORE_ENTERED,FX_CAPABILITY);
+        return;
+    }
     uintptr_t port_base=(uintptr_t)&FX_NATIVE_PORT_REF;
     if(port_base<=arena_base || (port_base-arena_base)>UINT32_MAX) {
         record_boot_status(control_alias,FX_BOOT_STAGE_CORE_ENTERED,FX_BOUNDS);
         return;
     }
     uint32_t offset=(uint32_t)(port_base-arena_base);
-    if(!boot || boot->abi!=FX_CARD_PAYLOAD_ABI || boot->bytes<FX_CARD_BOOT_V1_BYTES ||
-       !boot->copy || !boot->application || !boot->target || !boot->target[0] ||
+    if(!boot->copy || !boot->application || !boot->target || !boot->target[0] ||
        !boot->image_bytes || boot->image_bytes>offset || boot->capacity<=offset) {
         record_boot_status(control_alias,FX_BOOT_STAGE_CORE_ENTERED,FX_ARGUMENT);
         return;

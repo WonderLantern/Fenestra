@@ -6,6 +6,9 @@
 
 #define FX_RESIDENT_ABI 1u
 #define FX_NATIVE_EXPORTS_V1_BYTES 32u
+/* Lower 16 bits of FxNativeExports.flags are mandatory (unknown bits rejected);
+ * upper 16 bits are advisory and ignored by older Cores. */
+#define FX_NATIVE_EXPORTS_FLAG_MANDATORY_MASK UINT32_C(0x0000ffff)
 enum {
     FX_RESIDENT_EMPTY,
     FX_RESIDENT_LOADING,
@@ -17,6 +20,10 @@ enum {
 enum { FX_RESIDENT_SHUTDOWN = 1u, FX_RESIDENT_PANIC };
 typedef struct FxResident FxResident;
 typedef struct FxNativeBootstrap FxNativeBootstrap;
+/* In-out registration record passed to fenestra_native_entry():
+ * Core initializes `bytes = sizeof(FxNativeExports)` as the writable buffer
+ * capacity BEFORE calling entry. Modules MUST NOT write past incoming `bytes`
+ * and MUST set `bytes` to the struct size they populated (>= 32, <= incoming). */
 typedef struct {
     uint32_t abi, bytes, purpose, flags;
     void *context;

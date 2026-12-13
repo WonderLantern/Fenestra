@@ -166,11 +166,26 @@ static FxResult mapping_locked(FxPlatformOwner *o,Resources *s,uint32_t op,uint3
     }
     int32_t code=0;
     if(op==FX_MAPPING_PROTECT)code=mapping_mutate(&b,op,m->address,m->bytes,0,r->attributes);
-    else for(uint64_t offset=0;offset<m->bytes;offset+=4096u) {
-        uint64_t pa=0;int32_t query=mapping_translate(&b,m->address+offset,&pa);
-        if(query==-26)continue;
-        if(query){code=query;break;}
-        code=mapping_mutate(&b,op,m->address+offset,4096u,0,0);if(code)break;
+    else {
+        /* Coalesce contiguous mapped runs so reclaim takes the MMU spinlock
+         * once per contiguous range instead of once per 4 KiB page (P2-4). */
+        uint64_t offset=0u;
+        while(offset<m->bytes) {
+            uint64_t pa=0;int32_t query=mapping_translate(&b,m->address+offset,&pa);
+            if(query==-26){offset+=4096u;continue;}
+            if(query){code=query;break;}
+            uint64_t run=4096u;
+            while(offset+run<m->bytes) {
+                uint64_t next_pa=0;int32_t nq=mapping_translate(&b,m->address+offset+run,&next_pa);
+                if(nq==-26)break;
+                if(nq){code=nq;break;}
+                run+=4096u;
+            }
+            if(code)break;
+            code=mapping_mutate(&b,op,m->address+offset,run,0,0);
+            if(code)break;
+            offset+=run;
+        }
     }
     mapping_invalidate(&b,m->address,m->bytes);
     if(!code && op==FX_MAPPING_RECLAIM)*completed=m;

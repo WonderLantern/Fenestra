@@ -80,17 +80,18 @@ FxResult fx_stream_produce_bounded(FxStream *s, uint32_t max_bytes, FxStreamSpan
     StreamGeom g;
     if (!snapshot_geometry(s, max_bytes, &g) || !out)
         return FX_ARGUMENT;
-    if (atomic_load_explicit(&s->closed, memory_order_acquire))
+    if (atomic_load_explicit(&s->closed, memory_order_seq_cst))
         return FX_STATE;
     uint32_t zero = 0u;
-    if (!atomic_compare_exchange_strong_explicit(&s->producer, &zero, 1u, memory_order_acquire,
+    /* Dekker StoreLoad pair with fx_stream_close()/fx_stream_quiesced() (P1-18). */
+    if (!atomic_compare_exchange_strong_explicit(&s->producer, &zero, 1u, memory_order_seq_cst,
                                                  memory_order_relaxed))
         return FX_BUSY;
     uint64_t w = atomic_load_explicit(&s->written, memory_order_relaxed),
              r = atomic_load_explicit(&s->read, memory_order_acquire);
     uint64_t pnonce = atomic_load_explicit(&s->producer_nonce, memory_order_relaxed);
     FxResult result = FX_OK;
-    if (atomic_load_explicit(&s->closed, memory_order_acquire))
+    if (atomic_load_explicit(&s->closed, memory_order_seq_cst))
         result = FX_STATE;
     else if (w < r || w - r > g.slots)
         result = fail(s, FX_INTEGRITY);
@@ -216,9 +217,9 @@ FxResult fx_stream_set_clock(FxStream *s, uint32_t clock_id, uint32_t frequency)
 }
 void fx_stream_close(FxStream *s) {
     if (valid(s))
-        atomic_store_explicit(&s->closed, 1u, memory_order_release);
+        atomic_store_explicit(&s->closed, 1u, memory_order_seq_cst);
 }
 int fx_stream_quiesced(const FxStream *s) {
-    return valid(s) && !atomic_load_explicit(&s->producer, memory_order_acquire) &&
-           !atomic_load_explicit(&s->consumer, memory_order_acquire);
+    return valid(s) && !atomic_load_explicit(&s->producer, memory_order_seq_cst) &&
+           !atomic_load_explicit(&s->consumer, memory_order_seq_cst);
 }

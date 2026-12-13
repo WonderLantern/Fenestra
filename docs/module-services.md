@@ -43,7 +43,9 @@ ordinary module's image or create arbitrary EL0 heap mappings. Native providers
 access the same retained CPU address through the token descriptor.
 
 `fenestra_stream.h` implements a single-producer/single-consumer ring with
-fixed payload slots, a 128-byte header and a 32-byte per-slot descriptor.
+fixed payload slots, a 192-byte cache-line-split header (3 × 64 B cache lines
+separating immutable metadata, producer atomics, and consumer atomics), and a
+32-byte per-slot descriptor.
 Slot counts are powers of two. Producer/consumer claims carry epoch, position
 and atomic nonces (`_Atomic uint64_t`) so a cancelled claim cannot commit a
 later reservation. Cross-privilege EL1↔EL0 consumers should use the bounded

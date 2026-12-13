@@ -91,7 +91,7 @@ FxResult fx_settings_publish_mapped(FxSettings *s, FxExecArena *arena, uint64_t 
     s->last_result = result; synchronize(s); return result;
 }
 FxResult fx_settings_storage_failed(FxSettings *s, FxResult result, int closed) {
-    if (!valid(s) || result <= FX_OK || result > FX_EMPTY) return FX_ARGUMENT;
+    if (!valid(s) || result <= FX_OK || result > FX_INTERRUPTED) return FX_ARGUMENT;
     if (s->stage != FX_PAGE_LOADING || s->extension != NULL) return FX_STATE;
     s->stage = closed ? FX_PAGE_DISABLED : FX_PAGE_PANIC;
     s->last_result = result; return result;

@@ -39,7 +39,7 @@ static uintptr_t function(const FxNativeModules *m,const char *name) {
 }
 static int path(char out[64],const char *file) {
     if(!fx_service_name(file,32u,1))return 0;
-    memset(out,0,64u);memcpy(out,"A:\\FENESTRA\\",12u);uint32_t n=0;
+    memset(out,0,64u);memcpy(out,"A:\\FENESTRA\\",12u);out[0]=fx_port_active_drive();uint32_t n=0;
     while(n<32u && file[n])++n;
     memcpy(out+12u,file,n+1u);return 1;
 }
@@ -47,7 +47,8 @@ static FxResult open_directory(void *ctx) {
     FxNativeModules *m=ctx;if(m->poisoned)return FX_CLOSE;
     m->directory=-1;
     uintptr_t fn=function(m,"camera.card.directory.open");if(!fn)return FX_CAPABILITY;
-    uint32_t r=((uint32_t (*)(const char *,int32_t *))fn)("A:\\FENESTRA",&m->directory);
+    char dir[16]="A:\\FENESTRA";dir[0]=fx_port_active_drive();
+    uint32_t r=((uint32_t (*)(const char *,int32_t *))fn)(dir,&m->directory);
     return r==UINT32_C(0x80000010)?FX_EMPTY:r || m->directory<0?FX_IO:FX_OK;
 }
 static uint32_t u32(const uint8_t *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}

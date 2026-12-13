@@ -22,7 +22,7 @@ A disconnect or mismatched reply can leave execution status unknown. Query retai
 
 ## RTOS
 
-`host/ptp_rtos.py` supports registers, address translation, memory reads and writes, dumps, native execution, shell/call operations and job management. Consult `--help` for arguments. Addresses accept hexadecimal notation. `fx_rtos_read` and `fx_rtos_debug` probe each 4 KiB page via `fx_translation_probe()` before dereferencing, returning `FX_PTP_ARGUMENT` cleanly on unmapped pages instead of faulting EL1.
+`host/ptp_rtos.py` supports registers, address translation, memory reads and writes (using natural-width volatile 64/32/16/8-bit accesses when aligned so 32/64-bit MMIO registers keep their bus width), dumps, native execution, shell/call operations and job management. Consult `--help` for arguments. Addresses accept hexadecimal notation. `fx_rtos_read` and `fx_rtos_debug` probe each 4 KiB page via `fx_translation_probe()` before dereferencing, returning `FX_PTP_ARGUMENT` cleanly on unmapped pages instead of faulting EL1. Camera-side PTP polling adapts from `10 ms` idle down to `1 ms` during active bursts, and `host/ptp_client.py` uses adaptive fetch backoff (`2 ms → 25 ms`) and honors negotiated payload limits (`1024..65536 B`).
 
 ```sh
 python host/ptp_rtos.py registers
@@ -35,7 +35,7 @@ python host/ptp_rtos.py bin-free --slot 0
 
 ### Programmable USB Debug binary loader (`op = 9`)
 
-To keep default camera Ports compact (~30 KiB headroom on `zr-c110` instead of embedding redundant hardcoded trace hooks), legacy `--sensor-trace` and `--event-trace` hooks are **off by default** in `fenestra.py dist` (still opt-in for custom `card-port` / `build_c110_menu.py` builds). Instead, PTP query `7` (`FX_PTP_RTOS_MONITOR`) exposes a lightweight 4-slot executable binary loader (`op = 9`, advertised by capability bit `6` / `0x40` in `FXT1`, `max_bytes = 1 MiB` per slot) on **both** `zr-c110` and `z9-c532`:
+To keep default camera Ports compact (`17,576 B` headroom on `zr-c110` and `46,824 B` on `z9-c532` instead of embedding redundant hardcoded trace hooks), legacy `--sensor-trace` and `--event-trace` hooks are **off by default** in `fenestra.py dist` (still opt-in for custom `card-port` / `build_c110_menu.py` builds). Instead, PTP query `7` (`FX_PTP_RTOS_MONITOR`) exposes a lightweight 4-slot executable binary loader (`op = 9`, advertised by capability bit `6` / `0x40` in `FXT1`, `max_bytes = 1 MiB` per slot) on **both** `zr-c110` and `z9-c532`:
 
 - `subop = 0` (`INFO`): returns slot count, max size, page size, active count, and per-slot address/span/bytes/state (`0` `empty`, `1` `rw`, `2` `rx`, `3` `dirty`).
 - `subop = 1` (`ALLOC`): refuses with `FX_PTP_BUSY` when the RTOS debug state is `closed`/revoked; allocates `span + 4096` bytes to page-isolate the 4 KiB-aligned `[aligned, aligned + span)` region (`bytes <= 1 MiB`) from neighboring stock heap metadata, and checks that every 4 KiB page in `span` is writable (`(attr & 1) == 0`) and shares uniform base MMU attributes before recording `orig_attr`. Upload binary chunks with standard `op = 3` (`write`).

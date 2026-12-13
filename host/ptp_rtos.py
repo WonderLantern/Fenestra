@@ -181,7 +181,8 @@ class RtosDebug:
         end=time.monotonic()+timeout if timeout else None;offset=0;output=bytearray()
         while True:
             status=self.job_status()
-            job=status['job']
+            if status['job']!=job:
+                raise ValueError(f"RTOS job identity mismatch: expected {job}, observed {status['job']}")
             if status['produced']<offset:raise ValueError('RTOS output cursor regressed')
             while offset<status['produced']:
                 data=self.read_output(job,offset,min(1024,status['produced']-offset))

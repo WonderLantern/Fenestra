@@ -150,9 +150,9 @@ FxResult fx_overlay_seal(FxOverlay *s,FxOverlayActor a,uint64_t id) {
     FxOverlayVersion *v=0;FxResult r=own_version(s,a,id,&v);if(r!=FX_OK)return r;
     if(s->phase!=FX_OVERLAY_ACTIVE || v->state!=FX_OVERLAY_WRITING)return FX_STATE;
     if(v->written!=v->bytes)return FX_BOUNDS;
-    uint8_t digest[32];fx_sha256_final(&v->hash,digest);
+    uint8_t digest[32];FxSha256 copy=v->hash;fx_sha256_final(&copy,digest);
     if(memcmp(digest,v->expected_sha256,32u))return FX_INTEGRITY;
-    v->state=FX_OVERLAY_READY;return FX_OK;
+    v->hash=copy;v->state=FX_OVERLAY_READY;return FX_OK;
 }
 static FxResult check_policy(FxOverlay *s,FxOverlayActor a,FxOverlayTarget *t,
                              uint64_t lease,const uint8_t *data,uint32_t bytes) {

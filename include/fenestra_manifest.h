@@ -11,7 +11,7 @@
 #define FX_MANIFEST_ABI      1u
 #define FX_FEATURE_ID_MAX    64u
 #define FX_PACKAGE_ID_MAX    16u
-#define FX_SERVICE_NAME_MAX  48u
+#define FX_SERVICE_NAME_MAX  64u
 
 enum {
     FX_DEP_OK = 0u,
@@ -20,6 +20,13 @@ enum {
     FX_DEP_CONFLICT = 3u,
     FX_DEP_INCOMPATIBLE_TARGET = 4u,
     FX_DEP_OPTIONAL_ABSENT = 5u
+};
+
+enum {
+    FX_DEP_FLAG_HAS_MIN = 1u,
+    FX_DEP_FLAG_HAS_MAX = 2u,
+    FX_DEP_FLAG_BY_SERVICE = 4u,
+    FX_DEP_FLAG_BY_PACKAGE = 8u
 };
 
 typedef struct {
@@ -46,14 +53,19 @@ typedef struct {
     uint32_t min_major;
     uint32_t min_minor;
     uint32_t min_patch;
+    uint32_t max_major;
+    uint32_t max_minor;
+    uint32_t max_patch;
     uint32_t observed_major;
     uint32_t observed_minor;
     uint32_t observed_patch;
+    uint32_t flags; /* FX_DEP_FLAG_* */
+    char package_id[FX_PACKAGE_ID_MAX];
     char feature_id[FX_FEATURE_ID_MAX];
     char service[FX_SERVICE_NAME_MAX];
 } FxModuleDependencyStatus;
 
-_Static_assert(sizeof(FxModuleIdentityRecord) == 168u, "FxModuleIdentityRecord ABI");
-_Static_assert(sizeof(FxModuleDependencyStatus) == 152u, "FxModuleDependencyStatus ABI");
+_Static_assert(sizeof(FxModuleIdentityRecord) == 184u, "FxModuleIdentityRecord ABI");
+_Static_assert(sizeof(FxModuleDependencyStatus) == 200u, "FxModuleDependencyStatus ABI");
 
 #endif

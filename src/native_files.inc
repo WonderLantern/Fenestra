@@ -53,7 +53,7 @@ static FxResult extended_file_call(FxPlatformOwner *o, Resources *s, const FxSer
                                    FxServiceReply *a) {
     uint64_t op = q->arg[2];
     if (op == FX_FILE_QUERY) {
-        if (q->bytes)
+        if (q->bytes || q->arg[3])
             return FX_ARGUMENT;
         FxFileInfo info = {.abi = 1u,
                            .bytes = sizeof(info),
@@ -63,8 +63,9 @@ static FxResult extended_file_call(FxPlatformOwner *o, Resources *s, const FxSer
                            .path_bytes = 64u};
         if (native(o, "camera.card.seek64"))
             info.operations |= 1u << FX_FILE_SEEK;
-        info.operations |= (1u << FX_FILE_QUERY) | (1u << FX_FILE_READ_MODULE) | (1u << FX_FILE_WRITE_MODULE) |
-                           (1u << FX_FILE_READ_BUFFER) | (1u << FX_FILE_WRITE_BUFFER);
+        info.operations |= (1u << FX_FILE_QUERY) | (1u << FX_FILE_READ_BUFFER) | (1u << FX_FILE_WRITE_BUFFER);
+        if (o->module_image)
+            info.operations |= (1u << FX_FILE_READ_MODULE) | (1u << FX_FILE_WRITE_MODULE);
         if (native(o, "camera.card.rename"))
             info.operations |= 1u << FX_FILE_RENAME;
         if (native(o, "camera.card.directory.open") && native(o, "camera.card.directory.next") &&
@@ -76,7 +77,7 @@ static FxResult extended_file_call(FxPlatformOwner *o, Resources *s, const FxSer
         return FX_OK;
     }
     if (op == FX_FILE_RENAME) {
-        if (q->bytes != sizeof(FxFileRename))
+        if (q->bytes != sizeof(FxFileRename) || q->arg[3])
             return FX_ARGUMENT;
         FxFileRename p;
         memcpy(&p, q->data, sizeof(p));
@@ -145,8 +146,9 @@ static FxResult extended_file_call(FxPlatformOwner *o, Resources *s, const FxSer
         FxFileDirectoryEntry entry = {.bytes = (uint64_t)directory_u32(raw + 0x218u) |
                                                (uint64_t)directory_u32(raw + 0x21cu) << 32,
                                       .attributes = raw[0x20e]};
-        for (uint32_t i = 0u; i < 256u; ++i)
+        for (uint32_t i = 0u; i < 255u; ++i)
             entry.name[i] = (uint16_t)((uint16_t)raw[14u + 2u * i] | (uint16_t)raw[15u + 2u * i] << 8);
+        entry.name[255] = 0u;
         if (!entry.name[0])
             for (uint32_t i = 0u; i < 13u && raw[i]; ++i)
                 entry.name[i] = raw[i];
@@ -189,7 +191,7 @@ static FxResult extended_file_call(FxPlatformOwner *o, Resources *s, const FxSer
     }
     if (op != FX_FILE_READ_MODULE && op != FX_FILE_WRITE_MODULE)
         return FX_ARGUMENT;
-    if (q->bytes != sizeof(FxFileModuleRequest))
+    if (q->bytes != sizeof(FxFileModuleRequest) || q->arg[3])
         return FX_ARGUMENT;
     FxFileModuleRequest p;
     memcpy(&p, q->data, sizeof(p));

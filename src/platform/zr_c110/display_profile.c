@@ -1,8 +1,9 @@
 /* Independently pinned original Nikon GUI/OpenVG profile. No module policy. */
 #include "fenestra_native_display.h"
+#include "platform_port_profile.h"
 #define FN(a) ((uintptr_t)UINT64_C(a))
 const FxNativeDisplayProfile fx_native_display_profile={
-    .ram_begin=FN(0xa00000000),.ram_end=FN(0xa40000000),.native_menu_progress=FN(0x403ff64c),
+    .ram_begin=(uintptr_t)FX_PORT_DDR_MIN,.ram_end=(uintptr_t)FX_PORT_DDR_MAX,.native_menu_progress=FN(0x403ff64c),
     .compound_draw=FN(0x4032fd24),
     .current_view_pointer=FN(0xa0343b8b8),
     .gui_base_initialize=FN(0x4032a554),

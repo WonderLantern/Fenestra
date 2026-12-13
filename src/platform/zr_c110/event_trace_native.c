@@ -36,6 +36,13 @@ static void inline_pair(FxEventInput *e,uint16_t label,uint64_t a,uint64_t b) {
     p[8]=p[10]=16u;p[12]=(uint8_t)label;p[13]=(uint8_t)(label>>8);
     fx_ptp_put64(p+16,a);fx_ptp_put64(p+24,b);
 }
+#ifdef FX_PLATFORM_PROFILE
+#include "platform_port_profile.h"
+#endif
+#ifndef FX_PORT_DDR_MIN
+#define FX_PORT_DDR_MIN UINT64_C(0xa00000000)
+#define FX_PORT_DDR_MAX UINT64_C(0xa80000000)
+#endif
 static void kernel_identity(const FxObservationIO *io,FxEventInput *e) {
     /* Original kernel4018569c/401865f0/40189174 use TPIDR_EL1->[0]
      * as the current task object; +50 excludes nested/interrupt contexts.
@@ -45,7 +52,7 @@ static void kernel_identity(const FxObservationIO *io,FxEventInput *e) {
     if(!e->kernel || !copy(io,e,e->kernel,8u,task) || !copy(io,e,e->kernel+0x50u,4u,nest) ||
        fx_ptp_get32(nest) || !copy(io,e,e->kernel,8u,again) || memcmp(task,again,8u))goto unknown;
     uint64_t p=fx_ptp_get64(task);
-    if((p&7u) || p<UINT64_C(0xa00000000) || p>UINT64_C(0xa40000000)-0x80u)goto unknown;
+    if((p&7u) || p<FX_PORT_DDR_MIN || p>FX_PORT_DDR_MAX-0x80u)goto unknown;
     __asm__ volatile("mrs %0,tpidr_el1":"=r"(now));if(now!=e->kernel)goto unknown;
     e->thread=p;return;
 unknown:e->flags|=FX_ET_CONTEXT_UNKNOWN;e->thread=0;

@@ -7,8 +7,12 @@
 #include "fenestra_memory.h"
 void fx_rtos_worker_step(FxRtos *s) {
     uint32_t expected=FX_RTOS_QUEUED;
-    if(atomic_load_explicit(&s->closed,memory_order_acquire)) {
-        (void)atomic_compare_exchange_strong(&s->phase,&expected,FX_RTOS_REVOKED);
+    FxPtp *p=fx_native_rtos_profile.ptp?fx_native_rtos_profile.ptp():0;
+    if(atomic_load_explicit(&s->closed,memory_order_acquire) ||
+       (p && !atomic_load_explicit(&p->enabled,memory_order_acquire))) {
+        if(atomic_compare_exchange_strong_explicit(&s->phase,&expected,FX_RTOS_REVOKED,
+                memory_order_acq_rel,memory_order_acquire))
+            atomic_store_explicit(&s->closed,1u,memory_order_release);
     } else if(atomic_compare_exchange_strong_explicit(&s->phase,&expected,FX_RTOS_RUNNING,
                   memory_order_acq_rel,memory_order_acquire)) {
         /* Debug jobs have no session or deadline admission policy. */
@@ -38,11 +42,16 @@ static void worker(void *argument) {
 void fx_rtos_revoke(void) {
     FxRtos *s=fx_native_rtos_profile.state();if(!s)return;
     uint32_t phase=atomic_load_explicit(&s->phase,memory_order_acquire);
-    if(phase==FX_RTOS_IDLE || phase==FX_RTOS_DONE)return;
-    atomic_store_explicit(&s->closed,1u,memory_order_release);
     while(phase==FX_RTOS_QUEUED || phase==FX_RTOS_RUNNING) {
-        if(atomic_compare_exchange_weak(&s->phase,&phase,FX_RTOS_REVOKED))break;
+        if(atomic_compare_exchange_weak_explicit(&s->phase,&phase,FX_RTOS_REVOKED,
+                memory_order_acq_rel,memory_order_acquire)) {
+            atomic_store_explicit(&s->closed,1u,memory_order_release);
+            return;
+        }
     }
+    /* Never poison s->closed if the job had already transitioned to IDLE/DONE. */
+    if(phase==FX_RTOS_REVOKED || phase==FX_RTOS_EXPIRED)
+        atomic_store_explicit(&s->closed,1u,memory_order_release);
 }
 int fx_rtos_quiesced(void) {
     FxRtos *s=fx_native_rtos_profile.state();if(!s)return 1;
@@ -116,7 +125,8 @@ static uint32_t bin_request(FxRtos *s,uint32_t phase,const uint8_t *in,uint32_t 
     }
     if(sub==FX_RTOS_BIN_ALLOC) {
         if(bytes!=4u)return FX_PTP_ARGUMENT;
-        if(atomic_load_explicit(&s->closed,memory_order_acquire))return FX_PTP_BUSY;
+        if(atomic_load_explicit(&s->closed,memory_order_acquire) ||
+           phase==FX_RTOS_REVOKED || phase==FX_RTOS_EXPIRED)return FX_PTP_BUSY;
         uint32_t req=fx_ptp_get32(in);
         if(!req || req>FX_RTOS_BIN_MAX_BYTES)return FX_PTP_ARGUMENT;
         uint32_t slot=FX_RTOS_BIN_SLOTS;
@@ -246,7 +256,8 @@ uint32_t fx_rtos_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t 
         s->address=address;
         for(uint32_t i=0;i<8u;++i)s->args[i]=fx_ptp_get64(in+8u+i*8u);
     }
-    FxPtp *p=fx_native_rtos_profile.ptp();if(!p)return FX_PTP_CLOSED;
+    FxPtp *p=fx_native_rtos_profile.ptp();
+    if(!p || !atomic_load_explicit(&p->enabled,memory_order_acquire))return FX_PTP_CLOSED;
     s->session=atomic_load_explicit(&p->backend_session,memory_order_acquire);
     s->generation=atomic_load_explicit(&p->generation,memory_order_acquire);
     if(!s->task) {

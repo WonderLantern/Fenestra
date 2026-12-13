@@ -126,16 +126,13 @@ FxResult fx_resident_start(FxResident **out, const FxPlatform *platform, const F
     FxResult result = io->read(io->context, entry->file, source, entry->bytes + 1u, &bytes);
     if (result == FX_OK && bytes != entry->bytes)
         result = FX_INTEGRITY;
-    if (result == FX_OK) {
-        fx_sha256(source, bytes, digest);
-        if (memcmp(digest, entry->digest, 32u))
-            result = FX_INTEGRITY;
-    }
+    /* Single-pass body + whole-package SHA-256 verification and preflight (P0-15). */
     if (result == FX_OK)
-        result = fx_module_inspect(source, bytes, platform->module_identity, FX_SDK_CAPS, entry->image_bytes,
-                                   &module);
+        result = fx_module_inspect_digest(source, bytes, platform->module_identity, FX_SDK_CAPS,
+                                          entry->image_bytes, &module, digest);
     if (result == FX_OK &&
-        (module.entry_abi != FX_MODULE_ENTRY_NATIVE || module.bytes != entry->image_bytes ||
+        (memcmp(digest, entry->digest, 32u) != 0 ||
+         module.entry_abi != FX_MODULE_ENTRY_NATIVE || module.bytes != entry->image_bytes ||
          (module.required_capabilities & ~(uint64_t)FX_SDK_CAPS) != 0u))
         result = FX_INTEGRITY;
     FxResident *r = 0;
@@ -168,22 +165,24 @@ FxResult fx_resident_start(FxResident **out, const FxPlatform *platform, const F
     }
     r->image = (uint8_t *)(((uintptr_t)r->allocation + 4095u) & ~(uintptr_t)4095u);
     uint32_t image_bytes = (entry->image_bytes + 4095u) & ~4095u;
+    /* Publish phase = LOADING BEFORE publishing *out so concurrent pollers
+     * never observe FX_RESIDENT_EMPTY on a published handle (P0-14a). */
+    atomic_store_explicit(&r->phase, FX_RESIDENT_LOADING, memory_order_release);
     /* Once native mapping publication starts, retain even a partial failure.
      * Allocator free cannot be called on pages with uncertain permissions. */
-    *out = r;
-    atomic_store_explicit(&r->phase, FX_RESIDENT_LOADING, memory_order_release);
+    atomic_store_explicit((_Atomic(FxResident *) *)out, r, memory_order_release);
     result = host.protect(host.context, &r->owner, r->image, image_bytes, FX_READ | FX_WRITE);
     if (result == FX_OK)
-        result = fx_module_prepare(source, bytes, digest, platform->module_identity, FX_SDK_CAPS, r->image,
-                                   entry->image_bytes, &r->module);
+        result = fx_module_load_inspected(source, bytes, &module, r->image, entry->image_bytes, &r->module);
     host.source_memory.release(host.source_memory.context, source);
     for (uint32_t i = 0u; result == FX_OK && i < r->module.segment_count; ++i) {
         FxSegment *s = &r->module.segments[i];
-        if (s->flags == (FX_READ | FX_WRITE))
+        uint32_t perms = s->flags & FX_SEG_PERM_MASK;
+        if (perms == (FX_READ | FX_WRITE))
             continue; /* The initial mapping already has this permission. */
         uint32_t first = s->image_offset & ~4095u;
         uint32_t end = (s->image_offset + s->memory_bytes + 4095u) & ~4095u;
-        result = host.protect(host.context, &r->owner, r->image + first, end - first, s->flags);
+        result = host.protect(host.context, &r->owner, r->image + first, end - first, perms);
     }
     if (result == FX_OK && host.prepare_owner)
         result = host.prepare_owner(host.context, &r->owner);
@@ -206,17 +205,20 @@ FxResult fx_resident_start(FxResident **out, const FxPlatform *platform, const F
                                        .find_provider = find_provider,
                                        .stream = stream_lookup};
     memcpy(r->bootstrap.target, platform->module_identity, 32u);
-    r->exports = (FxNativeExports){
+    /* Pass a stack-local FxNativeExports buffer so an over-writing module cannot
+     * corrupt adjacent FxResident.host fields before validation (P1-12). */
+    FxNativeExports exp = {
         .abi = FX_RESIDENT_ABI, .bytes = sizeof(FxNativeExports), .purpose = FX_MODULE_EXTENSION};
     int code = (host.enter ? host.enter : enter)(host.context, (uintptr_t)r->image + r->module.entry_offset,
-                                                 &r->bootstrap, &r->exports);
+                                                 &r->bootstrap, &exp);
     /* Initialization may have published arbitrary pointers, even on failure. */
-    if (r->exports.abi != FX_RESIDENT_ABI ||
-        r->exports.bytes < FX_NATIVE_EXPORTS_V1_BYTES || r->exports.bytes > sizeof(FxNativeExports) ||
-        r->exports.purpose < FX_MODULE_APP || r->exports.purpose > FX_MODULE_SERVICE || r->exports.flags) {
-        r->exports.notify = 0;
+    if (exp.abi != FX_RESIDENT_ABI ||
+        exp.bytes < FX_NATIVE_EXPORTS_V1_BYTES || exp.bytes > sizeof(FxNativeExports) ||
+        exp.purpose < FX_MODULE_APP || exp.purpose > FX_MODULE_SERVICE ||
+        (exp.flags & FX_NATIVE_EXPORTS_FLAG_MANDATORY_MASK) != 0u) {
         return record_fault(r, FX_INTEGRITY, (uint64_t)(int64_t)code);
     }
+    r->exports = exp;
     if (code)
         return record_fault(r, FX_INTEGRITY, (uint64_t)(int64_t)code);
     if (atomic_load_explicit(&r->error, memory_order_acquire))
@@ -251,28 +253,72 @@ void fx_resident_request_stop(FxResident *r, uint32_t panic) {
 FxResult fx_resident_poll(FxResident *r) {
     if (!r)
         return FX_ARGUMENT;
+    uint32_t phase = fx_resident_phase(r);
+    if (phase == FX_RESIDENT_LOADING || phase == FX_RESIDENT_EMPTY)
+        return FX_BUSY;
     uint32_t stop = atomic_load_explicit(&r->stop, memory_order_acquire);
     if (!stop)
         return fx_resident_error(r);
-    if (fx_resident_phase(r) == FX_RESIDENT_STOPPED && r->notified >= stop)
+    uint32_t notified = atomic_load_explicit(&r->notified, memory_order_acquire);
+    if ((phase == FX_RESIDENT_STOPPED || phase == FX_RESIDENT_FAULT) && notified >= stop)
         return fx_resident_error(r);
     uint32_t zero = 0u;
     if (!atomic_compare_exchange_strong_explicit(&r->poll_lock, &zero, 1u, memory_order_acquire,
                                                  memory_order_relaxed))
         return FX_BUSY;
-    atomic_store_explicit(&r->phase, stop == 2u ? FX_RESIDENT_FAULT : FX_RESIDENT_STOPPING,
-                          memory_order_release);
-    FxResult result = FX_OK;
-    if (r->notified < stop && r->exports.notify)
-        result = r->exports.notify(r->exports.context, stop == 2u ? FX_RESIDENT_PANIC : FX_RESIDENT_SHUTDOWN);
-    if (result == FX_OK)
-        r->notified = stop;
-    if (result == FX_OK)
-        result = fx_platform_stop(&r->owner, stop == 2u);
-    if (result == FX_OK)
-        atomic_store_explicit(&r->phase, FX_RESIDENT_STOPPED, memory_order_release);
-    else if (result != FX_BUSY)
+    phase = fx_resident_phase(r);
+    if (phase == FX_RESIDENT_LOADING || phase == FX_RESIDENT_EMPTY) {
+        atomic_store_explicit(&r->poll_lock, 0u, memory_order_release);
+        return FX_BUSY;
+    }
+    if (stop == 2u) {
+        atomic_store_explicit(&r->phase, FX_RESIDENT_FAULT, memory_order_release);
+    } else if (phase == FX_RESIDENT_RUNNING) {
+        uint32_t expected = FX_RESIDENT_RUNNING;
+        (void)atomic_compare_exchange_strong_explicit(&r->phase, &expected, FX_RESIDENT_STOPPING,
+                                                      memory_order_acq_rel, memory_order_acquire);
+    }
+    FxResult notify_res = FX_OK;
+    notified = atomic_load_explicit(&r->notified, memory_order_acquire);
+    if (notified < stop && r->exports.notify)
+        notify_res = r->exports.notify(r->exports.context, stop == 2u ? FX_RESIDENT_PANIC : FX_RESIDENT_SHUTDOWN);
+    if (notify_res == FX_OK)
+        atomic_store_explicit(&r->notified, stop, memory_order_release);
+    /* On PANIC (stop==2), always tear down service/platform resources even if
+     * notify() returned a non-BUSY error (P0-14a). */
+    FxResult result = notify_res;
+    if (notify_res == FX_OK || (stop == 2u && notify_res != FX_BUSY)) {
+        uint32_t req_zero = 0u;
+        if (!atomic_compare_exchange_strong_explicit(&r->request_lock, &req_zero, 1u,
+                                                     memory_order_acquire, memory_order_relaxed)) {
+            atomic_store_explicit(&r->poll_lock, 0u, memory_order_release);
+            return FX_BUSY;
+        }
+        FxResult stop_res = FX_OK;
+        if (stop == 2u) {
+            fx_service_fault(&r->service);
+            if (r->service.stop_state == FX_SERVICE_STOP_FAULT_PENDING)
+                stop_res = FX_BUSY;
+            else
+                stop_res = fx_platform_stop(&r->owner, 1u);
+        } else {
+            stop_res = fx_service_stop(&r->service);
+        }
+        atomic_store_explicit(&r->request_lock, 0u, memory_order_release);
+        if (result == FX_OK)
+            result = stop_res;
+        else if (stop_res == FX_BUSY)
+            result = FX_BUSY;
+        if (stop == 2u && stop_res == FX_OK && notify_res != FX_OK)
+            atomic_store_explicit(&r->notified, stop, memory_order_release);
+    }
+    if (result == FX_OK && stop == 1u) {
+        uint32_t stopping = FX_RESIDENT_STOPPING;
+        (void)atomic_compare_exchange_strong_explicit(&r->phase, &stopping, FX_RESIDENT_STOPPED,
+                                                      memory_order_release, memory_order_acquire);
+    } else if (result != FX_OK && result != FX_BUSY) {
         (void)record_fault(r, result, 0u);
+    }
     atomic_store_explicit(&r->poll_lock, 0u, memory_order_release);
     FxResult first = fx_resident_error(r);
     return first == FX_OK ? result : first;

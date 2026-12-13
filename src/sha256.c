@@ -2,9 +2,24 @@
 #include "fenestra_sha256.h"
 #include "fenestra_memory.h"
 
-static uint32_t rotate(uint32_t value, unsigned count) {
+static inline uint32_t rotate(uint32_t value, unsigned count) {
     return (value >> count) | (value << (32u - count));
 }
+
+#define FX_SHA_ROUND(a, b, c, d, e, f, g, h, k, wv) do { \
+    uint32_t t1_ = (h) + (rotate((e), 6u) ^ rotate((e), 11u) ^ rotate((e), 25u)) + \
+                   (((e) & (f)) ^ ((~(e)) & (g))) + (k) + (wv); \
+    uint32_t t2_ = (rotate((a), 2u) ^ rotate((a), 13u) ^ rotate((a), 22u)) + \
+                   (((a) & (b)) ^ ((a) & (c)) ^ ((b) & (c))); \
+    (d) += t1_; \
+    (h) = t1_ + t2_; \
+} while (0)
+
+#define FX_SHA_SCHED(w, idx) \
+    ((w)[(idx) & 15u] = (w)[(idx) & 15u] + \
+        (rotate((w)[((idx) + 1u) & 15u], 7u) ^ rotate((w)[((idx) + 1u) & 15u], 18u) ^ ((w)[((idx) + 1u) & 15u] >> 3)) + \
+        (w)[((idx) + 9u) & 15u] + \
+        (rotate((w)[((idx) + 14u) & 15u], 17u) ^ rotate((w)[((idx) + 14u) & 15u], 19u) ^ ((w)[((idx) + 14u) & 15u] >> 10)))
 
 static void block(uint32_t state[8], const uint8_t data[64]) {
     static const uint32_t constants[64] = {
@@ -17,35 +32,46 @@ static void block(uint32_t state[8], const uint8_t data[64]) {
         0x19a4c116u,0x1e376c08u,0x2748774cu,0x34b0bcb5u,0x391c0cb3u,0x4ed8aa4au,0x5b9cca4fu,0x682e6ff3u,
         0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u
     };
-    uint32_t words[64], a,b,c,d,e,f,g,h;
+    uint32_t w[16], a, b, c, d, e, f, g, h;
     unsigned i;
 #if (defined(__GNUC__) || defined(__clang__)) && defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
     if (((uintptr_t)data & 3u) == 0u) {
         typedef uint32_t FxShaWord __attribute__((__may_alias__));
         const FxShaWord *wp = (const FxShaWord *)data;
-        for (i = 0u; i < 16u; ++i) words[i] = __builtin_bswap32(wp[i]);
+        for (i = 0u; i < 16u; ++i) w[i] = __builtin_bswap32(wp[i]);
     } else
 #endif
     for (i = 0u; i < 16u; ++i) {
         const uint8_t *p = data + i * 4u;
-        words[i] = (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 |
-                   (uint32_t)p[2] << 8 | p[3];
+        w[i] = (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 |
+               (uint32_t)p[2] << 8 | p[3];
     }
-    for (i = 16u; i < 64u; ++i) {
-        uint32_t x = words[i-15u], y = words[i-2u];
-        words[i] = words[i-16u] + (rotate(x,7u)^rotate(x,18u)^(x>>3)) +
-                   words[i-7u] + (rotate(y,17u)^rotate(y,19u)^(y>>10));
+    a = state[0]; b = state[1]; c = state[2]; d = state[3];
+    e = state[4]; f = state[5]; g = state[6]; h = state[7];
+    /* 8-round unrolled rolling 16-word schedule: eliminates register-shift moves
+     * and saves 192 B of stack per call (P0-15). */
+    for (i = 0u; i < 16u; i += 8u) {
+        FX_SHA_ROUND(a, b, c, d, e, f, g, h, constants[i + 0u], w[i + 0u]);
+        FX_SHA_ROUND(h, a, b, c, d, e, f, g, constants[i + 1u], w[i + 1u]);
+        FX_SHA_ROUND(g, h, a, b, c, d, e, f, constants[i + 2u], w[i + 2u]);
+        FX_SHA_ROUND(f, g, h, a, b, c, d, e, constants[i + 3u], w[i + 3u]);
+        FX_SHA_ROUND(e, f, g, h, a, b, c, d, constants[i + 4u], w[i + 4u]);
+        FX_SHA_ROUND(d, e, f, g, h, a, b, c, constants[i + 5u], w[i + 5u]);
+        FX_SHA_ROUND(c, d, e, f, g, h, a, b, constants[i + 6u], w[i + 6u]);
+        FX_SHA_ROUND(b, c, d, e, f, g, h, a, constants[i + 7u], w[i + 7u]);
     }
-    a=state[0]; b=state[1]; c=state[2]; d=state[3];
-    e=state[4]; f=state[5]; g=state[6]; h=state[7];
-    for (i = 0u; i < 64u; ++i) {
-        uint32_t t1 = h + (rotate(e,6u)^rotate(e,11u)^rotate(e,25u)) +
-                      ((e&f)^((~e)&g)) + constants[i] + words[i];
-        uint32_t t2 = (rotate(a,2u)^rotate(a,13u)^rotate(a,22u)) + ((a&b)^(a&c)^(b&c));
-        h=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;
+    for (i = 16u; i < 64u; i += 8u) {
+        FX_SHA_ROUND(a, b, c, d, e, f, g, h, constants[i + 0u], FX_SHA_SCHED(w, i + 0u));
+        FX_SHA_ROUND(h, a, b, c, d, e, f, g, constants[i + 1u], FX_SHA_SCHED(w, i + 1u));
+        FX_SHA_ROUND(g, h, a, b, c, d, e, f, constants[i + 2u], FX_SHA_SCHED(w, i + 2u));
+        FX_SHA_ROUND(f, g, h, a, b, c, d, e, constants[i + 3u], FX_SHA_SCHED(w, i + 3u));
+        FX_SHA_ROUND(e, f, g, h, a, b, c, d, constants[i + 4u], FX_SHA_SCHED(w, i + 4u));
+        FX_SHA_ROUND(d, e, f, g, h, a, b, c, constants[i + 5u], FX_SHA_SCHED(w, i + 5u));
+        FX_SHA_ROUND(c, d, e, f, g, h, a, b, constants[i + 6u], FX_SHA_SCHED(w, i + 6u));
+        FX_SHA_ROUND(b, c, d, e, f, g, h, a, constants[i + 7u], FX_SHA_SCHED(w, i + 7u));
     }
-    state[0]+=a; state[1]+=b; state[2]+=c; state[3]+=d;
-    state[4]+=e; state[5]+=f; state[6]+=g; state[7]+=h;
+    state[0] += a; state[1] += b; state[2] += c; state[3] += d;
+    state[4] += e; state[5] += f; state[6] += g; state[7] += h;
 }
 
 void fx_sha256_init(FxSha256 *s) {

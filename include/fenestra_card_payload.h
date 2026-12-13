@@ -18,6 +18,7 @@
 #define FX_CARD_PAYLOAD_FLAG_MANDATORY_MASK UINT32_C(0x0000ffff)
 #define FX_CARD_PAYLOAD_ADDRESS 0x401a0000
 #define FX_CARD_PAYLOAD_CAPACITY 0x5d000
+#define FX_CARD_READ_MAX (16u * 1024u * 1024u)
 
 /* Loader runtime capability bits advertised via FxCardPayloadBoot.loader_flags
  * and FX_BOOT_LOADER_FLAGS_ADDRESS (+32 on FX_BOOT_CONTROL_ADDRESS). */
@@ -26,6 +27,7 @@
 #define FX_CARD_BOOT_FLAG_FNB3_EXT_HDR  (1u << 2)
 #define FX_CARD_BOOT_FLAG_CONTROL_VER   (1u << 3)
 #define FX_CARD_BOOT_V1_BYTES 48u
+#define FX_CARD_BOOT_V2_MIN_BYTES 88u
 
 typedef enum {
     FX_CARD_MOUNT_PENDING, FX_CARD_MOUNT_READY, FX_CARD_MOUNT_FAILED
@@ -56,11 +58,15 @@ typedef struct {
     /* v1.0 loader_abi = 2 runtime negotiation & Day-0 layout fields (offset 48+): */
     uint32_t loader_abi,loader_flags;
     uint64_t arena_address,control_address,alias_address;
-    uint32_t boot_drive,reserved;
+    uint32_t boot_drive,payload_flags;
+    /* Borrowed FNB3 extension metadata [24..header_bytes) valid during entry(). */
+    const void *header_extra;
+    uint32_t header_extra_bytes,reserved;
 } FxCardPayloadBoot;
 
 _Static_assert(offsetof(FxCardPayloadBoot,loader_abi)==FX_CARD_BOOT_V1_BYTES,"Card payload boot v1 prefix");
-_Static_assert(sizeof(FxCardPayloadBoot)==88u,"Card payload boot ABI");
+_Static_assert(offsetof(FxCardPayloadBoot,header_extra)==FX_CARD_BOOT_V2_MIN_BYTES,"Card payload boot v2 prefix");
+_Static_assert(sizeof(FxCardPayloadBoot)==104u,"Card payload boot ABI");
 
 typedef void (*FxCardPayloadEntry)(const FxCardPayloadBoot *);
 

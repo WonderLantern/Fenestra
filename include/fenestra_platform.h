@@ -67,6 +67,7 @@ typedef struct {
 
 
 #define FX_UI_CONTROL_V1_BYTES 384u
+#define FX_UI_TEXT_EVENT_V1_BYTES 152u
 typedef struct {
     uint32_t abi,bytes,id,parent,kind,flags,value,option_count;
     char label[FX_UI_TEXT],text[FX_UI_TEXT],options[FX_UI_OPTIONS][32];
@@ -79,6 +80,11 @@ typedef struct { uint64_t serial;uint32_t control,event,value,reserved; } FxUiEv
  * bytes excluding NUL; reserved is the observed control revision. Native
  * input copies the whole result before returning; later PUT cannot alter it. */
 typedef struct {FxUiEvent event;char text[FX_UI_INPUT_TEXT];} FxUiTextEvent;
+_Static_assert(sizeof(FxUiTextEvent) == FX_UI_TEXT_EVENT_V1_BYTES, "UI text event ABI 1");
+_Static_assert(sizeof(FxPlatformInfo) == 144u, "PlatformInfo ABI 1");
+_Static_assert(sizeof(FxBindingInfo) == 120u, "BindingInfo ABI 1");
+_Static_assert(sizeof(FxUiInfo) == 32u, "UiInfo ABI 1");
+_Static_assert(sizeof(FxUiFocus) == 32u, "UiFocus ABI 1");
 typedef struct {uint32_t abi,bytes,capacity,count;uint64_t used,peak,limit;
     uint32_t dropped,pending_cancel;} FxUiQueueInfo;
 /* Extra graph storage only; inline controls are already owned by the parent.
@@ -87,6 +93,8 @@ typedef struct {uint32_t abi,bytes,capacity,count;uint64_t used,peak,limit;
 enum {FX_UI_CONTROL_NATIVE_BOUNDED=1u,FX_UI_CONTROL_ALLOCATOR=2u};
 typedef struct {uint32_t abi,bytes,slots,identities,live,retired,native_window,flags;
     uint64_t used,peak,limit,reserved;} FxUiControlCapacity;
+_Static_assert(sizeof(FxUiQueueInfo) == 48u, "UiQueueInfo ABI 1");
+_Static_assert(sizeof(FxUiControlCapacity) == 64u, "UiControlCapacity ABI 1");
 typedef struct FxUiControlStore FxUiControlStore;
 /* panic_status is zero until a terminal provider reply, then FxResult+1.
  * BUSY stays pending. Neither acknowledgement nor failure releases storage. */
@@ -183,6 +191,7 @@ struct FxPlatformOwner {
     uint32_t ui_event_bytes,ui_event_peak;FxAllocationObserver ui_event_observer;
     FxUiControlStore *ui_controls;FxIndexMemory ui_control_memory;uint32_t ui_control_budget;
     uint64_t nor_auto_cookie; /* Retained auto-applied embedded FNR1 NOR overlay handle. */
+    uint32_t ui_root_index,ui_live_top_level,ui_visible_count; /* O(1) root & presence tracking (P2-2). */
 };
 static inline FxAllocationObserver fx_platform_account_observer(FxPlatformOwner *owner,const char *name) {
     return owner && owner->account_observer?owner->account_observer(owner,name):(FxAllocationObserver){0};

@@ -5,11 +5,14 @@
 /* Latched guard covering Nikon DataService persistent internal-NVM block IDs.
  * Once any enabled module begins loading during a boot, writes and erases
  * targeting covered DataService blocks succeed virtually without modifying
- * internal camera NVM for the remainder of that boot (including shutdown). */
+ * internal camera NVM for the remainder of that boot (including shutdown).
+ * Uses an arbitrary-width 64-bit word bitmap so future camera generations with
+ * block IDs >= 128 are represented without ABI changes. */
 typedef struct {
     int (*active)(void);
-    uint64_t mask_lo; /* block IDs 0..63 */
-    uint64_t mask_hi; /* block IDs 64..127 */
+    const uint64_t *masks; /* mask word w covers block IDs [w*64 .. w*64+63] */
+    uint32_t mask_words;
+    uint32_t fail_closed_above; /* non-zero: block block_id >= mask_words*64 when active */
 } FxNvmGuard;
 
 int fx_nvm_guard_should_block(const FxNvmGuard *guard, uint32_t block_id);

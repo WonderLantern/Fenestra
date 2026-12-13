@@ -38,17 +38,23 @@ SPECS = {
 }
 
 
-def block_id_masks(block_ids: tuple[int, ...]) -> tuple[int, int]:
-    mask_lo = 0
-    mask_hi = 0
+MAX_BLOCK_ID = 4096
+
+
+def block_id_masks(block_ids: tuple[int, ...], *, min_words: int = 2) -> tuple[int, ...]:
+    if not block_ids:
+        raise ValueError('NVM guard requires at least one block ID')
+    max_bid = 0
     for bid in block_ids:
-        if not 0 < bid < 128:
-            raise ValueError(f'NVM block ID out of 128-bit mask range: {bid:#x}')
-        if bid < 64:
-            mask_lo |= 1 << bid
-        else:
-            mask_hi |= 1 << (bid - 64)
-    return mask_lo, mask_hi
+        if not 0 < bid < MAX_BLOCK_ID:
+            raise ValueError(f'NVM block ID out of supported range (1..{MAX_BLOCK_ID - 1}): {bid:#x}')
+        if bid > max_bid:
+            max_bid = bid
+    words = max(min_words, (max_bid // 64) + 1)
+    masks = [0] * words
+    for bid in block_ids:
+        masks[bid // 64] |= 1 << (bid % 64)
+    return tuple(masks)
 
 
 def inspect_nvm_guard(target: str, original: bytes) -> dict:
@@ -75,7 +81,7 @@ def inspect_nvm_guard(target: str, original: bytes) -> dict:
         bid, ram, size, _meta = struct.unpack_from('<QQQQ', original, tbl_off + i * 0x20)
         if bid == 0 and ram == 0:
             continue
-        if not (0 < bid < 128) or size == 0:
+        if not (0 < bid < MAX_BLOCK_ID) or size == 0:
             raise ValueError(f'{target} unexpected DataService NVM entry [{i:#x}]: bid={bid:#x} ram={ram:#x} size={size:#x}')
         observed.add(bid)
     expected = tuple(sorted(spec['block_ids']))
@@ -84,7 +90,8 @@ def inspect_nvm_guard(target: str, original: bytes) -> dict:
             f'{target} DataService NVM block IDs mismatch: '
             f'got {[hex(x) for x in sorted(observed)]}, expected {[hex(x) for x in expected]}'
         )
-    mask_lo, mask_hi = block_id_masks(expected)
-    spec['mask_lo'] = mask_lo
-    spec['mask_hi'] = mask_hi
+    masks = block_id_masks(expected)
+    spec['masks'] = masks
+    spec['mask_lo'] = masks[0]
+    spec['mask_hi'] = masks[1]
     return spec

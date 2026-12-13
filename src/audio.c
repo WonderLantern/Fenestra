@@ -125,7 +125,9 @@ FxResult fx_audio_provider(void *context, const FxProviderClient *owner, uint64_
             r = d->driver.start(d->driver.context);
             d->state = r == FX_OK ? FX_AUDIO_RUNNING : r == FX_BUSY ? FX_AUDIO_STARTING : FX_AUDIO_FAILED;
         } else if (operation == FX_AUDIO_STOP) {
-            if (d->state == FX_AUDIO_CLOSING) {
+            if (d->state != FX_AUDIO_OPENED && d->state != FX_AUDIO_STARTING &&
+                d->state != FX_AUDIO_RUNNING && d->state != FX_AUDIO_STOPPING &&
+                d->state != FX_AUDIO_STOPPED) {
                 r = FX_STATE;
                 goto done;
             }

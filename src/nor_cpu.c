@@ -128,20 +128,45 @@ static FxResult transaction(void *context) {
         uint64_t needed=(last_block-first_block+1u)*(uint64_t)j->root_count;
         if((uint64_t)j->port.free_tables(j->port.context)<needed)return FX_BUDGET;
     }
+    uint32_t need_any=0u;
     for(uint32_t r=0u;r<j->root_count;++r)for(uint32_t i=0u;i<j->pages;++i) {
         uint64_t pa=0u;uint32_t attributes=0u;result=page_query(j,r,i,&pa,&attributes);
         FxNorCpuOld *old=j->old+(uint64_t)r*j->pages+i;
         if(result!=FX_OK || pa!=(restoring?j->page[i].physical:old->physical) ||
            attributes!=old->attributes)return FX_STALE;
         old->touched=0u;
-    }
-    for(uint32_t r=0u;r<j->root_count && result==FX_OK;++r)for(uint32_t i=0u;i<j->pages;++i) {
-        FxNorCpuOld *old=j->old+(uint64_t)r*j->pages+i;uint64_t pa=0u;uint32_t attributes=0u;
         uint64_t wanted=restoring?old->physical:j->page[i].physical;
-        result=page_query(j,r,i,&pa,&attributes);if(result!=FX_OK)break;
-        old->touched=1u;
-        if(pa!=wanted || attributes!=old->attributes)result=exchange(j,r,i,wanted,old->attributes);
-        if(result!=FX_OK)break;
+        if(pa!=wanted)need_any=1u;
+    }
+    /* Batched break-before-make with peers parked: unmap all dirty PTEs
+     * (skipping roots that share an already-unmapped L3 table), ONE TLBI,
+     * then map all unmapped PTEs and ONE final I-cache/TLB sync (P1-15). */
+    result=FX_OK;
+    if(need_any) {
+        for(uint32_t r=0u;r<j->root_count && result==FX_OK;++r)for(uint32_t i=0u;i<j->pages;++i) {
+            FxNorCpuOld *old=j->old+(uint64_t)r*j->pages+i;
+            uint64_t wanted=restoring?old->physical:j->page[i].physical;
+            uint64_t pa=0u;uint32_t attr=0u;
+            FxResult q=page_query(j,r,i,&pa,&attr);
+            if(q==FX_EMPTY){old->touched=1u;continue;}
+            if(q!=FX_OK){result=q;break;}
+            if(pa==wanted && attr==old->attributes)continue;
+            old->touched=1u;
+            result=j->port.unmap(j->port.context,j->roots[r],j->page_address+(uint64_t)i*FX_NOR_CPU_PAGE);
+            if(result!=FX_OK)break;
+        }
+        if(result==FX_OK)result=j->port.sync(j->port.context,0u,0u,0u);
+        for(uint32_t r=0u;r<j->root_count && result==FX_OK;++r)for(uint32_t i=0u;i<j->pages;++i) {
+            FxNorCpuOld *old=j->old+(uint64_t)r*j->pages+i;
+            if(!old->touched)continue;
+            uint64_t wanted=restoring?old->physical:j->page[i].physical;
+            uint64_t pa=0u;uint32_t attr=0u;
+            FxResult q=page_query(j,r,i,&pa,&attr);
+            if(q==FX_OK && pa==wanted && attr==old->attributes)continue;
+            if(q!=FX_EMPTY){result=q==FX_OK?FX_STALE:q;break;}
+            result=j->port.map(j->port.context,j->roots[r],j->page_address+(uint64_t)i*FX_NOR_CPU_PAGE,wanted,old->attributes);
+            if(result!=FX_OK)break;
+        }
     }
     if(result==FX_OK)result=j->port.sync(j->port.context,0u,0u,1u);
     if(result!=FX_OK) {

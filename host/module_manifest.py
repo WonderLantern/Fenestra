@@ -23,8 +23,8 @@ SCHEMA = 'fenestra.module-manifest/v1'
 CATALOG_SCHEMA = 'fenestra.card-catalog/v1'
 
 FEATURE_ID_RE = re.compile(r'^[a-z0-9][a-z0-9._-]{0,62}$')
-PACKAGE_ID_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,14}$')
-SERVICE_NAME_RE = re.compile(r'^[a-z0-9][a-z0-9._/-]{0,46}$')
+PACKAGE_ID_RE = re.compile(r'^[a-z0-9_-]{1,15}$')
+SERVICE_NAME_RE = re.compile(r'^[a-z0-9][a-z0-9._/-]{0,62}$')
 SEMVER_RE = re.compile(r'^(\d+)\.(\d+)\.(\d+)$')
 
 DEFAULT_SDK_CAP_MASK = 0x007f0000  # FX_SDK_CAPS (bits 16..22)
@@ -105,6 +105,7 @@ def build_manifest(
     provides_services: list[str] | None = None,
     conflicts: list[str] | None = None,
     nor_overlays: list[dict] | None = None,
+    allow_unknown_target: bool = False,
 ) -> dict:
     if not PACKAGE_ID_RE.fullmatch(package_id):
         raise ValueError(f'invalid package_id: {package_id!r}')
@@ -114,12 +115,17 @@ def build_manifest(
     parse_semver(sdk_min)
     if sdk_max is not None:
         parse_semver(sdk_max)
-    if target != 'portable' and target not in PROFILES:
+    if target != 'portable' and not allow_unknown_target and target not in PROFILES:
         raise ValueError(f'unknown manifest target: {target!r}')
     if entry_abi not in (1, 2):
         raise ValueError(f'invalid entry_abi: {entry_abi!r}')
-    if target == 'portable' and entry_abi != 1:
-        raise ValueError('portable modules must use EL0 entry_abi=1')
+    if target == 'portable':
+        if entry_abi != 1:
+            raise ValueError('portable modules must use EL0 entry_abi=1')
+        if int(required_capabilities) & 0x80000:
+            raise ValueError('portable modules cannot require FX_SDK_NATIVE (0x80000)')
+        if nor_overlays:
+            raise ValueError('portable modules cannot declare target-pinned .nor overlays')
     norm_req = []
     for item in (requires or []):
         if not isinstance(item, dict) or not (item.get('feature_id') or item.get('package_id') or item.get('service')):
@@ -165,7 +171,7 @@ def build_manifest(
     )
 
 
-def validate_manifest(doc: dict) -> dict:
+def validate_manifest(doc: dict, *, allow_unknown_target: bool = False) -> dict:
     if not isinstance(doc, dict) or doc.get('schema') != SCHEMA:
         raise ValueError(f'expected manifest schema {SCHEMA!r}')
     return build_manifest(
@@ -185,6 +191,7 @@ def validate_manifest(doc: dict) -> dict:
         provides_services=doc.get('provides_services', []),
         conflicts=doc.get('conflicts', []),
         nor_overlays=doc.get('nor_overlays', []),
+        allow_unknown_target=allow_unknown_target,
     )
 
 
@@ -203,6 +210,7 @@ def resolve_card_set(
     sdk_version: str = FENESTRA_VERSION,
     capabilities: int = DEFAULT_SDK_CAP_MASK,
     card_files: set[str] | None = None,
+    allow_unknown_target: bool = False,
 ) -> dict:
     """Resolve a set of manifests deployed together on one shared card for a given camera target.
 
@@ -215,10 +223,10 @@ def resolve_card_set(
       mutually exclusive conflicts, SDK version/capability mismatches, missing
       required `.nor` files, and dependency cycles are diagnosed deterministically.
     """
-    if target not in PROFILES:
+    if not allow_unknown_target and target not in PROFILES:
         raise ValueError(f'unknown target {target!r}')
     sdk_ver = parse_semver(sdk_version)
-    validated = [validate_manifest(m) for m in manifests]
+    validated = [validate_manifest(m, allow_unknown_target=allow_unknown_target) for m in manifests]
 
     errors: list[dict] = []
     warnings: list[dict] = []
@@ -310,7 +318,12 @@ def resolve_card_set(
                 provider = by_pkg.get(req['package_id'])
             elif req.get('service'):
                 provs = by_service.get(req['service'], [])
-                provider = provs[0] if provs else None
+                if provs:
+                    matched = [
+                        cand for cand in provs
+                        if _version_satisfies(parse_semver(cand['version']), req.get('min_version'), req.get('max_version'))
+                    ]
+                    provider = matched[0] if matched else provs[0]
             if provider is None:
                 entry = dict(code='MISSING_DEPENDENCY', package_id=pid, requirement=req)
                 (warnings if opt else errors).append(entry)

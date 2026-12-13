@@ -63,7 +63,7 @@ static void release_storage(FxNativeSceneState *s,void *p,uint32_t bytes,uint32_
 static void revoke(FxNativeSceneState *s) {
     uint64_t old=atomic_load_explicit(&s->gate,memory_order_acquire),next;
     do {next=old>=UINT64_MAX-2u?UINT64_MAX-1u:(old|1u)+1u;}
-    while(!atomic_compare_exchange_weak_explicit(&s->gate,&old,next,memory_order_acq_rel,memory_order_acquire));
+    while(!atomic_compare_exchange_weak_explicit(&s->gate,&old,next,memory_order_seq_cst,memory_order_seq_cst));
 }
 void fx_native_scene_closed(FxPlatformOwner *owner,uint32_t page) {
     if(!owner)return;
@@ -73,7 +73,7 @@ void fx_native_scene_closed(FxPlatformOwner *owner,uint32_t page) {
 }
 static FxResult hide(FxNativeSceneState *s) {
     revoke(s);
-    if(atomic_load_explicit(&s->display.readers,memory_order_acquire))return FX_BUSY;
+    if(atomic_load_explicit(&s->display.readers,memory_order_seq_cst))return FX_BUSY;
     fx_native_display_detach(&s->display);
     if(atomic_load_explicit(&s->display.attached,memory_order_acquire))return FX_BUSY;
     FxNativeSceneState *expected=s;
@@ -159,8 +159,20 @@ static FxResult submit(FxNativeSceneState *s,const FxServiceRequest *q,FxService
         uint32_t slot;result=fx_ui_page_slot(s->owner,request.page,&slot);if(result!=FX_OK)return result;
         FxNativeUi *ui=(FxNativeUi *)atomic_load_explicit(&s->owner->native_ui,memory_order_acquire);
         if(!ui || ui->owner!=s->owner)return FX_STATE;
-        page=ui->page_base+slot;
-        native_page=fx_native_display_current_page(page);if(!native_page)return FX_STATE;
+        if(ui->source) {
+            /* Paged UI allocates dynamic physical IDs; resolve the active
+             * physical page via the pager instead of ui->page_base+slot (P0-14b). */
+            uint32_t cur_id=0u;
+            native_page=fx_native_display_current_page_id(&cur_id);
+            if(!native_page || !ui->source->resolve)return FX_STATE;
+            FxNativeUi *view=ui->source->resolve(ui,cur_id);
+            if(!view || view->owner!=s->owner || cur_id!=view->page_base ||
+               view->root_control!=request.page)return FX_STATE;
+            page=cur_id;
+        } else {
+            page=ui->page_base+slot;
+            native_page=fx_native_display_current_page(page);if(!native_page)return FX_STATE;
+        }
     }
     /* A module can open several contexts but only one may paint a page at a
      * time. This is resource ownership, not a debugger admission rule. */
@@ -168,8 +180,8 @@ static FxResult submit(FxNativeSceneState *s,const FxServiceRequest *q,FxService
     if(active && active!=s)return FX_BUSY;
     uint64_t old=atomic_load_explicit(&s->gate,memory_order_acquire),disabled=old&~UINT64_C(1);
     if(old>=UINT64_MAX-2u)return FX_BUDGET;
-    if(!atomic_compare_exchange_strong_explicit(&s->gate,&old,disabled,memory_order_acq_rel,memory_order_acquire))return FX_BUSY;
-    if(atomic_load_explicit(&s->display.readers,memory_order_acquire)){restore_gate(s,disabled,old);return FX_BUSY;}
+    if(!atomic_compare_exchange_strong_explicit(&s->gate,&old,disabled,memory_order_seq_cst,memory_order_seq_cst))return FX_BUSY;
+    if(atomic_load_explicit(&s->display.readers,memory_order_seq_cst)){restore_gate(s,disabled,old);return FX_BUSY;}
     result=prepare_storage(s,request.count,images.data_bytes);
     if(result!=FX_OK){restore_gate(s,disabled,old);return result;}
     if(images.data_bytes)result=fx_scene_stage_images(&s->store,s->owner,&images);
@@ -183,10 +195,17 @@ static FxResult submit(FxNativeSceneState *s,const FxServiceRequest *q,FxService
     const FxScene *candidate=fx_scene_candidate(&s->store);
     atomic_store_explicit(&s->budget->active,s,memory_order_release);
     if(!s->display.attached)result=fx_native_display_attach(&s->display,native_page,candidate);
-    if(result!=FX_OK)return result;
+    if(result!=FX_OK) {
+        FxNativeSceneState *expected_active=s;
+        (void)atomic_compare_exchange_strong_explicit(&s->budget->active,&expected_active,0,memory_order_release,memory_order_relaxed);
+        return result;
+    }
     s->display.scene=candidate;
     uint64_t expected=disabled;
-    if(!atomic_compare_exchange_strong_explicit(&s->gate,&expected,disabled|1u,memory_order_release,memory_order_relaxed))return FX_STATE;
+    if(!atomic_compare_exchange_strong_explicit(&s->gate,&expected,disabled|1u,memory_order_seq_cst,memory_order_relaxed)) {
+        (void)hide(s);
+        return FX_STATE;
+    }
     result=fx_native_display_present(&s->display,candidate);
     if(result==FX_OK) {
         fx_scene_commit(&s->store);a->value[0]=s->store.frames;

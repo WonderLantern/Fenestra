@@ -1,10 +1,27 @@
 """Decode the entry contract in a .wlm header, independently of its name."""
 import struct
 
+HEADER_BASE = 128
+HEADER_EXT_MIN = 144
+HEADER_MAX = 256
+HEADER_FLAG_MANDATORY_MASK = 0x0000FFFF
+SEG_NOR_DECL = 8
+SEG_PERM_MASK = 7
+SEG_FLAG_MASK = 15
+
+
+def _header_bytes_valid(version, header, total_len):
+    if header == HEADER_BASE:
+        return header <= total_len
+    if version < 2:
+        return False
+    return HEADER_EXT_MIN <= header <= HEADER_MAX and (header & 7) == 0 and header <= total_len
+
+
 def entry_abi(data):
     if len(data)<128 or data[:8]!=b'FENESTRA':raise ValueError('module header missing')
     version,header,abi,isa=struct.unpack_from('<4I',data,8)
-    if (header,abi,isa)!=(128,1,1) or version not in (1,2,3,4):raise ValueError('unsupported module header')
+    if (abi,isa)!=(1,1) or version not in (1,2,3,4) or not _header_bytes_valid(version,header,len(data)):raise ValueError('unsupported module header')
     if version<3 and any(data[120 if version==2 else 116:128]):raise ValueError('reserved module header bytes set')
     if version==4 and any(data[120:128]):raise ValueError("reserved native header fields set")
     if version>=2:
@@ -46,7 +63,8 @@ def validate_package(data, identity, *, capabilities=0x7f0000):
     """
     kind=entry_abi(data)
     native=kind==2
-    if not 128 < len(data) <= PACKAGE_LIMIT:
+    header_bytes=struct.unpack_from('<I',data,12)[0]
+    if not header_bytes < len(data) <= PACKAGE_LIMIT:
         raise ValueError('module package exceeds native worker capacity')
     portable=(data[24:56] == PORTABLE_IDENTITY)
     if data[24:56] != identity and not portable:
@@ -57,6 +75,13 @@ def validate_package(data, identity, *, capabilities=0x7f0000):
     import hashlib
     if hashlib.sha256(data[128:]).digest() != data[56:88]:
         raise ValueError('module body checksum differs')
+    optional_caps, header_flags = 0, 0
+    if header_bytes > HEADER_BASE:
+        optional_caps, header_flags, hdr_reserved = struct.unpack_from('<QII', data, HEADER_BASE)
+        if hdr_reserved != 0:
+            raise ValueError('reserved extended module header bytes set')
+        if header_flags & HEADER_FLAG_MANDATORY_MASK:
+            raise ValueError('unsupported mandatory module header flags')
     size, image, entry, count, relocs, required = struct.unpack_from('<5IQ', data, 88)
     if size != len(data) or not 0 < image <= (RESIDENT_IMAGE_LIMIT if native else IMAGE_LIMIT) or required & ~capabilities:
         raise ValueError('module size/image/capabilities outside native worker contract')
@@ -64,10 +89,10 @@ def validate_package(data, identity, *, capabilities=0x7f0000):
         raise ValueError('portable modules cannot request FX_SDK_NATIVE')
     if not 0 < count <= SEGMENT_LIMIT or relocs > RELOCATION_LIMIT:
         raise ValueError('module segment/relocation capacity exceeded')
-    table_end = 128 + count * 24 + relocs * 16
+    table_end = header_bytes + count * 24 + relocs * 16
     if table_end > len(data):
         raise ValueError('module descriptor tables truncated')
-    segments = [struct.unpack_from('<6I', data, 128 + i * 24) for i in range(count)]
+    segments = [struct.unpack_from('<6I', data, header_bytes + i * 24) for i in range(count)]
     def overlaps(a, n, b, m):
         return a < b + m and b < a + n
     def inside(at, n, permission, backed=False):
@@ -77,11 +102,14 @@ def validate_package(data, identity, *, capabilities=0x7f0000):
     for i, (start, offset, file_bytes, memory_bytes, flags, alignment) in enumerate(segments):
         if (not memory_bytes or file_bytes > memory_bytes or start > image or memory_bytes > image - start
                 or offset < table_end or offset > size or file_bytes > size - offset
-                or flags & ~7 or not flags & 1 or flags & 6 == 6
+                or flags & ~SEG_FLAG_MASK or not flags & 1 or flags & 6 == 6
                 or not 0 < alignment <= 4096 or alignment & (alignment - 1) or start & (alignment - 1)):
             raise ValueError('invalid module segment')
-        if portable and flags == 1 and file_bytes >= 4 and data[offset:offset + 4] == b'FND1':
-            raise ValueError('portable modules cannot embed target-offset FND1 .nor declarations')
+        if flags & SEG_NOR_DECL:
+            if (flags & SEG_PERM_MASK) != 1 or file_bytes != memory_bytes or memory_bytes < 16:
+                raise ValueError('invalid FX_SEG_NOR_DECL segment')
+            if portable:
+                raise ValueError('portable modules cannot embed target-offset FND1 .nor declarations')
         for other, file_at, file_n, memory_n, other_flags, _ in segments[:i]:
             if overlaps(start, memory_bytes, other, memory_n) or (file_bytes and file_n and overlaps(offset, file_bytes, file_at, file_n)):
                 raise ValueError('overlapping module segments')
@@ -93,13 +121,14 @@ def validate_package(data, identity, *, capabilities=0x7f0000):
     seen = set()
     previous = -1
     for i in range(relocs):
-        at, kind, value = struct.unpack_from('<IIQ', data, 128 + count * 24 + i * 16)
-        if (kind != 1 or at & 7 or at in seen or not inside(at, 8, 2)
+        at, rkind, value = struct.unpack_from('<IIQ', data, header_bytes + count * 24 + i * 16)
+        if (rkind != 1 or at & 7 or at in seen or not inside(at, 8, 2)
                 or value > 0xffffffff or not inside(value, 1, 1)):
             raise ValueError('invalid module relocation')
         if seen and at<=previous:raise ValueError("module relocations must be strictly ascending")
         previous=at
         seen.add(at)
     return dict(package_bytes=size, image_bytes=image, entry_offset=entry,
-                segments=count, relocations=relocs, required=required, entry_abi=2 if native else 1,
+                segments=count, relocations=relocs, required=required, optional=optional_caps,
+                header_bytes=header_bytes, header_flags=header_flags, entry_abi=kind,
                 native_stack_bytes=native_stack, user_stack_bytes=user_stack)

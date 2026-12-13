@@ -33,28 +33,40 @@ static int in_list(uint32_t id, const uint32_t *list, uint32_t count) {
     return 0;
 }
 
-static void check_target(uint64_t mask_lo, uint64_t mask_hi, const uint32_t *ids, uint32_t count) {
-    FxNvmGuard g = { test_active, mask_lo, mask_hi };
+static void check_target(const uint64_t *masks, uint32_t words, const uint32_t *ids, uint32_t count) {
+    FxNvmGuard g = { test_active, masks, words, 0u };
     g_active = 0;
-    for (uint32_t id = 0u; id <= 130u; ++id)
+    for (uint32_t id = 0u; id <= words * 64u + 2u; ++id)
         assert(fx_nvm_guard_should_block(&g, id) == 0);
     g_active = 1;
-    for (uint32_t id = 0u; id < 128u; ++id)
+    for (uint32_t id = 0u; id < words * 64u; ++id)
         assert(fx_nvm_guard_should_block(&g, id) == in_list(id, ids, count));
-    assert(fx_nvm_guard_should_block(&g, 128u) == 0);
+    assert(fx_nvm_guard_should_block(&g, words * 64u) == 0);
     assert(fx_nvm_guard_should_block(&g, 255u) == 0);
     assert(fx_nvm_guard_should_block(&g, UINT32_MAX) == 0);
+    /* fail_closed_above=1 blocks IDs beyond mask_words*64 when active. */
+    FxNvmGuard strict = { test_active, masks, words, 1u };
+    assert(fx_nvm_guard_should_block(&strict, words * 64u) == 1);
+    assert(fx_nvm_guard_should_block(&strict, UINT32_MAX) == 1);
 }
 
 int main(void) {
-    FxNvmGuard no_cb = { 0, UINT64_MAX, UINT64_MAX };
+    const uint64_t all_ones[2] = { UINT64_MAX, UINT64_MAX };
+    FxNvmGuard no_cb = { 0, all_ones, 2u, 1u };
     assert(fx_nvm_guard_should_block(0, 0x11u) == 0);
     assert(fx_nvm_guard_should_block(&no_cb, 0x11u) == 0);
 
     const uint32_t zr_ids[] = { 0x03u, 0x08u, 0x0eu, 0x0fu, 0x10u, 0x11u, 0x12u, 0x4eu, 0x51u, 0x57u, 0x59u };
     const uint32_t z9_ids[] = { 0x07u, 0x0du, 0x0eu, 0x0fu, 0x10u, 0x11u, 0x4bu, 0x4fu, 0x53u };
-    check_target(UINT64_C(0x000000000007c108), UINT64_C(0x0000000002824000), zr_ids, 11u);
-    check_target(UINT64_C(0x000000000003e080), UINT64_C(0x0000000000088800), z9_ids, 9u);
+    const uint64_t zr_masks[2] = { UINT64_C(0x000000000007c108), UINT64_C(0x0000000002824000) };
+    const uint64_t z9_masks[2] = { UINT64_C(0x000000000003e080), UINT64_C(0x0000000000088800) };
+    check_target(zr_masks, 2u, zr_ids, 11u);
+    check_target(z9_masks, 2u, z9_ids, 9u);
+
+    /* Multi-word (>128) block IDs work without ABI change. */
+    const uint32_t wide_ids[] = { 1u, 130u, 257u };
+    const uint64_t wide_masks[5] = { UINT64_C(1) << 1, 0u, UINT64_C(1) << 2, 0u, UINT64_C(1) << 1 };
+    check_target(wide_masks, 5u, wide_ids, 3u);
     return 0;
 }
 """
@@ -112,8 +124,9 @@ class NvmGuardTests(unittest.TestCase):
                          (0x000000000003e080, 0x0000000000088800))
         with self.assertRaises(ValueError):
             nvm_mod.block_id_masks((0,))
+        self.assertEqual(nvm_mod.block_id_masks((128,)), (0, 0, 1))
         with self.assertRaises(ValueError):
-            nvm_mod.block_id_masks((128,))
+            nvm_mod.block_id_masks((nvm_mod.MAX_BLOCK_ID,))
         with self.assertRaises(ValueError):
             nvm_mod.inspect_nvm_guard('unknown-target', b'')
 

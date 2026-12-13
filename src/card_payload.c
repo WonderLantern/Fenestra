@@ -1,18 +1,29 @@
 #include "fenestra_card_payload.h"
 #include "fenestra_memory.h"
 
-enum { POLL_MS=25u, READ_CHUNK=65536u };
+enum { POLL_MS=5u, READ_CHUNK=65536u };
+
+/* 16-entry nibble table (64 B .rodata): ~5x faster than bit-by-bit loop while
+ * staying tiny inside the 8 KiB card loader reservation. */
+static const uint32_t crc32_nibble[16]={
+    UINT32_C(0x00000000),UINT32_C(0x1db71064),UINT32_C(0x3b6e20c8),UINT32_C(0x26d930ac),
+    UINT32_C(0x76dc4190),UINT32_C(0x6b6b51f4),UINT32_C(0x4db26158),UINT32_C(0x5005713c),
+    UINT32_C(0xedb88320),UINT32_C(0xf00f9344),UINT32_C(0xd6d6a3e8),UINT32_C(0xcb61b38c),
+    UINT32_C(0x9b64c2b0),UINT32_C(0x86d3d2d4),UINT32_C(0xa00ae278),UINT32_C(0xbdbdf21c)
+};
 
 static uint32_t crc32_step(uint32_t crc,const void *data,uint32_t bytes) {
     const uint8_t *p=(const uint8_t *)data;
     for(uint32_t i=0u;i<bytes;++i) {
         crc^=p[i];
-        for(uint32_t b=0u;b<8u;++b)crc=(crc>>1u)^((crc&1u)?UINT32_C(0xedb88320):0u);
+        crc=(crc>>4u)^crc32_nibble[crc&15u];
+        crc=(crc>>4u)^crc32_nibble[crc&15u];
     }
     return crc;
 }
 
 uint32_t fx_card_payload_crc32(const void *data,uint32_t bytes) {
+    if(!data && bytes)return 0u;
     return ~crc32_step(UINT32_C(0xffffffff),data,bytes);
 }
 
@@ -24,6 +35,7 @@ uint32_t fx_card_payload_file_crc32(const void *file,uint32_t file_bytes) {
 }
 
 uint32_t fx_card_payload_header_crc32(const FxCardPayloadHeader *header,const void *image) {
+    if(!header || !image || header->header_bytes!=FX_CARD_PAYLOAD_HEADER_BYTES)return 0u;
     uint32_t crc=crc32_step(UINT32_C(0xffffffff),header,20u);
     return ~crc32_step(crc,image,header->image_bytes);
 }
@@ -49,19 +61,20 @@ FxResult fx_card_payload_parse(const void *file,uint32_t bytes,uint32_t capacity
 }
 
 static uint64_t elapsed(const FxCardBootIO *io,uint64_t began) {
-    return io->clock_ms(io->context)-began;
+    const uint64_t now=io->clock_ms(io->context);
+    return now<began?0u:now-began;
 }
 
 static FxResult wait_for_mount(const FxCardBootIO *io,uint32_t timeout) {
     const uint64_t began=io->clock_ms(io->context);
     /* Also bound polling if the native clock stops advancing. */
     const uint32_t attempts=(timeout-1u)/POLL_MS+1u;
-    for(uint32_t i=0;i<attempts;++i) {
+    for(uint32_t i=0;i<=attempts;++i) {
         const FxCardMountState state=io->mount_state(io->context);
-        const uint64_t spent=elapsed(io,began);
-        if(spent>=timeout)return FX_TIMEOUT;
         if(state==FX_CARD_MOUNT_READY)return FX_OK;
         if(state!=FX_CARD_MOUNT_PENDING)return FX_IO;
+        const uint64_t spent=elapsed(io,began);
+        if(spent>=timeout || i==attempts)return FX_TIMEOUT;
         const uint32_t remaining=timeout-(uint32_t)spent;
         const FxResult result=io->wait_ms(io->context,remaining<POLL_MS?remaining:POLL_MS);
         if(result!=FX_OK)return result;
@@ -92,8 +105,7 @@ static FxResult read_body(const FxCardBootIO *io,uint32_t minimum,uint32_t maxim
 FxResult fx_card_boot_read(const FxCardBootIO *io,const char *path,uint32_t minimum,uint32_t maximum,
     uint32_t mount_timeout,uint32_t load_timeout,
     FxResult (*accept)(void *,const void *,uint32_t),void *context) {
-    if(!io || !path || !minimum || minimum>maximum ||
-       maximum>FX_CARD_PAYLOAD_CAPACITY+FX_CARD_PAYLOAD_HEADER_MAX ||
+    if(!io || !path || !minimum || minimum>maximum || maximum>FX_CARD_READ_MAX ||
        !mount_timeout || !load_timeout || !io->mount_state || !io->clock_ms || !io->wait_ms ||
        !io->allocate || !io->release || !accept || !io->files.open || !io->files.read || !io->files.close)
         return FX_ARGUMENT;

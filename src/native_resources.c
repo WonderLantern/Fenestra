@@ -64,12 +64,12 @@ static __attribute__((noinline)) FxResult critical_call(FxPlatformOwner *o,uint3
     if(q->arg[3])return FX_ARGUMENT;
     if(q->arg[2]==FX_CRITICAL_QUERY) {
         if(q->bytes)return FX_ARGUMENT;
-        FxCriticalInfo info={1u,sizeof(info),3u,16u};
+        FxCriticalInfo info={1u,sizeof(info),(1u<<FX_CRITICAL_QUERY)|(1u<<FX_CRITICAL_CALL),16u};
         memcpy(a->data,&info,sizeof(info));a->bytes=sizeof(info);return FX_OK;
     }
     if(q->arg[2]!=FX_CRITICAL_CALL || q->bytes!=sizeof(FxCriticalCall))return FX_ARGUMENT;
     FxCriticalCall call;memcpy(&call,q->data,sizeof(call));
-    if(!call.lock || (call.lock&7u) || call.reserved)return FX_ARGUMENT;
+    if(!call.lock || (call.lock&7u) || call.reserved || call.reserved2)return FX_ARGUMENT;
     FxNamedBinding fn;FxResult r=fx_platform_prepare_native(o,call.binding,call.call,call.call_bytes,&fn);
     if(r!=FX_OK)return r;
     uintptr_t acquire=native(o,"rtos.spinlock.try-lock"),release=native(o,"rtos.spinlock.unlock");
@@ -125,7 +125,7 @@ static Resources *resources(FxPlatformOwner *o) {
 static FxResult memory_call(FxPlatformOwner *o,Resources *s,const FxServiceRequest *q,FxServiceReply *a) {
     if(q->arg[2]==FX_MEMORY_QUERY) {
         if(q->bytes || q->arg[3])return FX_ARGUMENT;
-        FxMemoryInfo info={.abi=1u,.bytes=sizeof(info),.operations=0x1eu|(1u<<FX_MEMORY_COPY_BUFFER),.max_buffers=fx_slot_pool_limit(&s->buffer),.max_bytes=FX_NATIVE_BUFFER_MAX_BYTES};
+        FxMemoryInfo info={.abi=1u,.bytes=sizeof(info),.operations=(1u<<FX_MEMORY_QUERY)|0x1eu|(1u<<FX_MEMORY_COPY_BUFFER),.max_buffers=fx_slot_pool_limit(&s->buffer),.max_bytes=FX_NATIVE_BUFFER_MAX_BYTES};
         if(native(o,"rtos.memory.release"))info.operations|=0xe0u;
         if(o->module_image)info.operations|=(1u<<FX_MEMORY_FROM_MODULE)|(1u<<FX_MEMORY_TO_MODULE);
         info.retained_buffers=s->buffer.retained;info.active_buffers=s->buffer.used-s->buffer.retained;
@@ -161,6 +161,7 @@ static FxResult memory_call(FxPlatformOwner *o,Resources *s,const FxServiceReque
         s->buffer_bytes+=r.bytes;
         a->value[0]=b->token;a->value[1]=b->escaped?(uintptr_t)p:0u;a->value[2]=r.bytes;return FX_OK;
     }
+    if(q->arg[3])return FX_ARGUMENT;
     Buffer *b=fx_slot_pool_get(&s->buffer,r.handle);
     if(!b)return FX_STALE;
     if(op==FX_MEMORY_RECLAIM || (op==FX_MEMORY_RELEASE && !b->escaped)) {
@@ -209,6 +210,7 @@ static FxResult close_file(FxPlatformOwner *o,Resources *s,File *f,FxServiceRepl
 #include "native_files.inc"
 static FxResult file_call(FxPlatformOwner *o,Resources *s,const FxServiceRequest *q,FxServiceReply *a) {
     if(q->arg[2]>=FX_FILE_QUERY)return extended_file_call(o,s,q,a);
+    if(q->arg[3])return FX_ARGUMENT;
     if(q->arg[2]==FX_FILE_SEEK) {
         if(q->bytes!=sizeof(FxFileSeekRequest))return FX_ARGUMENT;
         FxFileSeekRequest seek;memcpy(&seek,q->data,sizeof(seek));

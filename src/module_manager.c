@@ -51,7 +51,7 @@ static int filename(const char *file,char id[16],uint32_t *enabled) {
 static FxResult inspect(FxModuleManager *m,FxManagedModule *e,uint64_t size) {
     FxModule module;
     FxResult r=fx_module_directory_inspect_accounted(&m->io.directory,e->file,size,m->firmware,m->capabilities,
-        m->io.memory,m->scratch,sizeof(m->scratch),&module,e->digest,m->inspect_observer);
+        m->io.memory,m->scratch,sizeof(m->scratch),&module,NULL,m->inspect_observer);
     if(r!=FX_OK)return r;
     e->valid=1u;e->error=0u;e->bytes=(uint32_t)size;e->image_bytes=module.bytes;
     e->required=(uint32_t)module.required_capabilities;return FX_OK;
@@ -350,7 +350,7 @@ void fx_module_manager_tick(FxModuleManager *m) {
             uint32_t row=e.control-4u,slot;
             if(!m->rows[row].revision || e.serial<=m->rows[row].serial_floor ||
                (e.reserved && (int32_t)(e.reserved-m->rows[row].revision)<0)) {publish(m);continue;}
-            if(fx_module_index_find(&m->index,m->rows[row].id,&slot)==FX_OK)
+            if(e.value<=1u && fx_module_index_find(&m->index,m->rows[row].id,&slot)==FX_OK)
                 (void)enable_locked(m,slot,e.value);
         }
     }

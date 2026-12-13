@@ -13,7 +13,9 @@ FxResult fx_platform_bind_module(FxPlatformOwner *o,const FxModule *m,void *imag
     for(uint32_t i=0;i<m->segment_count;++i) {
         const FxSegment *s=&m->segments[i];
         if(!s->memory_bytes || s->image_offset>=m->bytes || s->memory_bytes>m->bytes-s->image_offset ||
-           !(s->flags&FX_READ) || (s->flags&~7u) || (s->flags&(FX_WRITE|FX_EXECUTE))==(FX_WRITE|FX_EXECUTE))return FX_BOUNDS;
+           !(s->flags&FX_READ) || (s->flags&~FX_SEG_FLAG_MASK) ||
+           ((s->flags&FX_SEG_NOR_DECL) && (s->flags&FX_SEG_PERM_MASK)!=FX_READ) ||
+           (s->flags&(FX_WRITE|FX_EXECUTE))==(FX_WRITE|FX_EXECUTE))return FX_BOUNDS;
         for(uint32_t j=0;j<i;++j) {
             const FxSegment *p=&m->segments[j];
             if(s->image_offset<p->image_offset+p->memory_bytes && p->image_offset<s->image_offset+s->memory_bytes)return FX_BOUNDS;
@@ -21,13 +23,11 @@ FxResult fx_platform_bind_module(FxPlatformOwner *o,const FxModule *m,void *imag
     }
     memcpy(o->module_segments,m->segments,m->segment_count*sizeof(FxSegment));
     o->module_bytes=m->bytes;o->module_entry_abi=m->entry_abi;o->module_segment_count=m->segment_count;o->module_image=image;
-    /* Automatically activate any external .nor files declared via FND1
-     * segments as soon as the module is bound, before module entry runs. */
+    /* Automatically activate any external .nor files declared via FX_SEG_NOR_DECL
+     * segments as soon as the module is bound, before module entry runs (P0-05). */
     int has_nor=0;
     for(uint32_t i=0u;i<m->segment_count;++i) {
-        const FxSegment *s=&m->segments[i];
-        if(s->flags==FX_READ && s->file_bytes==s->memory_bytes && s->memory_bytes>=16u &&
-           !memcmp((const uint8_t *)image+s->image_offset,"FND1",4u)){has_nor=1;break;}
+        if((m->segments[i].flags&FX_SEG_NOR_DECL)!=0u){has_nor=1;break;}
     }
     if(has_nor) {
         const FxNamedBinding *b=fx_platform_find(o,"camera.nor.redirect");
@@ -133,13 +133,10 @@ static void unlock(FxPlatformOwner *s) {
     uint32_t revision=atomic_load_explicit(&s->revision,memory_order_relaxed);
     if(s->ui_presence_revision!=revision) {
         uint32_t visible=0u;
-        for(uint32_t i=0u;i<s->control_count;++i) {
-            uint32_t flags=ui_control_at(s,i)->flags;
-            if((flags&(FX_UI_ROOT|FX_UI_RETIRED))==FX_UI_ROOT) {
-                visible=(flags&FX_UI_VISIBLE)!=0u;break;
-            }
-            if((flags&(FX_UI_VISIBLE|FX_UI_RETIRED))==FX_UI_VISIBLE)visible=1u;
-        }
+        if(s->ui_root_index)
+            visible=(ui_control_at(s,s->ui_root_index-1u)->flags&FX_UI_VISIBLE)!=0u;
+        else
+            visible=s->ui_visible_count!=0u;
         s->ui_presence_revision=revision;
         atomic_store_explicit(&s->ui_presence,s->control_count|(visible<<31),memory_order_release);
     }
@@ -350,6 +347,7 @@ static FxResult binding(FxPlatformOwner *s, const FxServiceRequest *q, FxService
         memcpy(a->data,&info,sizeof(info));a->bytes=sizeof(info);return FX_OK;
     }
     if(op==FX_BIND_INFO) {
+        if(q->bytes || q->arg[1] || q->arg[2] || q->arg[3])return FX_ARGUMENT;
         FxPlatformInfo info={.abi=FX_PLATFORM_ABI,.bytes=sizeof(info),.binding_count=binding_total(s),
             .capabilities=s->capabilities,.ui_controls=FX_UI_CONTROLS,.ui_events=ui_event_capacity(s),
             .owner=s->owner,.generation=s->generation};
@@ -361,6 +359,7 @@ static FxResult binding(FxPlatformOwner *s, const FxServiceRequest *q, FxService
         memcpy(a->data,&info,sizeof(info));a->bytes=sizeof(info);return FX_OK;
     }
     if(op==FX_BIND_ENUMERATE) {
+        if(q->bytes || q->arg[2] || q->arg[3] || q->arg[1]>UINT32_MAX)return FX_ARGUMENT;
         if(q->arg[1]>=binding_total(s))return FX_EMPTY;
         const FxNamedBinding *b=fx_platform_binding(s,(uint32_t)q->arg[1]);
         FxBindingInfo info={.kind=b->kind,.abi=b->abi,.version=b->version,.flags=b->flags,
@@ -369,7 +368,8 @@ static FxResult binding(FxPlatformOwner *s, const FxServiceRequest *q, FxService
                 (b->kind==FX_BIND_HOOK || b->kind==FX_BIND_DEVICE)?(s->platform->io.resource?1u:0u):
                 b->kind==FX_BIND_FUNCTION?(b->abi==FX_CALL_AAPCS64?(s->platform->io.call_frame?1u:0u):(s->platform->io.call?1u:0u)):1u};
         for(uint32_t i=0;i<63u && b->name[i];++i)info.name[i]=b->name[i];
-        memcpy(info.original,b->original,16u);if(b->flags&FX_BIND_ESCAPE)info.address=b->address;
+        memcpy(info.original,b->original,16u);
+        if((b->flags&FX_BIND_ESCAPE) && (s->capabilities&FX_SDK_NATIVE))info.address=b->address;
         memcpy(a->data,&info,sizeof(info));a->bytes=sizeof(info);return FX_OK;
     }
     if (op == FX_BIND_OPEN) {
@@ -410,19 +410,23 @@ static FxResult binding(FxPlatformOwner *s, const FxServiceRequest *q, FxService
         return FX_STALE;
     const FxNamedBinding *b = fx_platform_binding(s,l->index);
     if (op == FX_BIND_DESCRIBE) {
+        if (q->bytes || q->arg[2] || q->arg[3])
+            return FX_ARGUMENT;
         a->value[0] = b->kind;
         a->value[1] = b->abi;
         a->value[2] = b->version;
         a->value[3] = b->bytes;
         memcpy(a->data, b->original, 16u);
         a->bytes = 16u;
-        if (b->flags & FX_BIND_ESCAPE) {
+        if ((b->flags & FX_BIND_ESCAPE) && (s->capabilities & FX_SDK_NATIVE)) {
             memcpy(a->data + 16u, &b->address, 8u);
             a->bytes = 24u;
         }
         return FX_OK;
     }
     if (op == FX_BIND_CLOSE) {
+        if (q->bytes || q->arg[2] || q->arg[3])
+            return FX_ARGUMENT;
         if (b->kind == FX_BIND_HOOK || b->kind == FX_BIND_DEVICE) {
             FxResult r = s->platform->io.resource(s->platform->io.context, FX_RESOURCE_DETACH, b, s, l->token,
                                                   &l->cookie, q, a);
@@ -510,20 +514,28 @@ static FxResult put(FxPlatformOwner *s, const FxServiceRequest *q) {
     if((c.flags&FX_UI_ROOT) && (c.kind!=FX_UI_PAGE || c.parent))return FX_ARGUMENT;
     /* A direct root replaces only the implicit wrapper. Never orphan other
      * top-level controls or change a cached native page's slot identity. */
-    for(uint32_t i=0;i<s->control_count;++i) {
-        const FxUiControl *at=ui_control_at(s,i);if(at->id==c.id || (at->flags&FX_UI_RETIRED))continue;
-        if(((c.flags&FX_UI_ROOT) && !at->parent) ||
-           ((at->flags&FX_UI_ROOT) && !c.parent))return FX_STATE;
-    }
+    if((c.flags&FX_UI_ROOT) && s->ui_live_top_level>(existing?1u:0u))return FX_STATE;
+    if(!(c.flags&FX_UI_ROOT) && !c.parent && s->ui_root_index)return FX_STATE;
+    uint32_t slot=0u;
     if (!existing) {
         FxResult r=ui_controls_grow(s);if(r!=FX_OK)return r;
-        ui_control_set_order(s,s->control_count,s->control_count);
+        slot=s->control_count;
+        ui_control_set_order(s,slot,slot);
         existing=ui_control_at(s,s->control_count++);
-        *existing=c;ui_control_insert(s,s->control_count-1u);
+        *existing=c;ui_control_insert(s,slot);
+        if(!c.parent)++s->ui_live_top_level;
+        if(c.flags&FX_UI_ROOT)s->ui_root_index=slot+1u;
+        if(c.flags&FX_UI_VISIBLE)++s->ui_visible_count;
+    } else {
+        slot=ui_control_index(s,existing->id);
+        uint32_t was_vis=(existing->flags&FX_UI_VISIBLE)!=0u;
+        uint32_t now_vis=(c.flags&FX_UI_VISIBLE)!=0u;
+        if(!was_vis && now_vis)++s->ui_visible_count;
+        else if(was_vis && !now_vis)--s->ui_visible_count;
+        *existing = c;
     }
-    *existing = c;
     ui_revision_next(s);
-    *ui_control_revision(s,ui_control_index(s,existing->id))=s->revision;
+    *ui_control_revision(s,slot)=s->revision;
     return FX_OK;
 }
 static uint32_t retired_id(FxPlatformOwner *s,uint32_t id) {
@@ -540,6 +552,9 @@ static FxResult remove_controls(FxPlatformOwner *s,uint32_t id,FxServiceReply *a
     for(uint32_t i=0;i<s->control_count;++i) {
         FxUiControl *at=ui_control_at(s,i);
         if(!(at->flags&FX_UI_RETIRED) && (at==c || retired_id(s,at->parent))) {
+            if(at->flags&FX_UI_VISIBLE)--s->ui_visible_count;
+            if(!at->parent)--s->ui_live_top_level;
+            if(s->ui_root_index==i+1u)s->ui_root_index=0u;
             at->flags=(at->flags&~(uint32_t)(FX_UI_ENABLED|FX_UI_VISIBLE))|FX_UI_RETIRED;
             *ui_control_revision(s,i)=s->revision;++count;
         }
@@ -1020,29 +1035,42 @@ static FxResult ui(FxPlatformOwner *s, const FxServiceRequest *q, FxServiceReply
     FxResult r = FX_ARGUMENT;
     uint32_t op = (uint32_t)q->arg[0];
     if (op == FX_UI_PUT) {
-        r = put(s, q);
-        if(r==FX_OK){a->value[0]=s->revision;a->value[1]=s->event_serial;}
+        if (q->arg[1] || q->arg[2] || q->arg[3])
+            r = FX_ARGUMENT;
+        else {
+            r = put(s, q);
+            if(r==FX_OK){a->value[0]=s->revision;a->value[1]=s->event_serial;}
+        }
     }
     else if (op == FX_UI_HIDE) {
-        FxUiControl *c = control(s, (uint32_t)q->arg[1]);
-        if (c) {
-            c->flags &= ~(uint32_t)FX_UI_VISIBLE;
-            ui_revision_next(s);
-            (*ui_control_revision(s,ui_control_index(s,c->id)))=s->revision;
-            a->value[0]=s->revision;
-            r = FX_OK;
-        } else
-            r = absent_control(s,(uint32_t)q->arg[1]);
+        if (q->bytes || !q->arg[1] || q->arg[1] > UINT32_MAX || q->arg[2] || q->arg[3])
+            r = FX_ARGUMENT;
+        else {
+            FxUiControl *c = control(s, (uint32_t)q->arg[1]);
+            if (c) {
+                if (c->flags & FX_UI_VISIBLE) --s->ui_visible_count;
+                c->flags &= ~(uint32_t)FX_UI_VISIBLE;
+                ui_revision_next(s);
+                (*ui_control_revision(s,ui_control_index(s,c->id)))=s->revision;
+                a->value[0]=s->revision;
+                r = FX_OK;
+            } else
+                r = absent_control(s,(uint32_t)q->arg[1]);
+        }
     } else if (op == FX_UI_GET) {
-        FxUiControl *c = control(s, (uint32_t)q->arg[1]);
-        if (c) {
-            memcpy(a->data, c, sizeof(*c));
-            a->bytes = sizeof(*c);
-            a->value[0]=(*ui_control_revision(s,ui_control_index(s,c->id)));
-            a->value[1]=s->revision;a->value[2]=s->event_serial;
-            r = FX_OK;
-        } else
-            r = absent_control(s,(uint32_t)q->arg[1]);
+        if (q->bytes || !q->arg[1] || q->arg[1] > UINT32_MAX || q->arg[2] || q->arg[3])
+            r = FX_ARGUMENT;
+        else {
+            FxUiControl *c = control(s, (uint32_t)q->arg[1]);
+            if (c) {
+                memcpy(a->data, c, sizeof(*c));
+                a->bytes = sizeof(*c);
+                a->value[0]=(*ui_control_revision(s,ui_control_index(s,c->id)));
+                a->value[1]=s->revision;a->value[2]=s->event_serial;
+                r = FX_OK;
+            } else
+                r = absent_control(s,(uint32_t)q->arg[1]);
+        }
     } else if(op==FX_UI_REMOVE) {
         if(!q->bytes && q->arg[1] && q->arg[1]<=UINT32_MAX && !q->arg[2] && !q->arg[3])
             r=remove_controls(s,(uint32_t)q->arg[1],a);
@@ -1051,8 +1079,12 @@ static FxResult ui(FxPlatformOwner *s, const FxServiceRequest *q, FxServiceReply
     } else if(op==FX_UI_MOVE) {
         r=move_control(s,q,a);
     } else if (op == FX_UI_POLL) {
-        a->value[0] = atomic_load(&s->dropped_inputs);
-        r=poll_event(s,a->data,sizeof(a->data),&a->bytes);
+        if (q->bytes || q->arg[1] || q->arg[2] || q->arg[3])
+            r = FX_ARGUMENT;
+        else {
+            a->value[0] = atomic_load(&s->dropped_inputs);
+            r=poll_event(s,a->data,sizeof(a->data),&a->bytes);
+        }
     }
     /* Modules publish controls/poll events. Only the native input service may
      * route input; an EL0 request cannot pretend to be a physical UI event. */
@@ -1065,6 +1097,8 @@ FxResult fx_platform_dispatch(FxPlatformOwner *s, const FxServiceRequest *q, FxS
     if (q->operation == FX_S_LIFECYCLE) {
         uint32_t op = (uint32_t)q->arg[0];
         if (op == FX_LIFE_QUERY) {
+            if (q->bytes || q->arg[1] || q->arg[2] || q->arg[3])
+                return FX_ARGUMENT;
             a->value[0] = s->kind;
             a->value[1] = s->phase;
             a->value[2] = s->binding_count;
@@ -1073,13 +1107,15 @@ FxResult fx_platform_dispatch(FxPlatformOwner *s, const FxServiceRequest *q, FxS
         }
         if (s->phase != FX_OWNER_RUNNING)
             return FX_STATE;
-        if (op == FX_LIFE_CONFIGURE && !s->configured && !s->binding_count && !s->control_count &&
+        if (op == FX_LIFE_CONFIGURE && !q->bytes && !q->arg[2] && !q->arg[3] &&
+            !s->configured && !s->binding_count && !s->control_count &&
             q->arg[1] >= FX_MODULE_APP && q->arg[1] <= FX_MODULE_SERVICE) {
             s->kind = (uint32_t)q->arg[1];
             s->configured = 1u;
             return FX_OK;
         }
-        if (op == FX_LIFE_FINISH && s->kind == FX_MODULE_APP) {
+        if (op == FX_LIFE_FINISH && !q->bytes && !q->arg[1] && !q->arg[2] && !q->arg[3] &&
+            s->kind == FX_MODULE_APP) {
             if (!lock(s))
                 return FX_BUSY;
             /* A native hook may report Panic without taking ui_lock. Never

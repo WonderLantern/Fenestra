@@ -6,6 +6,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import zlib
 
 from build_card_loader import LOADER, RESERVATION_END, branch, native_inputs
 from card_payload import ADDRESS, pack
@@ -14,12 +15,14 @@ from file_io import sha
 from platform_profiles import BASE, PROFILES as TARGETS, ROOT, boot_filename, firmware_tag, load, port_target_tag, target_build_descriptor
 
 PAGE = 4096
-HEADER = struct.Struct('<4I32s32s17Q')
 PORT_MAGIC = 0x31504e46
 SAFE_SYMBOL = re.compile(SYMBOL)
 SLOTS = sorted(re.findall(r'X\((fx_\w+),(?:(fx_\w+),\w+,)?(\d+)\)',
     (ROOT/'include/fenestra_core_port.h').read_text(),re.M),key=lambda slot:int(slot[2]))
+if [int(s[2]) for s in SLOTS] != list(range(len(SLOTS))):
+    raise ValueError('FxCorePort import slots must be contiguous 0..N-1')
 IMPORTS = tuple(name for name,_,_ in SLOTS)
+HEADER = struct.Struct(f'<4I32s32s{3 + len(IMPORTS)}Q')
 PROFILES = {name for name,accessor,_ in SLOTS if accessor}
 SHARED = tuple('src/'+name for name in '''
     accounting.c audio.c binding_store.c capacity.c capture_profile.c card.c exec.c
@@ -65,12 +68,18 @@ def symbols(path):
     return rows
 
 
+HOT_CORE_SOURCES = frozenset({
+    'src/memory.c', 'src/sha256.c', 'src/native_nor_redirect.c', 'src/scene.c',
+})
+
+
 def link(out,name,sources,address,entry,*,defines=(),objects=(),flags=(),tail=''):
     inputs = []
     for i,source in enumerate(sources):
         obj = out/f'{name}-{i}.o'
         path = ROOT/source
-        args = ['-std=c11','-Oz','-Wall','-Wextra','-Werror','-Wconversion','-Wshadow',
+        opt_flags = ['-O2','-fno-unroll-loops'] if str(source).replace('\\','/') in HOT_CORE_SOURCES else ['-Oz']
+        args = ['-std=c11',*opt_flags,'-Wall','-Wextra','-Werror','-Wconversion','-Wshadow',
                 '-DFX_FREESTANDING=1','-ffreestanding','-fno-builtin','-mgeneral-regs-only',
                 '-mstrict-align','-fno-stack-protector','-fno-unwind-tables',
                 '-fno-asynchronous-unwind-tables','-ffunction-sections','-fdata-sections'] if path.suffix=='.c' else []
@@ -324,18 +333,20 @@ def make_port_source(out,plan,core,original,boot_site):
     ):
         tail=absolute(f'{gate}_tail',site_addr+4)
         assembly.extend(('.p2align 2',f'.global {gate}',f'{gate}:',
-            'stp x29,x30,[sp,#-80]!',
-            'stp x0,x1,[sp,#16]','stp x2,x3,[sp,#32]','stp x4,x5,[sp,#48]',
-            'str wzr,[sp,#64]','add x1,sp,#64',
+            'stp x29,x30,[sp,#-96]!',
+            'stp x0,x1,[sp,#16]','stp x2,x3,[sp,#32]','stp x4,x5,[sp,#48]','stp x6,x7,[sp,#64]',
+            'str wzr,[sp,#80]','add x1,sp,#80',
             'bl fx_card_port_safe_format',
             f'cbz w0,{gate}_pass',
-            'ldr w0,[sp,#64]','ldp x29,x30,[sp],#80','ret',
+            'ldr w0,[sp,#80]','ldp x29,x30,[sp],#96','ret',
             f'{gate}_pass:',
-            'ldp x0,x1,[sp,#16]','ldp x2,x3,[sp,#32]','ldp x4,x5,[sp,#48]',
-            'ldp x29,x30,[sp],#80',
+            'ldp x0,x1,[sp,#16]','ldp x2,x3,[sp,#32]','ldp x4,x5,[sp,#48]','ldp x6,x7,[sp,#64]',
+            'ldp x29,x30,[sp],#96',
             f'.inst {int.from_bytes(bytes.fromhex(before_hex),"little"):#x}',f'b {tail}'))
     port_cfg=TARGETS[target]['port']
-    media_literals=','.join(json.dumps(d) for d in card_fmt['media_dirs'])
+    boot_drive=TARGETS[target].get('boot_drive','A')
+    media_dirs=[boot_drive+d[1:] if len(d)>=2 and d[1]==':' else d for d in card_fmt['media_dirs']]
+    media_literals=','.join(json.dumps(d) for d in media_dirs)
     (out/'card_safe_format_port.c').write_text(
         '#include "fenestra_safe_format.h"\n'
         'extern int fx_port_safe_format_enabled(void);\n'
@@ -352,7 +363,8 @@ def make_port_source(out,plan,core,original,boot_site):
         f'    .mkdir = (uint32_t (*)(const char *))(uintptr_t)UINT64_C({card_fmt["mkdir"]:#x}),\n'
         f'    .setattr = (uint32_t (*)(const char *, uint32_t))(uintptr_t)UINT64_C({card_fmt["setattr"]:#x}),\n'
         '    .media_dirs = fx_port_media_dirs,\n'
-        f'    .media_dir_count = {len(card_fmt["media_dirs"])}u,\n'
+        f'    .media_dir_count = {len(media_dirs)}u,\n'
+        f"    .boot_drive = '{boot_drive}',\n"
         '};\n'
         'int fx_card_port_safe_format(const char *drive, uint32_t *status_out) {\n'
         '    return fx_safe_format_handle(&fx_port_safe_format_io, drive, status_out);\n'
@@ -375,12 +387,15 @@ def make_port_source(out,plan,core,original,boot_site):
             'ldp x0,x1,[sp,#16]','ldp x2,x3,[sp,#32]','ldp x4,x5,[sp,#48]','ldp x6,x7,[sp,#64]',
             'ldp x29,x30,[sp],#80',
             f'.inst {int.from_bytes(bytes.fromhex(before_hex),"little"):#x}',f'b {tail}'))
+    nvm_mask_literals = ', '.join(f'UINT64_C({w:#018x})' for w in nvm_guard['masks'])
     (out/'card_nvm_guard_port.c').write_text(
         '#include "fenestra_nvm_guard.h"\n'
+        f'static const uint64_t fx_port_nvm_guard_masks[] = {{{nvm_mask_literals}}};\n'
         'static const FxNvmGuard fx_port_nvm_guard = {\n'
         '    .active = fx_port_nvm_guard_active,\n'
-        f'    .mask_lo = UINT64_C({nvm_guard["mask_lo"]:#018x}),\n'
-        f'    .mask_hi = UINT64_C({nvm_guard["mask_hi"]:#018x}),\n'
+        '    .masks = fx_port_nvm_guard_masks,\n'
+        f'    .mask_words = {len(nvm_guard["masks"])}u,\n'
+        '    .fail_closed_above = 0u,\n'
         '};\n'
         'int fx_card_port_nvm_should_block(uint32_t block_id) {\n'
         '    return fx_nvm_guard_should_block(&fx_port_nvm_guard, block_id);\n'
@@ -466,7 +481,7 @@ def make_port_source(out,plan,core,original,boot_site):
     imports=out/'core_exports.S'
     imports.write_text(''.join(f'.global {name}\n.set {name},{address:#x}\n'
         for name,address in core['exports'].items()),encoding='ascii')
-    return source,imports,dispatch,definitions
+    return source,imports,dispatch,definitions,len(rows)
 
 
 def build_port(target,firmware,core_dir,destination,*,native_capture=True,sensor_trace=False,event_trace=False):
@@ -483,18 +498,23 @@ def build_port(target,firmware,core_dir,destination,*,native_capture=True,sensor
         or not 0<len(plan['routes'])<=256):
         raise ValueError('native link receipt differs from the requested target')
     objects=native_objects(native,plan)
-    source,imports,dispatch,definitions=make_port_source(out,plan,core,original,site)
+    source,imports,dispatch,definitions,route_count=make_port_source(out,plan,core,original,site)
     at=core['port_address']
     safe_fmt_port=(out/'card_safe_format_port.c').relative_to(ROOT).as_posix()
     nvm_guard_port=(out/'card_nvm_guard_port.c').relative_to(ROOT).as_posix()
     desc=target_build_descriptor(target)
     image,table=link(out,'port',(source,imports,'src/card_boot_native.c','src/card_port_install.c',
         'src/card_safe_format.c',safe_fmt_port,'src/nvm_guard.c',nvm_guard_port),
-        at,'fx_card_port_install',objects=objects,defines=(f'FX_BOOT_ZR={int(bool(desc["boot_is_zr"]))}',),
+        at,'fx_card_port_install',objects=objects,defines=(f'FX_CARD_PORT_ATTACH={desc["card_port_attach"]}',),
         flags=('--gc-sections',*plan['roots'],*definitions,f'--defsym=__fx_core_code_begin={ADDRESS:#x}'),
         tail='__fx_core_code_end = .; __fx_c110_code_end = .;')
+    # Stamp IEEE 802.3 CRC-32 over [0..12) + [16..len) into FxCorePort.crc32 (+12) (P0-04).
+    port_crc=zlib.crc32(image[16:],zlib.crc32(image[:12]))&0xffffffff
+    patched=bytearray(image)
+    struct.pack_into('<I',patched,12,port_crc)
+    image=bytes(patched)
     entries=tuple(table[name][0] for name in ('fx_card_port_install','fx_card_port_attach',dispatch,*IMPORTS))
-    expected=(PORT_MAGIC,1,HEADER.size,0,bytes.fromhex(profile['sha256']),bytes.fromhex(core['core_sha256']),*entries)
+    expected=(PORT_MAGIC,1,HEADER.size,port_crc,bytes.fromhex(profile['sha256']),bytes.fromhex(core['core_sha256']),*entries)
     if HEADER.unpack_from(image)!=expected or any(
         pc%4 or not at+HEADER.size+4<=pc<=at+len(image)-4 for pc in entries
     ):
@@ -512,8 +532,8 @@ def build_port(target,firmware,core_dir,destination,*,native_capture=True,sensor
     path.write_bytes(image)
     report=dict(target=target,firmware_tag=tag,core_sha256=core['core_sha256'],boot_sha256=sha(payload),
                 boot_file=boot_path.relative_to(out).as_posix(),
-                application_sha256=profile['sha256'],port_sha256=sha(image),port_bytes=len(image),
-                port_address=at,port_file=path.relative_to(out).as_posix(),routes=len(plan['routes'])+13,
+                application_sha256=profile['sha256'],port_sha256=sha(image),port_crc32=port_crc,port_bytes=len(image),
+                port_address=at,port_file=path.relative_to(out).as_posix(),routes=route_count,
                 nor_pointer_redirect=True,nor_copy_redirect=True,nor_cpu_xip=True,nor_global_solid=True,
                 safe_format_protection=True,nvm_persistence_guard=True)
     (out/'build.json').write_text(json.dumps(report,indent=2)+'\n',encoding='ascii')

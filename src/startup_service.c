@@ -14,6 +14,9 @@ static void activate(FxStartupService *s) {
 void fx_startup_service_tick(FxStartupService *s) {
     if(atomic_load_explicit(&s->shutdown,memory_order_acquire)) {
         if(!atomic_load(&s->shutdown_done)) {
+            if(s->journal.phase==FX_STARTUP_ARMED && s->backend.health &&
+               s->backend.health(s->backend.context)==FX_OK)
+                fx_startup_running(&s->journal);
             FxResult stopped=s->backend.stop(s->backend.context);
             if(stopped!=FX_BUSY) {
                 if(stopped==FX_OK && atomic_load(&s->cleanup_window) && s->journal.phase==FX_STARTUP_RUNNING)
@@ -32,11 +35,16 @@ void fx_startup_service_tick(FxStartupService *s) {
             (void)fx_startup_inspect(&s->journal,&s->io);
         }
         /* Modules activate exclusively once during early boot when enabled.
-         * Toggling the switch persists the setting for the next boot only. */
-        if(!s->automatic_attempted && s->journal.phase!=FX_STARTUP_UNCHECKED &&
-           s->journal.phase!=FX_STARTUP_IO_ERROR) {
-            s->automatic_attempted=1u;
-            if(s->journal.phase==FX_STARTUP_READY && (s->journal.desired&FX_STARTUP_AUTO))activate(s);
+         * Once the early boot retry window expires without a healthy card,
+         * close automatic activation so a late mid-session inspect cannot
+         * activate modules after boot. */
+        if(!s->automatic_attempted) {
+            if(s->journal.phase!=FX_STARTUP_UNCHECKED && s->journal.phase!=FX_STARTUP_IO_ERROR) {
+                s->automatic_attempted=1u;
+                if(s->journal.phase==FX_STARTUP_READY && (s->journal.desired&FX_STARTUP_AUTO))activate(s);
+            } else if(s->inspect_attempts>=100u) {
+                s->automatic_attempted=1u;
+            }
         }
         if(command==FX_START_RESET && s->journal.phase==FX_STARTUP_IO_ERROR && s->journal.error==FX_INTEGRITY) {
             if(fx_startup_reset(&s->journal,&s->io,FX_STARTUP_DEMO)==FX_OK) {

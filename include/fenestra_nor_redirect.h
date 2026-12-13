@@ -43,6 +43,9 @@ enum {
 #ifndef FX_NOR_MAX_RESOURCES
 #define FX_NOR_MAX_RESOURCES 128u
 #endif
+#ifndef FX_NOR_MAX_LATCHED
+#define FX_NOR_MAX_LATCHED 16u
+#endif
 _Static_assert(FX_NOR_SHADOW_BUCKETS &&
     !(FX_NOR_SHADOW_BUCKETS & (FX_NOR_SHADOW_BUCKETS - 1u)), "NOR shadow buckets must be a power of two");
 
@@ -108,11 +111,13 @@ typedef struct {
     FxNorSpanTable *retired_tables;
     _Atomic(FxNorShadowPage *) shadow_head[FX_NOR_SHADOW_BUCKETS];
     _Atomic(FxNorResourceOverride *) res_override[FX_NOR_MAX_RESOURCES];
+    _Atomic uint32_t override_count;
     _Atomic uint32_t writer;
     _Atomic uint32_t active_copiers;
     _Atomic uint64_t used;
     _Atomic uint64_t revision;
     uint64_t split_blocks[4];
+    uintptr_t latched_prev[FX_NOR_MAX_LATCHED];
 } FxNorRedirectRegistry;
 
 typedef struct FxNorCopyPort FxNorCopyPort;

@@ -167,8 +167,15 @@ int main(void) {
     assert(read_payload(&f)==FX_BOUNDS && !f.entered && f.released);
     f=example(first,sizeof(first),0u);f.ready_at=50u;
     assert(read_payload(&f)==FX_OK && f.entered && f.time==50u);
+    /* Final-tick mount READY (ready_at == timeout) succeeds via post-sleep re-poll (F-03). */
     f=example(first,sizeof(first),0u);f.ready_at=100u;
+    assert(read_payload(&f)==FX_OK && f.entered && f.time==100u);
+    f=example(first,sizeof(first),0u);f.ready_at=105u;
     assert(read_payload(&f)==FX_TIMEOUT && !f.opens && !f.entered);
+    /* Null / non-24-byte header_crc32 guards (F-04). */
+    assert(fx_card_payload_header_crc32(0,first)==0u);
+    FxCardPayloadHeader bad_hdr={FX_CARD_PAYLOAD_MAGIC,32u,4u,0u,0u,0u};
+    assert(fx_card_payload_header_crc32(&bad_hdr,first)==0u);
     f=example(first,sizeof(first),0u);f.fail_mount=1;
     assert(read_payload(&f)==FX_IO && !f.opens && !f.entered);
     f=example(first,sizeof(first),0u);f.missing=1;

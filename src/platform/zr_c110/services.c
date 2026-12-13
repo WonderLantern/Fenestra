@@ -72,12 +72,20 @@ static FxFileObserver file_observer(void) {
 #endif
 }
 
+static char active_drive(void) {
+#ifdef FX_PLATFORM_PROFILE
+    return fx_port_active_drive();
+#else
+    return 'A';
+#endif
+}
 static int path(char out[96],const char *file) {
     if(!fx_service_name(file,32u,1))return 0;
-    static const char prefix[]="A:\\FENESTRA\\";
-    memcpy(out,prefix,sizeof(prefix)-1u);
-    uint32_t i=0;for(;i<32u && file[i];++i)out[sizeof(prefix)-1u+i]=file[i];
-    out[sizeof(prefix)-1u+i]=0;return 1;
+    static const char suffix[]=":\\FENESTRA\\";
+    out[0]=active_drive();
+    memcpy(out+1u,suffix,sizeof(suffix)-1u);
+    uint32_t i=0;for(;i<32u && file[i];++i)out[sizeof(suffix)+i]=file[i];
+    out[sizeof(suffix)+i]=0;return 1;
 }
 FxResult fx_c110_module_read(const char *file,uint8_t *data,uint32_t capacity,uint32_t *bytes) {
     char p[96];if(!data || !bytes || !capacity || capacity>FX_NATIVE_MODULE_PACKAGE_LIMIT+1u || !path(p,file))return FX_ARGUMENT;
@@ -107,10 +115,12 @@ static uint32_t directory_u32(const uint8_t *p) {
 }
 static FxResult directory_open(void *context) {
     Directory *d=context;d->fd=-1;
+    char dir[12]="A:\\FENESTRA";
+    dir[0]=active_drive();
 #ifdef FX_PLATFORM_PROFILE
-    uint32_t r=fx_port_card_dir_open("A:\\FENESTRA",&d->fd);
+    uint32_t r=fx_port_card_dir_open(dir,&d->fd);
 #else
-    uint32_t r=FN(UINT64_C(0x402e8fb8),uint32_t (*)(const char *,int32_t *))("A:\\FENESTRA",&d->fd);
+    uint32_t r=FN(UINT64_C(0x402e8fb8),uint32_t (*)(const char *,int32_t *))(dir,&d->fd);
 #endif
     if(r==UINT32_C(0x80000010))return FX_EMPTY;
     return r || d->fd<0?FX_IO:FX_OK;

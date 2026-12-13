@@ -30,7 +30,7 @@
 #include "fenestra_card_payload.h"
 
 typedef struct {
-    uint32_t magic,abi,header_bytes,reserved;
+    uint32_t magic,abi,header_bytes,crc32;
     uint8_t application[32],core[32];
     uint64_t install,attach,dispatch;
     uint64_t imports[FX_CORE_PORT_IMPORT_COUNT];
@@ -39,6 +39,8 @@ typedef struct {
 _Static_assert(offsetof(FxCorePort,imports)==FX_CORE_PORT_IMPORT_OFFSET,"Port imports ABI");
 _Static_assert(sizeof(FxCorePort)==FX_CORE_PORT_HEADER_BYTES,"Port header ABI");
 
+/* IEEE 802.3 CRC-32 over a Port image skipping the 4-byte crc32 word at [12..16). */
+uint32_t fx_core_port_crc32(const void *,uint32_t bytes);
 FxResult fx_core_port_validate(const void *,uint32_t,uintptr_t,const uint8_t [32],const uint8_t [32]);
 void fx_universal_core_start(const FxCardPayloadBoot *);
 #endif

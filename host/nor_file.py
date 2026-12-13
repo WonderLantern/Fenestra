@@ -5,8 +5,11 @@ import struct
 FNOR_MAGIC = b"FNOR"
 FNOR_VERSION = 1
 FNOR_HEADER = struct.Struct("<4s3I32s32sQII")
+FNOR_HEADER_MAX = 256
+FNOR_FLAG_MANDATORY_MASK = 0x0000FFFF
 FNOR_ENTRY = struct.Struct("<QQII32sQ")
 FNOR_ENTRY_HAS_ORIG_SHA = 1
+FNOR_ENTRY_FLAG_MANDATORY_MASK = 0x0000FFFF
 FNOR_MAX_ENTRIES = 4096
 
 FND1_MAGIC = b"FND1"
@@ -38,6 +41,8 @@ def validate_nor_relpath(path: str) -> str:
     parts = norm.split("/")
     if any(not p or p in (".", "..") for p in parts):
         raise ValueError(f"invalid path segment in .nor path: {path!r}")
+    if len(parts[-1]) <= 4:
+        raise ValueError(f"empty filename stem before .nor: {path!r}")
     return norm
 
 
@@ -154,21 +159,26 @@ def parse_nor(data: bytes) -> dict:
     if len(data) < FNOR_HEADER.size:
         raise ValueError("truncated FNOR header")
     magic, version, hdr_bytes, flags, target_sha, body_sha, file_bytes, count, reserved = FNOR_HEADER.unpack_from(data, 0)
-    if (magic != FNOR_MAGIC or version != FNOR_VERSION or hdr_bytes != FNOR_HEADER.size or
-            flags != 0 or reserved != 0 or file_bytes != len(data) or not 1 <= count <= FNOR_MAX_ENTRIES):
+    if (magic != FNOR_MAGIC or version != FNOR_VERSION or
+            hdr_bytes < FNOR_HEADER.size or hdr_bytes > FNOR_HEADER_MAX or (hdr_bytes & 7) != 0 or
+            reserved != 0 or file_bytes != len(data) or not 1 <= count <= FNOR_MAX_ENTRIES):
         raise ValueError("invalid FNOR header")
+    if flags & FNOR_FLAG_MANDATORY_MASK:
+        raise ValueError("unsupported mandatory FNOR header flags")
     manifest_end = hdr_bytes + count * FNOR_ENTRY.size
     if manifest_end > len(data):
         raise ValueError("truncated FNOR manifest")
-    if hashlib.sha256(data[hdr_bytes:]).digest() != body_sha:
+    if hashlib.sha256(data[FNOR_HEADER.size:]).digest() != body_sha:
         raise ValueError("FNOR body SHA-256 mismatch")
     entries = []
     prev_nor_end = 0
     cursor = manifest_end
     for i in range(count):
         nor_off, pay_off, length, eflags, orig_sha, eres = FNOR_ENTRY.unpack_from(data, hdr_bytes + i * FNOR_ENTRY.size)
-        if not length or eres or (eflags & ~FNOR_ENTRY_HAS_ORIG_SHA):
+        if not length or eres:
             raise ValueError("invalid FNOR manifest entry")
+        if (eflags & FNOR_ENTRY_FLAG_MANDATORY_MASK) & ~FNOR_ENTRY_HAS_ORIG_SHA:
+            raise ValueError("unsupported mandatory FNOR entry flags")
         if nor_off > 0xFFFFFFFFFFFFFFFF - length:
             raise ValueError("FNOR manifest entry offset overflow")
         if i and nor_off < prev_nor_end:
@@ -179,6 +189,7 @@ def parse_nor(data: bytes) -> dict:
             nor_offset=nor_off,
             payload_offset=pay_off,
             bytes=length,
+            flags=eflags,
             has_original_sha256=bool(eflags & FNOR_ENTRY_HAS_ORIG_SHA),
             original_sha256=orig_sha.hex() if (eflags & FNOR_ENTRY_HAS_ORIG_SHA) else None,
         ))
@@ -186,6 +197,8 @@ def parse_nor(data: bytes) -> dict:
         cursor = pay_off + length
     return dict(
         version=version,
+        header_bytes=hdr_bytes,
+        flags=flags,
         file_bytes=file_bytes,
         sha256=hashlib.sha256(data).hexdigest(),
         target_sha256=target_sha.hex(),
@@ -239,7 +252,10 @@ def parse_nor_decl(data: bytes) -> list:
         flags, reserved, sha_bytes, raw_path = FND1_ENTRY.unpack_from(data, FND1_HEADER.size + i * FND1_ENTRY.size)
         if reserved or (flags & ~(FND1_HAS_SHA256 | FND1_OPTIONAL)):
             raise ValueError("invalid FND1 entry flags")
-        path = raw_path.split(b"\x00", 1)[0].decode("ascii")
+        head, sep, tail = raw_path.partition(b"\x00")
+        if not sep or any(tail):
+            raise ValueError("FND1 entry path must be NUL-terminated and zero-padded")
+        path = head.decode("ascii")
         validate_nor_relpath(path)
         out.append(dict(
             path=path,

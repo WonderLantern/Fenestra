@@ -7,7 +7,7 @@ The COM contract is locally tested; actual camera transfers require qualificatio
 import ctypes as c
 import os
 from pathlib import Path
-from ptp_contract import check_profile,identify,nikon_interface,validate_transfer
+from ptp_contract import MAX_FRAME,check_profile,identify,nikon_interface,validate_transfer
 
 ROOT=Path(__file__).resolve().parents[1]
 COMMON='{F0422A9C-5DC8-4440-B5BD-5DF28835658A}'
@@ -108,8 +108,8 @@ class WpdPtp:
     def transfer(self,opcode,params,payload,maximum):
         params=validate_transfer(opcode,params,payload,maximum)
         writing=payload is not None
-        if writing and (opcode!=0x95e1 or not 32<=len(payload)<=1056):raise ValueError('invalid Fenestra submit')
-        if not writing and (opcode not in (0x95e0,0x95e2,0x95e3) or not 1<=maximum<=1056):raise ValueError('invalid Fenestra read')
+        if writing and (opcode!=0x95e1 or not 32<=len(payload)<=MAX_FRAME):raise ValueError('invalid Fenestra submit')
+        if not writing and (opcode not in (0x95e0,0x95e2,0x95e3) or not 1<=maximum<=MAX_FRAME):raise ValueError('invalid Fenestra read')
         start=self.operation(14 if writing else 13,opcode,params)
         if writing:start.SetUnsignedLargeIntegerValue(c.byref(self.key(1007)),len(payload))
         result=self.send(start)
@@ -121,10 +121,10 @@ class WpdPtp:
         try:
             self.check_response(result)
             total=len(payload) if writing else result.GetUnsignedLargeIntegerValue(c.byref(self.key(1007)))
-            if total>(1056 if writing else maximum):raise ValueError('unexpected transfer size')
+            if total>(MAX_FRAME if writing else maximum):raise ValueError('unexpected transfer size')
             offset=0
             while offset<total:
-                n=min(1056,total-offset)
+                n=min(4096,total-offset)
                 v=self.context_command(16 if writing else 15,context)
                 v.SetUnsignedIntegerValue(c.byref(self.key(1010 if writing else 1008)),n)
                 raw=(c.c_ubyte*n).from_buffer_copy(payload[offset:offset+n] if writing else bytes(n))

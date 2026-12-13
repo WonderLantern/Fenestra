@@ -6,6 +6,7 @@
  * supplied object. Strictly honors -mstrict-align on AArch64. */
 #if defined(__GNUC__) || defined(__clang__)
 typedef uint64_t FxRamWord __attribute__((__may_alias__));
+typedef uint32_t FxRamWord32 __attribute__((__may_alias__));
 #define FX_RAM_WORDS 1
 #endif
 
@@ -30,14 +31,49 @@ void *fx_memcpy(void *destination, const void *source, size_t bytes) {
     uint8_t *p = destination;
     const uint8_t *q = source;
 #ifdef FX_RAM_WORDS
-    if (bytes >= 16u && (((uintptr_t)p ^ (uintptr_t)q) & 7u) == 0u) {
-        while (((uintptr_t)p & 7u) != 0u) { *p++ = *q++; --bytes; }
-        FxRamWord *d = (FxRamWord *)p;
-        const FxRamWord *s = (const FxRamWord *)q;
-        while (bytes >= 32u) { d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = s[3]; d += 4; s += 4; bytes -= 32u; }
-        while (bytes >= 8u) { *d++ = *s++; bytes -= 8u; }
-        p = (uint8_t *)d;
-        q = (const uint8_t *)s;
+    if (bytes >= 16u) {
+        uintptr_t diff = ((uintptr_t)p ^ (uintptr_t)q);
+        if ((diff & 7u) == 0u) {
+            while (((uintptr_t)p & 7u) != 0u) { *p++ = *q++; --bytes; }
+            FxRamWord *d = (FxRamWord *)p;
+            const FxRamWord *s = (const FxRamWord *)q;
+            while (bytes >= 32u) { d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = s[3]; d += 4; s += 4; bytes -= 32u; }
+            while (bytes >= 8u) { *d++ = *s++; bytes -= 8u; }
+            p = (uint8_t *)d;
+            q = (const uint8_t *)s;
+        } else if ((diff & 3u) == 0u) {
+            while (((uintptr_t)p & 3u) != 0u) { *p++ = *q++; --bytes; }
+            FxRamWord32 *d = (FxRamWord32 *)p;
+            const FxRamWord32 *s = (const FxRamWord32 *)q;
+            while (bytes >= 16u) { d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = s[3]; d += 4; s += 4; bytes -= 16u; }
+            while (bytes >= 4u) { *d++ = *s++; bytes -= 4u; }
+            p = (uint8_t *)d;
+            q = (const uint8_t *)s;
+        }
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+        else if (bytes >= 32u) {
+            /* Strict-align-safe unaligned 64-bit shifting copy: only aligned
+             * loads/stores inside [source, source + bytes), zero over-read. */
+            while (((uintptr_t)p & 7u) != 0u) { *p++ = *q++; --bytes; }
+            unsigned skew = (unsigned)((uintptr_t)q & 7u);
+            unsigned rshift = skew * 8u;
+            unsigned lshift = 64u - rshift;
+            const FxRamWord *s = (const FxRamWord *)(q - skew);
+            FxRamWord *d = (FxRamWord *)p;
+            /* Ensure we never read the aligned word containing q+bytes unless it is fully within bounds. */
+            size_t tail_safe = bytes - (8u - skew);
+            uint64_t prev = *s++;
+            while (tail_safe >= 8u) {
+                uint64_t next = *s++;
+                *d++ = (prev >> rshift) | (next << lshift);
+                prev = next;
+                bytes -= 8u;
+                tail_safe -= 8u;
+            }
+            p = (uint8_t *)d;
+            q = ((const uint8_t *)(s - 1)) + skew;
+        }
+#endif
     }
 #endif
     while (bytes != 0u) { *p++ = *q++; --bytes; }
@@ -72,23 +108,43 @@ void *fx_memmove(void *destination, const void *source, size_t bytes) {
 int fx_memcmp(const void *left, const void *right, size_t bytes) {
     const uint8_t *p = left, *q = right;
 #ifdef FX_RAM_WORDS
-    if (bytes >= 16u && (((uintptr_t)p ^ (uintptr_t)q) & 7u) == 0u) {
-        while (((uintptr_t)p & 7u) != 0u) {
-            if (*p != *q) return (int)*p - (int)*q;
-            ++p; ++q; --bytes;
-        }
-        const FxRamWord *a = (const FxRamWord *)p, *b = (const FxRamWord *)q;
-        while (bytes >= 8u) {
-            if (*a != *b) {
-                p = (const uint8_t *)a;
-                q = (const uint8_t *)b;
-                for (unsigned k = 0u; k < 8u; ++k)
-                    if (p[k] != q[k]) return (int)p[k] - (int)q[k];
+    if (bytes >= 16u) {
+        uintptr_t diff = ((uintptr_t)p ^ (uintptr_t)q);
+        if ((diff & 7u) == 0u) {
+            while (((uintptr_t)p & 7u) != 0u) {
+                if (*p != *q) return (int)*p - (int)*q;
+                ++p; ++q; --bytes;
             }
-            ++a; ++b; bytes -= 8u;
+            const FxRamWord *a = (const FxRamWord *)p, *b = (const FxRamWord *)q;
+            while (bytes >= 8u) {
+                if (*a != *b) {
+                    p = (const uint8_t *)a;
+                    q = (const uint8_t *)b;
+                    for (unsigned k = 0u; k < 8u; ++k)
+                        if (p[k] != q[k]) return (int)p[k] - (int)q[k];
+                }
+                ++a; ++b; bytes -= 8u;
+            }
+            p = (const uint8_t *)a;
+            q = (const uint8_t *)b;
+        } else if ((diff & 3u) == 0u) {
+            while (((uintptr_t)p & 3u) != 0u) {
+                if (*p != *q) return (int)*p - (int)*q;
+                ++p; ++q; --bytes;
+            }
+            const FxRamWord32 *a = (const FxRamWord32 *)p, *b = (const FxRamWord32 *)q;
+            while (bytes >= 4u) {
+                if (*a != *b) {
+                    p = (const uint8_t *)a;
+                    q = (const uint8_t *)b;
+                    for (unsigned k = 0u; k < 4u; ++k)
+                        if (p[k] != q[k]) return (int)p[k] - (int)q[k];
+                }
+                ++a; ++b; bytes -= 4u;
+            }
+            p = (const uint8_t *)a;
+            q = (const uint8_t *)b;
         }
-        p = (const uint8_t *)a;
-        q = (const uint8_t *)b;
     }
 #endif
     while (bytes != 0u) {

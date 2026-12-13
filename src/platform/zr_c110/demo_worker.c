@@ -39,6 +39,11 @@
 #ifdef FX_PLATFORM_PROFILE
 #include "fenestra_platform_native.h"
 #include "fenestra_native_ui_callbacks.h"
+#include "platform_port_profile.h"
+#endif
+#ifndef FX_PORT_DDR_MIN
+#define FX_PORT_DDR_MIN UINT64_C(0xa00000000)
+#define FX_PORT_DDR_MAX UINT64_C(0xa80000000)
 #endif
 #include <stdatomic.h>
 #include "c110_demo_config.h"
@@ -51,7 +56,7 @@
 #define PACKAGE_BYTES FX_NATIVE_MODULE_PACKAGE_LIMIT
 #define TABLES 16u
 /* The linked core, rather than optional trace features, defines its RX span. */
-extern const uint8_t __fx_c110_code_end[];
+extern const uint8_t __fx_core_code_begin[],__fx_c110_code_end[];
 #define FN(a,t) ((t)(uintptr_t)(a))
 #ifdef FX_C110_FAULT_TEST
 static FxFileObserver load_file_observer(void) {
@@ -217,7 +222,7 @@ static int probe_pa(uintptr_t va,int allow_code,uint64_t *out_pa) {
     uint64_t par=fx_translation_probe(va,FX_TRANSLATE_EL1_READ);
     if((par&1u) || (par>>56)!=255u)return 0;
     uint64_t pa=par&FX_EXEC_PA_MASK,page=va&FX_EXEC_PA_MASK;
-    if(pa!=page && !(allow_code && pa>=UINT64_C(0xa00000000) && pa<UINT64_C(0xa80000000)))return 0;
+    if(pa!=page && !(allow_code && pa>=FX_PORT_DDR_MIN && pa<FX_PORT_DDR_MAX))return 0;
     *out_pa=pa;return 1;
 }
 static volatile uint64_t *leaf_in(uint64_t (*tables)[512],uint32_t *count,uint32_t tables_capacity,uintptr_t va) {
@@ -251,7 +256,7 @@ static int private_view(FxC110Demo *d) {
     memset(d->table,0,d->layout.tables*4096u);
     if(!map(d,d->base,(uintptr_t)d->stack-4096u,PTE_RW,0) ||
        !map(d,(uintptr_t)d->stack,d->end,PTE_RW,0) ||
-       !map(d,0x401a0000u,align((uintptr_t)__fx_c110_code_end,4096u),PTE_RX,1)) return 0;
+       !map(d,(uintptr_t)__fx_core_code_begin,align((uintptr_t)__fx_c110_code_end,4096u),PTE_RX,1)) return 0;
     d->image_leaf=leaf(d,(uintptr_t)d->image);
     return d->image_leaf!=0;
 }
@@ -273,7 +278,7 @@ static int user_view(FxC110Demo *d) {
     if(!user_map(d,d->base,(uintptr_t)d->stack-4096u,PTE_RW,0) ||
        !user_map(d,(uintptr_t)d->stack,(uintptr_t)d->image,PTE_RW,0) ||
        !user_map(d,(uintptr_t)d->image+d->layout.image_bytes,d->end,PTE_RW,0) ||
-       !user_map(d,0x401a0000u,align((uintptr_t)__fx_c110_code_end,4096u),PTE_RX,1)) return 0;
+       !user_map(d,(uintptr_t)__fx_core_code_begin,align((uintptr_t)__fx_c110_code_end,4096u),PTE_RX,1)) return 0;
     for(uint32_t i=0u;i<d->arena.pages;++i) {
         volatile uint64_t *p=leaf_in(d->user_table,&d->user_table_count,d->layout.tables,(uintptr_t)d->image+i*4096u);
         if(!p) return 0;

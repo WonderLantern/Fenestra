@@ -37,19 +37,23 @@ FxResult fx_nor_window_read(void *context,uint64_t offset,void *destination,
        g->mapped<(uint64_t)(uintptr_t)destination+bytes))return FX_ARGUMENT;
     if(overlap(destination,bytes,window,sizeof(*window)))return FX_ARGUMENT;
     uint32_t words[64];
-    if(bytes) {
-        uint64_t at=offset-g->offset;
+    while(*actual<bytes) {
+        uint64_t at=(offset-g->offset)+*actual;
         uint32_t skip=(uint32_t)(at&3u),take=bytes-*actual;
         if(take>sizeof(words)-skip)take=(uint32_t)sizeof(words)-skip;
         uint32_t count=(skip+take+3u)/4u;
         FxResult result=window->access.words(window->access.context,g->mapped+(at&~UINT64_C(3)),
             g->physical+(at&~UINT64_C(3)),words,count);
-        if(result!=FX_OK)return result;
+        if(result!=FX_OK) {
+            /* Preserve exact single-chunk partial contract: report error with actual=0 if first chunk failed. */
+            if(*actual) return FX_OK;
+            return result;
+        }
         for(uint32_t i=0u;i<take;++i) {
             uint32_t lane=skip+i;
             ((uint8_t *)destination)[*actual+i]=(uint8_t)(words[lane/4u]>>(8u*(lane&3u)));
         }
-        *actual=take;
+        *actual+=take;
     }
     return FX_OK;
 }
@@ -128,8 +132,10 @@ static FxResult check_read(const FxNorView *view,uint64_t offset,void *destinati
        overlap(destination,bytes,view->fragments,(size_t)view->count*sizeof(*view->fragments)))return FX_ARGUMENT;
     /* Recipes can be reused by other snapshots. Never mutate any borrowed
      * replacement through an output alias, including fragments not read now. */
-    for(uint32_t i=0u;i<view->count;++i)
+    for(uint32_t i=0u;i<view->count;++i) {
+        if(i && view->fragments[i].recipe==view->fragments[i-1u].recipe)continue;
         if(overlap(destination,bytes,view->fragments[i].recipe,view->fragments[i].recipe_bytes))return FX_ARGUMENT;
+    }
     return FX_OK;
 }
 static uint32_t first(const FxNorView *view,uint64_t offset) {

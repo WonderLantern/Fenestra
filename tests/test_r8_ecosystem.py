@@ -287,7 +287,7 @@ int main(void) {
         m_enabled, m_alloc, m_free,
         m_dir_open, m_dir_next, m_dir_close,
         m_unlink, m_rmdir, m_mkdir, m_setattr,
-        dirs, 1u
+        dirs, 1u, 'A'
     };
     uint32_t status = 0u;
     int intercepted = fx_safe_format_handle(&io, "A:", &status);
@@ -657,8 +657,8 @@ int main(void) {
     assert(FX_SDK_VERSION_AT_LEAST(1u, 0u));
     assert(!FX_SDK_VERSION_AT_LEAST(1u, 1u));
     assert(!FX_SDK_VERSION_AT_LEAST(2u, 0u));
-    assert(sizeof(FxModuleIdentityRecord) == 168u);
-    assert(sizeof(FxModuleDependencyStatus) == 152u);
+    assert(sizeof(FxModuleIdentityRecord) == 184u);
+    assert(sizeof(FxModuleDependencyStatus) == 200u);
     return 0;
 }
 '''
@@ -888,6 +888,23 @@ int main(void) {
     fx_universal_core_start(&boot);
     assert(atomic_load((_Atomic uint32_t *)(g_ctrl + 20u)) == FX_BOOT_STAGE_CORE_ENTERED);
     assert(atomic_load((_Atomic uint32_t *)(g_ctrl + 24u)) == (uint32_t)FX_ARGUMENT);
+
+    /* 4. P0-02: mismatched arena_address fails closed with FX_CAPABILITY instead of silently using compile-time base */
+    memset(custom_ctrl, 0, sizeof(custom_ctrl));
+    boot.bytes = (uint32_t)sizeof(boot);
+    assert(boot.bytes == 104u);
+    boot.arena_address = (uint64_t)(uintptr_t)g_arena.core + 4096u;
+    fx_universal_core_start(&boot);
+    assert(atomic_load((_Atomic uint32_t *)(custom_ctrl + 20u)) == FX_BOOT_STAGE_CORE_ENTERED);
+    assert(atomic_load((_Atomic uint32_t *)(custom_ctrl + 24u)) == (uint32_t)FX_CAPABILITY);
+
+    /* 5. Invalid boot_drive fails closed with FX_ARGUMENT */
+    memset(custom_ctrl, 0, sizeof(custom_ctrl));
+    boot.arena_address = (uint64_t)(uintptr_t)g_arena.core;
+    boot.boot_drive = (uint32_t)'1';
+    fx_universal_core_start(&boot);
+    assert(atomic_load((_Atomic uint32_t *)(custom_ctrl + 20u)) == FX_BOOT_STAGE_CORE_ENTERED);
+    assert(atomic_load((_Atomic uint32_t *)(custom_ctrl + 24u)) == (uint32_t)FX_ARGUMENT);
     return 0;
 }
 '''

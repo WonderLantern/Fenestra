@@ -146,7 +146,8 @@ PROFILES={
    elf_file='menu.elf',bin_file='menu.bin',
    debug_identity_header='c110_debug_identity.h',debug_identity_symbol='fx_c110_debug_identity',
    supports_native_capture=True,supports_trace_hooks=True,
-   capture_trampolines_module='c110_capture_trampolines',boot_is_zr=True,
+   capture_trampolines_module='c110_capture_trampolines',card_port_attach='fx_c110_card_port_attach',
+   record_identity=110,
    verify_mode='c110-menu',
    native_namespace=dict(root=0xa034dfc20,navigate=0x403bba78,apply=0x403b9c74,prefix='fx_c110',
     image='c110-menu.snapshot',code='c110-menu.bin')),
@@ -234,7 +235,8 @@ PROFILES={
    elf_file='core.elf',bin_file='core.bin',
    debug_identity_header='z9_debug_identity.h',debug_identity_symbol='fx_z9_debug_build',
    supports_native_capture=False,supports_trace_hooks=False,
-   capture_trampolines_module=None,boot_is_zr=False,
+   capture_trampolines_module=None,card_port_attach='fx_z9_card_port_attach',
+   record_identity=0x00090532,
    verify_mode='standard-core',
    core_hooks=dict(
     base={0x403d6618:'fx_z9_menu_page',0x4032e57c:'fx_z9_menu_text',
@@ -250,7 +252,7 @@ PROFILES={
 REQUIRED_BUILD_DESCRIPTOR_KEYS=(
  'builder','candidate_file','candidate_sha_key','elf_file','bin_file',
  'debug_identity_header','debug_identity_symbol','supports_native_capture',
- 'supports_trace_hooks','capture_trampolines_module','boot_is_zr',
+ 'supports_trace_hooks','capture_trampolines_module','card_port_attach',
  'verify_mode','native_namespace')
 
 def target_build_descriptor(target:str)->dict:
@@ -342,13 +344,13 @@ def verify_card_capacity(target,data):
         coverage='partial; original callers and raw native calls untracked',free_capacity_known=False)
 
 def read_stock_application(profile,firmware):
-    """Read an installed EG/MAIN image, a 128 MiB P0 NOR dump, or an EG+CRC16 member."""
+    """Read an installed EG/MAIN image, a 64/128/256 MiB P0 NOR dump, or an EG+CRC16 member."""
     path=Path(firmware)
     size=path.stat().st_size
     expected_len=profile['bytes']
-    chip_base=BASE-0x40000000
+    chip_base=profile.get('zplugin',{}).get('base',BASE-0x40000000)
     with path.open('rb') as f:
-        if size==0x8000000:
+        if size in (0x4000000,0x8000000,0x10000000) and chip_base+expected_len<=size:
             f.seek(chip_base)
             data=f.read(expected_len)
         elif size==expected_len:
@@ -404,7 +406,7 @@ def generate(target,firmware,output):
     lines.append('{"camera.nor",FX_BIND_DEVICE,FX_CALL_DEVICE,1,FX_BIND_PROVIDER,FX_SDK_BINDING,0,(uintptr_t)fx_target_nor_resource,{0}},')
     records.append(dict(name='camera.nor',kind='device',abi='device',version=1,native_provider=True,
                         origin='src/native_nor.c:fx_native_nor_resource',read_only=True))
-    lines.append('{"camera.nor.window",FX_BIND_TABLE,FX_CALL_BYTES,1,FX_BIND_READ|FX_BIND_ESCAPE,FX_SDK_BINDING,'
+    lines.append('{"camera.nor.window",FX_BIND_TABLE,FX_CALL_BYTES,1,FX_BIND_READ|FX_BIND_ESCAPE,FX_SDK_BINDING|FX_SDK_NATIVE,'
                  'sizeof(FxNorWindow),(uintptr_t)&fx_target_nor.window,{0}},')
     records.append(dict(name='camera.nor.window',kind='table',abi='native-FxNorWindow',version=1,
                         bytes=48,native_provider=True,read_only=True,lifetime='Port; retained through reboot'))
@@ -447,7 +449,7 @@ def generate(target,firmware,output):
     for name,(address,size) in p['tables'].items():
         records.append(dict(name=name,kind='table',abi='bytes',address=hex(address),bytes=size,version=1,
                             original=None,note='original keyboard page; geometry only, business callbacks must be replaced' if name=='camera.ui.editor.template' else 'original native correction records' if name=='camera.video.correction.records' else 'BSS pointer storage; populated by original initialization'))
-        lines.append('{'+json.dumps(name)+',FX_BIND_TABLE,FX_CALL_BYTES,1,FX_BIND_READ|FX_BIND_ESCAPE,FX_SDK_BINDING,'+
+        lines.append('{'+json.dumps(name)+',FX_BIND_TABLE,FX_CALL_BYTES,1,FX_BIND_READ|FX_BIND_ESCAPE,FX_SDK_BINDING|FX_SDK_NATIVE,'+
                      str(size)+','+hex(address)+'ull,{0}},')
     lines.insert(1,'#include "fenestra_native_editor.h"')
     lines.append('{"camera.ui.editor.page.build",FX_BIND_FUNCTION,FX_CALL_U64_8,1,FX_BIND_ESCAPE,FX_SDK_NATIVE,0,(uintptr_t)fx_native_editor_build,{0}},')
@@ -519,13 +521,22 @@ def generate(target,firmware,output):
     records.append(dict(name='core.tasks',kind='device',abi='device',version=1,
                         native_provider=True,conditional='FX_NATIVE_TASKS'))
     tag=firmware_tag(p['sha256'])
+    boot_drive=p.get('boot_drive','A')
+    ddr_min,ddr_max=p.get('ddr_range',(0xa00000000,0xa80000000))
+    rec_id=p.get('build',{}).get('record_identity')
+    if rec_id is None:
+        rec_id=int(p['sha256'][:8],16)
     lines+=['};', '#define FX_TARGET_IDENTITY {'+','.join(map(str,bytes.fromhex(p['sha256'])))+'}',
             '#define FX_TARGET_MODULE_IDENTITY {'+','.join(map(str,bytes.fromhex(p['module_identity'])))+'}',
             '#define FX_TARGET_MODEL '+json.dumps(p['model']), '#define FX_TARGET_VERSION '+json.dumps(p['version']),
             '#define FX_TARGET_TAG '+json.dumps(tag),
-            f'#define FX_TARGET_BOOT_FLAG_PATH "A:\\\\FENESTRA\\\\B_{tag}.FLG"',
-            f'#define FX_TARGET_STARTUP_SLOT0_PATH "A:\\\\FENESTRA\\\\S_{tag}.0"',
-            f'#define FX_TARGET_STARTUP_SLOT1_PATH "A:\\\\FENESTRA\\\\S_{tag}.1"',
+            f"#define FX_TARGET_BOOT_DRIVE '{boot_drive}'",
+            f'#define FX_TARGET_RECORD_IDENTITY UINT32_C({rec_id:#x})',
+            f'#define FX_PORT_DDR_MIN UINT64_C({ddr_min:#x})',
+            f'#define FX_PORT_DDR_MAX UINT64_C({ddr_max:#x})',
+            f'#define FX_TARGET_BOOT_FLAG_PATH "{boot_drive}:\\\\FENESTRA\\\\B_{tag}.FLG"',
+            f'#define FX_TARGET_STARTUP_SLOT0_PATH "{boot_drive}:\\\\FENESTRA\\\\S_{tag}.0"',
+            f'#define FX_TARGET_STARTUP_SLOT1_PATH "{boot_drive}:\\\\FENESTRA\\\\S_{tag}.1"',
             '#define FX_TARGET_CARD_STREAM_LIMIT 30u','#define FX_TARGET_CARD_STREAM_EXHAUSTED UINT32_C(0x80000901)']
     (out/'platform_bindings.h').write_text('\n'.join(lines)+'\n')
     port_header=[
@@ -533,11 +544,15 @@ def generate(target,firmware,output):
         '#ifndef FX_PLATFORM_PORT_PROFILE_H',
         '#define FX_PLATFORM_PORT_PROFILE_H',
         '#define FX_TARGET_TAG '+json.dumps(tag),
+        f"#define FX_TARGET_BOOT_DRIVE '{boot_drive}'",
+        f'#define FX_TARGET_RECORD_IDENTITY UINT32_C({rec_id:#x})',
+        f'#define FX_PORT_DDR_MIN UINT64_C({ddr_min:#x})',
+        f'#define FX_PORT_DDR_MAX UINT64_C({ddr_max:#x})',
         f'#define FX_TARGET_BOOT_FILE "FENESTRA/{boot_filename(p["sha256"])}"',
         f'#define FX_TARGET_PORT_FILE "FENESTRA/PORTS/{port_target_tag(target,p["sha256"])}.BIN"',
-        f'#define FX_TARGET_BOOT_FLAG_PATH "A:\\\\FENESTRA\\\\B_{tag}.FLG"',
-        f'#define FX_TARGET_STARTUP_SLOT0_PATH "A:\\\\FENESTRA\\\\S_{tag}.0"',
-        f'#define FX_TARGET_STARTUP_SLOT1_PATH "A:\\\\FENESTRA\\\\S_{tag}.1"',
+        f'#define FX_TARGET_BOOT_FLAG_PATH "{boot_drive}:\\\\FENESTRA\\\\B_{tag}.FLG"',
+        f'#define FX_TARGET_STARTUP_SLOT0_PATH "{boot_drive}:\\\\FENESTRA\\\\S_{tag}.0"',
+        f'#define FX_TARGET_STARTUP_SLOT1_PATH "{boot_drive}:\\\\FENESTRA\\\\S_{tag}.1"',
         f'#define FX_PORT_CARD_RENAME UINT64_C({p["functions"]["camera.card.rename"]:#x})',
     ]
     for k,v in sorted(p.get('port',{}).items()):

@@ -5,6 +5,12 @@ static char ascii_lower(char c) {
     return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
 }
 
+static char normalize_drive(char boot_drive) {
+    if (boot_drive >= 'a' && boot_drive <= 'z') return (char)(boot_drive - 32);
+    if (boot_drive >= 'A' && boot_drive <= 'Z') return boot_drive;
+    return 'A';
+}
+
 static int ci_prefix_boundary(const char *path, const char *prefix) {
     if (!path || !prefix) return 0;
     size_t i = 0u;
@@ -33,13 +39,20 @@ static int has_dotdot_segment(const char *path) {
     return 0;
 }
 
-int fx_safe_format_path_allowed(const char *path, const char *const *media_dirs, uint32_t count) {
+int fx_safe_format_path_allowed_drive(const char *path, char boot_drive,
+                                      const char *const *media_dirs, uint32_t count) {
     if (!path || !media_dirs || !count) return 0;
-    if ((path[0] != 'A' && path[0] != 'a') || path[1] != ':' || (path[2] != '\\' && path[2] != '/'))
+    char drv = normalize_drive(boot_drive);
+    if (ascii_lower(path[0]) != ascii_lower(drv) || path[1] != ':' ||
+        (path[2] != '\\' && path[2] != '/'))
         return 0;
     if (has_dotdot_segment(path)) return 0;
+    char deny_fx[16] = "A:\\FENESTRA";
+    char deny_sp[16] = "A:\\SAPPLED.BIN";
+    deny_fx[0] = drv;
+    deny_sp[0] = drv;
     /* Explicit defense-in-depth deny list for Fenestra and AnyZCam loader files. */
-    if (ci_prefix_boundary(path, "A:\\FENESTRA") || ci_prefix_boundary(path, "A:\\SAPPLED.BIN"))
+    if (ci_prefix_boundary(path, deny_fx) || ci_prefix_boundary(path, deny_sp))
         return 0;
     for (uint32_t i = 0u; i < count; ++i) {
         if (media_dirs[i] && ci_prefix_boundary(path, media_dirs[i]))
@@ -48,17 +61,19 @@ int fx_safe_format_path_allowed(const char *path, const char *const *media_dirs,
     return 0;
 }
 
-static int is_slot0_drive(const char *drive) {
+int fx_safe_format_path_allowed(const char *path, const char *const *media_dirs, uint32_t count) {
+    return fx_safe_format_path_allowed_drive(path, 'A', media_dirs, count);
+}
+
+static int is_slot0_drive(const char *drive, char boot_drive) {
     if (!drive) return 0;
-    if (drive[0] != 'A' && drive[0] != 'a') return 0;
+    char drv = normalize_drive(boot_drive);
+    if (ascii_lower(drive[0]) != ascii_lower(drv)) return 0;
     return drive[1] == '\0' ||
            (drive[1] == ':' && (drive[2] == '\0' || ((drive[2] == '\\' || drive[2] == '/') && drive[3] == '\0')));
 }
 
 static int extract_entry_name(const uint8_t raw[0x220], char out[64]) {
-    /* Prefer NUL-terminated 8.3 ASCII SFN when present (valid on FAT32 even for
-     * long/non-ASCII names). If SFN bytes are non-ASCII or malformed, fall through
-     * to check whether a valid ASCII UTF-16LE LFN is present (FS-10). */
     if (raw[0] != 0u) {
         size_t n = 0u;
         int sfn_ok = 1;
@@ -75,7 +90,6 @@ static int extract_entry_name(const uint8_t raw[0x220], char out[64]) {
             return 1;
         }
     }
-    /* Fall back to UTF-16LE LFN (used on exFAT and LFN-only entries). */
     size_t n = 0u;
     while (n < 63u) {
         uint16_t ch = (uint16_t)((uint16_t)raw[14u + n * 2u] | ((uint16_t)raw[15u + n * 2u] << 8u));
@@ -98,7 +112,7 @@ static int join_path(char out[FX_SAFE_FORMAT_PATH_MAX], const char *dir, const c
         ++dlen;
     }
     if (dlen == 0u) return 0;
-    if (out[dlen - 1u] != '\\') out[dlen++] = '\\';
+    if (out[dlen - 1u] != '\\' && out[dlen - 1u] != '/') out[dlen++] = '\\';
     size_t nlen = 0u;
     while (name[nlen]) {
         if (dlen + nlen + 1u >= FX_SAFE_FORMAT_PATH_MAX) return 0;
@@ -111,15 +125,18 @@ static int join_path(char out[FX_SAFE_FORMAT_PATH_MAX], const char *dir, const c
 
 typedef struct {
     char stack[FX_SAFE_FORMAT_MAX_DEPTH][FX_SAFE_FORMAT_PATH_MAX];
+    uint8_t dir_attr[FX_SAFE_FORMAT_MAX_DEPTH];
     char files[FX_SAFE_FORMAT_BATCH][64];
     uint8_t file_attr[FX_SAFE_FORMAT_BATCH];
     char child_dir[64];
+    uint8_t child_dir_attr;
     char scratch[FX_SAFE_FORMAT_PATH_MAX];
     uint8_t raw[0x220];
 } SafeFormatWork;
 
-static uint32_t clear_tree(const FxSafeFormatIO *io, SafeFormatWork *w, const char *root, int remove_root) {
-    if (!fx_safe_format_path_allowed(root, io->media_dirs, io->media_dir_count))
+static uint32_t clear_tree(const FxSafeFormatIO *io, SafeFormatWork *w, char drv,
+                           const char *root, int remove_root) {
+    if (!fx_safe_format_path_allowed_drive(root, drv, io->media_dirs, io->media_dir_count))
         return FX_SAFE_FORMAT_ERROR;
     int32_t probe = -1;
     uint32_t pr = io->dir_open(root, &probe);
@@ -133,7 +150,9 @@ static uint32_t clear_tree(const FxSafeFormatIO *io, SafeFormatWork *w, const ch
         ++rlen;
     }
     if (root[rlen]) return FX_SAFE_FORMAT_ERROR;
+    while (rlen > 3u && (w->stack[0][rlen - 1u] == '\\' || w->stack[0][rlen - 1u] == '/')) --rlen;
     w->stack[0][rlen] = '\0';
+    w->dir_attr[0] = 0u;
 
     uint32_t depth = 1u;
     uint32_t ops = 0u;
@@ -169,6 +188,7 @@ static uint32_t clear_tree(const FxSafeFormatIO *io, SafeFormatWork *w, const ch
             if (attr & 0x10u) {
                 if (!has_subdir) {
                     memcpy(w->child_dir, name, sizeof(w->child_dir));
+                    w->child_dir_attr = attr;
                     has_subdir = 1;
                 }
                 if (file_count > 0u) break;
@@ -188,7 +208,7 @@ static uint32_t clear_tree(const FxSafeFormatIO *io, SafeFormatWork *w, const ch
         /* Delete collected regular files while holding zero directory FCBs. */
         for (uint32_t i = 0u; i < file_count; ++i) {
             if (!join_path(w->scratch, cur, w->files[i])) return FX_SAFE_FORMAT_ERROR;
-            if (!fx_safe_format_path_allowed(w->scratch, io->media_dirs, io->media_dir_count))
+            if (!fx_safe_format_path_allowed_drive(w->scratch, drv, io->media_dirs, io->media_dir_count))
                 return FX_SAFE_FORMAT_ERROR;
             int cleared_attr = 0;
             if ((w->file_attr[i] & 0x01u) && io->setattr) {
@@ -202,7 +222,6 @@ static uint32_t clear_tree(const FxSafeFormatIO *io, SafeFormatWork *w, const ch
                 ur = io->unlink(w->scratch);
             }
             if (ur != 0u) {
-                /* Best-effort restoration of prior FAT attributes when unlink fails (FS-14). */
                 if (cleared_attr && w->file_attr[i] != 0u && io->setattr)
                     (void)io->setattr(w->scratch, w->file_attr[i]);
                 return ur;
@@ -213,17 +232,32 @@ static uint32_t clear_tree(const FxSafeFormatIO *io, SafeFormatWork *w, const ch
         if (has_subdir) {
             if (depth >= FX_SAFE_FORMAT_MAX_DEPTH) return FX_SAFE_FORMAT_ERROR;
             if (!join_path(w->stack[depth], cur, w->child_dir)) return FX_SAFE_FORMAT_ERROR;
-            if (!fx_safe_format_path_allowed(w->stack[depth], io->media_dirs, io->media_dir_count))
+            if (!fx_safe_format_path_allowed_drive(w->stack[depth], drv, io->media_dirs, io->media_dir_count))
                 return FX_SAFE_FORMAT_ERROR;
+            w->dir_attr[depth] = w->child_dir_attr;
             ++depth;
             continue;
         }
 
-        /* Directory is now empty. */
+        /* Directory is now empty: clear READ_ONLY only when needed and restore on rmdir failure. */
         if (depth > 1u || remove_root) {
-            if (io->setattr) (void)io->setattr(cur, 0u);
+            uint8_t dattr = w->dir_attr[depth - 1u];
+            int cleared_dir = 0;
+            if ((dattr & 0x01u) && io->setattr) {
+                (void)io->setattr(cur, 0u);
+                cleared_dir = 1;
+            }
             uint32_t rr = io->rmdir(cur);
-            if (rr != 0u) return rr;
+            if (rr != 0u && !cleared_dir && io->setattr) {
+                (void)io->setattr(cur, 0u);
+                cleared_dir = 1;
+                rr = io->rmdir(cur);
+            }
+            if (rr != 0u) {
+                if (cleared_dir && (dattr & ~0x10u) != 0u && io->setattr)
+                    (void)io->setattr(cur, dattr & ~0x10u);
+                return rr;
+            }
         }
         --depth;
     }
@@ -231,17 +265,24 @@ static uint32_t clear_tree(const FxSafeFormatIO *io, SafeFormatWork *w, const ch
 }
 
 int fx_safe_format_handle(const FxSafeFormatIO *io, const char *drive, uint32_t *status_out) {
-    if (!io || !status_out || !is_slot0_drive(drive)) return 0;
-    if (!io->allocate || !io->release || !io->dir_open || !io->dir_next || !io->dir_close ||
-        !io->unlink || !io->rmdir || !io->mkdir || !io->media_dirs || !io->media_dir_count)
-        return 0;
+    if (!io || !status_out) return 0;
+    char drv = normalize_drive(io->boot_drive);
+    if (!is_slot0_drive(drive, drv)) return 0;
     if (io->enabled && !io->enabled()) return 0;
+    /* Fail closed if Safe Format is enabled on slot 0 but any required IO callback is missing (P1-27). */
+    if (!io->allocate || !io->release || !io->dir_open || !io->dir_next || !io->dir_close ||
+        !io->unlink || !io->rmdir || !io->mkdir || !io->media_dirs || !io->media_dir_count) {
+        *status_out = FX_SAFE_FORMAT_ERROR;
+        return 1;
+    }
 
-    /* Pass through to stock format ONLY when A:\FENESTRA is positively absent
-     * (FX_SAFE_FORMAT_MISSING). Any probe error (FCB exhaustion, transient I/O,
-     * invalid fd, or close failure) fails closed and blocks destructive format. */
+    char fenestra_dir[16] = "A:\\FENESTRA";
+    char dcim_dir[16] = "A:\\DCIM";
+    fenestra_dir[0] = drv;
+    dcim_dir[0] = drv;
+
     int32_t fdir = -1;
-    uint32_t open_r = io->dir_open("A:\\FENESTRA", &fdir);
+    uint32_t open_r = io->dir_open(fenestra_dir, &fdir);
     if (open_r == FX_SAFE_FORMAT_MISSING) return 0;
     if (open_r != 0u || fdir < 0) {
         *status_out = open_r ? open_r : FX_SAFE_FORMAT_ERROR;
@@ -253,8 +294,6 @@ int fx_safe_format_handle(const FxSafeFormatIO *io, const char *drive, uint32_t 
         return 1;
     }
 
-    /* From here on, A:\FENESTRA is confirmed present and protection is On:
-     * NEVER fall back to destructive stock format on error! */
     SafeFormatWork *w = (SafeFormatWork *)io->allocate((uint32_t)sizeof(SafeFormatWork), 0u);
     if (!w) {
         *status_out = FX_SAFE_FORMAT_ERROR;
@@ -265,19 +304,19 @@ int fx_safe_format_handle(const FxSafeFormatIO *io, const char *drive, uint32_t 
     for (uint32_t i = 0u; i < io->media_dir_count; ++i) {
         const char *dir = io->media_dirs[i];
         if (!dir) continue;
-        int is_dcim = ci_prefix_boundary(dir, "A:\\DCIM") && dir[7] == '\0';
-        uint32_t r = clear_tree(io, w, dir, !is_dcim);
+        int is_dcim = ci_prefix_boundary(dir, dcim_dir) &&
+                      (dir[7] == '\0' || ((dir[7] == '\\' || dir[7] == '/') && dir[8] == '\0'));
+        uint32_t r = clear_tree(io, w, drv, dir, !is_dcim);
         if (r != 0u) {
             status = r;
             break;
         }
     }
     if (status == 0u) {
-        /* Ensure empty A:\DCIM exists and propagates any open/close/mkdir error. */
         int32_t dfd = -1;
-        uint32_t dr = io->dir_open("A:\\DCIM", &dfd);
+        uint32_t dr = io->dir_open(dcim_dir, &dfd);
         if (dr == FX_SAFE_FORMAT_MISSING) {
-            status = io->mkdir("A:\\DCIM");
+            status = io->mkdir(dcim_dir);
         } else if (dr == 0u && dfd >= 0) {
             uint32_t dclose = io->dir_close(dfd);
             if (dclose != 0u) status = dclose;

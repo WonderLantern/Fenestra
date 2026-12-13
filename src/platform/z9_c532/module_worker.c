@@ -8,7 +8,10 @@
 #include "fenestra_worker_wait.h"
 #include "fenestra_worker_pace.h"
 #include "fenestra_native_scene.h"
+#include "platform_port_profile.h"
+#include "fenestra_port_card_shim.h"
 #include <stdatomic.h>
+extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
 #define MAGIC UINT32_C(0x465a3957)
 struct FxZ9ModuleWorker {
     uint32_t magic;_Atomic uint32_t phase,error,shutdown,action;
@@ -26,12 +29,12 @@ static uint64_t clock_ms(void) {
 }
 static int native_ram(const void *p,uint32_t n) {
     uintptr_t a=(uintptr_t)p;
-    return p && !(a&7u) && a>=UINT64_C(0xa00000000) && a<=UINT64_C(0xa80000000)-n;
+    return p && !(a&7u) && a>=FX_PORT_DDR_MIN && a<=FX_PORT_DDR_MAX-n;
 }
 static int overlap(const void *a,uint32_t an,const void *b,uint32_t bn) {
     return (uintptr_t)a<(uintptr_t)b+bn && (uintptr_t)b<(uintptr_t)a+an;
 }
-static int callback(uintptr_t a){return !(a&3u) && a>=UINT64_C(0x401a0000) && a<UINT64_C(0x40200000);}
+static int callback(uintptr_t a){return !(a&3u) && a>=(uintptr_t)__fx_core_code_begin && a<(uintptr_t)__fx_core_code_end;}
 static void fault_worker(FxZ9ModuleWorker *w,FxResult result) {
     if(atomic_load_explicit(&w->phase,memory_order_acquire)==FX_Z9_WORKER_FAULT)return;
     if(result==FX_OK)result=FX_INTEGRITY;
@@ -176,7 +179,8 @@ FxResult fx_z9_worker_start(void *allocation,uint32_t bytes,void *session_alloca
     FxZ9ModuleWorker *w=allocation;
     if(w->magic==MAGIC)return FX_BUSY;
     memset(w,0,sizeof(*w));w->magic=MAGIC;w->entry=*entry;w->module_result=INT32_MIN;
-    memcpy(w->native_path,"A:\\FENESTRA\\",12u);memcpy(w->native_path+12u,entry->file,n+1u);
+    w->native_path[0]=fx_port_active_drive();
+    memcpy(w->native_path+1u,":\\FENESTRA\\",11u);memcpy(w->native_path+12u,entry->file,n+1u);
     memcpy(w->logical_path,"FENESTRA/",9u);memcpy(w->logical_path+9u,entry->file,n+1u);
     (void)fx_worker_wait_init(&w->wait,0,entry->period_ms);
     fx_service_init(&w->service,owner,generation,capabilities,backend);

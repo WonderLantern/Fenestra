@@ -38,7 +38,8 @@ struct Client {
 };
 struct FxExtensionDomain {
     FxIndexMemory memory;
-    uint32_t budget, used;
+    uint32_t budget;
+    _Atomic uint32_t used;
     uint64_t next;
     Provider *providers;
     Stream *streams;
@@ -74,15 +75,33 @@ static int lock(_Atomic uint32_t *p) {
     return atomic_compare_exchange_strong_explicit(p, &zero, 1u, memory_order_acquire, memory_order_relaxed);
 }
 static void unlock(_Atomic uint32_t *p) { atomic_store_explicit(p, 0u, memory_order_release); }
-static void *allocate(FxExtensionDomain *d, uint32_t bytes) {
-    if (bytes > d->budget - d->used)
+static int reserve_budget(FxExtensionDomain *d, uint32_t bytes) {
+    uint32_t used = atomic_load_explicit(&d->used, memory_order_relaxed);
+    while (used <= d->budget && bytes <= d->budget - used) {
+        if (atomic_compare_exchange_weak_explicit(&d->used, &used, used + bytes,
+                                                  memory_order_acq_rel, memory_order_relaxed))
+            return 1;
+    }
+    return 0;
+}
+static void unreserve_budget(FxExtensionDomain *d, uint32_t bytes) {
+    atomic_fetch_sub_explicit(&d->used, bytes, memory_order_release);
+}
+static void *allocate_unlocked(FxExtensionDomain *d, uint32_t bytes) {
+    if (!reserve_budget(d, bytes))
         return 0;
     void *p = d->memory.allocate(d->memory.context, bytes);
-    if (p) {
-        memset(p, 0, bytes);
-        d->used += bytes;
+    if (!p) {
+        unreserve_budget(d, bytes);
+        return 0;
     }
+    memset(p, 0, bytes);
     return p;
+}
+static void release_unlocked(FxExtensionDomain *d, void *p, uint32_t bytes) {
+    if (!p) return;
+    d->memory.release(d->memory.context, p);
+    unreserve_budget(d, bytes);
 }
 FxExtensionDomain *fx_extensions_create(FxIndexMemory memory, uint32_t budget) {
     if (!memory.allocate || !memory.release || budget < sizeof(FxExtensionDomain))
@@ -93,7 +112,7 @@ FxExtensionDomain *fx_extensions_create(FxIndexMemory memory, uint32_t budget) {
     memset(d, 0, sizeof(*d));
     d->memory = memory;
     d->budget = budget;
-    d->used = (uint32_t)sizeof(*d);
+    atomic_init(&d->used, (uint32_t)sizeof(*d));
     return d;
 }
 static void provider_info(Provider *p, FxProviderInfo *out) {
@@ -120,46 +139,84 @@ FxResult fx_provider_publish(FxExtensionDomain *d, FxPlatformOwner *o, const FxP
         return FX_BUSY;
     r = o->phase == FX_OWNER_RUNNING ? FX_OK : FX_STATE;
     for (Provider *q = d->providers; q; q = q->next)
-        if (atomic_load(&q->active) && equal(q->name, p->name)) {
+        if (q->owner->phase == FX_OWNER_RUNNING && atomic_load_explicit(&q->active, memory_order_acquire) &&
+            equal(q->name, p->name)) {
             r = FX_BUSY;
             break;
         }
     if (d->next == UINT64_MAX)
         r = FX_BUDGET;
+    Provider *q = NULL;
+    int reused = 0;
     if (r == FX_OK) {
-        Provider *q = NULL;
         for (Provider *reuse = d->providers; reuse; reuse = reuse->next) {
-            if (!atomic_load_explicit(&reuse->active, memory_order_acquire) &&
+            if ((!atomic_load_explicit(&reuse->active, memory_order_acquire) ||
+                 reuse->owner->phase != FX_OWNER_RUNNING) &&
                 atomic_load_explicit(&reuse->calls, memory_order_acquire) == 0u) {
                 q = reuse;
+                reused = 1;
                 break;
             }
         }
-        int reused = q != NULL;
-        if (!q) q = allocate(d, (uint32_t)sizeof(*q));
-        if (!q)
-            r = FX_BUDGET;
-        else {
-            Provider *saved_next = reused ? q->next : d->providers;
-            memset(q, 0, sizeof(*q));
-            q->owner = o;
-            q->token = ++d->next;
-            q->version = p->version;
-            q->features = p->features;
-            q->context = p->context;
-            q->call = p->call;
-            uint32_t i = 0u;
-            while (p->name[i]) {
-                q->name[i] = p->name[i];
-                ++i;
+    }
+    Provider *fresh = NULL;
+    if (r == FX_OK && !q) {
+        /* Allocate outside d->lock so RTOS heap allocation never stalls other
+         * extension domain callers (P2-3), and only when no reusable slot exists. */
+        unlock(&d->lock);
+        fresh = allocate_unlocked(d, (uint32_t)sizeof(*fresh));
+        if (!fresh)
+            return FX_BUDGET;
+        if (!lock(&d->lock)) {
+            release_unlocked(d, fresh, (uint32_t)sizeof(*fresh));
+            return FX_BUSY;
+        }
+        r = o->phase == FX_OWNER_RUNNING ? FX_OK : FX_STATE;
+        for (Provider *chk = d->providers; chk; chk = chk->next)
+            if (chk->owner->phase == FX_OWNER_RUNNING &&
+                atomic_load_explicit(&chk->active, memory_order_acquire) && equal(chk->name, p->name)) {
+                r = FX_BUSY;
+                break;
             }
-            q->next = saved_next;
-            if (!reused) d->providers = q;
-            atomic_store_explicit(&q->active, 1u, memory_order_release);
-            *token = q->token;
+        if (d->next == UINT64_MAX)
+            r = FX_BUDGET;
+        if (r == FX_OK) {
+            for (Provider *reuse = d->providers; reuse; reuse = reuse->next) {
+                if ((!atomic_load_explicit(&reuse->active, memory_order_acquire) ||
+                     reuse->owner->phase != FX_OWNER_RUNNING) &&
+                    atomic_load_explicit(&reuse->calls, memory_order_acquire) == 0u) {
+                    q = reuse;
+                    reused = 1;
+                    break;
+                }
+            }
+            if (!q) {
+                q = fresh;
+                fresh = NULL;
+            }
         }
     }
+    if (r == FX_OK && q) {
+        Provider *saved_next = reused ? q->next : d->providers;
+        memset(q, 0, sizeof(*q));
+        q->owner = o;
+        q->token = ++d->next;
+        q->version = p->version;
+        q->features = p->features;
+        q->context = p->context;
+        q->call = p->call;
+        uint32_t i = 0u;
+        while (p->name[i]) {
+            q->name[i] = p->name[i];
+            ++i;
+        }
+        q->next = saved_next;
+        if (!reused) d->providers = q;
+        atomic_store_explicit(&q->active, 1u, memory_order_release);
+        *token = q->token;
+    }
     unlock(&d->lock);
+    release_unlocked(d, fresh, (uint32_t)sizeof(*fresh));
     if (r == FX_OK)
         changed(d);
     return r;
@@ -231,31 +288,54 @@ static FxResult client(FxExtensionDomain *d, FxPlatformOwner *o, Client **out) {
         *out = c;
         return FX_OK;
     }
-    if (!lock(&d->lock))
+    Client *fresh = allocate_unlocked(d, (uint32_t)sizeof(*fresh));
+    if (!lock(&d->lock)) {
+        release_unlocked(d, fresh, (uint32_t)sizeof(*fresh));
         return FX_BUSY;
+    }
     c = (void *)atomic_load_explicit(&o->extensions, memory_order_acquire);
-    if (!c) {
-        c = allocate(d, (uint32_t)sizeof(*c));
-        if (c) {
-            c->owner = o;
-            c->domain = d;
-            c->next_log = 1u;
-            c->next = atomic_load_explicit(&d->clients, memory_order_relaxed);
-            atomic_store_explicit(&d->clients, c, memory_order_release);
-            atomic_store_explicit(&o->extensions, (uintptr_t)c, memory_order_release);
-        }
+    if (!c && fresh) {
+        c = fresh;
+        fresh = NULL;
+        c->owner = o;
+        c->domain = d;
+        c->next_log = 1u;
+        c->next = atomic_load_explicit(&d->clients, memory_order_relaxed);
+        atomic_store_explicit(&d->clients, c, memory_order_release);
+        atomic_store_explicit(&o->extensions, (uintptr_t)c, memory_order_release);
     }
     unlock(&d->lock);
+    release_unlocked(d, fresh, (uint32_t)sizeof(*fresh));
     *out = c;
     return c ? FX_OK : FX_BUDGET;
 }
+static int stream_header_matches(const FxStreamInfo *info) {
+    const volatile FxStream *live = (const volatile FxStream *)(uintptr_t)info->address;
+    if (!live || ((uintptr_t)live & 63u))
+        return 0;
+    uint32_t abi = live->abi, bytes = live->bytes, slots = live->slots, stride = live->stride,
+             payload = live->payload;
+    uint64_t epoch = live->epoch;
+    atomic_signal_fence(memory_order_acquire);
+    uint32_t calc_bytes = 0u, calc_stride = 0u;
+    if (abi != FX_STREAM_ABI || !epoch || epoch != info->epoch || slots != info->slots ||
+        payload != info->payload || bytes != info->bytes ||
+        fx_stream_layout(slots, payload, &calc_bytes, &calc_stride) != FX_OK ||
+        calc_bytes != info->bytes || stride != calc_stride)
+        return 0;
+    const FxStream *as = (const FxStream *)(uintptr_t)info->address;
+    if (atomic_load_explicit(&as->closed, memory_order_acquire) ||
+        atomic_load_explicit(&as->fault, memory_order_acquire))
+        return 0;
+    return 1;
+}
 static FxResult stream_register(Client *c, const FxServiceRequest *q, FxServiceReply *a) {
-    if (q->bytes != sizeof(FxStreamRegistration))
+    if (q->bytes != sizeof(FxStreamRegistration) || q->arg[3])
         return FX_ARGUMENT;
     FxStreamRegistration p;
     memcpy(&p, q->data, sizeof(p));
     FxStream header;
-    if (!name_valid(p.name) || p.reserved || (p.address & 63u) || p.bytes < sizeof(FxStream))
+    if (!name_valid(p.name) || !p.epoch || p.reserved || (p.address & 63u) || p.bytes < sizeof(FxStream))
         return FX_ARGUMENT;
     /* Validate the ENTIRE shared range as module-owned writable data before
      * retaining a pointer. No per-frame copying and no executable text alias. */
@@ -266,7 +346,10 @@ static FxResult stream_register(Client *c, const FxServiceRequest *q, FxServiceR
     if (r != FX_OK)
         return r;
     uint32_t bytes, stride;
-    if (header.abi != FX_STREAM_ABI || header.epoch != p.epoch || !header.clock_id || !header.clock_hz ||
+    if (header.abi != FX_STREAM_ABI || !header.epoch || header.epoch != p.epoch ||
+        !header.clock_id || !header.clock_hz ||
+        atomic_load_explicit(&header.closed, memory_order_relaxed) ||
+        atomic_load_explicit(&header.fault, memory_order_relaxed) ||
         fx_stream_layout(header.slots, header.payload, &bytes, &stride) != FX_OK || bytes != p.bytes ||
         header.bytes != bytes || header.stride != stride)
         return FX_INTEGRITY;
@@ -274,38 +357,70 @@ static FxResult stream_register(Client *c, const FxServiceRequest *q, FxServiceR
     if (!lock(&d->lock))
         return FX_BUSY;
     r = FX_OK;
-    for (Stream *s = d->streams; s; s = s->next)
-        if (s->owner == c->owner && s->info.active && equal(s->info.name, p.name)) {
+    Stream *s = NULL;
+    int reused = 0;
+    for (Stream *cur = d->streams; cur; cur = cur->next) {
+        if (cur->owner == c->owner && cur->info.active && equal(cur->info.name, p.name)) {
             r = FX_BUSY;
             break;
         }
-    if (d->next == UINT64_MAX)
-        r = FX_BUDGET;
-    if (r == FX_OK) {
-        Stream *s = allocate(d, (uint32_t)sizeof(*s));
-        if (!s)
-            r = FX_BUDGET;
-        else {
-            s->owner = c->owner;
-            s->info = (FxStreamInfo){.token = ++d->next,
-                                     .address = p.address,
-                                     .epoch = p.epoch,
-                                     .bytes = bytes,
-                                     .slots = header.slots,
-                                     .payload = header.payload,
-                                     .owner = c->owner->owner,
-                                     .generation = c->owner->generation,
-                                     .active = 1u,
-                                     .clock_id = header.clock_id,
-                                     .clock_hz = header.clock_hz};
-            memcpy(s->info.name, p.name, 64u);
-            s->next = d->streams;
-            d->streams = s;
-            memcpy(a->data, &s->info, sizeof(s->info));
-            a->bytes = sizeof(s->info);
+        if (!s && (!cur->info.active || !cur->owner || cur->owner->phase != FX_OWNER_RUNNING)) {
+            s = cur;
+            reused = 1;
         }
     }
+    if (d->next == UINT64_MAX)
+        r = FX_BUDGET;
+    Stream *fresh = NULL;
+    if (r == FX_OK && !s) {
+        unlock(&d->lock);
+        fresh = allocate_unlocked(d, (uint32_t)sizeof(*fresh));
+        if (!fresh)
+            return FX_BUDGET;
+        if (!lock(&d->lock)) {
+            release_unlocked(d, fresh, (uint32_t)sizeof(*fresh));
+            return FX_BUSY;
+        }
+        r = FX_OK;
+        for (Stream *cur = d->streams; cur; cur = cur->next) {
+            if (cur->owner == c->owner && cur->info.active && equal(cur->info.name, p.name)) {
+                r = FX_BUSY;
+                break;
+            }
+            if (!s && (!cur->info.active || !cur->owner || cur->owner->phase != FX_OWNER_RUNNING)) {
+                s = cur;
+                reused = 1;
+            }
+        }
+        if (d->next == UINT64_MAX)
+            r = FX_BUDGET;
+        if (r == FX_OK && !s) {
+            s = fresh;
+            fresh = NULL;
+        }
+    }
+    if (r == FX_OK && s) {
+        Stream *saved_next = reused ? s->next : d->streams;
+        s->owner = c->owner;
+        s->info = (FxStreamInfo){.token = ++d->next,
+                                 .address = p.address,
+                                 .epoch = p.epoch,
+                                 .bytes = bytes,
+                                 .slots = header.slots,
+                                 .payload = header.payload,
+                                 .owner = c->owner->owner,
+                                 .generation = c->owner->generation,
+                                 .active = 1u,
+                                 .clock_id = header.clock_id,
+                                 .clock_hz = header.clock_hz};
+        memcpy(s->info.name, p.name, 64u);
+        s->next = saved_next;
+        if (!reused) d->streams = s;
+        memcpy(a->data, &s->info, sizeof(s->info));
+        a->bytes = sizeof(s->info);
+    }
     unlock(&d->lock);
+    release_unlocked(d, fresh, (uint32_t)sizeof(*fresh));
     return r;
 }
 FxResult fx_extensions_stream(FxExtensionDomain *d, uint64_t token, FxStreamInfo *out) {
@@ -314,14 +429,21 @@ FxResult fx_extensions_stream(FxExtensionDomain *d, uint64_t token, FxStreamInfo
     if (!lock(&d->lock))
         return FX_BUSY;
     FxResult r = FX_STALE;
+    FxStreamInfo found = {0};
     for (Stream *s = d->streams; s; s = s->next)
-        if (s->info.token == token && s->info.active) {
-            *out = s->info;
+        if (s->info.token == token && s->info.active && s->owner &&
+            s->owner->phase == FX_OWNER_RUNNING) {
+            found = s->info;
             r = FX_OK;
             break;
         }
     unlock(&d->lock);
-    return r;
+    if (r != FX_OK)
+        return r;
+    if (!stream_header_matches(&found))
+        return FX_INTEGRITY;
+    *out = found;
+    return FX_OK;
 }
 static FxResult streams(Client *c, const FxServiceRequest *q, FxServiceReply *a) {
     if (q->arg[2] == FX_STREAM_REGISTER)
@@ -329,6 +451,8 @@ static FxResult streams(Client *c, const FxServiceRequest *q, FxServiceReply *a)
     if (q->bytes)
         return FX_ARGUMENT;
     if (q->arg[2] == FX_STREAM_QUERY) {
+        if (q->arg[3])
+            return FX_ARGUMENT;
         a->value[0] = FX_STREAM_ABI;
         a->value[1] = FX_STREAM_HEADER;
         a->value[2] = FX_STREAM_ALIGNMENT;
@@ -338,14 +462,6 @@ static FxResult streams(Client *c, const FxServiceRequest *q, FxServiceReply *a)
         FxStreamInfo info;
         FxResult r = fx_extensions_stream(c->domain, q->arg[3], &info);
         if (r == FX_OK) {
-            const FxStream *live = (const FxStream *)(uintptr_t)info.address;
-            uint32_t calc_bytes = 0u, calc_stride = 0u;
-            if (!live || live->abi != FX_STREAM_ABI || live->epoch != info.epoch ||
-                live->slots != info.slots || live->payload != info.payload ||
-                live->bytes != info.bytes ||
-                fx_stream_layout(live->slots, live->payload, &calc_bytes, &calc_stride) != FX_OK ||
-                calc_bytes != info.bytes || live->stride != calc_stride)
-                return FX_INTEGRITY;
             memcpy(a->data, &info, sizeof(info));
             a->bytes = sizeof(info);
         }
@@ -369,17 +485,15 @@ static FxResult streams(Client *c, const FxServiceRequest *q, FxServiceReply *a)
 }
 static FxResult logs(Client *c, const FxServiceRequest *q, FxServiceReply *a) {
     if (!c->logs) {
-        if (!lock(&c->domain->lock))
-            return FX_BUSY;
-        c->log_capacity = 32u;
-        c->logs = allocate(c->domain, c->log_capacity * (uint32_t)sizeof(FxLogRecord));
-        unlock(&c->domain->lock);
-        if (!c->logs)
+        FxLogRecord *buf = allocate_unlocked(c->domain, 32u * (uint32_t)sizeof(FxLogRecord));
+        if (!buf)
             return FX_BUDGET;
+        c->log_capacity = 32u;
+        c->logs = buf;
     }
     uint64_t oldest = c->next_log > c->log_capacity ? c->next_log - c->log_capacity : 1u;
     if (q->arg[2] == FX_LOG_QUERY) {
-        if (q->bytes)
+        if (q->bytes || q->arg[3])
             return FX_ARGUMENT;
         FxLogInfo info = {oldest, c->next_log, c->dropped, c->log_capacity, sizeof(FxLogRecord)};
         memcpy(a->data, &info, sizeof(info));
@@ -387,7 +501,7 @@ static FxResult logs(Client *c, const FxServiceRequest *q, FxServiceReply *a) {
         return FX_OK;
     }
     if (q->arg[2] == FX_LOG_WRITE) {
-        if (q->bytes != sizeof(FxLogWrite))
+        if (q->bytes != sizeof(FxLogWrite) || q->arg[3])
             return FX_ARGUMENT;
         FxLogWrite p;
         memcpy(&p, q->data, sizeof(p));
@@ -426,7 +540,7 @@ static FxResult logs(Client *c, const FxServiceRequest *q, FxServiceReply *a) {
 }
 static FxResult times(Client *c, const FxServiceRequest *q, FxServiceReply *a) {
     if (q->arg[2] == FX_TIME_QUERY) {
-        if (q->bytes)
+        if (q->bytes || q->arg[3])
             return FX_ARGUMENT;
         a->value[0] = c->owner->module_time_ms;
         a->value[1] = 1000u;
@@ -449,19 +563,28 @@ static FxResult times(Client *c, const FxServiceRequest *q, FxServiceReply *a) {
     if (q->arg[2] == FX_TIME_CREATE) {
         if (q->bytes || q->arg[3])
             return FX_ARGUMENT;
-        if (!lock(&c->domain->lock))
-            return FX_BUSY;
+        /* c->lock is already held by fx_extensions_resource(), so scanning
+         * c->timers for a reusable slot first avoids speculative allocation. */
         Timer *t = c->timers;
         while (t && !t->released)
             t = t->next;
+        Timer *fresh = NULL;
+        if (!t) {
+            fresh = allocate_unlocked(c->domain, (uint32_t)sizeof(*fresh));
+            if (!fresh)
+                return FX_BUDGET;
+        }
+        if (!lock(&c->domain->lock)) {
+            release_unlocked(c->domain, fresh, (uint32_t)sizeof(*fresh));
+            return FX_BUSY;
+        }
         if (c->domain->next == UINT64_MAX)
             t = 0;
         else if (!t) {
-            t = allocate(c->domain, (uint32_t)sizeof(*t));
-            if (t) {
-                t->next = c->timers;
-                c->timers = t;
-            }
+            t = fresh;
+            fresh = NULL;
+            t->next = c->timers;
+            c->timers = t;
         }
         if (t) {
             t->released = 0u;
@@ -469,11 +592,12 @@ static FxResult times(Client *c, const FxServiceRequest *q, FxServiceReply *a) {
             a->value[0] = t->info.token;
         }
         unlock(&c->domain->lock);
+        release_unlocked(c->domain, fresh, (uint32_t)sizeof(*fresh));
         return t ? FX_OK : FX_BUDGET;
     }
     FxTimerRequest p = {.token = q->arg[3]};
     if (q->arg[2] == FX_TIME_ARM) {
-        if (q->bytes != sizeof(p))
+        if (q->bytes != sizeof(p) || q->arg[3])
             return FX_ARGUMENT;
         memcpy(&p, q->data, sizeof(p));
     } else if (q->bytes)
@@ -593,7 +717,7 @@ FxResult fx_extensions_resource(void *context, uint32_t operation, const FxNamed
     FxResult r = FX_STATE;
     if (!c->closed) {
         if (equal(b->name, "core.self")) {
-            if (q->arg[2] || q->bytes)
+            if (q->arg[2] || q->arg[3] || q->bytes)
                 r = FX_ARGUMENT;
             else {
                 FxModuleSelfInfo info = {.abi = 1u,
@@ -616,56 +740,59 @@ FxResult fx_extensions_resource(void *context, uint32_t operation, const FxNamed
             r = logs(c, q, a);
         else if (equal(b->name, "core.time"))
             r = times(c, q, a);
-        else if (q->arg[2] == FX_PROVIDER_LOOKUP && q->bytes == sizeof(FxProviderLookup)) {
-            FxProviderLookup lookup;
-            FxProviderInfo info;
-            memcpy(&lookup, q->data, sizeof(lookup));
-            r = fx_provider_lookup(d, &lookup, &info);
-            if (r == FX_OK) {
-                memcpy(a->data, &info, sizeof(info));
-                a->bytes = sizeof(info);
-            }
-        } else if (q->arg[2] == FX_PROVIDER_REMOVE && !q->bytes) {
-            r = fx_provider_remove(d, o, q->arg[3]);
-        } else if (q->arg[2] == FX_PROVIDER_ENUM && !q->bytes) {
-            if (!lock(&d->lock))
-                r = FX_BUSY;
-            else {
-                Provider *selected = 0;
-                for (Provider *p = d->providers; p; p = p->next)
-                    if (p->token > q->arg[3] && p->owner->phase == FX_OWNER_RUNNING &&
-                        atomic_load(&p->active) && (!selected || p->token < selected->token))
-                        selected = p;
-                r = selected ? FX_OK : FX_EMPTY;
-                if (selected) {
-                    FxProviderInfo info;
-                    provider_info(selected, &info);
+        else if (equal(b->name, "core.providers")) {
+            if (q->arg[2] == FX_PROVIDER_LOOKUP && q->bytes == sizeof(FxProviderLookup) && !q->arg[3]) {
+                FxProviderLookup lookup;
+                FxProviderInfo info;
+                memcpy(&lookup, q->data, sizeof(lookup));
+                r = fx_provider_lookup(d, &lookup, &info);
+                if (r == FX_OK) {
                     memcpy(a->data, &info, sizeof(info));
                     a->bytes = sizeof(info);
-                    a->value[0] = selected->token;
                 }
-                unlock(&d->lock);
-            }
-        } else if (q->arg[2] == FX_PROVIDER_CALL && q->bytes >= sizeof(FxProviderRequest)) {
-            FxProviderRequest p;
-            memcpy(&p, q->data, sizeof(p));
-            /* Never hold client/domain locks while calling extension code. */
-            unlock(&c->lock);
-            return fx_provider_call(d, o, p.token, p.operation, q->data + sizeof(p),
-                                    q->bytes - (uint32_t)sizeof(p), a);
-        } else if (q->arg[2] == FX_PROVIDER_QUERY && !q->bytes) {
-            if (!lock(&d->lock))
-                r = FX_BUSY;
-            else {
-                a->value[0] = FX_PROVIDER_ABI;
-                a->value[1] = d->budget;
-                a->value[2] = d->used;
-                a->value[3] = atomic_load(&d->revision);
-                r = FX_OK;
-                unlock(&d->lock);
-            }
+            } else if (q->arg[2] == FX_PROVIDER_REMOVE && !q->bytes) {
+                r = fx_provider_remove(d, o, q->arg[3]);
+            } else if (q->arg[2] == FX_PROVIDER_ENUM && !q->bytes) {
+                if (!lock(&d->lock))
+                    r = FX_BUSY;
+                else {
+                    Provider *selected = 0;
+                    for (Provider *p = d->providers; p; p = p->next)
+                        if (p->token > q->arg[3] && p->owner->phase == FX_OWNER_RUNNING &&
+                            atomic_load(&p->active) && (!selected || p->token < selected->token))
+                            selected = p;
+                    r = selected ? FX_OK : FX_EMPTY;
+                    if (selected) {
+                        FxProviderInfo info;
+                        provider_info(selected, &info);
+                        memcpy(a->data, &info, sizeof(info));
+                        a->bytes = sizeof(info);
+                        a->value[0] = selected->token;
+                    }
+                    unlock(&d->lock);
+                }
+            } else if (q->arg[2] == FX_PROVIDER_CALL && q->bytes >= sizeof(FxProviderRequest) && !q->arg[3]) {
+                FxProviderRequest p;
+                memcpy(&p, q->data, sizeof(p));
+                /* Never hold client/domain locks while calling extension code. */
+                unlock(&c->lock);
+                return fx_provider_call(d, o, p.token, p.operation, q->data + sizeof(p),
+                                        q->bytes - (uint32_t)sizeof(p), a);
+            } else if (q->arg[2] == FX_PROVIDER_QUERY && !q->bytes && !q->arg[3]) {
+                if (!lock(&d->lock))
+                    r = FX_BUSY;
+                else {
+                    a->value[0] = FX_PROVIDER_ABI;
+                    a->value[1] = d->budget;
+                    a->value[2] = atomic_load_explicit(&d->used, memory_order_acquire);
+                    a->value[3] = atomic_load(&d->revision);
+                    r = FX_OK;
+                    unlock(&d->lock);
+                }
+            } else
+                r = FX_ARGUMENT;
         } else
-            r = FX_ARGUMENT;
+            r = FX_CAPABILITY;
     }
     unlock(&c->lock);
     return r;

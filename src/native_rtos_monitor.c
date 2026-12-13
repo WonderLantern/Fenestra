@@ -59,11 +59,40 @@ uint32_t fx_rtos_debug(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t *n
         uint64_t address=fx_ptp_get64(in);uint32_t count=fx_ptp_get32(in+8);
         if(count>1008u || (op==2u?bytes!=12u:bytes!=12u+count))return FX_PTP_ARGUMENT;
         if(count && !probe_range(address,count,op==3u,NULL))return FX_PTP_ARGUMENT;
-        /* Volatile byte accesses avoid compiler-generated overreads. */
-        volatile uint8_t *memory=(volatile uint8_t *)(uintptr_t)address;
-        if(op==2u){for(uint32_t i=0;i<count;++i)out[i]=memory[i];*n=count;}
-        else {for(uint32_t i=0;i<count;++i)memory[i]=in[12u+i];
-            __asm__ volatile("dsb sy":::"memory");fx_ptp_put32(out,count);*n=4u;}
+        /* Natural-width volatile accesses preserve 32/64-bit MMIO bus width
+         * while avoiding compiler-generated overreads on unaligned ranges. */
+        if(op==2u) {
+            if((address&7u)==0u && count==8u) {
+                fx_ptp_put64(out,*(const volatile uint64_t *)(uintptr_t)address);
+            } else if((address&3u)==0u && (count&3u)==0u) {
+                const volatile uint32_t *m=(const volatile uint32_t *)(uintptr_t)address;
+                for(uint32_t i=0u;i<count;i+=4u)fx_ptp_put32(out+i,m[i>>2u]);
+            } else if((address&1u)==0u && (count&1u)==0u) {
+                const volatile uint16_t *m=(const volatile uint16_t *)(uintptr_t)address;
+                for(uint32_t i=0u;i<count;i+=2u) {
+                    uint16_t v=m[i>>1u];out[i]=(uint8_t)v;out[i+1u]=(uint8_t)(v>>8u);
+                }
+            } else {
+                const volatile uint8_t *m=(const volatile uint8_t *)(uintptr_t)address;
+                for(uint32_t i=0u;i<count;++i)out[i]=m[i];
+            }
+            *n=count;
+        } else {
+            if((address&7u)==0u && count==8u) {
+                *(volatile uint64_t *)(uintptr_t)address=fx_ptp_get64(in+12u);
+            } else if((address&3u)==0u && (count&3u)==0u) {
+                volatile uint32_t *m=(volatile uint32_t *)(uintptr_t)address;
+                for(uint32_t i=0u;i<count;i+=4u)m[i>>2u]=fx_ptp_get32(in+12u+i);
+            } else if((address&1u)==0u && (count&1u)==0u) {
+                volatile uint16_t *m=(volatile uint16_t *)(uintptr_t)address;
+                for(uint32_t i=0u;i<count;i+=2u)
+                    m[i>>1u]=(uint16_t)((uint16_t)in[12u+i]|((uint16_t)in[13u+i]<<8u));
+            } else {
+                volatile uint8_t *m=(volatile uint8_t *)(uintptr_t)address;
+                for(uint32_t i=0u;i<count;++i)m[i]=in[12u+i];
+            }
+            __asm__ volatile("dsb sy":::"memory");fx_ptp_put32(out,count);*n=4u;
+        }
         return FX_PTP_OK;
     }
     if(op>=4u && op<=9u)return fx_rtos_request(in-4u,bytes+4u,out,n);

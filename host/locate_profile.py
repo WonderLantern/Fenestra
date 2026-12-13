@@ -157,10 +157,10 @@ def _locate_sysc_dispatch_via_table(data: bytes, base: int) -> tuple[int, int, i
                         if _decode_mov64(win, reg) == table_va:
                             has_table = True
                             break
-                if not has_table:
+                if not has_table and table_va < (1 << 32):
                     for reg in range(31):
-                        lo = any((x & 0xffffffe0) == (0x52800000 | (low16 << 5)) and (x & 0x1f) == reg for x in win)
-                        hi = any((x & 0xffffffe0) == (0x72a00000 | (mid16 << 5)) and (x & 0x1f) == reg for x in win)
+                        lo = any((x & 0x7fffffe0) == (0x52800000 | (low16 << 5)) and (x & 0x1f) == reg for x in win)
+                        hi = any((x & 0x7fffffe0) == (0x72a00000 | (mid16 << 5)) and (x & 0x1f) == reg for x in win)
                         if lo and hi:
                             has_table = True
                             break
@@ -386,21 +386,18 @@ def locate_rtos_and_menu_globals(data: bytes, base: int = BASE) -> dict:
     # 1. rtos.mmu.map body (+0x0c..+0x20)
     mmu_sig = struct.pack('<5I', 0xaa0203e8, 0xaa0103e9, 0xf2e0000a, 0x531e7865, 0x12017464)
     m_hits = [off - 0x0c for off in _find_4aligned(data, mmu_sig) if off >= 0x0c]
-    # Distinguish mmu.map from mmu.protect/remap by checking mmu.unmap at +0x38 and context.map BL
-    mmu_map_off = None
-    mmu_ctx_va = None
+    # Distinguish mmu.map from mmu.protect/remap by checking context.map branch and uniqueness.
+    mmu_matches: list[tuple[int, int, int]] = []
     for off in m_hits:
         words = list(struct.unpack_from('<8I', data, off))
         ctx = _decode_mov64(words, 10)
         # mmu.map ends with unconditional B to rtos.mmu.context.map at +0x34
         target = _decode_branch(base + off + 0x34, _u32(data, off + 0x34), link=False)
         if ctx is not None and target is not None:
-            mmu_map_off = off
-            mmu_ctx_va = ctx
-            mmu_context_map = target
-            break
-    if mmu_map_off is None or mmu_ctx_va is None:
-        raise ValueError('failed to locate rtos.mmu.map and rtos.mmu.context')
+            mmu_matches.append((off, ctx, target))
+    if len(mmu_matches) != 1:
+        raise ValueError(f'expected unique rtos.mmu.map and rtos.mmu.context, found {len(mmu_matches)}')
+    mmu_map_off, mmu_ctx_va, mmu_context_map = mmu_matches[0]
 
     # 2. rtos.memory.allocate (+0x10..+0x24)
     alloc_sig = struct.pack('<6I', 0x2a0103e9, 0xf2e00008, 0xd37be929, 0x2a0003e1, 0xf8696908, 0xaa0803e0)
@@ -581,7 +578,10 @@ def locate_profile(data: bytes, *, base: int = BASE) -> dict:
     nor_res = locate_nor_resource(data, base)
     globals_info = locate_rtos_and_menu_globals(data, base)
     ui_font = locate_ui_dispatch_and_fonts(data, base)
-    return dict(
+    untrimmed_nor = len(data) in (0x4000000 - 0x160000, 0x8000000 - 0x160000, 0x10000000 - 0x160000) or (
+        len(data) >= 0x100000 and data[-0x100000:] == b'\xff' * 0x100000
+    )
+    out = dict(
         schema='fenestra.located-profile/v1',
         base=base,
         application_bytes=len(data),
@@ -589,6 +589,7 @@ def locate_profile(data: bytes, *, base: int = BASE) -> dict:
         firmware_tag=tag,
         boot_file=f'FENESTRA/{boot_filename(sha256_hex)}',
         rx_reservation_zeroed=reservation_clean,
+        untrimmed_nor_slice=untrimmed_nor,
         nor_layout=nor,
         sysc_dispatch=sysc,
         native_pages=pages,
@@ -598,6 +599,12 @@ def locate_profile(data: bytes, *, base: int = BASE) -> dict:
         ui_dispatch=ui_font['ui_dispatch'],
         font_locks=ui_font['font_locks'],
     )
+    if untrimmed_nor:
+        out['application_sha256_warning'] = (
+            'input appears to be an untrimmed full NOR slice; pass the standalone EG '
+            'application binary to compute pinned application_bytes/application_sha256/firmware_tag'
+        )
+    return out
 
 
 def compare_against_target(located: dict, target: str) -> dict:
@@ -710,7 +717,7 @@ def normalize_locate_firmware(raw: bytes, compare_target: str | None = None) -> 
         return raw
     if len(raw) >= 0x4000000 and raw[0x160000 + 0x8140:0x160000 + 0x8148] == struct.pack('<Q', 3):
         raw = raw[0x160000:]
-    if len(raw) > 0x8160 and raw[0x8140:0x8148] == struct.pack('<Q', 3) and (len(raw) & 1) == 1 and crc_hqx(raw, 0) == 0:
+    if len(raw) > 0x8160 and raw[0x8140:0x8148] == struct.pack('<Q', 3) and crc_hqx(raw, 0) == 0:
         raw = raw[:-2]
     return raw
 

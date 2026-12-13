@@ -25,8 +25,8 @@ def crc32_file(raw):
     return zlib.crc32(raw[HEADER.size:], zlib.crc32(raw[:HEADER_PREFIX.size])) & 0xffffffff
 
 
-def pack(image, entry_offset, *, flags=0, extra_header=b'', allow_mandatory_flags=False):
-    if not 4 <= len(image) <= CAPACITY:
+def pack(image, entry_offset, *, flags=0, extra_header=b'', allow_mandatory_flags=False, capacity=CAPACITY):
+    if not 4 <= len(image) <= capacity:
         raise ValueError('image exceeds the payload arena or has no entry instruction')
     if not 0 <= entry_offset <= len(image) - 4 or entry_offset % 4:
         raise ValueError('invalid AArch64 entry offset')
@@ -73,7 +73,8 @@ def parse_header(raw, *, capacity=CAPACITY):
     )
 
 
-def write(image_path, entry_offset, destination, *, flags=0, extra_header=b''):
-    data = pack(read_bounded(image_path, CAPACITY), entry_offset, flags=flags, extra_header=extra_header)
+def write(image_path, entry_offset, destination, *, flags=0, extra_header=b'', capacity=CAPACITY):
+    data = pack(read_bounded(image_path, capacity), entry_offset,
+                flags=flags, extra_header=extra_header, capacity=capacity)
     atomic_new(destination, data)
     return len(data)

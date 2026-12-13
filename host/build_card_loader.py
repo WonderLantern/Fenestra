@@ -73,16 +73,23 @@ def native_inputs(target, profile, original, out):
     ddr_macros = ''
     if 'ddr_range' in profile:
         ddr_min, ddr_max = profile['ddr_range']
-        if not (isinstance(ddr_min, int) and isinstance(ddr_max, int) and 0 < ddr_min < ddr_max):
+        if not (isinstance(ddr_min, int) and isinstance(ddr_max, int) and
+                0 < ddr_min < ddr_max <= 0x1000000000000 and
+                (ddr_min & 0xfff) == 0 and (ddr_max & 0xfff) == 0):
             raise ValueError(f'invalid ddr_range {profile["ddr_range"]!r}')
         ddr_macros = (f'#define FX_BOOT_DDR_MIN UINT64_C({ddr_min:#x})\n'
                       f'#define FX_BOOT_DDR_MAX UINT64_C({ddr_max:#x})\n')
+    if 'boot_max_drive_index' in profile:
+        max_idx = profile['boot_max_drive_index']
+        if not isinstance(max_idx, int) or max_idx < 0 or max_idx > 15:
+            raise ValueError(f'invalid boot_max_drive_index {max_idx!r}')
+        ddr_macros += f'#define FX_BOOT_MAX_DRIVE_INDEX {max_idx}u\n'
     identity = ','.join(str(byte) for byte in bytes.fromhex(profile['sha256']))
     boot_name = boot_filename(profile['sha256'])
     port_tag = port_target_tag(target, profile['sha256'])
     macros = ''.join(f'#define FX_BOOT_{name} {value:#x}\n' for name,value in fields.items())
     (out/'card_boot_profile.h').write_text(
-        macros+ddr_macros+f"#define FX_BOOT_DRIVE '{boot_drive}'\n"
+        '#include <stdint.h>\n'+macros+ddr_macros+f"#define FX_BOOT_DRIVE '{boot_drive}'\n"
         f'#define FX_BOOT_TARGET "{port_tag}"\n'
         f'#define FX_BOOT_PAYLOAD_PATH "{boot_drive}:\\\\FENESTRA\\\\{boot_name}"\n'
         f'static const uint8_t fx_boot_application_sha[32]={{{identity}}};\n', encoding='ascii')

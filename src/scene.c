@@ -14,7 +14,8 @@ FxResult fx_scene_validate(const FxScene *s) {
         const FxSceneCommand *c=&s->commands[i];
         if(c->kind!=FX_SCENE_IMAGE && c->rgb>0xffffffu)return FX_BOUNDS;
         if(c->kind==FX_SCENE_CLEAR) {
-            if(i || c->x || c->y || c->glyph || c->scale)return FX_INTEGRITY;
+            if(i || c->x || c->y || c->glyph ||
+               (c->scale && (c->scale!=FX_SCENE_CLEAR_TRANSPARENT || c->rgb)))return FX_INTEGRITY;
         } else {
             uint32_t w,h;
             if(c->kind==FX_SCENE_GLYPH) {

@@ -16,7 +16,7 @@ static void lock(void) { FN(FX_PORT_GUI_LOCK_FN,void (*)(void *))((void *)GUI_LO
 static void unlock(void) { FN(FX_PORT_GUI_UNLOCK_FN,void (*)(void *))((void *)GUI_LOCK); }
 static int native_ram(const void *p,uint32_t bytes) {
     uintptr_t a=(uintptr_t)p;
-    return !(a&7u) && a>=UINT64_C(0xa00000000) && a<=UINT64_C(0xa40000000)-bytes;
+    return !(a&7u) && a>=FX_PORT_DDR_MIN && a<=FX_PORT_DDR_MAX-bytes;
 }
 static void invalidate(void *object,uint32_t depth,uint32_t *budget) {
     if(!*budget || depth>8u || !native_ram(object,0xc0u)) return;

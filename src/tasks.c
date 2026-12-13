@@ -154,7 +154,7 @@ FxResult fx_tasks_resource(FxTaskSession *s,uint32_t op,FxPlatformOwner *owner,u
     } else if(q->bytes)r=FX_ARGUMENT;
     else if(q->arg[2]==FX_TASK_QUERY) {
         if(q->arg[3])r=FX_ARGUMENT;
-        else {FxTaskInfo info={.abi=1u,.bytes=sizeof(info),.operations=63u,.capacity=0u,
+        else {FxTaskInfo info={.abi=1u,.bytes=sizeof(info),.operations=0x7eu,.capacity=0u,
                 .task=atomic_load_explicit(&d->task,memory_order_acquire),.context="original.ui"};
             memcpy(a->data,&info,sizeof(info));a->bytes=sizeof(info);}
     } else if(q->arg[2]==FX_TASK_CAPACITY) {

@@ -79,7 +79,18 @@ static inline FxResult fx_sdk_memory_module(FxSdkClient *c,const FxServiceModule
     return fx_sdk_platform(c,a,FX_BIND_CALL,binding,write_to_module?FX_MEMORY_TO_MODULE:FX_MEMORY_FROM_MODULE,0u,&r,sizeof(r));
 }
 static inline FxResult fx_sdk_ui(FxSdkClient *c,const FxServiceModule *a,const FxUiControl *control) {
-    const uint64_t args[4]={FX_UI_PUT,0u,0u,0u};return fx_sdk_submit(c,a,FX_S_UI,args,control,sizeof(*control));
+    if(!control)return FX_ARGUMENT;
+    const uint64_t args[4]={FX_UI_PUT,0u,0u,0u};
+    FxResult r=fx_sdk_submit(c,a,FX_S_UI,args,control,sizeof(*control));
+    /* Normalize wire bytes field to sizeof(*control) so a v1.0 module doing
+     * FX_UI_GET -> modify -> fx_sdk_ui() on a future v1.1+ Core never fails
+     * with c.bytes != q->bytes (P0-07). */
+    if(r==FX_OK) {
+        uint32_t sz=(uint32_t)sizeof(*control);
+        uint8_t *dst=a->exchange->request.data+4u;
+        dst[0]=(uint8_t)sz;dst[1]=(uint8_t)(sz>>8);dst[2]=(uint8_t)(sz>>16);dst[3]=(uint8_t)(sz>>24);
+    }
+    return r;
 }
 static inline FxResult fx_sdk_ui_get(FxSdkClient *c,const FxServiceModule *a,uint32_t control) {
     const uint64_t args[4]={FX_UI_GET,control,0u,0u};return fx_sdk_submit(c,a,FX_S_UI,args,0,0u);
@@ -122,14 +133,16 @@ static inline uint32_t fx_sdk_event_revision(const FxUiEvent *e) {
  * next SDK reply replaces its storage. No application state is overwritten. */
 static inline FxResult fx_sdk_text_event(const FxServiceReply *reply,FxUiTextEvent *out) {
     if(!reply || !out)return FX_ARGUMENT;
-    if(reply->result!=FX_OK || reply->bytes<sizeof(*out) || reply->bytes>FX_SERVICE_BYTES)return FX_EMPTY;
+    if(reply->result!=FX_OK || reply->bytes<FX_UI_TEXT_EVENT_V1_BYTES || reply->bytes>FX_SERVICE_BYTES)return FX_EMPTY;
     FxUiEvent event;uint8_t *prefix=(uint8_t *)&event;
     for(uint32_t i=0;i<sizeof(event);++i)prefix[i]=reply->data[i];
     if(event.event!=FX_INPUT_TEXT)return FX_EMPTY;
     if(event.value>=FX_UI_INPUT_TEXT || reply->data[sizeof(event)+event.value])return FX_INTEGRITY;
     for(uint32_t i=0;i<event.value;++i)if(!reply->data[sizeof(event)+i])return FX_INTEGRITY;
     uint8_t *destination=(uint8_t *)out;
-    for(uint32_t i=0;i<sizeof(*out);++i)destination[i]=reply->data[i];
+    uint32_t copy=reply->bytes<sizeof(*out)?reply->bytes:(uint32_t)sizeof(*out);
+    for(uint32_t i=0;i<copy;++i)destination[i]=reply->data[i];
+    for(uint32_t i=copy;i<sizeof(*out);++i)destination[i]=0u;
     return FX_OK;
 }
 static inline FxResult fx_sdk_ui_query(FxSdkClient *c,const FxServiceModule *a,uint32_t focus) {

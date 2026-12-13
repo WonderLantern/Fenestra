@@ -67,6 +67,24 @@ FxResult fx_native_resident_protect(void *context, FxPlatformOwner *o, uint8_t *
             return FX_IO;
     }
 
+    /* Clean data caches and invalidate instruction lines BEFORE flipping pages
+     * to executable so no peer core can speculatively fetch stale I-cache lines (P0-13). */
+    FxResult result = FX_OK;
+    if (flags & FX_EXECUTE) {
+        for (uint32_t at = 0u; at < bytes && result == FX_OK;) {
+            uint32_t n = bytes - at;
+            if (n > 1024u * 1024u)
+                n = 1024u * 1024u;
+            result = o->platform->io.cache(o->platform->io.context, (uintptr_t)memory + at, n,
+                                           FX_MACHINE_INSTRUCTIONS);
+            at += n;
+        }
+#if defined(__aarch64__)
+        if (result == FX_OK)
+            __asm__ volatile("ic ialluis; dsb ish; isb" ::: "memory");
+#endif
+    }
+
     FxNativeMmuContext *source = (void *)(uintptr_t)binding->address;
     uintptr_t roots[4] = {source->root, 0u, 0u, 0u};
     uint32_t count = 1u;
@@ -79,9 +97,10 @@ FxResult fx_native_resident_protect(void *context, FxPlatformOwner *o, uint8_t *
             if (!seen)
                 roots[count++] = source->roots[i];
         }
-    FxResult result = FX_OK;
     for (uint32_t at = 0u; at < bytes && result == FX_OK; at += 4096u) {
         uint64_t first_pa = 0u;
+        uint32_t saved_old[4] = {0u, 0u, 0u, 0u};
+        uint32_t modified = 0u;
         for (uint32_t i = 0u; i < count; ++i) {
             if (!roots[i] || (roots[i] & 4095u)) {
                 result = FX_STATE;
@@ -91,18 +110,6 @@ FxResult fx_native_resident_protect(void *context, FxPlatformOwner *o, uint8_t *
             view.root = roots[i];
             view.private_roots = 0u;
             view.pages = fx_native_mmu_view_pages(source);
-            uint64_t pa = 0u;
-            uint32_t old = 0u;
-            if (((int32_t (*)(void *, uint64_t, uint64_t *, int32_t))translate)(&view, (uintptr_t)memory + at,
-                                                                                &pa, -1) ||
-                ((int32_t (*)(void *, uint64_t, uint32_t *, int32_t))attributes)(
-                    &view, (uintptr_t)memory + at, &old, -1) ||
-                (i && pa != first_pa)) {
-                result = FX_INTEGRITY;
-                break;
-            }
-            first_pa = pa;
-            uint32_t wanted = (old & ~3u) | ((flags & FX_WRITE) ? 0u : 1u) | ((flags & FX_EXECUTE) ? 2u : 0u);
             uint64_t tok = 0u;
 #if defined(__aarch64__)
             if (spin_try && spin_unlock)
@@ -110,13 +117,39 @@ FxResult fx_native_resident_protect(void *context, FxPlatformOwner *o, uint8_t *
 #endif
             uint8_t before_alloc[sizeof(source->allocated)];
             memcpy(before_alloc, view.allocated, sizeof(before_alloc));
-            int32_t status = (tok >> 63) ? (int32_t)(int64_t)tok
-                : ((int32_t (*)(void *, uint64_t, uint64_t, uint32_t, uint32_t, int32_t))protect)(
-                      &view, (uintptr_t)memory + at, 4096u, wanted, 0u, -1);
+            uint64_t pa = 0u;
+            uint32_t old = 0u, wanted = 0u, actual = 0u;
+            int32_t status = (tok >> 63) ? (int32_t)(int64_t)tok : 0;
+            FxResult step_err = FX_OK;
+            if (!status) {
+                if (((int32_t (*)(void *, uint64_t, uint64_t *, int32_t))translate)(&view, (uintptr_t)memory + at,
+                                                                                    &pa, -1) ||
+                    ((int32_t (*)(void *, uint64_t, uint32_t *, int32_t))attributes)(
+                        &view, (uintptr_t)memory + at, &old, -1) ||
+                    (i && pa != first_pa)) {
+                    step_err = FX_INTEGRITY;
+                } else {
+                    first_pa = pa;
+                    saved_old[i] = old;
+                    wanted = (old & ~3u) | ((flags & FX_WRITE) ? 0u : 1u) | ((flags & FX_EXECUTE) ? 2u : 0u);
+                    status = ((int32_t (*)(void *, uint64_t, uint64_t, uint32_t, uint32_t, int32_t))protect)(
+                        &view, (uintptr_t)memory + at, 4096u, wanted, 0u, -1);
+                    if (!status) {
+                        if (((int32_t (*)(void *, uint64_t, uint32_t *, int32_t))attributes)(
+                                &view, (uintptr_t)memory + at, &actual, -1) ||
+                            actual != wanted)
+                            step_err = FX_IO;
+                    } else {
+                        step_err = FX_IO;
+                    }
+                }
+            } else {
+                step_err = FX_IO;
+            }
 #if defined(__aarch64__)
             if (tok && !(tok >> 63)) {
                 int64_t ur = fx_native_mmu_lock_leave(tok, (int32_t (*)(void *))spin_unlock, source, &view);
-                if (!status && ur) status = (int32_t)ur;
+                if (step_err == FX_OK && ur) step_err = FX_IO;
             } else if (!tok) {
                 for (uint32_t k = 0u; k < sizeof(source->allocated); ++k) {
                     uint8_t added = (uint8_t)(view.allocated[k] & ~before_alloc[k]);
@@ -130,28 +163,39 @@ FxResult fx_native_resident_protect(void *context, FxPlatformOwner *o, uint8_t *
                 if (added) source->allocated[k] |= added;
             }
 #endif
-            uint32_t actual = 0u;
-            if (status ||
-                ((int32_t (*)(void *, uint64_t, uint32_t *, int32_t))attributes)(
-                    &view, (uintptr_t)memory + at, &actual, -1) ||
-                actual != wanted) {
-                result = FX_IO;
+            if (step_err != FX_OK) {
+                result = step_err;
                 break;
+            }
+            modified = i + 1u;
+        }
+        /* Best-effort rollback of earlier roots on this page if a later root failed. */
+        if (result != FX_OK && modified) {
+            for (uint32_t i = 0u; i < modified; ++i) {
+                FxNativeMmuContext view = *source;
+                view.root = roots[i];
+                view.private_roots = 0u;
+                view.pages = fx_native_mmu_view_pages(source);
+                uint64_t tok = 0u;
+#if defined(__aarch64__)
+                if (spin_try && spin_unlock)
+                    tok = fx_native_mmu_lock_enter((int32_t (*)(void *))spin_try, source, &view);
+#endif
+                if (!(tok >> 63))
+                    (void)((int32_t (*)(void *, uint64_t, uint64_t, uint32_t, uint32_t, int32_t))protect)(
+                        &view, (uintptr_t)memory + at, 4096u, saved_old[i], 0u, -1);
+#if defined(__aarch64__)
+                if (tok && !(tok >> 63))
+                    (void)fx_native_mmu_lock_leave(tok, (int32_t (*)(void *))spin_unlock, source, &view);
+#endif
             }
         }
     }
     ((void (*)(void))invalidate)();
-    if (result == FX_OK && (flags & FX_EXECUTE))
-        for (uint32_t at = 0u; at < bytes && result == FX_OK;) {
-            uint32_t n = bytes - at;
-            if (n > 1024u * 1024u)
-                n = 1024u * 1024u;
-            result = o->platform->io.cache(o->platform->io.context, (uintptr_t)memory + at, n,
-                                           FX_MACHINE_INSTRUCTIONS);
-            at += n;
-        }
+#if defined(__aarch64__)
     if (result == FX_OK && (flags & FX_EXECUTE))
         __asm__ volatile("ic ialluis; dsb ish; isb" ::: "memory");
+#endif
     atomic_store_explicit(&registry->lock, 0u, memory_order_release);
     return result;
 }

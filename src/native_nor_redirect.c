@@ -36,5 +36,17 @@ FxResult fx_native_nor_source(const FxNorCopyPort *p, uintptr_t address, uint32_
     if (take > bytes) take = bytes;
     if ((par & 1u) || physical < p->ram_begin || physical >= p->ram_end || take > p->ram_end - physical)
         return FX_CAPABILITY;
+    /* Coalesce consecutive physically contiguous 4 KiB RAM pages into one DMA burst (P1-15). */
+    while (take < bytes) {
+        uintptr_t next_va = address + take;
+        uint32_t step = bytes - take;
+        if (step > 4096u) step = 4096u;
+        uint64_t next_par = fx_translation_probe(next_va, FX_TRANSLATE_EL1_READ);
+        uint64_t next_pa = next_par & UINT64_C(0x0000fffffffff000);
+        if ((next_par & 1u) || next_pa != physical + take ||
+            next_pa < p->ram_begin || next_pa >= p->ram_end || step > p->ram_end - next_pa)
+            break;
+        take += step;
+    }
     *source = physical; *actual = take; return FX_OK;
 }

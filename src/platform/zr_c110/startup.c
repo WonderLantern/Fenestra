@@ -1,8 +1,12 @@
 #include "fenestra_c110_startup.h"
 #include "fenestra_memory.h"
+#include "fenestra_nvm_guard.h"
 #include "fenestra_ptp.h"
 #include "fenestra_c110_rtos.h"
 #include "platform_port_profile.h"
+#ifdef FX_CARD_PORT_INPUTS
+extern int fx_card_port_boot_aborted(void);
+#endif
 #define FN(a,t) ((t)(uintptr_t)(a))
 typedef struct {
     uint32_t attributes,reserved;uintptr_t context,entry;
@@ -39,6 +43,9 @@ static void worker(void *argument) {
     /* Readiness notifications can precede card mounting. A bounded read-only
      * retry window covers normal startup; no repeated module activation. */
     for(uint32_t attempt=0;attempt<500u && !atomic_load(&s->shutdown);++attempt) {
+#ifdef FX_CARD_PORT_INPUTS
+        if(fx_card_port_boot_aborted())break;
+#endif
         FxResult r=fx_startup_inspect(&s->journal,&s->io);
         if(r!=FX_OK || !(s->journal.desired&FX_STARTUP_AUTO))publish(s);
         if(r==FX_OK || r!=FX_IO)break;
@@ -50,6 +57,8 @@ static void worker(void *argument) {
         activate(s);
     publish(s);
     atomic_store_explicit(&s->boot_inspected,1u,memory_order_release);
+    uint32_t last_nvm=(uint32_t)fx_port_nvm_guard_active();
+    uint32_t last_ptp_exec=0u,ptp_hot=0u;
     for(;;) {
         /* Single persistent polling owner for USB Debug (decoupled from module
          * activation) and its RTOS / Linux bridge sub-services. Still depends
@@ -89,17 +98,29 @@ static void worker(void *argument) {
                 else if(phase==5u || phase==6u)s->journal.error=FX_INTEGRITY;
             } else if(s->journal.phase==FX_STARTUP_RUNNING && s->core_phase(s->context)==5u)
                 s->journal.error=FX_INTEGRITY;
-            if(command || inspect || atomic_load(&s->phase)!=s->journal.phase ||
+            uint32_t cur_nvm=(uint32_t)fx_port_nvm_guard_active();
+            if(command || inspect || cur_nvm!=last_nvm || atomic_load(&s->phase)!=s->journal.phase ||
                atomic_load(&s->error)!=(uint32_t)s->journal.error ||
-               atomic_load(&s->abnormal_flag)!=s->journal.abnormal_flag)publish(s);
+               atomic_load(&s->abnormal_flag)!=s->journal.abnormal_flag) {
+                last_nvm=cur_nvm;
+                publish(s);
+            }
         }
-        uint32_t delay=(ptp && fx_c110_menu_ptp_active() &&
-            atomic_load_explicit(&ptp->enabled,memory_order_acquire))?10u:33u;
+        uint32_t delay=33u;
+        if(ptp && fx_c110_menu_ptp_active() &&
+           atomic_load_explicit(&ptp->enabled,memory_order_acquire)) {
+            uint32_t execs=ptp->executions;
+            if(execs!=last_ptp_exec){last_ptp_exec=execs;ptp_hot=200u;}
+            else if(ptp_hot)--ptp_hot;
+            delay=ptp_hot?1u:10u;
+        } else {
+            ptp_hot=0u;
+        }
         (void)FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(delay);
     }
 }
 void fx_c110_startup_init(FxC110Startup *s) {
-    memset(s,0,sizeof(*s));fx_startup_init(&s->journal,0);fx_c110_startup_files(s);
+    memset(s,0,sizeof(*s));fx_startup_init_profile(&s->journal,0,FX_TARGET_RECORD_IDENTITY);fx_c110_startup_files(s);
     atomic_store(&s->desired,FX_STARTUP_DEMO);
 }
 FxResult fx_c110_startup_start(FxC110Startup *s) {

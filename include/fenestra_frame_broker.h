@@ -39,11 +39,12 @@ typedef struct {
 
 typedef struct {
     _Alignas(64) _Atomic uint64_t state_word; /* [63:32]=gen, [31:30]=state, [29:0]=refcount */
+    _Atomic uint64_t slot_seq;                /* Atomic publication sequence matching desc.sequence */
     FxFrameDescriptor desc;
 } FxFrameSlot;
 
 typedef struct {
-    _Atomic uint32_t registered;
+    _Alignas(64) _Atomic uint32_t registered; /* 0=free, 1=claiming, 2=ready */
     _Atomic uint32_t policy;
     _Atomic uint64_t next_seq;
     _Atomic uint64_t acquired;
@@ -56,6 +57,7 @@ typedef struct {
     uint32_t slot_count;
     uint32_t flags;
     uint64_t epoch;
+    uint64_t reserved[5]; /* Explicit padding to 64 B cache-line boundary */
     _Alignas(64) _Atomic uint32_t producer_busy;
     _Atomic uint32_t closed;
     _Atomic uint64_t sequence;
@@ -75,6 +77,9 @@ typedef struct {
 } FxFrameLease;
 
 _Static_assert(sizeof(FxFrameDescriptor) == 56u, "FxFrameDescriptor ABI");
+_Static_assert(sizeof(FxFrameSlot) == 128u, "FxFrameSlot cache-line isolation");
+_Static_assert(sizeof(FxFrameConsumer) == 64u, "FxFrameConsumer cache-line isolation");
+_Static_assert(sizeof(FxFrameLease) == 80u, "FxFrameLease ABI");
 
 FxResult fx_frame_broker_init(FxFrameBroker *broker, uint32_t slot_count, uint64_t epoch);
 FxResult fx_frame_broker_subscribe(FxFrameBroker *broker, uint32_t consumer_id, uint32_t policy);

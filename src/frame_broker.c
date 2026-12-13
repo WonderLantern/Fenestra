@@ -20,6 +20,23 @@ static inline uint32_t word_gen(uint64_t w) { return (uint32_t)(w >> GEN_SHIFT);
 static inline uint32_t word_state(uint64_t w) { return (uint32_t)((w >> STATE_SHIFT) & STATE_MASK); }
 static inline uint32_t word_refs(uint64_t w) { return (uint32_t)(w & REF_MASK); }
 
+static int valid_broker(const FxFrameBroker *b) {
+    return b && b->abi == FX_FRAME_BROKER_ABI &&
+           b->bytes == (uint32_t)sizeof(*b) &&
+           b->slot_count >= 1u && b->slot_count <= FX_FRAME_BROKER_MAX_SLOTS &&
+           b->epoch != 0u;
+}
+
+static void release_slot_ref(FxFrameSlot *slot, uint32_t gen) {
+    uint64_t cur = atomic_load_explicit(&slot->state_word, memory_order_acquire);
+    while (word_gen(cur) == gen && word_refs(cur) > 0u) {
+        uint64_t dec = pack_word(word_gen(cur), word_state(cur), word_refs(cur) - 1u);
+        if (atomic_compare_exchange_weak_explicit(&slot->state_word, &cur, dec,
+                                                  memory_order_seq_cst, memory_order_acquire))
+            break;
+    }
+}
+
 FxResult fx_frame_broker_init(FxFrameBroker *broker, uint32_t slot_count, uint64_t epoch) {
     if (!broker || !slot_count || slot_count > FX_FRAME_BROKER_MAX_SLOTS || !epoch)
         return FX_ARGUMENT;
@@ -33,8 +50,10 @@ FxResult fx_frame_broker_init(FxFrameBroker *broker, uint32_t slot_count, uint64
     atomic_init(&broker->sequence, 0u);
     atomic_init(&broker->published, 0u);
     atomic_init(&broker->dropped_publish, 0u);
-    for (uint32_t i = 0u; i < FX_FRAME_BROKER_MAX_SLOTS; ++i)
+    for (uint32_t i = 0u; i < FX_FRAME_BROKER_MAX_SLOTS; ++i) {
         atomic_init(&broker->slots[i].state_word, pack_word(1u, SLOT_FREE, 0u));
+        atomic_init(&broker->slots[i].slot_seq, 0u);
+    }
     for (uint32_t i = 0u; i < FX_FRAME_BROKER_CONSUMERS; ++i) {
         atomic_init(&broker->consumers[i].registered, 0u);
         atomic_init(&broker->consumers[i].policy, 0u);
@@ -46,30 +65,37 @@ FxResult fx_frame_broker_init(FxFrameBroker *broker, uint32_t slot_count, uint64
 }
 
 FxResult fx_frame_broker_subscribe(FxFrameBroker *broker, uint32_t consumer_id, uint32_t policy) {
-    if (!broker || broker->abi != FX_FRAME_BROKER_ABI || consumer_id >= FX_FRAME_BROKER_CONSUMERS ||
+    if (!valid_broker(broker) || consumer_id >= FX_FRAME_BROKER_CONSUMERS ||
         (policy != FX_FRAME_POLICY_LATEST && policy != FX_FRAME_POLICY_ORDERED))
         return FX_ARGUMENT;
-    if (atomic_load_explicit(&broker->closed, memory_order_acquire))
+    if (atomic_load_explicit(&broker->closed, memory_order_seq_cst))
         return FX_STATE;
     FxFrameConsumer *c = &broker->consumers[consumer_id];
     uint32_t expected = 0u;
+    /* Three-state claim (0 -> 1 claiming -> 2 ready) prevents acquire() from
+     * observing uninitialized policy/next_seq concurrently (P0-12). */
     if (!atomic_compare_exchange_strong_explicit(&c->registered, &expected, 1u,
                                                  memory_order_acq_rel, memory_order_acquire))
         return FX_BUSY;
+    if (atomic_load_explicit(&broker->closed, memory_order_seq_cst)) {
+        atomic_store_explicit(&c->registered, 0u, memory_order_release);
+        return FX_STATE;
+    }
     uint64_t cur_seq = atomic_load_explicit(&broker->sequence, memory_order_acquire);
-    atomic_store_explicit(&c->policy, policy, memory_order_release);
+    atomic_store_explicit(&c->policy, policy, memory_order_relaxed);
     /* Start from next upcoming frame (or latest currently available if cur_seq > 0). */
-    atomic_store_explicit(&c->next_seq, cur_seq ? cur_seq : 1u, memory_order_release);
-    atomic_store_explicit(&c->acquired, 0u, memory_order_release);
-    atomic_store_explicit(&c->dropped, 0u, memory_order_release);
+    atomic_store_explicit(&c->next_seq, cur_seq ? cur_seq : 1u, memory_order_relaxed);
+    atomic_store_explicit(&c->acquired, 0u, memory_order_relaxed);
+    atomic_store_explicit(&c->dropped, 0u, memory_order_relaxed);
+    atomic_store_explicit(&c->registered, 2u, memory_order_release);
     return FX_OK;
 }
 
 FxResult fx_frame_broker_unsubscribe(FxFrameBroker *broker, uint32_t consumer_id) {
-    if (!broker || broker->abi != FX_FRAME_BROKER_ABI || consumer_id >= FX_FRAME_BROKER_CONSUMERS)
+    if (!valid_broker(broker) || consumer_id >= FX_FRAME_BROKER_CONSUMERS)
         return FX_ARGUMENT;
     FxFrameConsumer *c = &broker->consumers[consumer_id];
-    uint32_t expected = 1u;
+    uint32_t expected = 2u;
     if (!atomic_compare_exchange_strong_explicit(&c->registered, &expected, 0u,
                                                  memory_order_acq_rel, memory_order_acquire))
         return FX_STATE;
@@ -78,17 +104,21 @@ FxResult fx_frame_broker_unsubscribe(FxFrameBroker *broker, uint32_t consumer_id
 }
 
 FxResult fx_frame_broker_publish(FxFrameBroker *broker, const FxFrameDescriptor *desc, uint64_t *sequence_out) {
-    if (!broker || broker->abi != FX_FRAME_BROKER_ABI || !desc || !desc->address || !desc->bytes)
+    if (!valid_broker(broker) || !desc || !desc->address || !desc->bytes)
         return FX_ARGUMENT;
-    if (atomic_load_explicit(&broker->closed, memory_order_acquire))
+    if (atomic_load_explicit(&broker->closed, memory_order_seq_cst))
         return FX_STATE;
     uint32_t expected = 0u;
     if (!atomic_compare_exchange_strong_explicit(&broker->producer_busy, &expected, 1u,
-                                                 memory_order_acq_rel, memory_order_acquire))
+                                                 memory_order_seq_cst, memory_order_acquire))
         return FX_BUSY;
-    if (atomic_load_explicit(&broker->closed, memory_order_acquire)) {
+    if (atomic_load_explicit(&broker->closed, memory_order_seq_cst)) {
         atomic_store_explicit(&broker->producer_busy, 0u, memory_order_release);
         return FX_STATE;
+    }
+    if (atomic_load_explicit(&broker->sequence, memory_order_relaxed) == UINT64_MAX) {
+        atomic_store_explicit(&broker->producer_busy, 0u, memory_order_release);
+        return FX_BUDGET;
     }
 
     uint32_t chosen = UINT32_MAX;
@@ -118,8 +148,8 @@ FxResult fx_frame_broker_publish(FxFrameBroker *broker, const FxFrameDescriptor 
             for (uint32_t i = 0u; i < broker->slot_count; ++i) {
                 uint64_t w = atomic_load_explicit(&broker->slots[i].state_word, memory_order_acquire);
                 if (word_state(w) == SLOT_PUBLISHED && word_refs(w) == 0u) {
-                    uint64_t seq = broker->slots[i].desc.sequence;
-                    if (seq < best_seq) {
+                    uint64_t seq = atomic_load_explicit(&broker->slots[i].slot_seq, memory_order_acquire);
+                    if (best == UINT32_MAX || seq < best_seq) {
                         best_seq = seq;
                         best = i;
                         best_w = w;
@@ -149,6 +179,7 @@ FxResult fx_frame_broker_publish(FxFrameBroker *broker, const FxFrameDescriptor 
     FxFrameDescriptor stored = *desc;
     stored.sequence = seq;
     broker->slots[chosen].desc = stored;
+    atomic_store_explicit(&broker->slots[chosen].slot_seq, seq, memory_order_release);
     uint64_t pub = pack_word(word_gen(chosen_word), SLOT_PUBLISHED, 0u);
     atomic_store_explicit(&broker->slots[chosen].state_word, pub, memory_order_release);
     atomic_fetch_add_explicit(&broker->published, 1u, memory_order_relaxed);
@@ -159,17 +190,19 @@ FxResult fx_frame_broker_publish(FxFrameBroker *broker, const FxFrameDescriptor 
 }
 
 FxResult fx_frame_broker_acquire(FxFrameBroker *broker, uint32_t consumer_id, FxFrameLease *lease_out) {
-    if (!broker || broker->abi != FX_FRAME_BROKER_ABI || consumer_id >= FX_FRAME_BROKER_CONSUMERS || !lease_out)
+    if (!valid_broker(broker) || consumer_id >= FX_FRAME_BROKER_CONSUMERS || !lease_out)
         return FX_ARGUMENT;
-    if (atomic_load_explicit(&broker->closed, memory_order_acquire))
+    if (atomic_load_explicit(&broker->closed, memory_order_seq_cst))
         return FX_STATE;
     FxFrameConsumer *c = &broker->consumers[consumer_id];
-    if (!atomic_load_explicit(&c->registered, memory_order_acquire))
+    if (atomic_load_explicit(&c->registered, memory_order_acquire) != 2u)
         return FX_STATE;
     uint32_t policy = atomic_load_explicit(&c->policy, memory_order_acquire);
     uint64_t want_seq = atomic_load_explicit(&c->next_seq, memory_order_acquire);
+    uint32_t max_retries = broker->slot_count * 4u;
+    if (max_retries < 16u) max_retries = 16u;
 
-    for (uint32_t retry = 0u; retry < broker->slot_count * 2u; ++retry) {
+    for (uint32_t retry = 0u; retry < max_retries; ++retry) {
         uint32_t best = UINT32_MAX;
         uint64_t best_seq = (policy == FX_FRAME_POLICY_LATEST) ? 0u : UINT64_MAX;
         uint64_t best_w = 0u;
@@ -178,9 +211,9 @@ FxResult fx_frame_broker_acquire(FxFrameBroker *broker, uint32_t consumer_id, Fx
             uint64_t w = atomic_load_explicit(&broker->slots[i].state_word, memory_order_acquire);
             if (word_state(w) != SLOT_PUBLISHED)
                 continue;
-            uint64_t seq = broker->slots[i].desc.sequence;
-            /* Re-read state_word to confirm slot did not recycle during desc.sequence load. */
-            if (word_gen(atomic_load_explicit(&broker->slots[i].state_word, memory_order_acquire)) != word_gen(w))
+            uint64_t seq = atomic_load_explicit(&broker->slots[i].slot_seq, memory_order_acquire);
+            /* Confirm slot did not recycle around slot_seq load. */
+            if (word_gen(atomic_load_explicit(&broker->slots[i].state_word, memory_order_seq_cst)) != word_gen(w))
                 continue;
             if (seq < want_seq)
                 continue;
@@ -205,25 +238,24 @@ FxResult fx_frame_broker_acquire(FxFrameBroker *broker, uint32_t consumer_id, Fx
         if (refs >= (uint32_t)REF_MASK)
             return FX_BUDGET;
         uint64_t leased = pack_word(word_gen(best_w), SLOT_PUBLISHED, refs + 1u);
+        /* Dekker seq_cst pair with fx_frame_broker_close()/quiesced() (P0-12). */
         if (!atomic_compare_exchange_strong_explicit(&broker->slots[best].state_word, &best_w, leased,
-                                                     memory_order_acq_rel, memory_order_acquire))
+                                                     memory_order_seq_cst, memory_order_acquire))
             continue;
+
+        if (atomic_load_explicit(&broker->closed, memory_order_seq_cst)) {
+            release_slot_ref(&broker->slots[best], word_gen(leased));
+            return FX_STATE;
+        }
 
         FxFrameDescriptor snap = broker->slots[best].desc;
         if (snap.sequence != best_seq) {
-            /* Defensive: undo refcount if generation/seq mismatched. */
-            uint64_t cur = atomic_load_explicit(&broker->slots[best].state_word, memory_order_acquire);
-            while (word_gen(cur) == word_gen(leased) && word_refs(cur) > 0u) {
-                uint64_t dec = pack_word(word_gen(cur), word_state(cur), word_refs(cur) - 1u);
-                if (atomic_compare_exchange_weak_explicit(&broker->slots[best].state_word, &cur, dec,
-                                                          memory_order_acq_rel, memory_order_acquire))
-                    break;
-            }
+            release_slot_ref(&broker->slots[best], word_gen(leased));
             continue;
         }
         if (best_seq > want_seq)
             atomic_fetch_add_explicit(&c->dropped, best_seq - want_seq, memory_order_relaxed);
-        atomic_store_explicit(&c->next_seq, best_seq + 1u, memory_order_release);
+        atomic_store_explicit(&c->next_seq, best_seq == UINT64_MAX ? UINT64_MAX : best_seq + 1u, memory_order_release);
         atomic_fetch_add_explicit(&c->acquired, 1u, memory_order_relaxed);
         memset(lease_out, 0, sizeof(*lease_out));
         lease_out->slot = best;
@@ -237,7 +269,7 @@ FxResult fx_frame_broker_acquire(FxFrameBroker *broker, uint32_t consumer_id, Fx
 }
 
 FxResult fx_frame_broker_release(FxFrameBroker *broker, FxFrameLease *lease) {
-    if (!broker || broker->abi != FX_FRAME_BROKER_ABI || !lease)
+    if (!valid_broker(broker) || !lease)
         return FX_ARGUMENT;
     if (lease->epoch != broker->epoch || lease->slot >= broker->slot_count || !lease->generation)
         return FX_STALE;
@@ -248,7 +280,7 @@ FxResult fx_frame_broker_release(FxFrameBroker *broker, FxFrameLease *lease) {
             return FX_STALE;
         uint64_t next = pack_word(word_gen(w), word_state(w), word_refs(w) - 1u);
         if (atomic_compare_exchange_weak_explicit(&s->state_word, &w, next,
-                                                  memory_order_acq_rel, memory_order_acquire)) {
+                                                  memory_order_seq_cst, memory_order_acquire)) {
             lease->generation = 0u;
             return FX_OK;
         }
@@ -256,20 +288,21 @@ FxResult fx_frame_broker_release(FxFrameBroker *broker, FxFrameLease *lease) {
 }
 
 void fx_frame_broker_close(FxFrameBroker *broker) {
-    if (!broker || broker->abi != FX_FRAME_BROKER_ABI)
+    if (!valid_broker(broker))
         return;
-    atomic_store_explicit(&broker->closed, 1u, memory_order_release);
+    atomic_store_explicit(&broker->closed, 1u, memory_order_seq_cst);
 }
 
 int fx_frame_broker_quiesced(const FxFrameBroker *broker) {
-    if (!broker || broker->abi != FX_FRAME_BROKER_ABI)
-        return 1;
-    if (!atomic_load_explicit(&broker->closed, memory_order_acquire))
+    /* Fail closed on NULL or corrupt broker headers (P0-12). */
+    if (!valid_broker(broker))
         return 0;
-    if (atomic_load_explicit(&broker->producer_busy, memory_order_acquire))
+    if (!atomic_load_explicit(&broker->closed, memory_order_seq_cst))
+        return 0;
+    if (atomic_load_explicit(&broker->producer_busy, memory_order_seq_cst))
         return 0;
     for (uint32_t i = 0u; i < broker->slot_count; ++i) {
-        uint64_t w = atomic_load_explicit(&broker->slots[i].state_word, memory_order_acquire);
+        uint64_t w = atomic_load_explicit(&broker->slots[i].state_word, memory_order_seq_cst);
         if (word_state(w) == SLOT_WRITING || word_refs(w) != 0u)
             return 0;
     }

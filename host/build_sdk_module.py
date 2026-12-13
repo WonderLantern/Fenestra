@@ -2,12 +2,14 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 from pack_module import pack
+from nor_file import parse_nor
 from target_c110 import PACKAGE_SHA256, require_module_target
 from platform_profiles import PORTABLE_MODULE_IDENTITY, PROFILES
 from module_header import PORTABLE_IDENTITY, validate_package
@@ -16,6 +18,38 @@ ROOT = Path(__file__).resolve().parents[1]
 _WINDOWS_RESERVED_IDS = frozenset(
     {'con', 'prn', 'aux', 'nul', *(f'com{i}' for i in range(1, 10)), *(f'lpt{i}' for i in range(1, 10))}
 )
+
+
+def _parse_depfile(text: str) -> list[str]:
+    """Parse Make-style .d dependency output safely across POSIX and Windows paths."""
+    joined = text.replace('\\\r\n', ' ').replace('\\\n', ' ')
+    colon = joined.find(':')
+    if colon < 0:
+        return []
+    body = joined[colon + 1:]
+    tokens = []
+    cur = []
+    i = 0
+    n = len(body)
+    while i < n:
+        ch = body[i]
+        if ch in ' \t\r\n':
+            if cur:
+                tokens.append(''.join(cur))
+                cur = []
+            i += 1
+        elif ch == '\\' and i + 1 < n and body[i + 1] in ' #':
+            cur.append(body[i + 1])
+            i += 2
+        elif ch == '$' and i + 1 < n and body[i + 1] == '$':
+            cur.append('$')
+            i += 2
+        else:
+            cur.append(ch)
+            i += 1
+    if cur:
+        tokens.append(''.join(cur))
+    return tokens
 
 
 def main(argv=None):
@@ -35,7 +69,10 @@ def main(argv=None):
     p.add_argument('--optimize', choices=('2', 's', 'z'), default='2', help='LLVM optimization level; s/z reduce card package size')
     p.add_argument('--simd', action='store_true', help='enable module FP/Advanced SIMD; requires the new core capability')
     p.add_argument('--optional', type=lambda x: int(x, 0), default=0,
-                   help='reserved optional-capability mask; must be 0 in v1.0')
+                   help='advisory optional-capability mask recorded in extended .wlm header')
+    p.add_argument('--clang', help='path to LLVM clang binary (default: $FENESTRA_CLANG or PATH)')
+    p.add_argument('--lld', help='path to LLVM ld.lld binary (default: $FENESTRA_LLD or PATH)')
+    p.add_argument('--no-werror', action='store_true', help='do not pass -Werror when compiling external C sources')
     p.add_argument('--timeout', type=int, default=60,
                    help='per-invocation compiler/linker timeout in seconds (default: 60)')
     p.add_argument('--native-stack-bytes', type=lambda x: int(x, 0),
@@ -83,15 +120,23 @@ def main(argv=None):
                required=args.required, optional=args.optional, enabled=True)
     if (not args.id or len(args.id) > 15 or args.id in _WINDOWS_RESERVED_IDS or
         any(c not in 'abcdefghijklmnopqrstuvwxyz0123456789_-' for c in args.id) or
-        not 0 <= args.required <= 0x7f0000 or args.required & ~0x7f0000 or args.optional):
+        not 0 <= args.required <= 0x7f0000 or args.required & ~0x7f0000 or
+        not 0 <= args.optional <= 0xffffffffffffffff):
         raise ValueError('invalid module identity/capabilities')
-    clang, linker = shutil.which('clang'), shutil.which('ld.lld')
+    clang_req = args.clang or os.environ.get('FENESTRA_CLANG') or 'clang'
+    lld_req = args.lld or os.environ.get('FENESTRA_LLD') or 'ld.lld'
+    clang = str(Path(clang_req).resolve()) if Path(clang_req).is_file() else shutil.which(clang_req)
+    linker = str(Path(lld_req).resolve()) if Path(lld_req).is_file() else shutil.which(lld_req)
     if not clang or not linker:
         raise RuntimeError('LLVM required')
-    compile_flags = [clang, '--target=aarch64-none-elf', '-std=c11', '-O' + args.optimize, '-Wall', '-Wextra', '-Werror',
-                     '-Wconversion', '-Wshadow', '-ffreestanding', '-fno-builtin', *([] if args.simd else ['-mgeneral-regs-only']),
+    warn_flags = ['-Wall', '-Wextra', '-Wconversion', '-Wshadow']
+    if not args.no_werror:
+        warn_flags.insert(2, '-Werror')
+    compile_flags = [clang, '--target=aarch64-none-elf', '-std=c11', '-O' + args.optimize, *warn_flags,
+                     '-ffreestanding', '-fno-builtin', *([] if args.simd else ['-mgeneral-regs-only']),
                      '-mstrict-align', '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
-                     '-fpie', '-ffunction-sections', '-fdata-sections', '-DFX_FREESTANDING=1', '-I', str(ROOT / 'include')]
+                     '-fpie', '-ffunction-sections', '-fdata-sections', '-DFX_FREESTANDING=1',
+                     *(('-DFX_PORTABLE=1',) if args.portable else ()), '-I', str(ROOT / 'include')]
     for directory in include_dirs:
         compile_flags += ['-I', str(directory)]
     if args.debug:
@@ -107,9 +152,7 @@ def main(argv=None):
             objects.append(destination)
             dep = stage / f'support-{i}.d'
             subprocess.run([*compile_flags, '-MMD', '-MF', str(dep), '-MT', 'fx_module', '-c', str(path), '-o', str(destination)], check=True, timeout=args.timeout)
-            body = dep.read_text(encoding='utf-8').replace('\\\n', '').removeprefix('fx_module:')
-            for token in re.findall(r'(?:\\.|[^\s])+', body):
-                name = re.sub(r'\\([ #:\\])', r'\1', token)
+            for name in _parse_depfile(dep.read_text(encoding='utf-8')):
                 dependency = Path(name).resolve(strict=True)
                 dependencies.add(dependency)
         subprocess.run([linker, '-m', 'aarch64elf', '-pie', '--no-dynamic-linker', '-Bsymbolic', '--gc-sections',
@@ -119,11 +162,19 @@ def main(argv=None):
         nor_decls = None
         if args.nor:
             nor_decls = []
+            expected_app_sha = PROFILES[args.target]['sha256']
             for idx, rel in enumerate(args.nor):
-                digest = hashlib.sha256(args.nor_pin[idx].resolve(strict=True).read_bytes()).digest() if args.nor_pin else None
+                digest = None
+                if args.nor_pin:
+                    raw_nor = args.nor_pin[idx].resolve(strict=True).read_bytes()
+                    parsed_nor = parse_nor(raw_nor)
+                    if parsed_nor['target_sha256'] != expected_app_sha:
+                        raise ValueError(f'--nor-pin target_sha256 does not match {args.target}')
+                    digest = hashlib.sha256(raw_nor).digest()
                 nor_decls.append(dict(path=rel, sha256=digest, optional=args.nor_optional))
         data = pack(elf.read_bytes(), bytes.fromhex(identity), args.required, entry_abi=2 if args.native else 1,
-                    native_stack_bytes=args.native_stack_bytes, user_stack_bytes=args.user_stack_bytes, nor_decls=nor_decls)
+                    native_stack_bytes=args.native_stack_bytes, user_stack_bytes=args.user_stack_bytes,
+                    nor_decls=nor_decls, optional_capabilities=args.optional)
         if args.portable:
             if data[24:56] != PORTABLE_IDENTITY:
                 raise ValueError('portable module identity differs')
@@ -144,9 +195,18 @@ def main(argv=None):
         sources = [source, *support, *libraries, *sorted(dependencies),
                    ROOT / 'host/build_sdk_module.py', ROOT / 'host/pack_module.py', ROOT / 'host/nor_file.py',
                    ROOT / 'host/target_c110.py', ROOT / 'host/module_header.py', ROOT / 'host/platform_profiles.py', ROOT / 'src/memory.c']
+        source_map = {}
+        for f in sources:
+            raw_bytes = f.read_bytes()
+            digest_hex = hashlib.sha256(raw_bytes).hexdigest()
+            if f.is_relative_to(ROOT):
+                key = f.relative_to(ROOT).as_posix()
+            else:
+                key = f'external/{digest_hex[:12]}/{f.name}'
+            source_map[key] = digest_hex
         report = dict(modules=[row], target='portable' if args.portable else args.target, portable=bool(args.portable),
                       preflight=preflight, preflight_targets=preflight_targets, simd=args.simd, optimize=args.optimize,
-                      sources={(f.relative_to(ROOT).as_posix() if f.is_relative_to(ROOT) else 'external/' + hashlib.sha256(str(f.parent).encode()).hexdigest()[:12] + '/' + f.name): hashlib.sha256(f.read_bytes()).hexdigest() for f in sources})
+                      sources=source_map)
         want_manifest = bool(args.emit_manifest or args.feature_id or args.requires or args.provides or args.conflicts or args.sdk_min or args.sdk_max or args.version != '1.0.0')
         if want_manifest:
             from module_manifest import build_manifest, parse_requirement_spec

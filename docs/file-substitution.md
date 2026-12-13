@@ -11,7 +11,7 @@ Card Ports expose `camera.nor.redirect/v1` (requiring `FX_SDK_BINDING | FX_SDK_N
 Global transparent NOR substitution uses self-describing external `.nor` files on the memory card rather than embedding NOR payloads inside `.wlm` packages:
 
 - **`.nor` file (`FNOR` v1, `include/fenestra_nor_file.h`)**:
-  - 96-byte `FxNorFileHeader`: magic `"FNOR"`, version `1`, `header_bytes = 96`, pinned `target_sha256[32]` (`application_sha256`), `payload_sha256[32]` covering `[96 .. file_bytes)`, exact `file_bytes`, and `entry_count` (1..4096).
+  - Extensible `FxNorFileHeader` (`96..256 B`, 8-byte aligned; v1.0 emits `96 B`): magic `"FNOR"`, version `1`, `header_bytes`, split mandatory/advisory `flags` (bits `0..15` mandatory fail-closed with `FX_CAPABILITY`, bits `16..31` advisory), pinned `target_sha256[32]` (`application_sha256`), `payload_sha256[32]` covering `[96 .. file_bytes)` (including any extended header bytes `[96, header_bytes)`), exact `file_bytes`, and `entry_count` (1..4096).
   - `entry_count` × 64-byte `FxNorManifestEntry` records sorted strictly ascending by `nor_offset` with non-overlapping spans, `payload_offset`, `bytes`, and per-entry `original_sha256[32]` (`FX_NOR_ENTRY_HAS_ORIG_SHA`, **mandatory** for all `SOLID` spans; optional only for `SNOR_USER` data/weight overlays).
   - Contiguous replacement payload streamed directly into 64-byte-aligned `FxNorGlobalSpan` buffers in a single forward pass with zero double-buffering (256 MiB aggregate budget, `FX_NOR_REDIRECT_BUDGET`).
 - **`.wlm` declaration (`FND1` v1)**:

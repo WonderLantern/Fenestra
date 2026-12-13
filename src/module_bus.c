@@ -105,7 +105,8 @@ static FxResult call(FxModuleBus *b,FxPlatformOwner *o,const FxServiceRequest *q
             memcpy(a->data,&c,sizeof(c));a->bytes=sizeof(c);return FX_OK;
         }
         if(op==FX_BUS_QUERY) {
-            FxModuleBusInfo info={1u,sizeof(info),0x3feu,0u,0u,FX_BUS_BYTES,b->endpoints.used};
+            FxModuleBusInfo info={1u,sizeof(info),0x3feu,fx_slot_pool_limit(&b->endpoints),
+                b->budget.limit/(uint32_t)sizeof(FxModuleMessage),FX_BUS_BYTES,b->endpoints.used};
             memcpy(a->data,&info,sizeof(info));a->bytes=sizeof(info);a->value[0]=info.abi;return FX_OK;
         }
         if(q->arg[3]>b->endpoints.issued)return FX_ARGUMENT;

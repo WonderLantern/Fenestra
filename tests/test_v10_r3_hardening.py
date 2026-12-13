@@ -602,7 +602,7 @@ class V10R3HardeningTests(unittest.TestCase):
                 'int main(void) {\n'
                 '    static const char *const dirs[] = {"A:\\\\DCIM", "A:\\\\CLIPDATA", "A:\\\\MISC"};\n'
                 '    FxSafeFormatIO io = {is_enabled, m_alloc, m_free, m_dopen, m_dnext, m_dclose,\n'
-                '                         m_unlink, m_rmdir, m_mkdir, m_setattr, dirs, 3u};\n'
+                '                         m_unlink, m_rmdir, m_mkdir, m_setattr, dirs, 3u, \'A\'};\n'
                 '    /* Path allow/deny checks */\n'
                 '    assert(!fx_safe_format_path_allowed("A:\\\\FENESTRA", dirs, 3u));\n'
                 '    assert(!fx_safe_format_path_allowed("A:\\\\FENESTRA\\\\BOOT.BIN", dirs, 3u));\n'
@@ -1220,7 +1220,10 @@ class V10R3HardeningTests(unittest.TestCase):
                     build_sdk_module.main([str(bad_c), '--id', reserved, '--output-dir', str(mod_out)])
                 self.assertFalse(mod_out.exists())
             with self.assertRaises(ValueError):
-                build_sdk_module.main([str(bad_c), '--id', 'okmod', '--optional', '1', '--output-dir', str(mod_out)])
+                build_sdk_module.main([str(bad_c), '--id', 'okmod', '--optional', '-1', '--output-dir', str(mod_out)])
+            self.assertFalse(mod_out.exists())
+            with self.assertRaises(ValueError):
+                build_sdk_module.main([str(bad_c), '--id', 'okmod', '--optional', '0x10000000000000000', '--output-dir', str(mod_out)])
             self.assertFalse(mod_out.exists())
             with self.assertRaises(SystemExit):
                 build_sdk_module.main([str(bad_c), '--id', 'okmod', '--timeout', '0', '--output-dir', str(mod_out)])

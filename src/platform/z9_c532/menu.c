@@ -87,7 +87,7 @@ typedef struct {
     FxSharedAccounts accounting;
     FxCapacityRegistry capacity_registry;FxNativeCapacityDomains capacity_domains;
     FxNativeApps apps_storage;
-    _Atomic uint32_t boot_settled, task_start_error;
+    _Atomic uint32_t boot_settled, task_start_error, loader_started;
 
 } State;
 static FxNativePage *stock(uint32_t group, uint32_t id) {
@@ -116,18 +116,20 @@ extern uintptr_t fx_card_port_state_publish(uintptr_t);
 static State *state(void) {
 #ifdef FX_CARD_PORT_INPUTS
     uintptr_t early = fx_card_port_state_get();
-    if (early && !(early & 7u) && early >= UINT64_C(0xa00000000) && early <= UINT64_C(0xa40000000) - sizeof(State)) {
+    if (early && !(early & 7u) && early >= FX_PORT_DDR_MIN && early <= FX_PORT_DDR_MAX - sizeof(State)) {
         State *s = (State *)early;
         if (s->magic == MAGIC && atomic_load_explicit(&s->installed, memory_order_acquire))
             return s;
     }
 #endif
     FxNativePage *p = stock(2u, SETUP);
-    if (!p || p->descriptor == FX_PORT_SETUP_DESCRIPTOR)
+    if (!p || (uintptr_t)p < FX_PORT_DDR_MIN || (uintptr_t)p > FX_PORT_DDR_MAX - sizeof(FxNativePage) ||
+        p->descriptor == FX_PORT_SETUP_DESCRIPTOR)
         return 0;
     uintptr_t a = p->descriptor;
-    if ((a & 7u) || a < UINT64_C(0xa00000000) || a > UINT64_C(0xa40000000) - sizeof(State))
+    if ((a & 7u) || a < FX_PORT_DDR_MIN || a > FX_PORT_DDR_MAX - sizeof(State))
         return 0;
+    __asm__ volatile("dmb ish" ::: "memory");
     State *s = (State *)a;
     return s->magic == MAGIC && atomic_load_explicit(&s->installed, memory_order_acquire) ? s : 0;
 }
@@ -536,7 +538,9 @@ typedef struct {
 static FxResult dir_open(void *context) {
     Directory *d = context;
     d->fd = -1;
-    uint32_t r = fx_port_card_dir_open("A:\\FENESTRA", &d->fd);
+    char dir[12] = "A:\\FENESTRA";
+    dir[0] = fx_port_active_drive();
+    uint32_t r = fx_port_card_dir_open(dir, &d->fd);
     return r == UINT32_C(0x80000010) ? FX_EMPTY : r || d->fd < 0 ? FX_IO : FX_OK;
 }
 static uint32_t u32(const uint8_t *p) {
@@ -582,6 +586,7 @@ static FxResult module_read(void *context, const char *file, uint8_t *out, uint3
     if (!fx_service_name(file, 32u, 1) || !capacity || capacity > FX_NATIVE_MODULE_PACKAGE_LIMIT+1u)
         return FX_ARGUMENT;
     char path[64] = "A:\\FENESTRA\\";
+    path[0] = fx_port_active_drive();
     uint32_t n = 0;
     while (n < 32u && file[n])
         ++n;
@@ -753,6 +758,12 @@ static FxResult start_modules(void *context) {
 }
 static FxResult startup_health(void *context) {
     State *s=context;
+    uint32_t mphase=atomic_load_explicit(&s->phase,memory_order_acquire);
+    if(mphase<2u)return FX_BUSY;
+    if(mphase>2u) {
+        uint32_t err=atomic_load_explicit(&s->error,memory_order_acquire);
+        return err?(FxResult)err:FX_IO;
+    }
     int pending=0;
     for(uint32_t i=0;i<atomic_load(&s->modules);++i) {
         if(s->residents[i]) {
@@ -796,10 +807,14 @@ extern void fx_card_port_wait_boot(void);
 #endif
 static void loader(void *context) {
     State *s = context;
+    uint32_t last_ptp_exec = 0u, ptp_hot = 0u;
     for (;;) {
-        int card_mounted = 1;
 #ifdef FX_CARD_PORT_INPUTS
-        card_mounted = fx_card_port_card_mounted();
+        int card_mounted = fx_card_port_card_mounted();
+#else
+        /* Standalone embedded boot has no separate card-mount barrier; wait
+         * through the bounded inspect_attempts window before settling on FX_IO. */
+        int card_mounted = 0;
 #endif
         uint32_t old_phase=atomic_load(&s->startup.phase),old_desired=atomic_load(&s->startup.desired),
             old_error=atomic_load(&s->startup.error),old_abnormal=atomic_load(&s->startup.abnormal_flag),
@@ -841,7 +856,16 @@ static void loader(void *context) {
             old_error!=atomic_load(&s->startup.error) || old_abnormal!=atomic_load(&s->startup.abnormal_flag) ||
             old_cfg_err!=atomic_load(&s->startup.config_error) || old_cmd!=atomic_load(&s->startup.command) ||
             old_mphase!=atomic_load(&s->phase) || old_nvm!=(uint32_t)fx_port_nvm_guard_active()))refresh_core(s);
-        (void)fx_z9_task_delay_ticks(10u);
+        uint32_t delay = 10u;
+        if (fx_z9_menu_ptp_active() && atomic_load_explicit(&s->ptp.enabled, memory_order_acquire)) {
+            uint32_t execs = s->ptp.executions;
+            if (execs != last_ptp_exec) { last_ptp_exec = execs; ptp_hot = 200u; }
+            else if (ptp_hot) --ptp_hot;
+            delay = ptp_hot ? 1u : 10u;
+        } else {
+            ptp_hot = 0u;
+        }
+        (void)fx_z9_task_delay_ticks(delay);
     }
 }
 static uint32_t enable_toggle(void *p) {
@@ -907,6 +931,24 @@ static uint32_t manage_modules(void *p) {
        fx_ui_dispatch_bind_page(&s->ui_dispatch,&s->management->ui)!=FX_OK)return 0u;
     (void)fx_native_modules_open(s->management);return 1u;
 }
+static void ensure_loader_started(State *s) {
+    if (!s) return;
+    uint32_t zero = 0u;
+    if (!atomic_compare_exchange_strong_explicit(&s->loader_started, &zero, 1u,
+            memory_order_acq_rel, memory_order_acquire))
+        return;
+    void *stack=allocate(65536u+16u);s->task_stack=stack;
+    if(stack && atomic_load_explicit(&s->accounting.ready,memory_order_acquire))
+        fx_retained_account(fx_shared_loader_account(&s->accounting),&s->stack_accounted,65536u+16u);
+    FxResult started=stack?fx_z9_task_start(&s->task,loader,s,
+        (void *)(((uintptr_t)stack+15u)&~(uintptr_t)15u),65536u):FX_BUDGET;
+    if(started!=FX_OK) {
+        atomic_store_explicit(&s->task_start_error,(uint32_t)started,memory_order_release);
+        atomic_store(&s->startup.error,(uint32_t)started);
+        atomic_store(&s->startup.phase,FX_STARTUP_IO_ERROR);
+        atomic_store_explicit(&s->boot_settled,1u,memory_order_release);
+    }
+}
 static State *ensure_early_state(void) {
     State *existing = state();
     if (existing)
@@ -915,7 +957,7 @@ static State *ensure_early_state(void) {
     if (!s)
         return 0;
     memset(s, 0, sizeof(*s));
-    fx_startup_service_init(&s->startup,UINT32_C(0x00090532),
+    fx_startup_service_init(&s->startup,FX_TARGET_RECORD_IDENTITY,
         (FxStartupBackend){s,start_modules,startup_health,startup_stop,startup_token});
     extern const FxStartupFileProfile fx_z9_startup_file_profile;
     s->startup_files=(FxStartupFiles){.profile=&fx_z9_startup_file_profile,.shutdown=&s->startup.shutdown,
@@ -938,17 +980,6 @@ static State *ensure_early_state(void) {
         return (State *)published;
     }
 #endif
-    void *stack=allocate(65536u+16u);s->task_stack=stack;
-    if(stack && atomic_load_explicit(&s->accounting.ready,memory_order_acquire))
-        fx_retained_account(fx_shared_loader_account(&s->accounting),&s->stack_accounted,65536u+16u);
-    FxResult started=stack?fx_z9_task_start(&s->task,loader,s,
-        (void *)(((uintptr_t)stack+15u)&~(uintptr_t)15u),65536u):FX_BUDGET;
-    if(started!=FX_OK) {
-        atomic_store_explicit(&s->task_start_error,(uint32_t)started,memory_order_release);
-        atomic_store(&s->startup.error,(uint32_t)started);
-        atomic_store(&s->startup.phase,FX_STARTUP_IO_ERROR);
-        atomic_store_explicit(&s->boot_settled,1u,memory_order_release);
-    }
     return s;
 }
 static void try_install_menu(void) {
@@ -1036,18 +1067,19 @@ static void try_install_menu(void) {
     *(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT = (uintptr_t)bank->fonts;
     *(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT = (uintptr_t)bank->attributes;
     __asm__ volatile("dmb ish" ::: "memory");
+    atomic_store_explicit(&s->menu_attached, 1u, memory_order_release);
+    __asm__ volatile("dmb ish" ::: "memory");
     uintptr_t expected_desc = FX_PORT_SETUP_DESCRIPTOR;
     if (!atomic_compare_exchange_strong_explicit((_Atomic uintptr_t *)&p->descriptor, &expected_desc, (uintptr_t)s,
             memory_order_release, memory_order_acquire)) {
-        if (!atomic_load_explicit(&s->menu_attached, memory_order_acquire)) {
-            *(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT = prev_font_root;
-            *(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT = prev_attr_root;
-            __asm__ volatile("dmb ish" ::: "memory");
-            atomic_store_explicit(&s->menu_claiming, 0u, memory_order_release);
-        }
+        atomic_store_explicit(&s->menu_attached, 0u, memory_order_release);
+        *(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT = prev_font_root;
+        *(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT = prev_attr_root;
+        __asm__ volatile("dmb ish" ::: "memory");
+        atomic_store_explicit(&s->menu_claiming, 0u, memory_order_release);
         return;
     }
-    atomic_store_explicit(&s->menu_attached, 1u, memory_order_release);
+    ensure_loader_started(s);
 }
 FxNativePage *fx_z9_menu_page(uint32_t group, uint32_t id) {
     id &= 65535u;
@@ -1230,6 +1262,7 @@ static FxResult wait_boot_ready(void) {
 FxResult fx_z9_card_port_attach(void) {
     State *s = ensure_early_state();
     if (!s) return FX_BUDGET;
+    ensure_loader_started(s);
     FxResult r = wait_boot_ready();
     /* GUI binding may legally defer until AllAppReadySyncHook / AppFirstStartComplete. */
     try_install_menu();

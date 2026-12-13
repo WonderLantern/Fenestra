@@ -39,9 +39,19 @@ extern uint32_t fx_port_shim_test_rename(const char *, const char *);
     ((uint32_t (*)(const char *, const char *))(uintptr_t)(FX_PORT_CARD_RENAME))((a), (b))
 #endif
 
+#ifndef FX_PORT_BOOT_DRIVE
+#ifdef FX_TARGET_BOOT_DRIVE
+#define FX_PORT_BOOT_DRIVE FX_TARGET_BOOT_DRIVE
+#elif defined(FX_BOOT_DRIVE)
+#define FX_PORT_BOOT_DRIVE FX_BOOT_DRIVE
+#else
+#define FX_PORT_BOOT_DRIVE 'A'
+#endif
+#endif
+
 static inline char fx_port_active_drive(void) {
-    /* Compatibility helper: Fenestra boots exclusively from physical slot 0 ('A'). */
-    return 'A';
+    /* Compatibility helper: Fenestra boots exclusively from physical slot 0. */
+    return (char)FX_PORT_BOOT_DRIVE;
 }
 
 static inline char fx_port_ascii_lower(char c) {
@@ -50,7 +60,8 @@ static inline char fx_port_ascii_lower(char c) {
 
 static inline int fx_port_is_fenestra_path(const char *path) {
     static const char dir[] = "fenestra";
-    if (!path || (path[0] != 'A' && path[0] != 'a') || path[1] != ':') return 0;
+    char want = fx_port_ascii_lower(fx_port_active_drive());
+    if (!path || fx_port_ascii_lower(path[0]) != want || path[1] != ':') return 0;
     if (path[2] != '\\' && path[2] != '/') return 0;
     for (size_t i = 0u; i < 8u; ++i) {
         if (fx_port_ascii_lower(path[3u + i]) != dir[i]) return 0;

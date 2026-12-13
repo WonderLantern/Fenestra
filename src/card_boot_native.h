@@ -39,11 +39,24 @@ int32_t fx_card_boot_open(void *,const char *,uint32_t);
 uint32_t fx_card_boot_read_native(void *,int32_t,void *,uint32_t,uint32_t *);
 uint32_t fx_card_boot_close(void *,int32_t);
 
+/* Returns nonzero iff FX_BOOT_CONTROL_ADDRESS is currently mapped to DDR
+ * (safe AT probe that never traps during concurrent BBM windows). */
+int fx_card_boot_control_ready(void);
+
 /* Only borrow writable aliases for application DDR. */
 FxResult fx_card_boot_ensure_ddr(uintptr_t address,uint32_t bytes,uint32_t executable);
+/* Direct-DDR migration with initial payload write: returns FX_OK if migrated
+ * and written directly, FX_BUSY if destination was already DDR-backed. */
+FxResult fx_card_boot_ensure_ddr_data(uintptr_t address,uint32_t bytes,uint32_t executable,
+                                      const void *data,uint32_t data_bytes);
+/* Copy-on-remap helper for XIP SOLID route pages (refuses MMU primitive pages). */
+FxResult fx_card_boot_ensure_ddr_copy(uintptr_t address,uint32_t bytes,uint32_t executable);
 FxResult fx_card_boot_map_alias(uintptr_t address,uintptr_t alias);
+FxResult fx_card_boot_map_alias_raw(uintptr_t address,uintptr_t alias);
 FxResult fx_card_boot_ensure_alias(uintptr_t address,uintptr_t alias);
 FxResult fx_card_boot_unmap_alias(uintptr_t alias);
+FxResult fx_card_boot_unmap_alias_raw(uintptr_t alias);
+void fx_card_boot_invalidate_tlb(void);
 void fx_card_boot_clean(uintptr_t alias,uint32_t bytes);
 void fx_card_boot_sync_instructions(void);
 
@@ -64,7 +77,8 @@ enum {
     FX_BOOT_GATE_COMMITTING = 16u,
     FX_BOOT_GATE_COMMITTED = 32u,
     FX_BOOT_GATE_ROLLBACK_FAILED = 64u,
-    FX_BOOT_GATE_COMMIT_UNCERTAIN = 128u
+    FX_BOOT_GATE_COMMIT_UNCERTAIN = 128u,
+    FX_BOOT_GATE_BARRIER_EXPIRED = 256u
 };
 
 enum {

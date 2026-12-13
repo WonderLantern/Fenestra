@@ -36,15 +36,19 @@ def nikon_interface(path):
     return bool(re.search(r'VID_04B0&PID_[0-9A-F]{4}(?:[&#\\]|$)', path.upper()))
 
 
+MAX_PAYLOAD_UPPER = 65536
+MAX_FRAME = MAX_PAYLOAD_UPPER + 32
+
+
 def validate_transfer(opcode, params, payload, maximum):
     params = tuple(params)
     if (not isinstance(opcode, int) or len(params) > 5 or
             any(type(n) is not int or not 0 <= n < 1 << 32 for n in params)):
         raise ValueError('PTP parameters')
     if payload is not None:
-        if opcode != 0x95e1 or maximum != 0 or not 32 <= len(payload) <= 1056:
+        if opcode != 0x95e1 or maximum != 0 or not 32 <= len(payload) <= MAX_FRAME:
             raise ValueError('invalid Fenestra submit')
     elif (opcode not in (0x95e0, 0x95e2, 0x95e3) or
-          type(maximum) is not int or not 1 <= maximum <= 1056):
+          type(maximum) is not int or not 1 <= maximum <= MAX_FRAME):
         raise ValueError('invalid Fenestra read')
     return params

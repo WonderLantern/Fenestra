@@ -222,17 +222,17 @@ extern uintptr_t fx_card_port_state_publish(uintptr_t);
 static State *state(void) {
 #ifdef FX_CARD_PORT_INPUTS
     uintptr_t early=fx_card_port_state_get();
-    if(early && !(early&7u) && early>=UINT64_C(0xa00000000) && early<=UINT64_C(0xa40000000)-sizeof(State)) {
+    if(early && !(early&7u) && early>=FX_PORT_DDR_MIN && early<=FX_PORT_DDR_MAX-sizeof(State)) {
         State *s=(State *)early;
         if(s->magic==MAGIC && atomic_load_explicit(&s->installed,memory_order_acquire))return s;
     }
 #endif
     Page *p=stock_page(2u,SETUP_ID);
-    if ((uintptr_t)p<UINT64_C(0xa00000000) ||
-        (uintptr_t)p>UINT64_C(0xa40000000)-sizeof(Page)) return 0;
+    if ((uintptr_t)p<FX_PORT_DDR_MIN ||
+        (uintptr_t)p>FX_PORT_DDR_MAX-sizeof(Page)) return 0;
     if (!p || p->descriptor==FX_PORT_SETUP_DESCRIPTOR) return 0;
     uintptr_t a=(uintptr_t)p->descriptor;
-    if ((a&7u) || a<UINT64_C(0xa00000000) || a>UINT64_C(0xa40000000)-sizeof(State)) return 0;
+    if ((a&7u) || a<FX_PORT_DDR_MIN || a>FX_PORT_DDR_MAX-sizeof(State)) return 0;
     __asm__ volatile("dmb ish":::"memory");
     State *s=(State *)a;
     return s->magic==MAGIC && atomic_load_explicit(&s->installed,memory_order_acquire)?s:0;
@@ -599,7 +599,9 @@ static FxResult start_core(void *context,uint32_t selection) {
     /* The retained demo bridge predates generic workers. Respect its normal
      * module filename state too; never interpret a disabled file as missing
      * mandatory code and Panic during activation. */
-    int32_t fd=fx_port_card_open("A:\\FENESTRA\\demo.wlm.disabled",0u,0u);
+    char dis_path[32]="A:\\FENESTRA\\demo.wlm.disabled";
+    dis_path[0]=fx_port_active_drive();
+    int32_t fd=fx_port_card_open(dis_path,0u,0u);
     FxFileObserver observer=fx_capacity_file_observer(&s->capacity_registry);FxCapacityClaim claim=fx_file_observe_open(observer,fd);
     if(fd>=0) {
         uint32_t closed=FN(FX_PORT_CARD_CLOSE,uint32_t (*)(int32_t))(fd);
@@ -799,8 +801,10 @@ static uint32_t usb_toggle(void *context) {
     (void)context;State *s=state();
     if(s && fx_c110_menu_ptp_active()) {
         int enable=!atomic_load_explicit(&s->ptp.enabled,memory_order_acquire);
-        if(!enable){fx_c110_observation_cancel(FX_OBS_LOCAL_REVOKE);fx_c110_usb_revoke();}
+        /* Close PTP admission before revoking in-flight observation/USB/RTOS
+         * work so no new job can slip in during teardown. */
         fx_ptp_enable(&s->ptp,enable);
+        if(!enable){fx_c110_observation_cancel(FX_OBS_LOCAL_REVOKE);fx_c110_usb_revoke();}
         (void)fx_c110_display_refresh_text(&s->page,0x7ff3u,USB_ID);
     }
     return s?1u:0u;
@@ -1041,18 +1045,18 @@ static int attach(void) {
     *(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT=(uintptr_t)bank->fonts;
     *(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT=(uintptr_t)bank->attributes;
     __asm__ volatile("dmb ish":::"memory");
+    atomic_store_explicit(&s->menu_attached,1u,memory_order_release);
+    __asm__ volatile("dmb ish":::"memory");
     uint64_t expected=FX_PORT_SETUP_DESCRIPTOR;
     if(!atomic_compare_exchange_strong_explicit((_Atomic uint64_t *)&p->descriptor,&expected,(uintptr_t)s,
         memory_order_release,memory_order_acquire)) {
-        if(!fx_c110_menu_ui_ready()) {
-            *(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT=prev_font_root;
-            *(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT=prev_attr_root;
-            __asm__ volatile("dmb ish":::"memory");
-            atomic_store_explicit(&s->menu_claiming,0u,memory_order_release);
-        }
+        atomic_store_explicit(&s->menu_attached,0u,memory_order_release);
+        *(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT=prev_font_root;
+        *(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT=prev_attr_root;
+        __asm__ volatile("dmb ish":::"memory");
+        atomic_store_explicit(&s->menu_claiming,0u,memory_order_release);
         return fx_c110_menu_ui_ready();
     }
-    atomic_store_explicit(&s->menu_attached,1u,memory_order_release);
     return 1;
 }
 

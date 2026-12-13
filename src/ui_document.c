@@ -121,7 +121,11 @@ static FxResult call(Documents *s,uint64_t publisher,const FxServiceRequest *q,F
         if(p->staging)result=FX_BUSY;
         else if(s->sequence==UINT64_MAX)result=FX_BUDGET;
         else {p->staging=fresh;fresh=0;p->received=0;p->token=++s->sequence;p->publisher=publisher;a->value[0]=p->token;}
-    } else if(op==FX_DOCUMENT_CLEAR) {retired=p->current;p->current=0;}
+        if(result!=FX_OK && !p->current && !p->staging)p->control=0u;
+    } else if(op==FX_DOCUMENT_CLEAR) {
+        retired=p->current;p->current=0;
+        if(!p->staging)p->control=0u;
+    }
     else if(!p->staging || !r.token || r.token!=p->token || publisher!=p->publisher)result=FX_STALE;
     else if(op==FX_DOCUMENT_WRITE) {
         if(r.offset!=p->received)result=FX_STALE;
@@ -132,7 +136,10 @@ static FxResult call(Documents *s,uint64_t publisher,const FxServiceRequest *q,F
         else if(!utf8(p->staging->text,p->received))result=FX_INTEGRITY;
         else if(p->version==UINT32_MAX)result=FX_BUDGET;
         else {retired=p->current;p->current=p->staging;p->staging=0;p->current->version=++p->version;retain(p->current);p->token=p->publisher=0;a->value[0]=p->version;}
-    } else if(op==FX_DOCUMENT_ABORT){retired=p->staging;p->staging=0;p->token=p->publisher=0;}
+    } else if(op==FX_DOCUMENT_ABORT){
+        retired=p->staging;p->staging=0;p->token=p->publisher=0;
+        if(!p->current)p->control=0u;
+    }
     else result=FX_ARGUMENT;
     unlock(s);fx_ui_document_release(retired);fx_ui_document_release(fresh);return result;
 }
@@ -150,7 +157,10 @@ FxResult fx_ui_document_resource(void *context,uint32_t op,const FxNamedBinding 
         if(!lock(s))return FX_BUSY;
         for(uint32_t i=0;i<FX_UI_CONTROLS;++i) {
             DocumentSlot *p=&s->slots[i];
-            if(p->staging && p->publisher==token){retired[count++]=p->staging;p->staging=0;p->token=p->publisher=0;}
+            if(p->staging && p->publisher==token){
+                retired[count++]=p->staging;p->staging=0;p->token=p->publisher=0;
+                if(!p->current)p->control=0u;
+            }
         }
         unlock(s);for(uint32_t i=0;i<count;++i)fx_ui_document_release(retired[i]);*cookie=0;return FX_OK;
     }

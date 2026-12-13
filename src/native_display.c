@@ -77,7 +77,7 @@ FxNativeView fx_native_current_view(void) {
     return (FxNativeView){(uintptr_t)view,id,state};
 }
 uint32_t fx_native_display_capabilities(void) {
-    return FX_SCENE_CAP_PAGE |
+    return FX_SCENE_CAP_PAGE | FX_SCENE_CAP_ALPHA |
         (fx_native_display_profile.vgCreateImage && fx_native_display_profile.vgDestroyImage &&
          fx_native_display_profile.vgImageSubData && fx_native_display_profile.vgDrawImage &&
          fx_native_display_profile.vgLoadMatrix && fx_native_display_profile.vgGetMatrix?FX_SCENE_CAP_IMAGE:0u) |
@@ -160,18 +160,10 @@ static void append_rectangle(FxNativeDisplay *d,uint32_t path,uint32_t *count,ui
     memcpy(d->coordinates+*count*8u,vertices,sizeof(vertices));memcpy(d->segments+*count*5u,commands,sizeof(commands));
     if(++*count==128u){flush_path(d,path,*count);*count=0u;}
 }
-static uint32_t paths(FxNativeDisplay *d,uint32_t rgb,uint32_t begin,uint32_t end) {
-    uint32_t previous_paint=FN(vgGetPaint,uint32_t (*)(uint32_t))(2u);
-    uint32_t path=fx_native_vg_create_path(fx_native_display_profile.vgCreatePath);
-    uint32_t paint=FN(vgCreatePaint,uint32_t (*)(void))();
-    if(!path || !paint) {
-        if(path) FN(vgDestroyPath,void (*)(uint32_t))(path);
-        if(paint) FN(vgDestroyPaint,void (*)(uint32_t))(paint);
-        return 1u;
-    }
+static uint32_t paths_run(FxNativeDisplay *d,uint32_t path,uint32_t paint,uint32_t previous_paint,
+                          uint32_t rgb,uint32_t begin,uint32_t end) {
     uint32_t rgba[4];
     FN(native_rgba_float_conversion,void (*)(uint32_t,void *))((rgb<<8)|255u,rgba);
-    FN(vgSetParameteri,void (*)(uint32_t,uint32_t,int32_t))(paint,0x1a00u,0x1b00);
     FN(vgSetParameterfv,void (*)(uint32_t,uint32_t,int32_t,const void *))(paint,0x1a01u,4,rgba);
     FN(vgSetPaint,void (*)(uint32_t,uint32_t))(paint,2u);
     uint32_t count=0u;
@@ -194,8 +186,6 @@ static uint32_t paths(FxNativeDisplay *d,uint32_t rgb,uint32_t begin,uint32_t en
     }
     flush_path(d,path,count);
     FN(vgSetPaint,void (*)(uint32_t,uint32_t))(previous_paint,2u);
-    FN(vgDestroyPath,void (*)(uint32_t))(path);
-    FN(vgDestroyPaint,void (*)(uint32_t))(paint);
     return FN(vgGetError,uint32_t (*)(void))(); /* vgGetError */
 }
 static void rectangle(FxNativeDisplay *d,uint32_t x,uint32_t y,uint32_t w,uint32_t h,uint32_t rgb) {
@@ -259,8 +249,22 @@ static uint32_t draw_body(void *object,void *progress) {
     if(!d->scene->count) return 1u;
     bind(d);
     /* The Nikon paint service also establishes the graphics-service target;
-     * GUI object binding alone only updates the GUI's selection metadata. */
-    rectangle(d,0u,0u,d->scene->width,d->scene->height,d->scene->commands[0].rgb);
+     * GUI object binding alone only updates the GUI's selection metadata.
+     * Use a 1x1 touch instead of a full-screen fill because vgClear() below
+     * performs the real full-surface opaque or transparent clear (P0-06, P2-1). */
+    uint32_t transparent=d->scene->commands[0].scale==FX_SCENE_CLEAR_TRANSPARENT;
+    const uint16_t touch_rect[4]={0u,0u,1u,1u};
+    const uint32_t surface_size=d->width|(d->height<<16);
+    if(transparent && fx_native_display_profile.native_transparent_clear_rectangle) {
+        FN(native_transparent_clear_rectangle,void (*)(const uint16_t *,const uint32_t *,void *))
+            (touch_rect,&surface_size,0);
+        ++d->rectangles;
+    } else {
+        const struct { uint32_t type,reserved;uint64_t color; } brush={2u,0u,(d->scene->commands[0].rgb<<8)|255u};
+        FN(native_constant_paint_rectangle,void (*)(const uint16_t *,const uint32_t *,const void *,void *))
+            (touch_rect,&surface_size,&brush,0);
+        ++d->rectangles;
+    }
     uint32_t colors[20],color_count=0u;
     for(uint32_t i=1u;!d->exact_colors && i<d->scene->count;++i) {
         uint32_t color=palette(d->scene->commands[i].rgb),j;
@@ -276,10 +280,12 @@ static uint32_t draw_body(void *object,void *progress) {
     uint32_t state_keys[5]={0x1102u,0x1104u,0x1105u,0x1130u,0x1170u},state_values[5];
     uint32_t state_defaults[5]={1u,0x2001u,0x1f00u,0u,0u};
     for(uint32_t i=0u;i<5u;++i)state_values[i]=FN(vgGeti,uint32_t (*)(uint32_t))(state_keys[i]);
-    uint32_t old_clear[4],clear[4];
+    uint32_t old_clear[4],clear[4]={0u,0u,0u,0u};
     FN(vgGetfv,void (*)(uint32_t,int32_t,void *))(0x1121u,4,old_clear);
-    FN(native_rgba_float_conversion,void (*)(uint32_t,void *))
-        ((d->scene->commands[0].rgb<<8)|255u,clear);
+    if(!transparent) {
+        FN(native_rgba_float_conversion,void (*)(uint32_t,void *))
+            ((d->scene->commands[0].rgb<<8)|255u,clear);
+    }
     /* The full-surface scene must not inherit a menu text box's clip. All
      * changed OpenVG state is restored within the original graphics lock. */
     FN(vgSeti,void (*)(uint32_t,int32_t))(0x1131u,0);
@@ -291,6 +297,8 @@ static uint32_t draw_body(void *object,void *progress) {
     FN(vgSetfv,void (*)(uint32_t,int32_t,const void *))(0x1121u,4,clear);
     FN(vgClear,void (*)(int32_t,int32_t,int32_t,int32_t))
         (0,0,(int32_t)d->width,(int32_t)d->height);
+    /* Reuse one OpenVG Path + Paint across all color runs in this frame (P2-1). */
+    uint32_t shared_path=0u,shared_paint=0u,previous_paint=0u;
     if(d->exact_colors) {
         /* Only adjacent equal colors merge. Overlapping commands retain the
          * module's order; arbitrary RGB is never quantized by this service. */
@@ -298,11 +306,30 @@ static uint32_t draw_body(void *object,void *progress) {
             if(d->scene->commands[begin].kind==FX_SCENE_IMAGE) {
                 d->error=image(d,&d->scene->commands[begin++]);continue;
             }
+            if(!shared_path) {
+                previous_paint=FN(vgGetPaint,uint32_t (*)(uint32_t))(2u);
+                shared_path=fx_native_vg_create_path(fx_native_display_profile.vgCreatePath);
+                shared_paint=FN(vgCreatePaint,uint32_t (*)(void))();
+                if(!shared_path || !shared_paint){d->error=1u;break;}
+                FN(vgSetParameteri,void (*)(uint32_t,uint32_t,int32_t))(shared_paint,0x1a00u,0x1b00);
+            }
             uint32_t end=begin+1u,rgb=d->scene->commands[begin].rgb;
             while(end<d->scene->count && d->scene->commands[end].kind!=FX_SCENE_IMAGE && d->scene->commands[end].rgb==rgb)++end;
-            d->error=paths(d,rgb,begin,end);begin=end;
+            d->error=paths_run(d,shared_path,shared_paint,previous_paint,rgb,begin,end);begin=end;
         }
-    } else for(uint32_t i=0u;i<color_count && !d->error;++i)d->error=paths(d,colors[i],1u,d->scene->count);
+    } else if(color_count) {
+        previous_paint=FN(vgGetPaint,uint32_t (*)(uint32_t))(2u);
+        shared_path=fx_native_vg_create_path(fx_native_display_profile.vgCreatePath);
+        shared_paint=FN(vgCreatePaint,uint32_t (*)(void))();
+        if(!shared_path || !shared_paint)d->error=1u;
+        else {
+            FN(vgSetParameteri,void (*)(uint32_t,uint32_t,int32_t))(shared_paint,0x1a00u,0x1b00);
+            for(uint32_t i=0u;i<color_count && !d->error;++i)
+                d->error=paths_run(d,shared_path,shared_paint,previous_paint,colors[i],1u,d->scene->count);
+        }
+    }
+    if(shared_path)FN(vgDestroyPath,void (*)(uint32_t))(shared_path);
+    if(shared_paint)FN(vgDestroyPaint,void (*)(uint32_t))(shared_paint);
     FN(vgSetfv,void (*)(uint32_t,int32_t,const void *))(0x1121u,4,old_clear);
     FN(vgLoadMatrix,void (*)(const void *))(old_path_matrix);
     for(uint32_t i=0u;i<5u;++i)FN(vgSeti,void (*)(uint32_t,int32_t))(state_keys[i],(int32_t)state_values[i]);
@@ -317,9 +344,10 @@ static uint32_t draw(void *object,void *progress) {
     FxNativeDisplay *d=object;if(!d->gate)return draw_body(object,progress);
     uint64_t ticket=atomic_load_explicit(d->gate,memory_order_acquire);
     if(!(ticket&1u))return 1u;
-    atomic_fetch_add_explicit(&d->readers,1u,memory_order_acquire);
+    /* Dekker StoreLoad pair with native_scene.c revoke()/submit() (P0-11). */
+    atomic_fetch_add_explicit(&d->readers,1u,memory_order_seq_cst);
     uint32_t result=1u;
-    if(atomic_load_explicit(d->gate,memory_order_acquire)==ticket &&
+    if(atomic_load_explicit(d->gate,memory_order_seq_cst)==ticket &&
        is_current(d))result=draw_body(object,progress);
     atomic_fetch_sub_explicit(&d->readers,1u,memory_order_release);return result;
 }
@@ -523,7 +551,7 @@ FxResult fx_native_display_attach(FxNativeDisplay *d,void *page,const FxDemoScen
     *(uintptr_t *)(void *)(d->object+0x48u)=(uintptr_t)draw;
     d->object[0x28u]=d->object[0x3cu]=1u;
     bind(d);
-    uint32_t size=FN(gui_target_dimensions,uint32_t (*)(void))( );
+    uint32_t size=FN(gui_target_dimensions,uint32_t (*)(void *))(d->surface);
     d->width=size&65535u;d->height=size>>16;
     if(!d->width || !d->height || d->width>4096u || d->height>4096u) {
         d->error=1u;unlock();return FX_CAPABILITY;
@@ -565,6 +593,12 @@ FxResult fx_native_display_attach_global(FxNativeDisplay *d,const FxDemoScene *s
 void *fx_native_display_current_page(uint32_t expected_id) {
     lock();void *page=FN(native_current_page,void *(*)(void))();
     if(!native_ram(page,96u) || (*(uint32_t *)page>>16)!=expected_id)page=0;
+    unlock();return page;
+}
+void *fx_native_display_current_page_id(uint32_t *page_id_out) {
+    lock();void *page=FN(native_current_page,void *(*)(void))();
+    if(!native_ram(page,96u))page=0;
+    else if(page_id_out)*page_id_out=*(uint32_t *)page>>16;
     unlock();return page;
 }
 FxResult fx_native_display_present(FxNativeDisplay *d,const FxDemoScene *scene) {

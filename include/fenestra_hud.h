@@ -104,8 +104,9 @@ typedef struct {
 
 FxResult fx_hud_init(FxHudDocument *doc, uint32_t width, uint32_t height);
 void fx_hud_clear(FxHudDocument *doc);
-/* Sets the leading FX_SCENE_CLEAR background color (enabled=0 clears to black 0x000000
- * so compiled command lists always satisfy fx_scene_validate()'s leading-CLEAR invariant). */
+/* Sets the leading FX_SCENE_CLEAR background color (enabled=0 emits a transparent
+ * clear with rgb=0 and scale=FX_SCENE_CLEAR_TRANSPARENT so live viewfinder video
+ * stays visible while satisfying fx_scene_validate()'s leading-CLEAR invariant). */
 void fx_hud_set_background(FxHudDocument *doc, int enabled, uint32_t rgb);
 FxResult fx_hud_upsert(FxHudDocument *doc, const FxHudWidget *widget);
 FxResult fx_hud_remove(FxHudDocument *doc, uint32_t id);

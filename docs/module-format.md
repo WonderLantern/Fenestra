@@ -2,17 +2,17 @@
 
 This specification accompanies `include/fenestra_module.h`, `host/module_header.py` and `host/pack_module.py`. Integers are little-endian. The body checksum is SHA-256, not a signature. The SDK packer defaults to v2 for service modules and emits v3 when stack sizes are specified.
 
-## Fixed 128-byte header
+## Header (128-byte base, extensible to 144–256 bytes in v2–v4)
 
 | Offset | Bytes | Field |
 | ---: | ---: | --- |
 | 0 | 8 | ASCII `FENESTRA` |
 | 8 | 4 | Format version: 1, 2, 3 or 4 |
-| 12 | 4 | Header length: must be 128 |
+| 12 | 4 | Header length `header_bytes`: `128` in v1; `128` or `144..256` (8-byte aligned) in v2–v4 |
 | 16 | 4 | ABI: currently 1 |
 | 20 | 4 | ISA: currently 1 (AArch64) |
 | 24 | 32 | Profile `module_identity` (`application_sha256` on Z9 and new v1.0 ports; see historical ZR C1.10 constant below) or `PORTABLE_MODULE_IDENTITY` (`SHA256("fenestra.portable-sdk/v1")`) for `--portable` EL0 SDK modules |
-| 56 | 32 | SHA-256 of `[128, end of file)` (frozen for `v1`–`v4` so existing `.wlm` packages stay valid; runtime TOCTOU pinning hashes the entire file `[0, end)` via `entry->digest`; future header-covered digests or extra header fields will use `.wlm v5`) |
+| 56 | 32 | SHA-256 of `[128, end of file)` (covering any extended header bytes `[128, header_bytes)`, descriptor tables, and payload; runtime TOCTOU pinning hashes `[0, end)` in a single pass via `fx_module_inspect_with_digest()`) |
 | 88 | 4 | Total package bytes (format/parser ceiling: 64 MiB) |
 | 92 | 4 | Total loaded-image bytes (format/parser ceiling: 64 MiB EL0, 128 MiB EL1 v4) |
 | 96 | 4 | Entry offset within the loaded image, aligned to 4 bytes |
@@ -22,6 +22,10 @@ This specification accompanies `include/fenestra_module.h`, `host/module_header.
 | 116 | 4 | v2/v3/v4 entry ABI: 1 (copied EL0 services) or 2 (v4 native resident EL1 `fenestra_native_entry`); reserved zero in v1 |
 | 120 | 4 | v3 native task stack bytes (32 KiB–8 MiB, 4 KiB-aligned); **must be zero in v1, v2, and v4** |
 | 124 | 4 | v3 user stack bytes (4 KiB–8 MiB, 4 KiB-aligned); **must be zero in v1, v2, and v4** |
+| 128 | 8 | *(Optional, when `header_bytes >= 144`)* `optional_capabilities` bitmap |
+| 136 | 4 | *(Optional, when `header_bytes >= 144`)* `header_flags`: bits `0..15` mandatory (unknown bits fail closed with `FX_CAPABILITY`); bits `16..31` advisory metadata flags ignored by v1.0 |
+| 140 | 4 | *(Optional, when `header_bytes >= 144`)* Reserved zero (`header_reserved`) |
+| 144..`header_bytes` | — | *(Optional)* Future extension metadata bytes (covered by body SHA-256) |
 
 Legacy v1 service-entry inference uses capability bits for compatibility. New packers should explicitly emit v2, v3, or v4: bytes 116–127 are not all reserved in those formats. Target-pinned v2/v3/v4 packages (including standalone `.nor`-carrier packages built by `fenestra.py nor-module` with `FX_SDK_QUERY = 0x10000`) may include an `FX_READ` `FND1` external `.nor` declaration segment to auto-activate card `.nor` overlays when the module binds.
 
@@ -29,13 +33,13 @@ Each target profile defines a fixed 32-byte `module_identity` constant in `host/
 
 ## Segment table
 
-The table starts at offset 128. Each 24-byte entry has format `<6I`:
+The table starts at offset `header_bytes` (`128` for base headers). Each 24-byte entry has format `<6I`:
 
 1. Offset in the loaded image.
 2. Offset of data in the package.
 3. File-backed data length.
 4. Memory length, including any zero-initialized tail.
-5. Permissions: R=1, W=2, X=4.
+5. Permissions & segment flags: `R = 1`, `W = 2`, `X = 4`, optional `FX_SEG_NOR_DECL = 8` (explicitly tags an `FND1` external `.nor` declaration segment alongside `R`).
 6. Alignment: a power of two from 1 through 4096.
 
 Memory segments and file-backed ranges must not overlap. Segment data cannot overlap headers or descriptor tables. Every segment must be readable; W+X is prohibited. Segments with different permissions cannot share a native page. The entry must be in file-backed executable data, not BSS.

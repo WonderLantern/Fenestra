@@ -9,10 +9,10 @@
 #define DENIED UINT32_C(0x80000001)
 
 static int module_path(const char *p) {
-    static const char prefix[]="A:\\FENESTRA\\";
-    if(!p)return 0;
-    for(uint32_t i=0;i<sizeof(prefix)-1u;++i)if(p[i]!=prefix[i])return 0;
-    p+=sizeof(prefix)-1u;
+    static const char suffix[]=":\\FENESTRA\\";
+    if(!p || p[0]!=fx_port_active_drive())return 0;
+    for(uint32_t i=0;i<sizeof(suffix)-1u;++i)if(p[1u+i]!=suffix[i])return 0;
+    p+=sizeof(suffix);
     uint32_t n=0;
     while(n<32u && p[n])++n;
     if(n<5u || n>=32u || p[n-4u]!='.' || p[n-3u]!='w' || p[n-2u]!='l' || p[n-1u]!='m')return 0;

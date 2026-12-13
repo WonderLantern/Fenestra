@@ -39,7 +39,7 @@ REGION_IDS = {
 REGION_NAMES = {v: k for k, v in REGION_IDS.items()}
 
 # AnyZCam ZFlashKit canonical plugin naming convention: <model>-<plugin>-c<M><NN>[-<variant>].zplugin
-ZFLASHKIT_NAME_RE = re.compile(r'^([a-z0-9]+)-.+-c(\d)(\d\d)(?:-[a-z0-9]+)*\.zplugin$')
+ZFLASHKIT_NAME_RE = re.compile(r'^([a-z0-9]+)-.+-c(\d+)(\d\d)(?:-[a-z0-9]+)*\.zplugin$')
 
 
 def crc32_u32(data: bytes | bytearray | memoryview) -> int:
@@ -84,9 +84,9 @@ def parse_firmware_version(version_str: str | int) -> int:
         if not 0 < val <= 0xFFFFFFFF:
             raise ValueError('firmware version out of uint32 range')
         return val
-    m = re.fullmatch(r'(?:[cC]\s*)?(\d+)\.(\d{1,2})', text)
+    m = re.fullmatch(r'(?:[cC]\s*)?(\d+)\.(\d{2})', text)
     if not m:
-        raise ValueError(f'unrecognized firmware version {version_str!r}')
+        raise ValueError(f'unrecognized firmware version {version_str!r} (expected two-digit minor like "C 1.10")')
     major, minor = int(m.group(1)), int(m.group(2))
     if not (0 < major <= 0xFFFF and 0 <= minor <= 99):
         raise ValueError(f'firmware version components out of range: {version_str!r}')
@@ -402,7 +402,21 @@ def _atomic_write_verified(out_path: Path, payload: bytes, verify_fn) -> dict:
             f.flush()
             os.fsync(f.fileno())
         info = verify_fn(tmp_path.read_bytes())
-        os.link(tmp_path, dest)
+        try:
+            os.link(tmp_path, dest)
+        except FileExistsError:
+            raise
+        except OSError:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0)
+            out_fd = os.open(dest, flags, 0o644)
+            try:
+                with os.fdopen(out_fd, 'wb') as out_f:
+                    out_f.write(payload)
+                    out_f.flush()
+                    os.fsync(out_f.fileno())
+            except BaseException:
+                dest.unlink(missing_ok=True)
+                raise
         info['path'] = str(dest)
         return info
     finally:

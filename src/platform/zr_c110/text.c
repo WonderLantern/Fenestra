@@ -30,10 +30,17 @@ static int equal(const char *a,const char *b) {
 static int allowed(const char *path,uint32_t mode) {
     if(mode==FX_TEXT_CREATE) return equal(path,FX_TEXT_PATH);
     if(mode!=FX_TEXT_READ) return 0;
-    if(equal(path,FX_TEXT_PATH) || equal(path,"A:\\FENESTRA\\demo.wlm")) return 1;
-#ifdef FX_C110_FAULT_TEST
-    if(equal(path,"A:\\FENESTRA\\faulty.wlm")) return 1;
+    if(equal(path,FX_TEXT_PATH)) return 1;
+    char drive='A';
+#if defined(FX_PLATFORM_PROFILE) && !defined(FX_C110_FILE_POLICY_TEST)
+    drive=fx_port_active_drive();
 #endif
+    if(path && path[0]==drive) {
+        if(equal(path+1,":\\FENESTRA\\demo.wlm")) return 1;
+#ifdef FX_C110_FAULT_TEST
+        if(equal(path+1,":\\FENESTRA\\faulty.wlm")) return 1;
+#endif
+    }
     return 0;
 }
 static int32_t open_file(void *context,const char *path,uint32_t mode) {

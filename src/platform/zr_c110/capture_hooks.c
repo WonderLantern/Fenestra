@@ -89,8 +89,10 @@ FxResult fx_c110_capture_hooks_prepare(FxC110CaptureHooks *s,const void *data,ui
     static const uint32_t sizes[FX_VIDEO_RECORDS]={48,108,4,4,4,16,5,24,376,56,4,2};
     /* This adapter binds Nikon's R3D producer layout. The common profile
      * contract accepts other codecs; their native record ABIs need bindings. */
-    for(uint32_t m=0;m<p->count;++m)
+    for(uint32_t m=0;m<p->count;++m) {
         if(p->modes[m].profile.codec!=FX_CAPTURE_CODEC_R3D || p->modes[m].native_codec!=7u)return FX_CAPABILITY;
+        if(p->modes[m].row_template>=109u || p->modes[m].quick_template>=17u)return FX_ARGUMENT;
+    }
     for(uint32_t m=0;m<p->count;++m)for(uint32_t i=0;i<FX_VIDEO_RECORDS;++i)
         if(p->modes[m].records[i].bytes!=sizes[i])return FX_ARGUMENT;
     /* Obtain the original immutable records through their native ABI. Their

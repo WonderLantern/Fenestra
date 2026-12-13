@@ -9,13 +9,15 @@ static int32_t z9_rtos_mmu_protect(uint64_t va,uint64_t bytes,uint32_t attr) {
     int32_t (*spin_unlock)(void *)=FN(UINT64_C(0x40173d04),int32_t (*)(void *));
     int32_t (*ctx_protect)(void *,uint64_t,uint64_t,uint32_t,uint32_t,int32_t)=
         FN(UINT64_C(0x401731c0),int32_t (*)(void *,uint64_t,uint64_t,uint32_t,uint32_t,int32_t));
-    uint64_t roots[5]={src->root};
+    uint64_t roots[4]={src->root};
     uint32_t count=1u;
     if(src->private_roots) {
-        for(uint32_t i=0u;i<4u;++i) {
+        for(uint32_t i=0u;i<3u;++i) {
+            uint64_t r=src->roots[i];
+            if(!r || (r&4095u))continue;
             int seen=0;
-            for(uint32_t j=0u;j<count;++j)if(roots[j]==src->roots[i])seen=1;
-            if(!seen && src->roots[i])roots[count++]=src->roots[i];
+            for(uint32_t j=0u;j<count;++j)if(roots[j]==r)seen=1;
+            if(!seen)roots[count++]=r;
         }
     }
     uint32_t wanted=attr&UINT32_C(0x9fffffff);

@@ -84,15 +84,35 @@ static int take(FxLinuxBridge *s) {
     return atomic_compare_exchange_strong_explicit(&s->log_lock,&expected,1u,memory_order_acquire,memory_order_relaxed);
 }
 static void give(FxLinuxBridge *s) { atomic_store_explicit(&s->log_lock,0u,memory_order_release); }
+static uintptr_t dcache_line(void) {
+#if defined(__aarch64__)
+    uint64_t ctr=0u;
+    __asm__ volatile("mrs %0,ctr_el0":"=r"(ctr));
+    uintptr_t line=(uintptr_t)4u<<((ctr>>16u)&15u);
+    return line?line:64u;
+#else
+    return 64u;
+#endif
+}
 static void clean(uint8_t *p,uint32_t n) {
-    for(uintptr_t at=(uintptr_t)p&~UINT64_C(63);at<(uintptr_t)p+n;at+=64u)
+#if defined(__aarch64__)
+    uintptr_t line=dcache_line();
+    for(uintptr_t at=(uintptr_t)p&~(line-1u);at<(uintptr_t)p+n;at+=line)
         __asm__ volatile("dc cvac, %0"::"r"(at):"memory");
     __asm__ volatile("dsb sy":::"memory");
+#else
+    (void)p;(void)n;
+#endif
 }
 static void invalidate(uint8_t *p,uint32_t n) {
-    for(uintptr_t at=(uintptr_t)p&~UINT64_C(63);at<(uintptr_t)p+n;at+=64u)
+#if defined(__aarch64__)
+    uintptr_t line=dcache_line();
+    for(uintptr_t at=(uintptr_t)p&~(line-1u);at<(uintptr_t)p+n;at+=line)
         __asm__ volatile("dc ivac, %0"::"r"(at):"memory");
     __asm__ volatile("dsb sy":::"memory");
+#else
+    (void)p;(void)n;
+#endif
 }
 static uint32_t receive(uint32_t opcode,const uint8_t *payload) {
     FxLinuxBridge *s=fx_native_linux_profile.state();
@@ -221,10 +241,13 @@ uint32_t fx_linux_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t
             if(base<POOL || base>POOL+POOL_BYTES-SHARED)return FX_PTP_INTEGRITY;
             s->shared=(uint8_t *)base;
         }
+        FxPtp *p=fx_native_linux_profile.ptp();
+        if(!p)return FX_PTP_CLOSED;
         memset(s->shared,0,SHARED);memcpy(s->shared,"FXL3",4u);fx_ptp_put32(s->shared+4,SHARED);
         atomic_store(&s->launch_possible,0u);
         fx_ptp_put64(s->shared+8,nonce);s->nonce=nonce;s->sequence=0;s->heartbeat=1;
-        FxPtp *p=fx_native_linux_profile.ptp();s->generation=atomic_load(&p->generation);s->session=atomic_load(&p->backend_session);
+        s->generation=atomic_load_explicit(&p->generation,memory_order_acquire);
+        s->session=atomic_load_explicit(&p->backend_session,memory_order_acquire);
         fx_ptp_put64(s->shared+64,s->heartbeat);clean(s->shared,SHARED);*n=0;return FX_PTP_OK;
     }
     if(op==2u || op==7u) { /* Original sh queue, raw or typed bootstrap. */
@@ -274,9 +297,13 @@ uint32_t fx_linux_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t
     }
     if(op==5u) {
         if(bytes!=4u || !s->shared || fx_ptp_get32(in)!=s->sequence || !s->sequence)return FX_PTP_STALE;
-        invalidate(s->shared+2048,1088u);
+        /* Invalidate only the 64B header line first; invalidate the remaining
+         * payload lines ONLY after observing matching sequence so speculative
+         * pre-publication cache fills cannot leak stale payload bytes. */
+        invalidate(s->shared+2048,64u);
         if(atomic_load_explicit((_Atomic uint32_t *)(s->shared+2048),memory_order_acquire)!=s->sequence)return FX_PTP_BUSY;
         uint32_t length=fx_ptp_get32(s->shared+2052);if(length<8u || length>1024u)return FX_PTP_INTEGRITY;
+        if(length>56u)invalidate(s->shared+2048u+64u,length-56u);
         memcpy(out,s->shared+2056,length);*n=length;return FX_PTP_OK;
     }
     if(op==6u) {

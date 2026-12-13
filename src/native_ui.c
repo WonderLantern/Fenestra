@@ -32,9 +32,17 @@ static void utf16(uint16_t out[FX_UI_TEXT], const char *in) {
             c &= 31u;
             extra = 1u;
         }
-        for (uint32_t j = 0; j < extra; ++j)
-            c = (c << 6) | ((uint8_t)in[i++] & 63u);
+        uint32_t truncated = 0u;
+        for (uint32_t j = 0; j < extra; ++j) {
+            uint8_t b = (uint8_t)in[i];
+            if (!b) { truncated = 1u; break; }
+            ++i;
+            c = (c << 6) | (b & 63u);
+        }
+        if (truncated) break;
         if (c >= 0x10000u) {
+            /* Surrogate pair requires 2 UTF-16 code units plus trailing NUL (P1-19). */
+            if (n + 2u > FX_UI_TEXT - 1u) break;
             c -= 0x10000u;
             out[n++] = (uint16_t)(0xd800u + (c >> 10));
             out[n++] = (uint16_t)(0xdc00u + (c & 1023u));
@@ -382,14 +390,15 @@ void fx_native_ui_identity(FxNativeUi *u,const char *identity) {
 }
 int fx_native_ui_root_visible(FxNativeUi *u) {
     if(!u || !u->owner)return 0;
-    uint32_t count=0u,revision=0u;
-    FxResult r=fx_ui_snapshot(u->owner,u->pending,FX_UI_CONTROLS,&count,&revision);
-    const FxUiControl *controls=r==FX_OK?u->pending:u->controls;
-    if(r!=FX_OK)count=u->count;
-    for(uint32_t i=0;i<count;++i)if((controls[i].flags&(FX_UI_ROOT|FX_UI_RETIRED))==FX_UI_ROOT)
-        return (controls[i].flags&FX_UI_VISIBLE)!=0u;
-    for(uint32_t i=0;i<count;++i)if((controls[i].flags&(FX_UI_RETIRED|FX_UI_VISIBLE))==FX_UI_VISIBLE)return 1;
-    return count==0u; /* Compatibility with a module's legacy action entry. */
+    /* Use lock-free full-graph presence summary so >16 controls never fail
+     * with FX_BOUNDS on the 16-slot snapshot buffer (P1-19). */
+    uint32_t count=0u;int visible=0;
+    if(fx_ui_presence(u->owner,&count,&visible)==FX_OK)
+        return count==0u?1:visible;
+    for(uint32_t i=0;i<u->count;++i)if((u->controls[i].flags&(FX_UI_ROOT|FX_UI_RETIRED))==FX_UI_ROOT)
+        return (u->controls[i].flags&FX_UI_VISIBLE)!=0u;
+    for(uint32_t i=0;i<u->count;++i)if((u->controls[i].flags&(FX_UI_RETIRED|FX_UI_VISIBLE))==FX_UI_VISIBLE)return 1;
+    return u->count==0u; /* Compatibility with a module's legacy action entry. */
 }
 FxResult fx_native_ui_order_page(FxNativeUi *u,FxNativePage *page) {
     if(!u || !page || !u->owner)return FX_ARGUMENT;

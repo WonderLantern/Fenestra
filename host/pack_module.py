@@ -6,6 +6,9 @@ import struct
 from pathlib import Path
 
 HEADER = 128
+HEADER_EXT_MIN = 144
+HEADER_MAX = 256
+SEG_NOR_DECL = 8
 MEMORY_LIMIT = 64 * 1024 * 1024
 RESIDENT_MEMORY_LIMIT = 128 * 1024 * 1024
 FILE_LIMIT = 64 * 1024 * 1024
@@ -25,13 +28,29 @@ NOR_STUB_WORDS = (
 
 
 from nor_file import build_nor_decl
+from module_header import PORTABLE_IDENTITY, validate_package
 
 
 def _emit_package(segments, relocations, entry: int, firmware: bytes, capabilities: int,
                   *, entry_abi: int, explicit_stacks: bool,
-                  native_stack_bytes=None, user_stack_bytes=None, file_limit: int = FILE_LIMIT) -> bytes:
+                  native_stack_bytes=None, user_stack_bytes=None,
+                  optional_capabilities: int = 0, header_flags: int = 0,
+                  extra_header: bytes = b"", file_limit: int = FILE_LIMIT) -> bytes:
     native = entry_abi == 2
-    table_end = HEADER + len(segments) * 24 + len(relocations) * 16
+    ext = bytearray()
+    if optional_capabilities or header_flags or extra_header:
+        if entry_abi == 0:
+            raise ValueError("extended .wlm headers require v2..v4 (entry_abi >= 1)")
+        extra = bytes(extra_header)
+        if not 0 <= optional_capabilities <= 0xffffffffffffffff or not 0 <= header_flags <= 0xffffffff:
+            raise ValueError("invalid optional_capabilities or header_flags")
+        if len(extra) & 7:
+            raise ValueError("extra_header length must be 8-byte aligned")
+        ext += struct.pack("<QII", optional_capabilities, header_flags, 0) + extra
+        if HEADER + len(ext) > HEADER_MAX:
+            raise ValueError("extended .wlm header exceeds 256 bytes")
+    header_bytes = HEADER + len(ext)
+    table_end = header_bytes + len(segments) * 24 + len(relocations) * 16
     position = table_end
     table = bytearray()
     payload = bytearray()
@@ -39,10 +58,10 @@ def _emit_package(segments, relocations, entry: int, firmware: bytes, capabiliti
         table += struct.pack("<6I", address, position, len(data), memsz, permissions, alignment)
         payload += data
         position += len(data)
-    body = bytes(table) + b"".join(struct.pack("<IIQ", *r) for r in relocations) + bytes(payload)
+    body = bytes(ext) + bytes(table) + b"".join(struct.pack("<IIQ", *r) for r in relocations) + bytes(payload)
     header = bytearray(HEADER)
     header[:8] = b"FENESTRA"
-    struct.pack_into("<4I", header, 8, 4 if native else 3 if explicit_stacks else 2 if entry_abi else 1, HEADER, 1, 1)
+    struct.pack_into("<4I", header, 8, 4 if native else 3 if explicit_stacks else 2 if entry_abi else 1, header_bytes, 1, 1)
     if entry_abi:
         struct.pack_into('<I', header, 116, entry_abi)
     if explicit_stacks:
@@ -69,14 +88,15 @@ def pack_nor_module(firmware: bytes, nor_decls, capabilities: int = 0x10000) -> 
     if decl_addr + len(decl_blob) > MEMORY_LIMIT:
         raise ValueError("NOR declaration exceeds module memory limit")
     segments = [
-        (0, code, len(code), 5, 4096),                 # FX_READ | FX_EXECUTE
-        (decl_addr, decl_blob, len(decl_blob), 1, 4096),  # FX_READ (FND1)
+        (0, code, len(code), 5, 4096),                                # FX_READ | FX_EXECUTE
+        (decl_addr, decl_blob, len(decl_blob), 1 | SEG_NOR_DECL, 4096),  # FX_READ | FX_SEG_NOR_DECL (FND1)
     ]
     return _emit_package(segments, [], 0, firmware, capabilities, entry_abi=1, explicit_stacks=False)
 
 
 def pack(elf: bytes, firmware: bytes, capabilities: int = 0, *, entry_abi: int = 0,
-         native_stack_bytes=None, user_stack_bytes=None, nor_decls=None):
+         native_stack_bytes=None, user_stack_bytes=None, nor_decls=None,
+         optional_capabilities: int = 0, header_flags: int = 0, extra_header: bytes = b""):
     if type(entry_abi) is not int or entry_abi not in (0,1,2):raise ValueError('unsupported module entry ABI')
     native = entry_abi == 2
     memory_limit = RESIDENT_MEMORY_LIMIT if native else MEMORY_LIMIT
@@ -112,6 +132,8 @@ def pack(elf: bytes, firmware: bytes, capabilities: int = 0, *, entry_abi: int =
                 tag, value = struct.unpack_from("<QQ", elf, position)
                 if tag == 1:
                     raise ValueError("shared-library dependencies not supported")
+                if tag in (12, 13, 25, 26, 32):  # DT_INIT, DT_FINI, DT_INIT_ARRAY, DT_FINI_ARRAY, DT_PREINIT_ARRAY
+                    raise ValueError("ELF init/fini constructors are not supported in freestanding modules")
         if ptype != 1 or memsz == 0:
             continue
         if (not pflags & 4 or pflags & ~7 or pflags & 3 == 3 or filesz > memsz or
@@ -129,6 +151,11 @@ def pack(elf: bytes, firmware: bytes, capabilities: int = 0, *, entry_abi: int =
         for b in segments[:i]:
             if a[0] < b[0] + b[2] and b[0] < a[0] + a[2]:
                 raise ValueError("overlapping segments")
+            if a[3] != b[3]:
+                a_lo, a_hi = a[0] & ~4095, (a[0] + a[2] + 4095) & ~4095
+                b_lo, b_hi = b[0] & ~4095, (b[0] + b[2] + 4095) & ~4095
+                if a_lo < b_hi and b_lo < a_hi:
+                    raise ValueError("incompatible segment permissions share a 4 KiB page")
     if entry % 4 or not any(s[3] & 4 and s[0] <= entry and entry + 4 <= s[0] + len(s[1]) for s in segments):
         raise ValueError("entry is not in file-backed executable text")
     relocations = []
@@ -136,6 +163,10 @@ def pack(elf: bytes, firmware: bytes, capabilities: int = 0, *, entry_abi: int =
     for i in range(shcount):
         name, stype, sflags, address, offset, size, link, info, align, entsize = struct.unpack_from(
             "<IIQQQQIIQQ", elf, shoff + i * 64)
+        if stype in (9, 19) and (sflags & 2):  # SHT_REL, SHT_RELR
+            raise ValueError("unsupported SHT_REL/SHT_RELR relocation section; emit standard RELA")
+        if stype in (14, 15, 16) and size:  # SHT_INIT_ARRAY, SHT_FINI_ARRAY, SHT_PREINIT_ARRAY
+            raise ValueError("ELF init/fini array sections are not supported in freestanding modules")
         if stype != 4 or not sflags & 2:
             continue
         if entsize != 24 or size % 24 or offset + size > len(elf):
@@ -162,11 +193,15 @@ def pack(elf: bytes, firmware: bytes, capabilities: int = 0, *, entry_abi: int =
         next_addr = (max(s[0] + s[2] for s in segments) + 4095) & ~4095
         if next_addr + len(decl_blob) > memory_limit:
             raise ValueError("NOR declarations exceed module memory limit")
-        segments.append((next_addr, decl_blob, len(decl_blob), 1, 4096))
-    return _emit_package(segments, relocations, entry, firmware, capabilities,
-                         entry_abi=entry_abi, explicit_stacks=explicit_stacks,
-                         native_stack_bytes=native_stack_bytes, user_stack_bytes=user_stack_bytes,
-                         file_limit=file_limit)
+        segments.append((next_addr, decl_blob, len(decl_blob), 1 | SEG_NOR_DECL, 4096))
+    result = _emit_package(segments, relocations, entry, firmware, capabilities,
+                           entry_abi=entry_abi, explicit_stacks=explicit_stacks,
+                           native_stack_bytes=native_stack_bytes, user_stack_bytes=user_stack_bytes,
+                           optional_capabilities=optional_capabilities, header_flags=header_flags,
+                           extra_header=extra_header, file_limit=file_limit)
+    if not (header_flags & 0x0000FFFF):
+        validate_package(result, firmware, capabilities=capabilities | 0x7f0000)
+    return result
 
 
 def main():
@@ -176,23 +211,31 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("elf", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--firmware-sha256", required=True)
+    parser.add_argument("--firmware-sha256", help="32-byte hex module target identity (defaults to selected --target or portable)")
     parser.add_argument("--capabilities", default="0")
     parser.add_argument('--entry-abi', choices=('legacy','services','native'), default='legacy')
     parser.add_argument('--target', choices=tuple(PROFILES), default='zr-c110')
+    parser.add_argument('--portable', action='store_true', help='pack as portable EL0 service-ABI module')
     parser.add_argument('--native-stack-bytes', type=lambda x: int(x,0))
     parser.add_argument('--user-stack-bytes', type=lambda x: int(x,0))
     parser.add_argument('--nor', action='append', default=[], help='declare external .nor file relative to FENESTRA/')
     args = parser.parse_args()
-    if args.firmware_sha256 != PROFILES[args.target]['module_identity']:
+    if args.portable:
+        if args.entry_abi != 'services' or args.nor:
+            parser.error("--portable requires --entry-abi services and forbids --nor")
+        expected_id = PORTABLE_IDENTITY.hex()
+    else:
+        expected_id = PROFILES[args.target]['module_identity']
+    fw_hex = args.firmware_sha256 or expected_id
+    if fw_hex != expected_id:
         parser.error("module identity differs from selected target")
     try:
-        value = pack(args.elf.read_bytes(), bytes.fromhex(args.firmware_sha256), int(args.capabilities, 0),
+        value = pack(args.elf.read_bytes(), bytes.fromhex(fw_hex), int(args.capabilities, 0),
                      entry_abi={'legacy':0,'services':1,'native':2}[args.entry_abi], native_stack_bytes=args.native_stack_bytes,
                      user_stack_bytes=args.user_stack_bytes, nor_decls=args.nor or None)
     except (OSError, ValueError, struct.error) as exc:
         parser.error(str(exc))
-    if args.target == 'zr-c110':
+    if not args.portable and args.target == 'zr-c110':
         require_module_target(value)
     args.output.write_bytes(value)
     print(json.dumps({"path": str(args.output), "bytes": len(value),

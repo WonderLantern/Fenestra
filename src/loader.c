@@ -32,8 +32,14 @@ FxResult fx_loader_prepare(FxLoader *loader, const FxCardIO *io, const char *pat
         }
         return fx_reject(&loader->runtime, result, loader->card.read_calls);
     }
-    result = fx_module_prepare(package, loader->card.bytes, pin, target,
-                               loader->runtime.verified_capabilities, image, image_capacity, &loader->module);
+    /* fx_card_read already verified full-package SHA-256 == pin on this private
+     * buffer; inspect body + load without repeating whole-file SHA-256 (P0-15). */
+    FxModule inspected;
+    result = fx_module_inspect(package, loader->card.bytes, target,
+                               loader->runtime.verified_capabilities, image_capacity, &inspected);
+    if (result == FX_OK)
+        result = fx_module_load_inspected(package, loader->card.bytes, &inspected,
+                                          image, image_capacity, &loader->module);
     if (result != FX_OK) return fx_reject(&loader->runtime, result, 0u);
     loader->image = image;
     memcpy(loader->package_sha256, pin, 32u);
