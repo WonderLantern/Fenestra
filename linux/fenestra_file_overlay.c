@@ -272,7 +272,7 @@ int main(int argc,char **argv) {
         return fail("paths must be absolute");
     }
     int source=-1,target=-1,root=-1,directory=-1,payload=-1;
-    int directory_mounted=0,file_mounted=0,published=0,result=1;
+    int directory_mounted=0,file_mounted=0,detached=0,published=0,result=1;
     const char *step="open source";
     char root_path[64],directory_path[128]="",file_path[96]="",target_path[64],name[48]="";
     struct stat original,source_stat;
@@ -327,7 +327,6 @@ int main(int argc,char **argv) {
     if(ranges)flags|=MS_NOEXEC;
     if(mount(NULL,file_path,NULL,flags,NULL))goto cleanup;
     step="publish RAM snapshot";
-    int detached=0;
     if(target_mounted) {
         if(umount2(argv[2],MNT_DETACH))goto cleanup;
         detached=1;
