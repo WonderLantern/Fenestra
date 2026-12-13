@@ -13,7 +13,7 @@ typedef struct {
 #define FX_ROUTE_SITE_PTR(s) ((uintptr_t)(s))
 #define FX_ROUTE_ALIAS_PTR(base, idx) ((base) + (idx) * FX_BOOT_PAGE)
 #define FX_ROUTE_WRITE_PTR(alias_base, off) ((alias_base) + (off))
-#define FX_PHASE_ALIAS_ADDR (FX_BOOT_ALIAS_ADDRESS + 0x60000u)
+#define FX_PHASE_ALIAS_ADDR (FX_BOOT_ALIAS_ADDRESS + ((FX_CARD_PAYLOAD_CAPACITY + FX_BOOT_PAGE + 0xffffu) & ~0xffffu))
 #define FX_ROUTE_ALIASES_ADDR (FX_PHASE_ALIAS_ADDR + FX_BOOT_PAGE)
 #define ROUTE_COUNT (sizeof(fx_card_port_routes)/sizeof(fx_card_port_routes[0]))
 #else

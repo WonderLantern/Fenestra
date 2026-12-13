@@ -120,7 +120,7 @@ FxResult fx_modules_discover_accounted(const FxModuleDirectory *io,const uint8_t
         result=inspect_directory_entry(io,item.name,item.bytes,firmware,capabilities,memory,scratch,capacity,&module,descriptor.digest,packages,0);
         if(result==FX_IO || result==FX_CLOSE || result==FX_BUDGET)break;
         if(result!=FX_OK){result=FX_OK;continue;}
-        if((module.required_capabilities & ~(uint64_t)FX_SDK_CAPS) != 0u)continue;
+        if((module.required_capabilities & ~(uint64_t)capabilities) != 0u)continue;
         uint32_t slot;
         result=fx_module_index_add(&found.index,identity,&slot);if(result!=FX_OK)break;
         descriptor.bytes=(uint32_t)item.bytes;descriptor.image_bytes=module.bytes;

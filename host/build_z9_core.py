@@ -66,7 +66,8 @@ def build(firmware,output,*,card_port_inputs=False):
         def array(value):return ','.join(str(b) for b in value)
         (out/'z9_debug_identity.h').write_text(
             'static const unsigned char fx_z9_debug_build[32]={'+array(identity)+'};\n'+
-            'static const unsigned char fx_z9_debug_application[32]={'+array(bytes.fromhex(profile['sha256']))+'};\n')
+            'static const unsigned char fx_z9_debug_application[32]={'+array(bytes.fromhex(profile['sha256']))+'};\n'+
+            'static const unsigned char fx_z9_debug_module[32]={'+array(bytes.fromhex(profile['module_identity']))+'};\n')
         return identity
     debug_identity=write_debug_identity(identity_inputs)
     identity_header=(out/'z9_debug_identity.h').relative_to(ROOT).as_posix()

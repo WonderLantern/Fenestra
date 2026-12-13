@@ -14,14 +14,14 @@ Running `python fenestra.py dist` produces two AnyZCam installation modes under 
   - `zr-fenestra-c110-loader.zplugin` (`Nikon ZR`, `C 1.10`)
   - `z9-fenestra-c532-loader.zplugin` (`Nikon Z9`, `C 5.32`)
 - **Card runtime directory** (`card/FENESTRA/`):
-  - `FENESTRA/BOOT.BIN` — single shared byte-identical `FNB2` Core payload (with IEEE CRC-32) used by both targets
+  - `FENESTRA/BOOT.BIN` — single shared byte-identical `FNB3` Core payload (extensible 24–256 B header + IEEE CRC-32) used by both targets
   - `FENESTRA/PORTS/P_606D61.BIN` (`zr-c110`)
   - `FENESTRA/PORTS/P_6380DE.BIN` (`z9-c532`)
   - Optional `.wlm` modules (target-pinned or `--portable` EL0 modules; keep stems `<= 8` chars for FAT32) and `.nor` overlays
 
 Why card-boot mode is recommended:
 
-1. **Minimal NOR footprint**: touches only **2 × 128 KiB SPI NOR erase units** inside `MAIN` (`0x401fd000..0x401ff000` `<= 8 KiB` loader reservation — currently `5,230` bytes on ZR C1.10 and Z9 C5.32, followed by the `0x401ff000..0x40200000` control page — plus one 4-byte branch at `system_dispatch`), with **zero modifications** to Nikon's `LOADER` partition (`[0x40000000, 0x40160000)`).
+1. **Minimal NOR footprint**: touches only **2 × 128 KiB SPI NOR erase units** inside `MAIN` (`0x401fd000..0x401ff000` `<= 8 KiB` loader reservation — currently `5,334` bytes with `2,858` bytes headroom on ZR C1.10 and Z9 C5.32, followed by the `0x401ff000..0x40200000` control page — plus one 4-byte branch at `system_dispatch`), with **zero modifications** to Nikon's `LOADER` partition (`[0x40000000, 0x40160000)`).
 2. **Card-only upgrades**: updating Fenestra Core, camera Ports, `.wlm` modules, or `.nor` overlays only requires copying files to `FENESTRA/` on the slot 0 (`"A:"`) memory card—no re-flashing required. When updating `BOOT.BIN`, update matching `PORTS/P_<TAG6>.BIN` files from the same build.
 3. **Single-card multi-camera coexistence (exFAT & FAT32, slot 0 `"A:"` exclusive)**: one shared `BOOT.BIN` paired with strict `8.3` per-firmware `<TAG6>` Port and journal filenames (`<TAG6>` = first 6 uppercase hex digits of `application_sha256`) lets one card move between ZR C1.10 and Z9 C5.32 without duplicate Core files or collisions. In dual-card bodies, Fenestra boots exclusively from physical slot 0 (`"A:"`) so slot 1 (`"B:"`) never introduces a competing installation (ordinary dual-card shooting and explicit `"B:"` I/O stay enabled).
 4. **In-camera Safe Format protection (media-cleanup mode)**: on slot 0 (`"A:"`), when `Safe format` is `On` (default, toggleable in the Fenestra menu) and `A:\FENESTRA\` exists (probe errors fail closed rather than falling through), in-camera format (`PrFILE2` `cmd 0x18` and `cmd 0x1e`) wipes only media directories (`A:\DCIM`, `A:\CLIPDATA` on ZR, `A:\MISC`, including read-only locked photos/videos) and verifies/recreates empty `A:\DCIM`, preserving `A:\FENESTRA\` and `A:\SAPPLED.BIN`. It does not rebuild filesystem metadata or partitions; switch `Safe format` to `Off` for true stock formatting. Slot 1 (`"B:"`) and cards confirmed without `A:\FENESTRA\` pass straight through to stock format.

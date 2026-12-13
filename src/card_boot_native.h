@@ -6,10 +6,13 @@
 #ifndef FX_BOOT_CONTROL_ADDRESS
 #define FX_BOOT_CONTROL_ADDRESS 0x401ff000
 #endif
-#define FX_BOOT_DRIVE_ADDRESS   (FX_BOOT_CONTROL_ADDRESS + 16u)
-#define FX_BOOT_STAGE_ADDRESS   (FX_BOOT_CONTROL_ADDRESS + 20u)
-#define FX_BOOT_RESULT_ADDRESS  (FX_BOOT_CONTROL_ADDRESS + 24u)
-#define FX_BOOT_DRIVE_MAGIC     UINT32_C(0x46584400)
+#define FX_BOOT_DRIVE_ADDRESS        (FX_BOOT_CONTROL_ADDRESS + 16u)
+#define FX_BOOT_STAGE_ADDRESS        (FX_BOOT_CONTROL_ADDRESS + 20u)
+#define FX_BOOT_RESULT_ADDRESS       (FX_BOOT_CONTROL_ADDRESS + 24u)
+#define FX_BOOT_LOADER_ABI_ADDRESS   (FX_BOOT_CONTROL_ADDRESS + 28u)
+#define FX_BOOT_LOADER_FLAGS_ADDRESS (FX_BOOT_CONTROL_ADDRESS + 32u)
+#define FX_BOOT_LOADER_ABI           2u
+#define FX_BOOT_DRIVE_MAGIC          UINT32_C(0x46584400)
 #ifndef FX_BOOT_ALIAS_ADDRESS
 #define FX_BOOT_ALIAS_ADDRESS   0x70000000
 #endif
@@ -48,9 +51,11 @@ void fx_card_boot_sync_instructions(void);
  *   +0  : _Atomic uint32_t phase      (0, STARTED=1, SKIPPED=2, HANDED_OFF=3, READY=4)
  *   +4  : _Atomic uint32_t gate       (FX_BOOT_GATE_* bitmask)
  *   +8  : _Atomic uintptr_t port_state (early zero-.bss State* slot for Port)
- *   +16 : _Atomic uint32_t boot_drive (fixed slot 0 compat field: FX_BOOT_DRIVE_MAGIC | 'A')
+ *   +16 : _Atomic uint32_t boot_drive (fixed slot 0 compat field: FX_BOOT_DRIVE_MAGIC | drive)
  *   +20 : _Atomic uint32_t core_stage (FX_BOOT_STAGE_*: distinguishes entry return vs Port install)
- *   +24 : _Atomic uint32_t core_result (FxResult recorded at core_stage; 0 = FX_OK) */
+ *   +24 : _Atomic uint32_t core_result (FxResult recorded at core_stage; 0 = FX_OK)
+ *   +28 : _Atomic uint32_t loader_abi (FX_BOOT_LOADER_ABI = 2u; 0 on pre-negotiation loaders)
+ *   +32 : _Atomic uint32_t loader_flags (FX_CARD_BOOT_FLAG_* capability mask) */
 enum {
     FX_BOOT_GATE_AFTER = 1u,
     FX_BOOT_GATE_ATTACHED = 2u,

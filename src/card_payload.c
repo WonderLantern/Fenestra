@@ -16,8 +16,15 @@ uint32_t fx_card_payload_crc32(const void *data,uint32_t bytes) {
     return ~crc32_step(UINT32_C(0xffffffff),data,bytes);
 }
 
+uint32_t fx_card_payload_file_crc32(const void *file,uint32_t file_bytes) {
+    const uint8_t *p=(const uint8_t *)file;
+    if(!p || file_bytes<FX_CARD_PAYLOAD_HEADER_BYTES)return 0u;
+    uint32_t crc=crc32_step(UINT32_C(0xffffffff),p,20u);
+    return ~crc32_step(crc,p+FX_CARD_PAYLOAD_HEADER_BYTES,file_bytes-FX_CARD_PAYLOAD_HEADER_BYTES);
+}
+
 uint32_t fx_card_payload_header_crc32(const FxCardPayloadHeader *header,const void *image) {
-    uint32_t crc=crc32_step(UINT32_C(0xffffffff),header,16u);
+    uint32_t crc=crc32_step(UINT32_C(0xffffffff),header,20u);
     return ~crc32_step(crc,image,header->image_bytes);
 }
 
@@ -25,12 +32,18 @@ FxResult fx_card_payload_parse(const void *file,uint32_t bytes,uint32_t capacity
     if(!file || !out || bytes<sizeof(*out))return FX_ARGUMENT;
     FxCardPayloadHeader header;
     memcpy(&header,file,sizeof(header));
-    if(header.magic!=FX_CARD_PAYLOAD_MAGIC || header.header_bytes!=sizeof(header))return FX_INTEGRITY;
-    if(header.image_bytes!=bytes-sizeof(header) || header.image_bytes<4u ||
-       header.image_bytes>capacity || (header.entry_offset&3u) || header.entry_offset>header.image_bytes-4u)
-        return FX_BOUNDS;
-    if(fx_card_payload_header_crc32(&header,(const uint8_t *)file+sizeof(header))!=header.crc32)
+    if(header.magic!=FX_CARD_PAYLOAD_MAGIC ||
+       header.header_bytes<sizeof(header) || header.header_bytes>FX_CARD_PAYLOAD_HEADER_MAX ||
+       (header.header_bytes&3u))
         return FX_INTEGRITY;
+    if(header.header_bytes>bytes || header.image_bytes!=bytes-header.header_bytes ||
+       header.image_bytes<4u || header.image_bytes>capacity ||
+       (header.entry_offset&3u) || header.entry_offset>header.image_bytes-4u)
+        return FX_BOUNDS;
+    if(fx_card_payload_file_crc32(file,bytes)!=header.crc32)
+        return FX_INTEGRITY;
+    if((header.flags&FX_CARD_PAYLOAD_FLAG_MANDATORY_MASK)!=0u)
+        return FX_CAPABILITY;
     *out=header;
     return FX_OK;
 }
@@ -80,7 +93,7 @@ FxResult fx_card_boot_read(const FxCardBootIO *io,const char *path,uint32_t mini
     uint32_t mount_timeout,uint32_t load_timeout,
     FxResult (*accept)(void *,const void *,uint32_t),void *context) {
     if(!io || !path || !minimum || minimum>maximum ||
-       maximum>FX_CARD_PAYLOAD_CAPACITY+FX_CARD_PAYLOAD_HEADER_BYTES ||
+       maximum>FX_CARD_PAYLOAD_CAPACITY+FX_CARD_PAYLOAD_HEADER_MAX ||
        !mount_timeout || !load_timeout || !io->mount_state || !io->clock_ms || !io->wait_ms ||
        !io->allocate || !io->release || !accept || !io->files.open || !io->files.read || !io->files.close)
         return FX_ARGUMENT;

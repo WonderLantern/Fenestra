@@ -4,7 +4,7 @@
 
 | Layer | Responsibilities | Main sources |
 | --- | --- | --- |
-| Card loader | Early-boot card-mount barrier, slot 0 (`"A:"`) exclusive load, `FNB2` CRC-32 check, DDR arena backing, payload staging (`0x401fd000..0x401ff000`, `<= 8 KiB`; per-model customization allowed) | `src/card_boot_*.c`, `host/build_card_loader.py` |
+| Card loader | Early-boot card-mount barrier, slot 0 (`"A:"`) exclusive load, `FNB3` extensible header + CRC-32 check, DDR arena backing, runtime handoff negotiation (`FxCardPayloadBoot` + control page `+28/+32`), payload staging (`0x401fd000..0x401ff000`, `<= 8 KiB`; per-model customization allowed) | `src/card_boot_*.c`, `host/build_card_loader.py` |
 | Core | Camera-agnostic module format, state machines, accounting, messages, scheduling (kept frozen across EXPEED 7 ports; payload arena `0x401a0000..0x401fd000`) | `src/module.c`, `src/services.c`, `src/module_manager.c`, `src/core_port.c` |
 | Common native adapters | Binding registry, native calls, UI, display, tasks, memory, USB Debug binary loader (`op=9`) | `src/platform_native.c`, `src/native_*.c` |
 | Platform Port | Unrestricted per-target ABI, addresses, event IDs, page layouts, Safe Format hooks, `DataService` NVM persistence guard, module-catalog FAT32 `8.3` shim | `host/platform_profiles.py`, `src/platform/`, `src/card_safe_format.c`, `src/nvm_guard.c`, `include/fenestra_port_card_shim.h` |

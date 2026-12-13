@@ -41,74 +41,94 @@ FxResult fx_core_port_validate(const void *data,uint32_t bytes,uintptr_t base,
 #include "card_boot_native.h"
 #include <stdatomic.h>
 
+#ifndef FX_NATIVE_PORT_REF
 extern const FxCorePort __fx_native_port;
+#define FX_NATIVE_PORT_REF __fx_native_port
+#endif
 
-#define CORE_STAGE_W ((_Atomic uint32_t *)(uintptr_t)(FX_BOOT_ALIAS_ADDRESS + 20u))
-#define CORE_RESULT_W ((_Atomic uint32_t *)(uintptr_t)(FX_BOOT_ALIAS_ADDRESS + 24u))
-
-static void record_boot_status(uint32_t stage,FxResult result) {
-    atomic_store_explicit(CORE_STAGE_W,stage,memory_order_release);
-    atomic_store_explicit(CORE_RESULT_W,(uint32_t)result,memory_order_release);
+static void record_boot_status(uintptr_t control_alias,uint32_t stage,FxResult result) {
+    atomic_store_explicit((_Atomic uint32_t *)(control_alias + 20u),stage,memory_order_release);
+    atomic_store_explicit((_Atomic uint32_t *)(control_alias + 24u),(uint32_t)result,memory_order_release);
 }
 
 typedef struct {
     const FxCardPayloadBoot *boot;
+    uintptr_t arena_base;
+    uintptr_t control_alias;
     uint8_t digest[32];
 } CoreLoad;
 
 static FxResult publish(void *context,const void *data,uint32_t bytes) {
     const CoreLoad *load=context;
-    uintptr_t base=(uintptr_t)&__fx_native_port;
-    record_boot_status(FX_BOOT_STAGE_PORT_VALIDATE,FX_OK);
+    uintptr_t base=(uintptr_t)&FX_NATIVE_PORT_REF;
+    record_boot_status(load->control_alias,FX_BOOT_STAGE_PORT_VALIDATE,FX_OK);
     FxResult result=fx_core_port_validate(data,bytes,base,load->boot->application,load->digest);
-    if(result!=FX_OK){record_boot_status(FX_BOOT_STAGE_PORT_VALIDATE,result);return result;}
-    record_boot_status(FX_BOOT_STAGE_PORT_COPY,FX_OK);
-    result=load->boot->copy((uint32_t)(base-FX_CARD_PAYLOAD_ADDRESS),data,bytes);
-    if(result!=FX_OK){record_boot_status(FX_BOOT_STAGE_PORT_COPY,result);return result;}
-    record_boot_status(FX_BOOT_STAGE_PORT_INSTALL,FX_OK);
-    result=((FxResult (*)(void))(uintptr_t)__fx_native_port.install)();
-    if(result!=FX_OK){record_boot_status(FX_BOOT_STAGE_PORT_INSTALL,result);return result;}
-    record_boot_status(FX_BOOT_STAGE_PORT_ATTACH,FX_OK);
-    result=((FxResult (*)(void))(uintptr_t)__fx_native_port.attach)();
+    if(result!=FX_OK){record_boot_status(load->control_alias,FX_BOOT_STAGE_PORT_VALIDATE,result);return result;}
+    record_boot_status(load->control_alias,FX_BOOT_STAGE_PORT_COPY,FX_OK);
+    result=load->boot->copy((uint32_t)(base-load->arena_base),data,bytes);
+    if(result!=FX_OK){record_boot_status(load->control_alias,FX_BOOT_STAGE_PORT_COPY,result);return result;}
+    record_boot_status(load->control_alias,FX_BOOT_STAGE_PORT_INSTALL,FX_OK);
+    result=((FxResult (*)(void))(uintptr_t)FX_NATIVE_PORT_REF.install)();
+    if(result!=FX_OK){record_boot_status(load->control_alias,FX_BOOT_STAGE_PORT_INSTALL,result);return result;}
+    record_boot_status(load->control_alias,FX_BOOT_STAGE_PORT_ATTACH,FX_OK);
+    result=((FxResult (*)(void))(uintptr_t)FX_NATIVE_PORT_REF.attach)();
     if(result==FX_TIMEOUT || result==FX_INTERRUPTED) {
-        record_boot_status(FX_BOOT_STAGE_ATTACH_DEFERRED,result);
+        record_boot_status(load->control_alias,FX_BOOT_STAGE_ATTACH_DEFERRED,result);
         return result;
     }
-    if(result!=FX_OK){record_boot_status(FX_BOOT_STAGE_PORT_ATTACH,result);return result;}
-    record_boot_status(FX_BOOT_STAGE_COMPLETE,FX_OK);
+    if(result!=FX_OK){record_boot_status(load->control_alias,FX_BOOT_STAGE_PORT_ATTACH,result);return result;}
+    record_boot_status(load->control_alias,FX_BOOT_STAGE_COMPLETE,FX_OK);
     return FX_OK;
 }
 
 void fx_universal_core_start(const FxCardPayloadBoot *boot) {
-    uint32_t offset=(uint32_t)((uintptr_t)&__fx_native_port-FX_CARD_PAYLOAD_ADDRESS);
-    record_boot_status(FX_BOOT_STAGE_CORE_ENTERED,FX_OK);
-    if(!boot || boot->abi!=FX_CARD_PAYLOAD_ABI || boot->bytes<sizeof(*boot) ||
-       !boot->copy || !boot->application || !boot->target || !boot->target[0] ||
-       !boot->image_bytes || boot->image_bytes>offset || boot->capacity<=offset) {
-        record_boot_status(FX_BOOT_STAGE_CORE_ENTERED,FX_ARGUMENT);
+    uintptr_t control_alias=FX_BOOT_ALIAS_ADDRESS;
+    uintptr_t control_ro=FX_BOOT_CONTROL_ADDRESS;
+    uintptr_t arena_base=FX_CARD_PAYLOAD_ADDRESS;
+    char boot_drive='A';
+    if(boot && boot->bytes>=sizeof(*boot)) {
+        if(boot->alias_address)control_alias=(uintptr_t)boot->alias_address;
+        if(boot->control_address)control_ro=(uintptr_t)boot->control_address;
+        if(boot->arena_address)arena_base=(uintptr_t)boot->arena_address;
+        if(boot->boot_drive>=(uint32_t)'A' && boot->boot_drive<=(uint32_t)'Z')
+            boot_drive=(char)boot->boot_drive;
+    }
+    record_boot_status(control_alias,FX_BOOT_STAGE_CORE_ENTERED,FX_OK);
+    uintptr_t port_base=(uintptr_t)&FX_NATIVE_PORT_REF;
+    if(port_base<=arena_base || (port_base-arena_base)>UINT32_MAX) {
+        record_boot_status(control_alias,FX_BOOT_STAGE_CORE_ENTERED,FX_BOUNDS);
         return;
     }
-    #define PORT_DIRECTORY "A:\\FENESTRA\\PORTS\\"
-    char path[64]=PORT_DIRECTORY;
-    uint32_t end=sizeof(PORT_DIRECTORY)-1u;
-    #undef PORT_DIRECTORY
+    uint32_t offset=(uint32_t)(port_base-arena_base);
+    if(!boot || boot->abi!=FX_CARD_PAYLOAD_ABI || boot->bytes<FX_CARD_BOOT_V1_BYTES ||
+       !boot->copy || !boot->application || !boot->target || !boot->target[0] ||
+       !boot->image_bytes || boot->image_bytes>offset || boot->capacity<=offset) {
+        record_boot_status(control_alias,FX_BOOT_STAGE_CORE_ENTERED,FX_ARGUMENT);
+        return;
+    }
+    #define PORT_SUBDIR ":\\FENESTRA\\PORTS\\"
+    char path[64];
+    path[0]=boot_drive;
+    memcpy(path+1u,PORT_SUBDIR,sizeof(PORT_SUBDIR)-1u);
+    uint32_t end=1u+(uint32_t)(sizeof(PORT_SUBDIR)-1u);
+    #undef PORT_SUBDIR
     for(const char *p=boot->target;*p;++p) {
         if(end>sizeof(path)-sizeof(".BIN")-1u) {
-            record_boot_status(FX_BOOT_STAGE_CORE_ENTERED,FX_BOUNDS);
+            record_boot_status(control_alias,FX_BOOT_STAGE_CORE_ENTERED,FX_BOUNDS);
             return;
         }
         path[end++]=*p;
     }
     memcpy(path+end,".BIN",sizeof(".BIN"));
-    CoreLoad load={.boot=boot};
-    fx_sha256((const void *)(uintptr_t)FX_CARD_PAYLOAD_ADDRESS,boot->image_bytes,load.digest);
-    record_boot_status(FX_BOOT_STAGE_PORT_READ,FX_OK);
+    CoreLoad load={.boot=boot,.arena_base=arena_base,.control_alias=control_alias};
+    fx_sha256((const void *)arena_base,boot->image_bytes,load.digest);
+    record_boot_status(control_alias,FX_BOOT_STAGE_PORT_READ,FX_OK);
     FxResult result=fx_card_boot_read(boot->io,path,sizeof(FxCorePort)+8u,boot->capacity-offset,
                                       25u,5000u,publish,&load);
     if(result!=FX_OK && atomic_load_explicit(
-           (const _Atomic uint32_t *)(uintptr_t)FX_BOOT_STAGE_ADDRESS,memory_order_acquire)
+           (const _Atomic uint32_t *)(control_ro + 20u),memory_order_acquire)
            ==FX_BOOT_STAGE_PORT_READ) {
-        record_boot_status(FX_BOOT_STAGE_PORT_READ,result);
+        record_boot_status(control_alias,FX_BOOT_STAGE_PORT_READ,result);
     }
 }
 #endif

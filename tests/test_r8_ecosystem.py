@@ -13,11 +13,14 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'host'))
 
+import build_card_loader
 import build_dist
+import card_payload
 import export_sdk
 import module_manifest
 import platform_profiles
 import ptp_contract
+import ptp_identity
 
 
 def _compiler() -> str:
@@ -399,16 +402,31 @@ int main(void) {
         _compile_and_run(self, 'r8-road02-', ['src/frame_broker.c', 'src/memory.c'], fixture)
 
     def test_road03_hud_layout_compiler_and_input(self):
-        """ROAD-03: interactive shooting HUD layer compilation, clipping, touch hit-testing, dial & revision fences."""
+        """ROAD-03 + COMPAT-07: HUD compilation passes real fx_scene_validate() including edge IMAGE, scale>32, and bg off."""
         fixture = r'''
 #include "fenestra_hud.h"
+#include "fenestra_scene.h"
 #include <assert.h>
 #include <string.h>
+
+FxResult fx_platform_module_transfer(FxPlatformOwner *o, uint64_t a, void *b, uint32_t n, uint32_t w) {
+    (void)o; (void)a; (void)b; (void)n; (void)w; return FX_OK;
+}
 
 int main(void) {
     FxHudDocument doc;
     assert(fx_hud_init(&doc, 0u, 480u) == FX_ARGUMENT);
     assert(fx_hud_init(&doc, 720u, 480u) == FX_OK);
+    /* COMPAT-07: default init and clear_enabled=0 still produce a leading FX_SCENE_CLEAR passing fx_scene_validate(). */
+    {
+        FxSceneCommand min_cmds[8];
+        uint32_t min_n = 0u;
+        fx_hud_set_background(&doc, 0, 0x123456u);
+        assert(fx_hud_compile(&doc, min_cmds, 8u, &min_n) == FX_OK);
+        assert(min_n == 1u && min_cmds[0].kind == FX_SCENE_CLEAR && min_cmds[0].rgb == 0u);
+        FxScene min_scene = {720u, 480u, 8u, min_n, min_cmds, 0, 0u, 0u};
+        assert(fx_scene_validate(&min_scene) == FX_OK);
+    }
     fx_hud_set_background(&doc, 1, 0x000000u);
 
     /* Insert widgets out of layer order to verify deterministic z-ordering. */
@@ -466,10 +484,22 @@ int main(void) {
     img.id = 23u;
     img.kind = FX_HUD_IMAGE;
     img.layer = FX_HUD_LAYER_METERS;
-    img.x = 120u; img.y = 200u; img.w = 32u; img.h = 32u;
+    img.x = 700u; img.y = 460u; img.w = 64u; img.h = 64u; /* overhangs 720x480; clips to 20x20 (COMPAT-07) */
     img.flags = FX_HUD_FLAG_VISIBLE;
     img.value = 64u;
     assert(fx_hud_upsert(&doc, &img) == FX_OK);
+
+    /* Label with scale > 32 must clamp to 32 so fx_scene_validate() accepts it (COMPAT-07). */
+    FxHudWidget big_lbl;
+    memset(&big_lbl, 0, sizeof(big_lbl));
+    big_lbl.id = 24u;
+    big_lbl.kind = FX_HUD_LABEL;
+    big_lbl.layer = FX_HUD_LAYER_METERS;
+    big_lbl.x = 0u; big_lbl.y = 100u; big_lbl.scale = 64u;
+    big_lbl.flags = FX_HUD_FLAG_VISIBLE;
+    big_lbl.fg_rgb = 0x00ffccu;
+    strcpy(big_lbl.label, "A");
+    assert(fx_hud_upsert(&doc, &big_lbl) == FX_OK);
 
     /* Overlapping lower-layer button under alert_btn */
     FxHudWidget lower_btn = alert_btn;
@@ -478,7 +508,7 @@ int main(void) {
     strcpy(lower_btn.label, "ISO");
     assert(fx_hud_upsert(&doc, &lower_btn) == FX_OK);
 
-    /* Compile onto FxSceneCommand buffer and check order + clipping + tight capacity */
+    /* Compile onto FxSceneCommand buffer and check order + clipping + tight capacity + real fx_scene_validate() */
     FxSceneCommand cmds[256];
     uint32_t count = 0u;
     assert(fx_hud_compile(&doc, cmds, 2u, &count) == FX_BOUNDS);
@@ -487,11 +517,26 @@ int main(void) {
     assert(cmds[0].kind == FX_SCENE_CLEAR);
     /* Underlay must emit right after CLEAR and be clipped to viewport width 720 */
     assert(cmds[1].kind == FX_SCENE_RECT && cmds[1].rgb == 0x112233u && cmds[1].glyph == 720u);
-    /* Verify IMAGE emitted */
-    int saw_image = 0;
-    for (uint32_t i = 0u; i < count; ++i)
-        if (cmds[i].kind == FX_SCENE_IMAGE && cmds[i].rgb == 64u) saw_image = 1;
-    assert(saw_image == 1);
+    /* Verify IMAGE emitted and clipped to 20x20, and oversized glyph scale clamped to 32 */
+    int saw_image = 0, saw_clamped_glyph = 0;
+    for (uint32_t i = 0u; i < count; ++i) {
+        if (cmds[i].kind == FX_SCENE_IMAGE && cmds[i].rgb == 64u) {
+            assert(cmds[i].glyph == 20u && cmds[i].scale == 20u);
+            saw_image = 1;
+        }
+        if (cmds[i].kind == FX_SCENE_GLYPH && cmds[i].glyph == 'A' && cmds[i].rgb == 0x00ffccu) {
+            assert(cmds[i].scale == 32u);
+            saw_clamped_glyph = 1;
+        }
+    }
+    assert(saw_image == 1 && saw_clamped_glyph == 1);
+    /* Validate full compiled HUD through real src/scene.c fx_scene_validate(). */
+    uint8_t img_blob[256];
+    memset(img_blob, 0, sizeof(img_blob));
+    FxSceneImage desc = {4u, 4u, 16u, FX_SCENE_RGBA8, 96u, 0u};
+    memcpy(img_blob + 64u, &desc, sizeof(desc));
+    FxScene scene = {720u, 480u, 256u, count, cmds, img_blob, sizeof(img_blob), sizeof(img_blob)};
+    assert(fx_scene_validate(&scene) == FX_OK);
 
     /* Touch hit-test in overlapping zone MUST pick topmost layer (alert_btn = 40) */
     FxHudAction act;
@@ -535,7 +580,7 @@ int main(void) {
     return 0;
 }
 '''
-        _compile_and_run(self, 'r8-road03-', ['src/hud.c', 'src/memory.c'], fixture)
+        _compile_and_run(self, 'r8-road03-', ['src/hud.c', 'src/scene.c', 'src/memory.c'], fixture)
 
     def test_build10_centralized_target_descriptors_and_day0_extensibility(self):
         """BUILD-10: host scripts resolve targets from PROFILES descriptors; synthetic Day-0 target works without script edits."""
@@ -758,6 +803,292 @@ int main(void) {
         codes = {e['code'] for e in res_bad['errors']}
         self.assertTrue({'CONFLICT', 'DEPENDENCY_CYCLE', 'SDK_VERSION_INCOMPATIBLE', 'MISSING_CAPABILITIES'} <= codes, codes)
         self.assertIn('FAT32_LONG_STEM', {w['code'] for w in res_bad['warnings']})
+
+    def test_compat_loader_handoff_core_port_and_day0_profile(self):
+        """COMPAT-01 / COMPAT-03: FxCardPayloadBoot v2 runtime layout/drive negotiation, v1 prefix compat, and Day-0 ddr_range."""
+        cc = _compiler()
+        build = ROOT / 'build'
+        build.mkdir(exist_ok=True)
+        fixture = r'''
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <string.h>
+#include "fenestra_core_port.h"
+static struct { uint8_t core[4096]; FxCorePort port; } g_arena;
+static uint8_t g_ctrl[4096] __attribute__((aligned(4096)));
+#define FX_UNIVERSAL_CORE 1
+#undef FX_BOOT_CONTROL_ADDRESS
+#undef FX_BOOT_ALIAS_ADDRESS
+#undef FX_CARD_PAYLOAD_ADDRESS
+#define FX_BOOT_CONTROL_ADDRESS ((uintptr_t)g_ctrl)
+#define FX_BOOT_ALIAS_ADDRESS ((uintptr_t)g_ctrl)
+#define FX_CARD_PAYLOAD_ADDRESS ((uintptr_t)g_arena.core)
+#define FX_NATIVE_PORT_REF (g_arena.port)
+#include "core_port.c"
+
+static char g_opened[64];
+static uint8_t g_scratch[4096];
+static FxCardMountState m_mount(void *c) { (void)c; return FX_CARD_MOUNT_READY; }
+static uint64_t m_clock(void *c) { (void)c; return 0u; }
+static FxResult m_wait(void *c, uint32_t ms) { (void)c; (void)ms; return FX_OK; }
+static void *m_alloc(void *c, uint32_t n) { (void)c; return n <= sizeof(g_scratch) ? g_scratch : 0; }
+static void m_free(void *c, void *p) { (void)c; (void)p; }
+static int32_t m_open(void *c, const char *path, uint32_t mode) {
+    (void)c; (void)mode;
+    memset(g_opened, 0, sizeof(g_opened));
+    strncpy(g_opened, path, sizeof(g_opened) - 1u);
+    return (int32_t)UINT32_C(0x80000010); /* FX_EMPTY after verifying exact path */
+}
+static uint32_t m_read(void *c, int32_t fd, void *b, uint32_t m, uint32_t *a) { (void)c; (void)fd; (void)b; (void)m; *a = 0u; return 0u; }
+static uint32_t m_close(void *c, int32_t fd) { (void)c; (void)fd; return 0u; }
+static FxResult m_copy(uint32_t off, const void *d, uint32_t n) { (void)off; (void)d; (void)n; return FX_OK; }
+
+int main(void) {
+    const uint8_t app_sha[32] = {1u};
+    const FxCardBootIO io = {
+        .mount_state = m_mount, .clock_ms = m_clock, .wait_ms = m_wait,
+        .allocate = m_alloc, .release = m_free,
+        .files = {.open = m_open, .read = m_read, .close = m_close},
+        .missing_file_error = UINT32_C(0x80000010),
+    };
+    /* 1. v2 88-byte handoff with custom boot_drive='B' and custom control page */
+    uint8_t custom_ctrl[4096];
+    memset(custom_ctrl, 0, sizeof(custom_ctrl));
+    memset(g_ctrl, 0, sizeof(g_ctrl));
+    FxCardPayloadBoot boot = {
+        .abi = FX_CARD_PAYLOAD_ABI, .bytes = (uint32_t)sizeof(boot),
+        .io = &io, .target = "P_DAY0", .application = app_sha,
+        .image_bytes = 64u, .capacity = 8192u, .copy = m_copy,
+        .loader_abi = FX_BOOT_LOADER_ABI,
+        .loader_flags = FX_CARD_BOOT_FLAG_EARLY_BARRIER | FX_CARD_BOOT_FLAG_FNB3_EXT_HDR,
+        .arena_address = (uint64_t)(uintptr_t)g_arena.core,
+        .control_address = (uint64_t)(uintptr_t)custom_ctrl,
+        .alias_address = (uint64_t)(uintptr_t)custom_ctrl,
+        .boot_drive = (uint32_t)'B',
+    };
+    fx_universal_core_start(&boot);
+    assert(!strcmp(g_opened, "B:\\FENESTRA\\PORTS\\P_DAY0.BIN"));
+    assert(atomic_load((_Atomic uint32_t *)(custom_ctrl + 20u)) == FX_BOOT_STAGE_PORT_READ);
+    assert(atomic_load((_Atomic uint32_t *)(custom_ctrl + 24u)) == (uint32_t)FX_EMPTY);
+    assert(atomic_load((_Atomic uint32_t *)(g_ctrl + 20u)) == 0u);
+
+    /* 2. v1 48-byte prefix handoff falls back cleanly to drive 'A' and default control page */
+    memset(g_ctrl, 0, sizeof(g_ctrl));
+    memset(g_opened, 0, sizeof(g_opened));
+    boot.bytes = FX_CARD_BOOT_V1_BYTES;
+    fx_universal_core_start(&boot);
+    assert(!strcmp(g_opened, "A:\\FENESTRA\\PORTS\\P_DAY0.BIN"));
+    assert(atomic_load((_Atomic uint32_t *)(g_ctrl + 20u)) == FX_BOOT_STAGE_PORT_READ);
+    assert(atomic_load((_Atomic uint32_t *)(g_ctrl + 24u)) == (uint32_t)FX_EMPTY);
+
+    /* 3. Truncated boot.bytes < FX_CARD_BOOT_V1_BYTES fails closed with FX_ARGUMENT */
+    memset(g_ctrl, 0, sizeof(g_ctrl));
+    boot.bytes = FX_CARD_BOOT_V1_BYTES - 4u;
+    fx_universal_core_start(&boot);
+    assert(atomic_load((_Atomic uint32_t *)(g_ctrl + 20u)) == FX_BOOT_STAGE_CORE_ENTERED);
+    assert(atomic_load((_Atomic uint32_t *)(g_ctrl + 24u)) == (uint32_t)FX_ARGUMENT);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='compat-handoff-', dir=build) as tmp:
+            folder = Path(tmp)
+            src = folder / 'fixture.c'
+            src.write_text('#define _CRT_SECURE_NO_WARNINGS\n' + fixture, encoding='ascii')
+            exe = folder / 'fixture.exe'
+            cmd = [
+                cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                '-I', 'include', '-I', 'src', 'src/card_payload.c', 'src/sha256.c', 'src/memory.c',
+                str(src), '-o', str(exe),
+            ]
+            built = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=120)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            ran = subprocess.run([str(exe)], cwd=ROOT, capture_output=True, text=True, timeout=30)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+
+            # Day-0 build_card_loader.native_inputs accepts non-'A' boot_drive + custom ddr_range and rejects invalid values.
+            from displaced import SITES
+            prof = json.loads(json.dumps(platform_profiles.PROFILES['z9-c532']))
+            prof['boot_drive'] = 'B'
+            prof['ddr_range'] = [0xa00000000, 0xb00000000]
+            [site] = [a for sym, a in SITES['z9-c532'].items() if sym.endswith('_system_original')]
+            probe, lookup, status = prof['card_boot_hooks']
+            max_off = max(site, probe + 20, build_card_loader.RESERVATION_END) - platform_profiles.BASE
+            fake_orig = bytearray(max_off + 64)
+            # Valid pre-indexed stp x29, x30, [sp, #-16]! at site; BL lookup at probe; BL status at probe+16.
+            fake_orig[site - platform_profiles.BASE:site - platform_profiles.BASE + 4] = (0xa9bf7bfd).to_bytes(4, 'little')
+            fake_orig[probe - platform_profiles.BASE:probe - platform_profiles.BASE + 4] = build_card_loader.branch(probe, lookup, True)
+            fake_orig[probe + 16 - platform_profiles.BASE:probe + 20 - platform_profiles.BASE] = build_card_loader.branch(probe + 16, status, True)
+            out_hdr = folder / 'day0_hdr'
+            out_hdr.mkdir()
+            build_card_loader.native_inputs('z9-c532', prof, bytes(fake_orig), out_hdr)
+            hdr_text = (out_hdr / 'card_boot_profile.h').read_text(encoding='ascii')
+            self.assertIn("#define FX_BOOT_DRIVE 'B'", hdr_text)
+            self.assertIn('#define FX_BOOT_DDR_MIN UINT64_C(0xa00000000)', hdr_text)
+            self.assertIn('#define FX_BOOT_DDR_MAX UINT64_C(0xb00000000)', hdr_text)
+            self.assertIn('B:\\\\FENESTRA\\\\BOOT.BIN', hdr_text)
+            bad_prof = dict(prof, boot_drive='1')
+            with self.assertRaises(ValueError):
+                build_card_loader.native_inputs('z9-c532', bad_prof, bytes(fake_orig), out_hdr)
+            multi_prof = dict(prof, boot_drives=['A', 'B'])
+            with self.assertRaises(ValueError):
+                build_card_loader.native_inputs('z9-c532', multi_prof, bytes(fake_orig), out_hdr)
+
+    def test_compat_prefix_abi_and_capability_passthrough(self):
+        """COMPAT-04 / COMPAT-05: fx_modules_discover honors caller capability mask; fx_sdk_text_event & FxUiControl prefix rules."""
+        import pack_module
+        fw = bytes([0x42] * 32)
+        custom_cap = 1 << 23  # Valid uint32 bit outside default FX_SDK_CAPS
+        wlm_bytes = pack_module._emit_package(
+            segments=[(0, bytes.fromhex('c0035fd6') + bytes(4092), 4096, 5, 4096)],
+            relocations=[],
+            entry=0,
+            firmware=fw,
+            capabilities=custom_cap,
+            entry_abi=1,
+            explicit_stacks=False,
+        )
+        wlm_hex = ','.join(str(b) for b in wlm_bytes)
+        fixture = f'''
+#include "fenestra_sdk.h"
+#include "fenestra_services.h"
+#include "fenestra_resident.h"
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const uint8_t g_pkg[] = {{{wlm_hex}}};
+static const uint8_t g_fw[32] = {{{','.join(str(b) for b in fw)}}};
+typedef struct {{ int idx; }} DirCtx;
+static FxResult d_open(void *c) {{ ((DirCtx *)c)->idx = 0; return FX_OK; }}
+static FxResult d_next(void *c, FxModuleDirectoryEntry *e) {{
+    DirCtx *d = c;
+    if (d->idx > 0) return FX_EMPTY;
+    ++d->idx;
+    memset(e, 0, sizeof(*e));
+    strcpy(e->name, "accel.wlm");
+    e->bytes = (uint64_t)sizeof(g_pkg);
+    return FX_OK;
+}}
+static FxResult d_close(void *c) {{ (void)c; return FX_OK; }}
+static FxResult d_read(void *c, const char *n, uint8_t *dst, uint32_t cap, uint32_t *out) {{
+    (void)c; (void)n;
+    if (cap < sizeof(g_pkg)) return FX_BOUNDS;
+    memcpy(dst, g_pkg, sizeof(g_pkg));
+    *out = (uint32_t)sizeof(g_pkg);
+    return FX_OK;
+}}
+static void *m_alloc(void *c, uint32_t n) {{ (void)c; return malloc(n); }}
+static void m_free(void *c, void *p) {{ (void)c; free(p); }}
+FxResult fx_extensions_stop(FxPlatformOwner *o) {{ (void)o; return FX_OK; }}
+
+int main(void) {{
+    DirCtx dctx = {{0}};
+    FxModuleDirectory dir = {{&dctx, d_open, d_next, d_close, d_read}};
+    FxIndexMemory mem = {{0, m_alloc, m_free}};
+    uint8_t scratch[16384];
+
+    /* 1. COMPAT-05: default FX_SDK_CAPS rejects bit 23 */
+    FxModuleInventory inv1;
+    memset(&inv1, 0, sizeof(inv1));
+    assert(fx_modules_discover(&dir, g_fw, FX_SDK_CAPS, scratch, sizeof(scratch), &inv1, mem) == FX_OK);
+    assert(inv1.count == 0u);
+    fx_modules_destroy(&inv1);
+
+    /* 2. COMPAT-05: passing FX_SDK_CAPS | (1u<<23) accepts bit 23 instead of silently dropping it */
+    FxModuleInventory inv2;
+    memset(&inv2, 0, sizeof(inv2));
+    assert(fx_modules_discover(&dir, g_fw, FX_SDK_CAPS | (1u << 23), scratch, sizeof(scratch), &inv2, mem) == FX_OK);
+    assert(inv2.count == 1u && inv2.entries[0].required == (1u << 23));
+    fx_modules_destroy(&inv2);
+
+    /* 3. COMPAT-04: fx_sdk_text_event accepts future extended reply (> sizeof(FxUiTextEvent), <= FX_SERVICE_BYTES) */
+    FxServiceReply rep;
+    memset(&rep, 0, sizeof(rep));
+    rep.result = FX_OK;
+    FxUiTextEvent src_ev;
+    memset(&src_ev, 0, sizeof(src_ev));
+    src_ev.event.serial = 9u;
+    src_ev.event.control = 1u;
+    src_ev.event.event = FX_INPUT_TEXT;
+    src_ev.event.value = 2u;
+    strcpy(src_ev.text, "OK");
+    memcpy(rep.data, &src_ev, sizeof(src_ev));
+    rep.bytes = (uint32_t)sizeof(src_ev) + 16u;
+    FxUiTextEvent dst_ev;
+    memset(&dst_ev, 0, sizeof(dst_ev));
+    assert(fx_sdk_text_event(&rep, &dst_ev) == FX_OK);
+    assert(dst_ev.event.serial == 9u && !strcmp(dst_ev.text, "OK"));
+    rep.bytes = (uint32_t)sizeof(src_ev) - 1u;
+    assert(fx_sdk_text_event(&rep, &dst_ev) == FX_EMPTY);
+    rep.bytes = FX_SERVICE_BYTES + 1u;
+    assert(fx_sdk_text_event(&rep, &dst_ev) == FX_EMPTY);
+
+    /* 4. COMPAT-04: FxUiControl PUT accepts FX_UI_CONTROL_V1_BYTES and rejects undersized payloads */
+    static const FxNamedBinding dummy_bind = {{
+        .name = "test.dummy", .kind = FX_BIND_TABLE, .abi = FX_CALL_BYTES,
+        .version = 1u, .flags = FX_BIND_READ, .capabilities = FX_SDK_QUERY,
+        .bytes = 4u, .address = 0x1000u,
+    }};
+    FxPlatform plat;
+    memset(&plat, 0, sizeof(plat));
+    plat.abi = FX_PLATFORM_ABI;
+    plat.count = 1u;
+    plat.bindings = &dummy_bind;
+    plat.model = "Test"; plat.firmware = "1.0";
+    FxPlatformOwner owner;
+    memset(&owner, 0, sizeof(owner));
+    assert(fx_platform_init(&owner, &plat, 1u, 1u, FX_SDK_CAPS) == FX_OK);
+    FxUiControl ctrl;
+    memset(&ctrl, 0, sizeof(ctrl));
+    ctrl.abi = FX_PLATFORM_ABI; ctrl.bytes = FX_UI_CONTROL_V1_BYTES;
+    ctrl.id = 1u; ctrl.kind = FX_UI_ACTION; ctrl.flags = FX_UI_ENABLED | FX_UI_VISIBLE;
+    strcpy(ctrl.label, "Go");
+    FxServiceRequest req;
+    memset(&req, 0, sizeof(req));
+    req.operation = FX_S_UI; req.arg[0] = FX_UI_PUT;
+    req.bytes = FX_UI_CONTROL_V1_BYTES;
+    memcpy(req.data, &ctrl, FX_UI_CONTROL_V1_BYTES);
+    assert(fx_platform_dispatch(&owner, &req, &rep) == FX_OK);
+    req.bytes = FX_UI_CONTROL_V1_BYTES - 4u;
+    assert(fx_platform_dispatch(&owner, &req, &rep) == FX_ARGUMENT);
+    return 0;
+}}
+'''
+        _compile_and_run(
+            self, 'compat-abi-',
+            ['src/services.c', 'src/module.c', 'src/module_load_buffer.c', 'src/sha256.c', 'src/memory.c',
+             'src/platform.c', 'src/native_call.c', 'src/binding_store.c',
+             'src/slot_pool.c', 'src/capacity.c', 'src/accounting.c', 'src/ui_document.c', 'src/text_fit.c'],
+            fixture,
+        )
+
+    def test_compat_ptp_identity_forward_reserved_bytes(self):
+        """COMPAT-09: host FXI1 parser ignores future reserved metadata bytes while rejecting invalid headers/digests."""
+        import struct
+        raw = bytearray(256)
+        raw[0:4] = b'FXI1'
+        struct.pack_into('<10I', raw, 4, 1, 256, 2, 1, 1, 1, 1 << (ptp_identity.IDENTITY_OPERATION - 1), 532, 1, 3)
+        # Populate future reserved slots [44:64] and [240:256] with non-zero bytes.
+        raw[44:48] = b'\x01\x02\x03\x04'
+        raw[240:244] = b'\xaa\xbb\xcc\xdd'
+        raw[64:96] = bytes([0x11] * 32)
+        raw[96:128] = bytes([0x22] * 32)
+        raw[128:160] = bytes([0x33] * 32)
+        raw[160:168] = b'Nikon Z9'
+        raw[208:214] = b'C 5.32'
+        parsed = ptp_identity.parse_identity(bytes(raw))
+        self.assertEqual(parsed['model'], 'Nikon Z9')
+        self.assertEqual(parsed['firmware'], 'C 5.32')
+        self.assertEqual(parsed['application_sha256'], '11' * 32)
+        self.assertEqual(parsed['module_target_sha256'], '22' * 32)
+        # Bad magic or missing capability still fails closed.
+        bad = bytearray(raw); bad[0:4] = b'FXI2'
+        with self.assertRaises(ValueError):
+            ptp_identity.parse_identity(bytes(bad))
+        bad_cap = bytearray(raw); struct.pack_into('<I', bad_cap, 28, 0)
+        with self.assertRaises(ValueError):
+            ptp_identity.parse_identity(bytes(bad_cap))
 
 
 if __name__ == '__main__':

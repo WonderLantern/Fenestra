@@ -8,7 +8,7 @@
 #define FN(a,t) ((t)(uintptr_t)(a))
 #define CAPS ((1u<<(FX_PTP_STATUS-1u))|(1u<<(FX_PTP_ECHO-1u))|(1u<<(FX_PTP_IDENTITY-1u))|(1u<<(FX_PTP_RTOS_MONITOR-1u))|(1u<<(FX_PTP_LINUX_BRIDGE-1u)))
 static const FxPtpIdentity identity={532u,CAPS,3u|FX_PTP_FLAG_CONTROL,"Nikon Z9","C 5.32",
-    fx_z9_debug_application,fx_z9_debug_application,fx_z9_debug_build};
+    fx_z9_debug_application,fx_z9_debug_module,fx_z9_debug_build};
 extern const FxNativePtpDescriptor *fx_z9_ptp_original_lookup(uint32_t);
 extern void fx_z9_ptp_original_session(uint32_t);
 extern uint32_t fx_z9_ptp_original_operations(uint8_t *,uint32_t,const uint8_t *);

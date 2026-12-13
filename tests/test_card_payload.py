@@ -10,15 +10,44 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'host'))
-from card_payload import ADDRESS, CAPACITY, pack
+from card_payload import ADDRESS, CAPACITY, HEADER, HEADER_MAX, HEADER_PREFIX, crc32_file, pack, parse_header
 
 
 class CardPayloadTests(unittest.TestCase):
     def test_format_and_bounds(self):
         image = bytes.fromhex('1f2003d5c0035fd6')
-        prefix = struct.pack('<4sIII',b'FNB2',20,8,4)
+        prefix = struct.pack('<4sIIII',b'FNB3',24,8,4,0)
         crc = zlib.crc32(image,zlib.crc32(prefix)) & 0xffffffff
-        self.assertEqual(pack(image,4),prefix+struct.pack('<I',crc)+image)
+        packed = pack(image,4)
+        self.assertEqual(packed,prefix+struct.pack('<I',crc)+image)
+        self.assertEqual(crc32_file(packed),crc)
+        parsed = parse_header(packed)
+        self.assertEqual((parsed['magic'],parsed['header_bytes'],parsed['image_bytes'],parsed['entry_offset'],parsed['flags'],parsed['image']),
+                         ('FNB3',24,8,4,0,image))
+        # Forward-compatible extended FNB3 header with advisory upper flag.
+        extra = b'META1234'
+        ext = pack(image,4,flags=0x00010000,extra_header=extra)
+        parsed_ext = parse_header(ext)
+        self.assertEqual((parsed_ext['header_bytes'],parsed_ext['flags'],parsed_ext['extra_header'],parsed_ext['image']),
+                         (32,0x00010000,extra,image))
+        # Corrupting extra header bytes or flags breaks CRC.
+        bad_extra = bytearray(ext); bad_extra[26] ^= 1
+        with self.assertRaises(ValueError):
+            parse_header(bytes(bad_extra))
+        # Mandatory lower flags fail closed.
+        mand = pack(image,4,flags=1,allow_mandatory_flags=True)
+        with self.assertRaises(ValueError):
+            parse_header(mand)
+        with self.assertRaises(ValueError):
+            pack(image,4,flags=1)
+        with self.assertRaises(ValueError):
+            pack(image,4,extra_header=b'12')
+        with self.assertRaises(ValueError):
+            pack(image,4,extra_header=bytes(HEADER_MAX - HEADER.size + 4))
+        # Legacy FNB1 and pre-release draft FNB2 magics are rejected.
+        for bad_magic in (b'FNB1', b'FNB2'):
+            with self.assertRaises(ValueError):
+                parse_header(bad_magic + packed[4:])
         for entry in (-4,2,8):
             with self.assertRaises(ValueError):
                 pack(image,entry)
@@ -28,6 +57,8 @@ class CardPayloadTests(unittest.TestCase):
         header = (ROOT/'include/fenestra_card_payload.h').read_text(encoding='ascii')
         self.assertIn(f'FX_CARD_PAYLOAD_ADDRESS {ADDRESS:#x}',header)
         self.assertIn(f'FX_CARD_PAYLOAD_CAPACITY {CAPACITY:#x}',header)
+        self.assertIn(f'FX_CARD_PAYLOAD_HEADER_BYTES {HEADER.size}u',header)
+        self.assertIn(f'FX_CARD_PAYLOAD_HEADER_MAX {HEADER_MAX}u',header)
 
     def test_native_reader_and_packer(self):
         compiler = shutil.which('clang') or shutil.which('gcc')
@@ -320,6 +351,10 @@ class CardPayloadTests(unittest.TestCase):
                 '    /* 5. wait_ms fails just as COMMITTED lands -> no spurious ABORT/COMMIT_UNCERTAIN on timeout path */\n'
                 '    reset(FX_BOOT_GATE_COMMITTING); g_commit_on_wait = 1; g_fail_wait_at = 1; request_abort(0);\n'
                 '    assert(g_waits == 1 && gate_val() == FX_BOOT_GATE_COMMITTED);\n'
+                '    /* 6. COMPAT-01: start() advertises loader_abi=2 and LOADER_FLAGS at control page +28/+32 */\n'
+                '    reset(0u); start(0u);\n'
+                '    assert(atomic_load((_Atomic uint32_t *)(g_ctrl + 28u)) == FX_BOOT_LOADER_ABI);\n'
+                '    assert(atomic_load((_Atomic uint32_t *)(g_ctrl + 32u)) == LOADER_FLAGS);\n'
                 '    return 0;\n'
                 '}\n',
                 encoding='ascii',

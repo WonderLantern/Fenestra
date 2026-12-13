@@ -72,8 +72,15 @@ static int32_t unmap(uintptr_t alias) {
     return result;
 }
 
+#ifndef FX_BOOT_DDR_MIN
+#define FX_BOOT_DDR_MIN UINT64_C(0xa00000000)
+#endif
+#ifndef FX_BOOT_DDR_MAX
+#define FX_BOOT_DDR_MAX UINT64_C(0xa80000000)
+#endif
+
 static int is_ddr_pa(uint64_t pa) {
-    return pa>=UINT64_C(0xa00000000) && pa<UINT64_C(0xa80000000);
+    return pa>=FX_BOOT_DDR_MIN && pa<FX_BOOT_DDR_MAX;
 }
 
 FxResult fx_card_boot_ensure_ddr(uintptr_t address,uint32_t bytes,uint32_t executable) {

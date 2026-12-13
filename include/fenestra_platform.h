@@ -66,10 +66,12 @@ typedef struct {
 } FxUiFocus;
 
 
+#define FX_UI_CONTROL_V1_BYTES 384u
 typedef struct {
     uint32_t abi,bytes,id,parent,kind,flags,value,option_count;
     char label[FX_UI_TEXT],text[FX_UI_TEXT],options[FX_UI_OPTIONS][32];
 } FxUiControl;
+_Static_assert(sizeof(FxUiControl) == FX_UI_CONTROL_V1_BYTES, "UI control ABI 1");
 /* Native action/change/accept/cancel: reserved is the observed control
  * revision. Focus/blur retain the existing low32 focus epoch contract. */
 typedef struct { uint64_t serial;uint32_t control,event,value,reserved; } FxUiEvent;

@@ -122,7 +122,7 @@ static inline uint32_t fx_sdk_event_revision(const FxUiEvent *e) {
  * next SDK reply replaces its storage. No application state is overwritten. */
 static inline FxResult fx_sdk_text_event(const FxServiceReply *reply,FxUiTextEvent *out) {
     if(!reply || !out)return FX_ARGUMENT;
-    if(reply->result!=FX_OK || reply->bytes!=sizeof(*out))return FX_EMPTY;
+    if(reply->result!=FX_OK || reply->bytes<sizeof(*out) || reply->bytes>FX_SERVICE_BYTES)return FX_EMPTY;
     FxUiEvent event;uint8_t *prefix=(uint8_t *)&event;
     for(uint32_t i=0;i<sizeof(event);++i)prefix[i]=reply->data[i];
     if(event.event!=FX_INPUT_TEXT)return FX_EMPTY;

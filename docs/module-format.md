@@ -12,13 +12,13 @@ This specification accompanies `include/fenestra_module.h`, `host/module_header.
 | 16 | 4 | ABI: currently 1 |
 | 20 | 4 | ISA: currently 1 (AArch64) |
 | 24 | 32 | Profile `module_identity` (`application_sha256` on Z9 and new v1.0 ports; see historical ZR C1.10 constant below) or `PORTABLE_MODULE_IDENTITY` (`SHA256("fenestra.portable-sdk/v1")`) for `--portable` EL0 SDK modules |
-| 56 | 32 | SHA-256 of `[128, end of file)` |
+| 56 | 32 | SHA-256 of `[128, end of file)` (frozen for `v1`–`v4` so existing `.wlm` packages stay valid; runtime TOCTOU pinning hashes the entire file `[0, end)` via `entry->digest`; future header-covered digests or extra header fields will use `.wlm v5`) |
 | 88 | 4 | Total package bytes (format/parser ceiling: 64 MiB) |
 | 92 | 4 | Total loaded-image bytes (format/parser ceiling: 64 MiB EL0, 128 MiB EL1 v4) |
 | 96 | 4 | Entry offset within the loaded image, aligned to 4 bytes |
 | 100 | 4 | Segment count: 1–32 (`FX_MODULE_SEGMENTS`) |
 | 104 | 4 | Relocation count: 0–65,536 (`FX_MODULE_RELOCATIONS` / `FX_RESIDENT_RELOCATIONS`) |
-| 108 | 8 | Required capability bitmap (64-bit wire field; unknown/unassigned upper bits outside `FX_SDK_CAPS` are rejected; note internal runtime status summaries currently use 32-bit fields covering all assigned v1.0 bits) |
+| 108 | 8 | Required capability bitmap (64-bit wire field; `1.x` assigns capability bits within `0..31` and keeps bits `32..63` reserved zero so `fx_modules_discover()` honors the caller's 32-bit capability mask losslessly) |
 | 116 | 4 | v2/v3/v4 entry ABI: 1 (copied EL0 services) or 2 (v4 native resident EL1 `fenestra_native_entry`); reserved zero in v1 |
 | 120 | 4 | v3 native task stack bytes (32 KiB–8 MiB, 4 KiB-aligned); **must be zero in v1, v2, and v4** |
 | 124 | 4 | v3 user stack bytes (4 KiB–8 MiB, 4 KiB-aligned); **must be zero in v1, v2, and v4** |

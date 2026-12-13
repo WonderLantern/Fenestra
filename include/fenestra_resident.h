@@ -5,6 +5,7 @@
 #include "fenestra_stream.h"
 
 #define FX_RESIDENT_ABI 1u
+#define FX_NATIVE_EXPORTS_V1_BYTES 32u
 enum {
     FX_RESIDENT_EMPTY,
     FX_RESIDENT_LOADING,
@@ -40,7 +41,7 @@ struct FxNativeBootstrap {
     FxResult (*stream)(void *, uint64_t, FxStreamInfo *);
 };
 _Static_assert(sizeof(FxNativeBootstrap) == 128u, "native bootstrap ABI 1");
-_Static_assert(sizeof(FxNativeExports) == 32u, "native exports ABI 1");
+_Static_assert(sizeof(FxNativeExports) == FX_NATIVE_EXPORTS_V1_BYTES, "native exports ABI 1");
 typedef int (*FxNativeModuleEntry)(const FxNativeBootstrap *, FxNativeExports *);
 typedef struct {
     FxIndexMemory memory, source_memory;

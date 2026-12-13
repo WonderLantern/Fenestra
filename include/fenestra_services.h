@@ -23,6 +23,8 @@
 #define FX_SDK_BINDING (1u<<21)
 #define FX_SDK_SIMD (1u<<22) /* Full Q0..Q31/FPCR/FPSR module continuation. */
 #define FX_SDK_CAPS (FX_SDK_QUERY|FX_SDK_MEMORY|FX_SDK_FILES|FX_SDK_NATIVE|FX_SDK_MENU|FX_SDK_BINDING|FX_SDK_SIMD)
+/* 1.x discovery and runtime capability masks use bits 0..31; bits 32..63 in .wlm
+ * required_capabilities are reserved zero in v1.x so narrowing to uint32_t is lossless. */
 enum { FX_S_QUERY=1,FX_S_LOG,FX_S_EVENT,FX_S_REGION_INFO,FX_S_READ,FX_S_WRITE,
        FX_S_PATCH_PREPARE,FX_S_PATCH_COMMIT,FX_S_PATCH_RESTORE,FX_S_PATCH_ABORT,
        FX_S_FILE_READ,FX_S_FILE_CREATE,FX_S_NATIVE,FX_S_MENU,FX_S_BINDING,

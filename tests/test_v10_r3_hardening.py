@@ -175,7 +175,7 @@ class V10R3HardeningTests(unittest.TestCase):
             def fake_core(dest):
                 p = Path(dest)
                 (p / 'FENESTRA').mkdir(parents=True)
-                (p / 'FENESTRA/BOOT.BIN').write_bytes(b'FNB2' + bytes(20))
+                (p / 'FENESTRA/BOOT.BIN').write_bytes(b'FNB3' + bytes(24))
                 core_dir_created.append(p)
                 return dict(core_sha256='0' * 64, core_bytes=4, entry=0x401a0000, port_address=0x401a1000)
 

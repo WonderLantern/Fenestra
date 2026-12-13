@@ -11,6 +11,10 @@
 #define DRIVE_W ((_Atomic uint32_t *)(uintptr_t)(FX_BOOT_ALIAS_ADDRESS + 16u))
 #define STAGE_W ((_Atomic uint32_t *)(uintptr_t)(FX_BOOT_ALIAS_ADDRESS + 20u))
 #define RESULT_W ((_Atomic uint32_t *)(uintptr_t)(FX_BOOT_ALIAS_ADDRESS + 24u))
+#define LOADER_ABI_W ((_Atomic uint32_t *)(uintptr_t)(FX_BOOT_ALIAS_ADDRESS + 28u))
+#define LOADER_FLAGS_W ((_Atomic uint32_t *)(uintptr_t)(FX_BOOT_ALIAS_ADDRESS + 32u))
+#define LOADER_FLAGS (FX_CARD_BOOT_FLAG_EARLY_BARRIER | FX_CARD_BOOT_FLAG_COMMIT_LINEAR | \
+                      FX_CARD_BOOT_FLAG_FNB3_EXT_HDR | FX_CARD_BOOT_FLAG_CONTROL_VER)
 #ifndef FX_BOOT_PAYLOAD_PATH
 #define FX_BOOT_PAYLOAD_PATH FX_CARD_PAYLOAD_PATH
 #endif
@@ -86,7 +90,7 @@ static FxResult stage(void *context, const void *data, uint32_t bytes) {
     FxCardPayloadHeader *header = context;
     FxResult result = fx_card_payload_parse(data, bytes, FX_CARD_PAYLOAD_CAPACITY, header);
     if (result != FX_OK) return result;
-    return copy_at(0u, (const uint8_t *)data + sizeof(*header), header->image_bytes);
+    return copy_at(0u, (const uint8_t *)data + header->header_bytes, header->image_bytes);
 }
 
 /* Linearize abort against fx_card_port_install()'s FX_BOOT_GATE_COMMITTING section.
@@ -137,7 +141,7 @@ static void worker(void *unused) {
     FxCardPayloadHeader header;
     atomic_store_explicit(STAGE_W, FX_BOOT_STAGE_LOADER_READ, memory_order_release);
     FxResult result = fx_card_boot_read(&io, FX_BOOT_PAYLOAD_PATH, FX_CARD_PAYLOAD_HEADER_BYTES + 4u,
-        FX_CARD_PAYLOAD_CAPACITY + FX_CARD_PAYLOAD_HEADER_BYTES, MOUNT_MS, LOAD_MS, stage, &header);
+        FX_CARD_PAYLOAD_CAPACITY + FX_CARD_PAYLOAD_HEADER_MAX, MOUNT_MS, LOAD_MS, stage, &header);
     atomic_store_explicit(RESULT_W, (uint32_t)result, memory_order_release);
     if (result == FX_OK) {
         atomic_store_explicit(DRIVE_W, FX_BOOT_DRIVE_MAGIC | (uint32_t)(uint8_t)FX_BOOT_DRIVE, memory_order_release);
@@ -163,7 +167,11 @@ static void worker(void *unused) {
     const FxCardPayloadBoot boot = {
         .abi = FX_CARD_PAYLOAD_ABI, .bytes = sizeof(boot), .io = &io, .target = FX_BOOT_TARGET,
         .application = fx_boot_application_sha, .image_bytes = header.image_bytes,
-        .capacity = FX_CARD_PAYLOAD_CAPACITY, .copy = copy_at
+        .capacity = FX_CARD_PAYLOAD_CAPACITY, .copy = copy_at,
+        .loader_abi = FX_BOOT_LOADER_ABI, .loader_flags = LOADER_FLAGS,
+        .arena_address = FX_CARD_PAYLOAD_ADDRESS, .control_address = FX_BOOT_CONTROL_ADDRESS,
+        .alias_address = FX_BOOT_ALIAS_ADDRESS, .boot_drive = (uint32_t)(uint8_t)FX_BOOT_DRIVE,
+        .reserved = 0u
     };
     NATIVE(FX_CARD_PAYLOAD_ADDRESS + header.entry_offset, FxCardPayloadEntry)(&boot);
     atomic_store_explicit(PHASE_W, READY, memory_order_release);
@@ -177,6 +185,8 @@ static void start(uint32_t gate_bits) {
     if (fx_card_boot_mount_state(0) == FX_CARD_MOUNT_FAILED) return;
     if (fx_card_boot_ensure_ddr(FX_BOOT_CONTROL_ADDRESS, FX_BOOT_PAGE, 0u) != FX_OK) return;
     if (fx_card_boot_ensure_alias(FX_BOOT_CONTROL_ADDRESS, FX_BOOT_ALIAS_ADDRESS) != FX_OK) return;
+    atomic_store_explicit(LOADER_ABI_W, FX_BOOT_LOADER_ABI, memory_order_release);
+    atomic_store_explicit(LOADER_FLAGS_W, LOADER_FLAGS, memory_order_release);
     if (gate_bits) atomic_fetch_or_explicit(GATE_W, gate_bits, memory_order_release);
     uint32_t expected = 0u;
     if (!atomic_compare_exchange_strong_explicit(PHASE_W, &expected, STARTED,

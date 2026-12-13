@@ -28,10 +28,11 @@ void fx_startup_init_profile(FxStartup *,int default_auto,uint32_t record_identi
 FxResult fx_startup_inspect(FxStartup *,const FxStartupIO *);
 /* Persists any config slot change before unlinking stale B_<TAG6>.FLG so a
  * failed slot write never strips crash protection. If slot persistence succeeds
- * but stale-flag removal fails, returns that error while persisted_desired and
- * desired already reflect the committed slot and abnormal_flag remains set
- * (retrying is safe and idempotent). UI/callers should read state from the
- * struct fields rather than inferring slot status solely from the return code. */
+ * but stale-flag removal fails, returns that error while persisted_desired
+ * already reflects the committed slot, desired remains unchanged (un-armed),
+ * and abnormal_flag remains set (retrying is safe and idempotent). UI/callers
+ * should read state from the struct fields rather than inferring slot status
+ * solely from the return code. */
 FxResult fx_startup_configure(FxStartup *,const FxStartupIO *,uint32_t desired);
 /* Explicit recovery when all present journal slots are corrupt (never overwrites
  * a valid foreign-identity record). Transitions FX_STARTUP_IO_ERROR -> READY. */

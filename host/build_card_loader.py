@@ -63,19 +63,26 @@ def native_inputs(target, profile, original, out):
     if 'boot_drives' in profile:
         raise ValueError('multi-drive boot_drives is unsupported; Fenestra boots exclusively from slot 0 (boot_drive)')
     boot_drive = profile.get('boot_drive', 'A')
-    if boot_drive != 'A':
-        raise ValueError(f'unsupported slot 0 boot_drive {boot_drive!r}; expected \'A\'')
+    if not isinstance(boot_drive, str) or len(boot_drive) != 1 or not ('A' <= boot_drive <= 'Z'):
+        raise ValueError(f'unsupported slot 0 boot_drive {boot_drive!r}; expected a single uppercase drive letter A..Z')
     fields = {key: profile['functions'][name] for key,name in NATIVE.items()}
     fields.update(CREATE_2ND=create_2nd, INIT_2ND=init_2nd, ALL_APP_READY=all_ready,
                   APP_READY_SYNC=ready_sync, APP_READY=ready, SHUTDOWN=shutdown, CARD_MOUNT=card_mount,
                   DRIVE_INDEX=lookup, DRIVE_STATUS=status,
                   MMU_CONTEXT=profile['tables']['rtos.mmu.context'][0])
+    ddr_macros = ''
+    if 'ddr_range' in profile:
+        ddr_min, ddr_max = profile['ddr_range']
+        if not (isinstance(ddr_min, int) and isinstance(ddr_max, int) and 0 < ddr_min < ddr_max):
+            raise ValueError(f'invalid ddr_range {profile["ddr_range"]!r}')
+        ddr_macros = (f'#define FX_BOOT_DDR_MIN UINT64_C({ddr_min:#x})\n'
+                      f'#define FX_BOOT_DDR_MAX UINT64_C({ddr_max:#x})\n')
     identity = ','.join(str(byte) for byte in bytes.fromhex(profile['sha256']))
     boot_name = boot_filename(profile['sha256'])
     port_tag = port_target_tag(target, profile['sha256'])
     macros = ''.join(f'#define FX_BOOT_{name} {value:#x}\n' for name,value in fields.items())
     (out/'card_boot_profile.h').write_text(
-        macros+f"#define FX_BOOT_DRIVE '{boot_drive}'\n"
+        macros+ddr_macros+f"#define FX_BOOT_DRIVE '{boot_drive}'\n"
         f'#define FX_BOOT_TARGET "{port_tag}"\n'
         f'#define FX_BOOT_PAYLOAD_PATH "{boot_drive}:\\\\FENESTRA\\\\{boot_name}"\n'
         f'static const uint8_t fx_boot_application_sha[32]={{{identity}}};\n', encoding='ascii')
@@ -149,7 +156,7 @@ def build(target, firmware, output, *, emit_main=False):
     zplugin_name = profile['zplugin']['loader_name']
     zp = build_target_zplugin(target, original, candidate, out/zplugin_name, spans=spans)
     report = dict(fenestra_version=FENESTRA_VERSION, target=target, loader_abi=2,
-                  boot_drive='A', boot_file='FENESTRA/'+boot_filename(profile['sha256']),
+                  boot_drive=profile.get('boot_drive', 'A'), boot_file='FENESTRA/'+boot_filename(profile['sha256']),
                   original_sha256=profile['sha256'], candidate_sha256=sha(candidate),
                   loader_address=LOADER, loader_bytes=len(loader),
                   loader_capacity=CONTROL-LOADER, loader_headroom_bytes=(CONTROL-LOADER)-len(loader),

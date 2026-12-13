@@ -2,10 +2,10 @@
 #include <assert.h>
 #include <string.h>
 
-enum { CAPACITY=32, FILE_CAPACITY=CAPACITY+FX_CARD_PAYLOAD_HEADER_BYTES };
+enum { CAPACITY=32, FILE_CAPACITY=CAPACITY+FX_CARD_PAYLOAD_HEADER_MAX };
 typedef struct {
     uint8_t file[FILE_CAPACITY+1],scratch[FILE_CAPACITY+1],image[CAPACITY];
-    uint32_t bytes,position,closed,released,entered,image_bytes,entry;
+    uint32_t bytes,position,closed,released,entered,image_bytes,entry,header_bytes,flags;
     uint32_t opens,time,ready_at;
     int missing,fail_mount,fail_close,removed;
 } Fixture;
@@ -70,9 +70,11 @@ static FxResult load_image(void *context,const void *file,uint32_t bytes) {
     FxCardPayloadHeader header;
     FxResult result=fx_card_payload_parse(file,bytes,CAPACITY,&header);
     if(result==FX_OK) {
-        memcpy(f->image,(const uint8_t *)file+sizeof(header),header.image_bytes);
+        memcpy(f->image,(const uint8_t *)file+header.header_bytes,header.image_bytes);
         f->image_bytes=header.image_bytes;
         f->entry=header.entry_offset;
+        f->header_bytes=header.header_bytes;
+        f->flags=header.flags;
         ++f->entered;
     }
     return result;
@@ -86,13 +88,21 @@ static FxResult read_payload(Fixture *f) {
                              100u,100u,load_image,f);
 }
 
-static Fixture example(const uint32_t *image,uint32_t bytes,uint32_t entry) {
-    Fixture f={.bytes=FX_CARD_PAYLOAD_HEADER_BYTES+bytes};
-    FxCardPayloadHeader header={FX_CARD_PAYLOAD_MAGIC,FX_CARD_PAYLOAD_HEADER_BYTES,bytes,entry,0u};
-    header.crc32=fx_card_payload_header_crc32(&header,image);
+static Fixture example_ext(const uint32_t *image,uint32_t bytes,uint32_t entry,
+                           uint32_t flags,const void *extra,uint32_t extra_bytes) {
+    uint32_t hbytes=FX_CARD_PAYLOAD_HEADER_BYTES+extra_bytes;
+    Fixture f={.bytes=hbytes+bytes};
+    FxCardPayloadHeader header={FX_CARD_PAYLOAD_MAGIC,hbytes,bytes,entry,flags,0u};
     memcpy(f.file,&header,sizeof(header));
-    memcpy(f.file+sizeof(header),image,bytes);
+    if(extra_bytes)memcpy(f.file+sizeof(header),extra,extra_bytes);
+    memcpy(f.file+hbytes,image,bytes);
+    uint32_t crc=fx_card_payload_file_crc32(f.file,f.bytes);
+    memcpy(f.file+20u,&crc,sizeof(crc));
     return f;
+}
+
+static Fixture example(const uint32_t *image,uint32_t bytes,uint32_t entry) {
+    return example_ext(image,bytes,entry,0u,0,0u);
 }
 
 int main(void) {
@@ -100,22 +110,49 @@ int main(void) {
     const uint32_t second[]={0xd503201fu,0xd65f03c0u};
     Fixture f=example(first,sizeof(first),0u);
     assert(read_payload(&f)==FX_OK && f.entered==1u && f.released==1u && f.entry==0u);
+    assert(f.header_bytes==FX_CARD_PAYLOAD_HEADER_BYTES && f.flags==0u);
     assert(f.image_bytes==sizeof(first) && !memcmp(f.image,first,sizeof(first)));
     f=example(second,sizeof(second),4u);
     assert(read_payload(&f)==FX_OK && f.entered==1u && f.released==1u && f.entry==4u);
     assert(f.image_bytes==sizeof(second) && !memcmp(f.image,second,sizeof(second)));
 
+    /* FNB3 forward-compatible extended header (32 B + advisory upper flag) parses and extracts exact image. */
+    const uint8_t meta[8]={'M','E','T','A',1u,2u,3u,4u};
+    f=example_ext(second,sizeof(second),4u,UINT32_C(0x00010000),meta,sizeof(meta));
+    assert(read_payload(&f)==FX_OK && f.entered==1u && f.released==1u);
+    assert(f.header_bytes==32u && f.flags==UINT32_C(0x00010000));
+    assert(f.image_bytes==sizeof(second) && !memcmp(f.image,second,sizeof(second)));
+    /* Flipping a byte inside extended header metadata must fail with FX_INTEGRITY. */
+    f=example_ext(second,sizeof(second),4u,UINT32_C(0x00010000),meta,sizeof(meta));
+    f.file[26u]^=0x80u;
+    assert(read_payload(&f)==FX_INTEGRITY && !f.entered && f.released);
+    /* Unknown mandatory flag (lower 16 bits) with valid CRC must fail closed with FX_CAPABILITY. */
+    f=example_ext(second,sizeof(second),4u,UINT32_C(0x00000001),0,0u);
+    assert(read_payload(&f)==FX_CAPABILITY && !f.entered && f.released);
+    /* Corrupted mandatory flag (CRC mismatch) must report FX_INTEGRITY before capability check. */
+    f=example_ext(second,sizeof(second),4u,0u,0,0u);
+    f.file[16u]|=0x01u;
+    assert(read_payload(&f)==FX_INTEGRITY && !f.entered && f.released);
+    /* Unaligned or oversized header_bytes must fail with FX_INTEGRITY. */
+    f=example(second,sizeof(second),4u);f.file[4u]=26u;
+    assert(read_payload(&f)==FX_INTEGRITY && !f.entered && f.released);
+    f=example(second,sizeof(second),4u);uint32_t big_hdr=FX_CARD_PAYLOAD_HEADER_MAX+4u;
+    memcpy(f.file+4u,&big_hdr,sizeof(big_hdr));
+    assert(read_payload(&f)==FX_INTEGRITY && !f.entered && f.released);
+
     /* Equal-length single-bit payload corruption must fail with FX_INTEGRITY (BOOT-08). */
     f=example(second,sizeof(second),4u);f.file[FX_CARD_PAYLOAD_HEADER_BYTES+2u]^=0x04u;
     assert(read_payload(&f)==FX_INTEGRITY && !f.entered && f.released);
-    /* Corrupted CRC-32 header word must fail with FX_INTEGRITY. */
-    f=example(second,sizeof(second),4u);f.file[16u]^=0x01u;
+    /* Corrupted CRC-32 header word at offset 20 must fail with FX_INTEGRITY. */
+    f=example(second,sizeof(second),4u);f.file[20u]^=0x01u;
     assert(read_payload(&f)==FX_INTEGRITY && !f.entered && f.released);
     /* Aligned, in-range entry_offset corruption must fail with FX_INTEGRITY (R4-05). */
     f=example(second,sizeof(second),4u);f.file[12u]=0u;
     assert(read_payload(&f)==FX_INTEGRITY && !f.entered && f.released);
-    /* Legacy FNB1 magic (even with 16-byte header) must be rejected with FX_INTEGRITY. */
+    /* Legacy FNB1 and pre-release draft FNB2 magics must both be rejected with FX_INTEGRITY. */
     f=example(second,sizeof(second),4u);f.file[3u]='1';
+    assert(read_payload(&f)==FX_INTEGRITY && !f.entered && f.released);
+    f=example(second,sizeof(second),4u);f.file[3u]='2';
     assert(read_payload(&f)==FX_INTEGRITY && !f.entered && f.released);
 
     f=example(second,sizeof(second),2u);

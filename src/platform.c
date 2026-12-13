@@ -472,16 +472,18 @@ static void ui_revision_next(FxPlatformOwner *s) {
     if(++s->revision==0u)++s->revision; /* Zero remains the legacy event stamp. */
 }
 static FxResult put(FxPlatformOwner *s, const FxServiceRequest *q) {
-    if (q->bytes != sizeof(FxUiControl))
+    if (q->bytes < FX_UI_CONTROL_V1_BYTES || q->bytes > sizeof(FxUiControl))
         return FX_ARGUMENT;
     FxUiControl c;
-    memcpy(&c, q->data, sizeof(c));
-    if (c.abi != FX_PLATFORM_ABI || c.bytes != sizeof(c) || !c.id || c.kind < FX_UI_PAGE ||
+    memset(&c, 0, sizeof(c));
+    memcpy(&c, q->data, q->bytes);
+    if (c.abi != FX_PLATFORM_ABI || c.bytes != q->bytes || !c.id || c.kind < FX_UI_PAGE ||
         c.kind > FX_UI_DOCUMENT || c.flags & ~7u || !text(c.label, sizeof(c.label), 0) ||
         !text(c.text, sizeof(c.text), 1) || c.option_count > FX_UI_OPTIONS ||
         (c.kind == FX_UI_CHOICE && (!c.option_count || c.value >= c.option_count)) ||
         ((c.kind == FX_UI_SWITCH || c.kind == FX_UI_DIALOG) && c.value > 1u))
         return FX_ARGUMENT;
+    c.bytes = (uint32_t)sizeof(c);
     if(c.kind==FX_UI_DOCUMENT && (c.value || c.option_count))return FX_ARGUMENT;
     if(c.kind==FX_UI_EDIT) {
         uint32_t maximum=c.value?c.value:36u;

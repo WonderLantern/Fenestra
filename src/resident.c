@@ -211,7 +211,8 @@ FxResult fx_resident_start(FxResident **out, const FxPlatform *platform, const F
     int code = (host.enter ? host.enter : enter)(host.context, (uintptr_t)r->image + r->module.entry_offset,
                                                  &r->bootstrap, &r->exports);
     /* Initialization may have published arbitrary pointers, even on failure. */
-    if (r->exports.abi != FX_RESIDENT_ABI || r->exports.bytes != sizeof(FxNativeExports) ||
+    if (r->exports.abi != FX_RESIDENT_ABI ||
+        r->exports.bytes < FX_NATIVE_EXPORTS_V1_BYTES || r->exports.bytes > sizeof(FxNativeExports) ||
         r->exports.purpose < FX_MODULE_APP || r->exports.purpose > FX_MODULE_SERVICE || r->exports.flags) {
         r->exports.notify = 0;
         return record_fault(r, FX_INTEGRITY, (uint64_t)(int64_t)code);

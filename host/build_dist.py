@@ -225,12 +225,13 @@ def build_dist(
 
         shutil.rmtree(work)
         core_aligned = core_report['port_address'] - ADDRESS
+        boot_drives = sorted({p['boot_drive'] for p in plugin_entries if p['kind'] == 'card-loader'})
         manifest = dict(
             schema='fenestra.anyzcam-dist/v1',
             fenestra_version=FENESTRA_VERSION,
             installer='https://github.com/AnyZcam',
-            boot_drive='A',
-            payload_format='FNB2',
+            boot_drive=boot_drives[0] if len(boot_drives) == 1 else boot_drives,
+            payload_format='FNB3',
             shared_boot_file=shared_boot_rel,
             targets=sorted(targets_firmwares.keys()),
             core_sha256=core_report['core_sha256'],
