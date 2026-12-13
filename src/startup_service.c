@@ -27,7 +27,7 @@ void fx_startup_service_tick(FxStartupService *s) {
             }
         }
     } else {
-        uint32_t command=atomic_exchange_explicit(&s->command,0u,memory_order_acquire);
+        uint32_t command=atomic_load_explicit(&s->command,memory_order_acquire);
         uint32_t inspect=atomic_exchange_explicit(&s->inspect_requested,0u,memory_order_acquire);
         if((s->journal.phase==FX_STARTUP_UNCHECKED || s->journal.phase==FX_STARTUP_IO_ERROR) &&
            (s->inspect_attempts<100u || inspect)) {
@@ -63,6 +63,15 @@ void fx_startup_service_tick(FxStartupService *s) {
             if(r==FX_OK)fx_startup_running(&s->journal);
             else if(r!=FX_BUSY)s->journal.error=r;
         }
+        atomic_store(&s->desired,s->journal.desired);
+        atomic_store(&s->error,(uint32_t)s->journal.error);
+        atomic_store(&s->abnormal_flag,s->journal.abnormal_flag);
+        atomic_store_explicit(&s->phase,s->journal.phase,memory_order_release);
+        /* Keep s->command non-zero until journal I/O and state publication
+         * complete so Saving reflects active I/O and overlapping requests
+         * consistently return FX_BUSY across both ZR and Z9 ports (START-06). */
+        if(command)atomic_store_explicit(&s->command,0u,memory_order_release);
+        return;
     }
     atomic_store(&s->desired,s->journal.desired);
     atomic_store(&s->error,(uint32_t)s->journal.error);

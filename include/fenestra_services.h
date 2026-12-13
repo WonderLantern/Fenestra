@@ -54,7 +54,8 @@ typedef struct {
 } FxServiceModule;
 typedef struct {
     char id[16],file[32];uint8_t digest[32];
-    uint32_t bytes,required,optional,enabled,period_ms,budget_ms,dependencies,image_bytes;
+    uint64_t optional;
+    uint32_t bytes,required,enabled,period_ms,budget_ms,dependencies,image_bytes;
     FxModuleStacks stacks;
     uint32_t entry_abi;
 } FxDiscoveredModule;

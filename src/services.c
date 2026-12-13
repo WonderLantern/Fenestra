@@ -138,7 +138,7 @@ FxResult fx_modules_discover_accounted(const FxModuleDirectory *io,const uint8_t
         result=fx_module_index_add(&found.index,identity,&slot);if(result!=FX_OK)break;
         descriptor.bytes=(uint32_t)item.bytes;descriptor.image_bytes=module.bytes;
         descriptor.required=(uint32_t)module.required_capabilities;
-        descriptor.optional=(uint32_t)module.optional_capabilities;
+        descriptor.optional=module.optional_capabilities;
         descriptor.stacks=module.stacks;descriptor.entry_abi=module.entry_abi;
         found.entries=found.index.records;found.entries[slot]=descriptor;found.count=found.index.count;
     }

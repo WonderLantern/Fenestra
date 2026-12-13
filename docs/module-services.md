@@ -165,16 +165,22 @@ capture/playback path.
 `include/fenestra_frame_broker.h` and `src/frame_broker.c` provide an optional
 **module-side** zero-copy multi-consumer frame lease library (`FX_FRAME_BROKER_ABI = 1`,
 zero Core arena cost) complementing SPSC `FxStream` (`ROAD-02`). One producer
-publishes descriptors (`FxFrameDescriptor`, 56 B) into up to 16 slots after
-completing DMA and cache maintenance; up to 8 subscribers concurrently lease
+publishes descriptors (`FxFrameDescriptor`, 56 B, valid sequences `1 .. UINT64_MAX - 1`,
+with `UINT64_MAX` reserved as the terminal consumer cursor sentinel) into up to 16 slots
+after completing DMA and cache maintenance; up to 8 subscribers concurrently lease
 published frames under either `FX_FRAME_POLICY_LATEST` (HUD/analyzer skips to
 newest) or `FX_FRAME_POLICY_ORDERED` (recorder/encoder consumes sequentially
-with per-consumer drop counters). Each slot packs `[generation | state | refcount]`
-into a single `_Atomic uint64_t` so the producer never overwrites an actively
-leased slot (returning `FX_BUSY` and incrementing `dropped_publish` under
-backpressure), double-release and stale-generation leases fail closed with
-`FX_STALE`, and `fx_frame_broker_close()` + `fx_frame_broker_quiesced()` gate
-backing-buffer reclamation until every active lease returns.
+with per-consumer drop counters). Each slot packs `[generation (30b) | state (2b) | active_lease_mask (32b)]`
+into a single `_Atomic uint64_t` paired with a monotonic `issued_word` so every
+acquired lease carries a unique one-shot `lease_token` within `(epoch, slot, generation)`:
+the producer never overwrites an actively leased slot (returning `FX_BUSY` and
+incrementing `dropped_publish` under backpressure), duplicate release of a copied
+or stale lease always returns `FX_STALE` without consuming another consumer's
+active lease, consumer subscribe/unsubscribe transitions use a 4-state `reg_state`
+with monotonic `reg_gen` and `active_acquires` fencing, and
+`fx_frame_broker_close()` + `fx_frame_broker_quiesced()` gate both backing-buffer
+reclamation and broker teardown (once callers stop entering new APIs on the
+pointer) on zero active leases, zero active publishes, and zero in-flight `active_ops`.
 
 ## Interactive shooting HUD (`FxHudDocument`)
 
@@ -186,6 +192,10 @@ across 4 explicit z-layers (`UNDERLAY`, `METERS`, `WIDGETS`, `ALERT`).
 `fx_hud_compile()` emits clipped, z-ordered `FxSceneCommand[]` records onto the
 existing `camera.display.scene` ABI (failing closed with `FX_BOUNDS` if caller
 command capacity is exceeded), while `fx_hud_handle_input()` performs reverse-z
-topmost touch hit-testing, focus cycling (`KEY_NEXT`/`KEY_PREV`), signed dial
-stepping (`DIAL_STEP`), and `FX_STALE` revision fencing without touching Nikon's
-Setup menu widget hierarchy.
+topmost viewport-clipped touch hit-testing, opaque occlusion filtering for both
+touch and keyboard/dial focus (`KEY_NEXT`/`KEY_PREV`/`DIAL_STEP`/`KEY_ACTIVATE`),
+and separated visual `revision` vs. structural `layout_revision` gesture fencing
+so same-revision `TOUCH_DOWN`→`TOUCH_UP` sequences and concurrent telemetry
+meter updates complete cleanly while stale `TOUCH_UP` / `TOUCH_CANCEL` events
+always release any active pressed state without touching Nikon's Setup menu
+widget hierarchy.

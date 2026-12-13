@@ -18,11 +18,11 @@ This specification accompanies `include/fenestra_module.h`, `host/module_header.
 | 96 | 4 | Entry offset within the loaded image, aligned to 4 bytes |
 | 100 | 4 | Segment count: 1–32 (`FX_MODULE_SEGMENTS`) |
 | 104 | 4 | Relocation count: 0–65,536 (`FX_MODULE_RELOCATIONS` / `FX_RESIDENT_RELOCATIONS`) |
-| 108 | 8 | Required capability bitmap (64-bit wire field; `1.x` assigns capability bits within `0..31` and keeps bits `32..63` reserved zero so `fx_modules_discover()` honors the caller's 32-bit capability mask losslessly) |
+| 108 | 8 | Required capability bitmap (64-bit wire field; `1.x` assigns capability bits within `0..31` and rejects unsupported bits — including `32..63` — via `required & ~caps`, so `fx_modules_discover()` honors the caller's 32-bit capability mask losslessly) |
 | 116 | 4 | v2/v3/v4 entry ABI: 1 (copied EL0 services) or 2 (v4 native resident EL1 `fenestra_native_entry`); reserved zero in v1 |
 | 120 | 4 | v3 native task stack bytes (32 KiB–8 MiB, 4 KiB-aligned); **must be zero in v1, v2, and v4** |
 | 124 | 4 | v3 user stack bytes (4 KiB–8 MiB, 4 KiB-aligned); **must be zero in v1, v2, and v4** |
-| 128 | 8 | *(Optional, when `header_bytes >= 144`)* `optional_capabilities` bitmap |
+| 128 | 8 | *(Optional, when `header_bytes >= 144`)* Lossless 64-bit advisory `optional_capabilities` bitmap (preserved without truncation in `FxDiscoveredModule`; unknown bits are ignored by `1.x`) |
 | 136 | 4 | *(Optional, when `header_bytes >= 144`)* `header_flags`: bits `0..15` mandatory (unknown bits fail closed with `FX_CAPABILITY`); bits `16..31` advisory metadata flags ignored by v1.0 |
 | 140 | 4 | *(Optional, when `header_bytes >= 144`)* Reserved zero (`header_reserved`) |
 | 144..`header_bytes` | — | *(Optional)* Future extension metadata bytes (covered by body SHA-256) |

@@ -8,7 +8,7 @@
 
 ## 2. Prepare a workspace
 
-Create local input and build directories in the extracted source tree (both are gitignored; NTFS, ext4, and APFS use atomic hard-link publication, and FAT32/exFAT workspaces also work via exclusive `O_CREAT | O_EXCL` file publication):
+Create local input and build directories in the extracted source tree (both are gitignored; NTFS, ext4, and APFS publish via `os.link()`, while FAT32/exFAT workspaces publish fully `fsync`ed sibling temporary files via atomic no-replace rename — `MoveFileW` on Windows or `renameat2(RENAME_NOREPLACE)` on Linux — so destinations never expose partial bytes):
 
 ```text
 inputs/      Unencrypted stock MAIN/EG images or 128 MiB P0 SPI NOR dumps
@@ -53,7 +53,7 @@ python fenestra.py card-loader --target zr-c110 --firmware inputs/zr-c110-main.b
 python fenestra.py card-loader --target z9-c532 --firmware inputs/z9-c532-main.bin --output build/z9-loader
 ```
 
-Build the shared card Core once and per-camera card Ports separately (`zr-c110` also accepts `--no-native-capture`, and opt-in `--sensor-trace` / `--event-trace`; default `fenestra.py dist` enables native capture and omits legacy hardcoded trace hooks to keep `17,576 B` of Port headroom on `zr-c110` and `46,824 B` on `z9-c532`, using the USB Debug `op=9` binary loader for custom on-demand diagnostics):
+Build the shared card Core once and per-camera card Ports separately (`zr-c110` also accepts `--no-native-capture`, and opt-in `--sensor-trace` / `--event-trace`; default `fenestra.py dist` enables native capture and omits legacy hardcoded trace hooks to keep `17,576 B` of Port headroom on `zr-c110` and `46,808 B` on `z9-c532`, using the USB Debug `op=9` binary loader for custom on-demand diagnostics):
 
 ```sh
 python fenestra.py card-core --output build/card-core

@@ -501,10 +501,11 @@ int main(void) {
     strcpy(big_lbl.label, "A");
     assert(fx_hud_upsert(&doc, &big_lbl) == FX_OK);
 
-    /* Overlapping lower-layer button under alert_btn */
+    /* Partially overlapping lower-layer button under alert_btn (visible at x=[80..100), overlapped at x=[100..200)) */
     FxHudWidget lower_btn = alert_btn;
     lower_btn.id = 30u;
     lower_btn.layer = FX_HUD_LAYER_WIDGETS;
+    lower_btn.x = 80u;
     strcpy(lower_btn.label, "ISO");
     assert(fx_hud_upsert(&doc, &lower_btn) == FX_OK);
 

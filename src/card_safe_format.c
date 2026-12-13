@@ -126,6 +126,7 @@ static int join_path(char out[FX_SAFE_FORMAT_PATH_MAX], const char *dir, const c
 typedef struct {
     char stack[FX_SAFE_FORMAT_MAX_DEPTH][FX_SAFE_FORMAT_PATH_MAX];
     uint8_t dir_attr[FX_SAFE_FORMAT_MAX_DEPTH];
+    uint8_t dir_attr_known[FX_SAFE_FORMAT_MAX_DEPTH];
     char files[FX_SAFE_FORMAT_BATCH][64];
     uint8_t file_attr[FX_SAFE_FORMAT_BATCH];
     char child_dir[64];
@@ -133,6 +134,59 @@ typedef struct {
     char scratch[FX_SAFE_FORMAT_PATH_MAX];
     uint8_t raw[0x220];
 } SafeFormatWork;
+
+static int ci_equal(const char *a, const char *b) {
+    size_t i = 0u;
+    while (a[i] && b[i]) {
+        if (ascii_lower(a[i]) != ascii_lower(b[i])) return 0;
+        ++i;
+    }
+    return a[i] == b[i];
+}
+
+/* Snapshot original directory attributes for a removable top-level media root
+ * by scanning its parent directory (e.g. "A:\" for "A:\CLIPDATA") with a
+ * bounded entry budget (FS-15 / FS-16). Returns 1 if captured, 0 otherwise. */
+static int snapshot_root_attr(const FxSafeFormatIO *io, SafeFormatWork *w,
+                              const char *root_path, uint8_t *attr_out) {
+    size_t len = 0u;
+    while (root_path[len]) ++len;
+    if (len < 4u || len >= FX_SAFE_FORMAT_PATH_MAX) return 0;
+    size_t slash = len;
+    while (slash > 2u && root_path[slash - 1u] != '\\' && root_path[slash - 1u] != '/')
+        --slash;
+    if (slash <= 2u || slash >= len) return 0;
+    const char *leaf = root_path + slash;
+    /* Parent is "A:\" for direct drive children or "A:\SUB" for deeper roots. */
+    size_t plen = (slash == 3u) ? 3u : (slash - 1u);
+    if (plen >= FX_SAFE_FORMAT_PATH_MAX) return 0;
+    memcpy(w->scratch, root_path, plen);
+    w->scratch[plen] = '\0';
+
+    int32_t fd = -1;
+    uint32_t r = io->dir_open(w->scratch, &fd);
+    if (r != 0u || fd < 0) return 0;
+
+    int found = 0;
+    uint32_t scans = 0u;
+    for (;;) {
+        if (++scans > FX_SAFE_FORMAT_SCAN_LIMIT) break;
+        memset(w->raw, 0, sizeof(w->raw));
+        r = io->dir_next(fd, w->raw);
+        if (r != 0u) break;
+        uint8_t attr = w->raw[0x20e];
+        if (attr & 0x08u) continue;
+        char name[64];
+        if (!extract_entry_name(w->raw, name)) continue;
+        if (ci_equal(name, leaf)) {
+            *attr_out = attr;
+            found = 1;
+            break;
+        }
+    }
+    (void)io->dir_close(fd);
+    return found;
+}
 
 static uint32_t clear_tree(const FxSafeFormatIO *io, SafeFormatWork *w, char drv,
                            const char *root, int remove_root) {
@@ -153,6 +207,7 @@ static uint32_t clear_tree(const FxSafeFormatIO *io, SafeFormatWork *w, char drv
     while (rlen > 3u && (w->stack[0][rlen - 1u] == '\\' || w->stack[0][rlen - 1u] == '/')) --rlen;
     w->stack[0][rlen] = '\0';
     w->dir_attr[0] = 0u;
+    w->dir_attr_known[0] = remove_root ? (uint8_t)snapshot_root_attr(io, w, w->stack[0], &w->dir_attr[0]) : 0u;
 
     uint32_t depth = 1u;
     uint32_t ops = 0u;
@@ -170,7 +225,12 @@ static uint32_t clear_tree(const FxSafeFormatIO *io, SafeFormatWork *w, char drv
         uint32_t file_count = 0u;
         int has_subdir = 0;
         uint32_t scan_err = 0u;
+        uint32_t scans = 0u;
         for (;;) {
+            if (++scans > FX_SAFE_FORMAT_SCAN_LIMIT) {
+                scan_err = FX_SAFE_FORMAT_ERROR;
+                break;
+            }
             memset(w->raw, 0, sizeof(w->raw));
             r = io->dir_next(fd, w->raw);
             if (r == FX_SAFE_FORMAT_DIR_END) break;
@@ -235,20 +295,23 @@ static uint32_t clear_tree(const FxSafeFormatIO *io, SafeFormatWork *w, char drv
             if (!fx_safe_format_path_allowed_drive(w->stack[depth], drv, io->media_dirs, io->media_dir_count))
                 return FX_SAFE_FORMAT_ERROR;
             w->dir_attr[depth] = w->child_dir_attr;
+            w->dir_attr_known[depth] = 1u;
             ++depth;
             continue;
         }
 
-        /* Directory is now empty: clear READ_ONLY only when needed and restore on rmdir failure. */
+        /* Directory is now empty: clear READ_ONLY only when original attributes
+         * were captured (FS-15) and restore them if rmdir still fails. */
         if (depth > 1u || remove_root) {
             uint8_t dattr = w->dir_attr[depth - 1u];
+            int attr_known = w->dir_attr_known[depth - 1u] != 0u;
             int cleared_dir = 0;
-            if ((dattr & 0x01u) && io->setattr) {
+            if (attr_known && (dattr & 0x01u) && io->setattr) {
                 (void)io->setattr(cur, 0u);
                 cleared_dir = 1;
             }
             uint32_t rr = io->rmdir(cur);
-            if (rr != 0u && !cleared_dir && io->setattr) {
+            if (rr != 0u && attr_known && !cleared_dir && io->setattr) {
                 (void)io->setattr(cur, 0u);
                 cleared_dir = 1;
                 rr = io->rmdir(cur);

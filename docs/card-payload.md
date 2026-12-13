@@ -1,6 +1,6 @@
 # Card boot loader, Core, and Port ABI
 
-Without modifying Nikon's `LOADER` partition (`[0x40000000, 0x40160000)`), the `MAIN` card-boot loader (`loader_abi = 2`, reserved at `0x401fd000..0x401ff000`, `<= 8 KiB`, currently `7,004` bytes with `1,188` bytes headroom on both ZR C1.10 and Z9 C5.32, followed by the `0x401ff000..0x40200000` control page) intercepts `system_dispatch` (`0x40f760e4` ZR / `0x40d65a98` Z9) early in boot. Card-mount prerequisite phases (`FastBoot`, `1stBoot`, and the `Sysc` asynchronous mailbox worker's `PowerOnBoot`, `StartUpCardMountUnMount`, `CardFirstMountReqested`, `CardInsert`, `CardMountComplete`, and `CardMountError` events) run unimpeded, while non-card-mount-dependent Stage-4 phases (`Create2nd`, `Initialize2nd`, `AllAppReadySyncHook`, `AppFirstStartCompleteSyncHook`, and `AppFirstStartComplete`) wait on the slot 0 (`"A:"`) boot barrier (immediately bypassing in `0–5 ms` if `"A:"` reports empty or mount error `0x88000105`).
+Without modifying Nikon's `LOADER` partition (`[0x40000000, 0x40160000)`), the `MAIN` card-boot loader (`loader_abi = 2`, reserved at `0x401fd000..0x401ff000`, `<= 8 KiB`, currently `7,040` bytes with `1,152` bytes headroom on both ZR C1.10 and Z9 C5.32, followed by the `0x401ff000..0x40200000` control page) intercepts `system_dispatch` (`0x40f760e4` ZR / `0x40d65a98` Z9) early in boot. Card-mount prerequisite phases (`FastBoot`, `1stBoot`, and the `Sysc` asynchronous mailbox worker's `PowerOnBoot`, `StartUpCardMountUnMount`, `CardFirstMountReqested`, `CardInsert`, `CardMountComplete`, and `CardMountError` events) run unimpeded, while non-card-mount-dependent Stage-4 phases (`Create2nd`, `Initialize2nd`, `AllAppReadySyncHook`, `AppFirstStartCompleteSyncHook`, and `AppFirstStartComplete`) wait on the slot 0 (`"A:"`) boot barrier (immediately bypassing in `0–5 ms` if `"A:"` reports empty or mount error `0x88000105`).
 
 **Slot 0 (`"A:"`) exclusive boot:** Fenestra boots exclusively from physical slot 0 (`"A:"` on ZR C1.10 and Z9 C5.32; new ports may configure a single verified uppercase drive letter `boot_drive` in `PROFILES` and pass it dynamically through `FxCardPayloadBoot.boot_drive`). The loader rejects `boot_drives` multi-slot configurations and never probes, opens, or waits on slot 1 (`"B:"`). If slot 0 is absent, unmounted, missing `BOOT.BIN`, corrupt, or missing a matching Port, the camera proceeds directly with stock boot without falling back to slot 1. Ordinary dual-card shooting and explicit `"B:"` file I/O remain unaffected.
 
@@ -84,10 +84,10 @@ Merging onto one shared card (inserted into **slot 0 `"A:"`**, exFAT or FAT32):
 
 ```text
 FENESTRA/
-  BOOT.BIN                 # Single shared FNB3 Core (253,672 B image / 253,696 B file)
+  BOOT.BIN                 # Single shared FNB3 Core (253,664 B image / 253,688 B file)
   PORTS/
     P_606D61.BIN           # ZR C1.10 Port (109,400 B; 17,576 B headroom in 126,976 B; 79 routes)
-    P_6380DE.BIN           # Z9 C5.32 Port (80,152 B; 46,824 B headroom in 126,976 B; 50 routes)
+    P_6380DE.BIN           # Z9 C5.32 Port (80,168 B; 46,808 B headroom in 126,976 B; 50 routes)
   B_606D61.FLG             # ZR C1.10 startup flag (created at activation)
   S_606D61.0 / S_606D61.1  # ZR C1.10 dual-slot startup journal
   B_6380DE.FLG             # Z9 C5.32 startup flag

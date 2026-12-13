@@ -1,6 +1,12 @@
 /* Publish one verified RAM file over an existing path in this mount
  * namespace. All output files are created on a verified RAM filesystem.
- * Privileges come from the caller. The kernel enforces mount permissions. */
+ * Privileges come from the caller. The kernel enforces mount permissions.
+ *
+ * Exit codes (LINUX-01):
+ *   0: replacement published and staging cleaned cleanly.
+ *   1: failed before detaching or modifying target (prior state untouched).
+ *   2: failed after detaching a prior overlay; target reverted to underlying file.
+ *   3: replacement is active, but post-publish staging cleanup failed. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -321,8 +327,10 @@ int main(int argc,char **argv) {
     if(ranges)flags|=MS_NOEXEC;
     if(mount(NULL,file_path,NULL,flags,NULL))goto cleanup;
     step="publish RAM snapshot";
+    int detached=0;
     if(target_mounted) {
         if(umount2(argv[2],MNT_DETACH))goto cleanup;
+        detached=1;
         int under=open(argv[2],O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW|O_NOATIME);
         struct stat check;
         if(under<0 || regular(under,&check) || proc_path(target_path,sizeof(target_path),under,"")) {
@@ -340,23 +348,44 @@ cleanup:
     if(result) {
         int saved=errno;
         (void)fail(step);
+        if(detached && !published) {
+            fputs("fenestra_file_overlay: previous overlay was detached before failure; target reverted to underlying file\n",stderr);
+            result=2;
+        }
         errno=saved;
     }
+    int cleanup_failed=0;
     if(payload>=0)close(payload);
-    if(file_mounted && umount2(file_path,MNT_DETACH))
-        result=fail("remove staging file mount");
+    if(file_mounted && umount2(file_path,MNT_DETACH)) {
+        (void)fail("remove staging file mount");
+        cleanup_failed=1;
+    }
     if(directory>=0) {
-        if(unlinkat(directory,"payload",0) && errno!=ENOENT)
-            result=fail("remove staging file");
+        if(unlinkat(directory,"payload",0) && errno!=ENOENT) {
+            (void)fail("remove staging file");
+            cleanup_failed=1;
+        }
         close(directory);
     }
-    if(directory_mounted && umount2(directory_path,MNT_DETACH))
-        result=fail("remove staging directory mount");
-    if(root>=0 && name[0] && unlinkat(root,name,AT_REMOVEDIR))
-        result=fail("remove staging directory");
+    if(directory_mounted && umount2(directory_path,MNT_DETACH)) {
+        (void)fail("remove staging directory mount");
+        cleanup_failed=1;
+    }
+    if(root>=0 && name[0] && unlinkat(root,name,AT_REMOVEDIR)) {
+        (void)fail("remove staging directory");
+        cleanup_failed=1;
+    }
     if(root>=0)close(root);
     if(source>=0)close(source);
     if(target>=0)close(target);
-    if(published)fputs("Published read-only RAM replacement in the current mount namespace.\n",stdout);
+    if(published) {
+        fputs("Published read-only RAM replacement in the current mount namespace.\n",stdout);
+        if(cleanup_failed) {
+            fputs("fenestra_file_overlay: replacement is active, but staging cleanup failed\n",stderr);
+            result=3;
+        }
+    } else if(cleanup_failed && !result) {
+        result=1;
+    }
     return result;
 }

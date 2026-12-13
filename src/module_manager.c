@@ -121,7 +121,7 @@ static void publish(FxModuleManager *m) {
     m->filtered_count=matched_count(m);uint32_t pages=pages_for(m->filtered_count);
     if(m->page>=pages)m->page=pages-1u;
     const char *status=m->uncertain?"Restart":m->loading?"Loading":m->error==FX_BUDGET?"Resource limit":m->error?"Card error":!m->scanned?"Not scanned":
-        m->filter[0] && !m->filtered_count?"No matches":m->activated?"Next boot":"On Activate";
+        m->filter[0] && !m->filtered_count?"No matches":"Next boot";
     char title[FX_UI_TEXT]="Modules";
     uint32_t at=7u;
     if(pages>1u){title[at++]=' ';at+=decimal(title+at,m->page+1u);title[at++]='/';at+=decimal(title+at,pages);}

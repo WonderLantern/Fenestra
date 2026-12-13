@@ -52,17 +52,22 @@ void *fx_memcpy(void *destination, const void *source, size_t bytes) {
         }
 #if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
         else if (bytes >= 32u) {
-            /* Strict-align-safe unaligned 64-bit shifting copy: only aligned
-             * loads/stores inside [source, source + bytes), zero over-read. */
+            /* Strict-align-safe unaligned 64-bit shifting copy: assemble the
+             * leading partial source word strictly from [source, source+bytes)
+             * so every byte read and every aligned 64-bit load stays strictly
+             * within [source, source + bytes) with zero under-read or over-read. */
             while (((uintptr_t)p & 7u) != 0u) { *p++ = *q++; --bytes; }
             unsigned skew = (unsigned)((uintptr_t)q & 7u);
             unsigned rshift = skew * 8u;
             unsigned lshift = 64u - rshift;
-            const FxRamWord *s = (const FxRamWord *)(q - skew);
+            unsigned lead = 8u - skew;
+            uint64_t prev = 0u;
+            for (unsigned i = skew; i < 8u; ++i)
+                prev |= ((uint64_t)(*q++)) << (i * 8u);
+            /* q is now 8-byte aligned and strictly inside [source, source + bytes). */
+            const FxRamWord *s = (const FxRamWord *)q;
             FxRamWord *d = (FxRamWord *)p;
-            /* Ensure we never read the aligned word containing q+bytes unless it is fully within bounds. */
-            size_t tail_safe = bytes - (8u - skew);
-            uint64_t prev = *s++;
+            size_t tail_safe = bytes - lead;
             while (tail_safe >= 8u) {
                 uint64_t next = *s++;
                 *d++ = (prev >> rshift) | (next << lshift);
@@ -71,7 +76,7 @@ void *fx_memcpy(void *destination, const void *source, size_t bytes) {
                 tail_safe -= 8u;
             }
             p = (uint8_t *)d;
-            q = ((const uint8_t *)(s - 1)) + skew;
+            q = ((const uint8_t *)s) - lead;
         }
 #endif
     }

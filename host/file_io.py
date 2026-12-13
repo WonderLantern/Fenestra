@@ -1,10 +1,15 @@
 """Bounded file reading, SHA-256 helpers, and atomic new-file publication."""
+import ctypes
+import errno
 import hashlib
 import os
 from pathlib import Path
+import sys
 import tempfile
 
 MAX_FIRMWARE = 256 * 1024 * 1024
+_AT_FDCWD = -100
+_RENAME_NOREPLACE = 1
 
 
 def sha(data: bytes | bytearray | memoryview) -> str:
@@ -19,6 +24,64 @@ def read_bounded(path: Path | str, limit: int = MAX_FIRMWARE) -> bytes:
     return data
 
 
+def _linux_rename_noreplace(src: Path, dest: Path) -> bool:
+    """Attempt Linux renameat2(RENAME_NOREPLACE). Returns True on success,
+    False if unsupported by kernel/filesystem, raises FileExistsError on EEXIST."""
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        fn = libc.renameat2
+        fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        fn.restype = ctypes.c_int
+    except (AttributeError, OSError):
+        return False
+    rc = fn(_AT_FDCWD, os.fsencode(src), _AT_FDCWD, os.fsencode(dest), _RENAME_NOREPLACE)
+    if rc == 0:
+        return True
+    err = ctypes.get_errno()
+    if err == errno.EEXIST:
+        raise FileExistsError(err, os.strerror(err), str(dest))
+    if err in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP, errno.EPERM):
+        return False
+    raise OSError(err, os.strerror(err), str(src), None, str(dest))
+
+
+def publish_temp_no_replace(temporary: Path | str, destination: Path | str) -> None:
+    """Publish a fully written & fsynced sibling temporary file to destination
+    without ever exposing partial bytes at destination or replacing an existing file.
+
+    - Primary path (NTFS / ext4 / APFS): os.link() gives atomic full-file
+      visibility and atomic EEXIST refusal.
+    - Fallback when the filesystem lacks hard links (e.g. FAT32 / exFAT):
+      * Windows: os.rename() (MoveFileW) is both atomic-visibility and refuses
+        existing destinations with FileExistsError.
+      * Linux: renameat2(RENAME_NOREPLACE) is both atomic-visibility and refuses
+        existing destinations; if the kernel/FS lacks RENAME_NOREPLACE, falls back
+        to a final non-existence check followed by atomic os.rename().
+      * Other POSIX: final non-existence check followed by atomic os.rename()
+        (preserves full-file visibility; concurrent creators must still avoid
+        racing on the same destination on filesystems lacking link/noreplace).
+    """
+    tmp = Path(temporary)
+    dest = Path(destination)
+    try:
+        os.link(tmp, dest)
+        return
+    except FileExistsError:
+        raise
+    except OSError:
+        pass
+
+    if os.name == 'nt':
+        os.rename(tmp, dest)
+        return
+    if sys.platform.startswith('linux'):
+        if _linux_rename_noreplace(tmp, dest):
+            return
+    if dest.exists() or dest.is_symlink():
+        raise FileExistsError(f'destination already exists: {dest}')
+    os.rename(tmp, dest)
+
+
 def atomic_new(path: Path | str, data: bytes | bytearray | memoryview) -> None:
     """Publish a fully written file without replacing an existing destination."""
     dest = Path(path)
@@ -31,23 +94,7 @@ def atomic_new(path: Path | str, data: bytes | bytearray | memoryview) -> None:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        try:
-            os.link(temporary, dest)
-        except FileExistsError:
-            raise
-        except OSError:
-            # FAT32 / exFAT filesystems do not support hard links; fall back to
-            # atomic exclusive creation so existing files are never overwritten.
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0)
-            out_fd = os.open(dest, flags, 0o644)
-            try:
-                with os.fdopen(out_fd, 'wb') as out_stream:
-                    out_stream.write(data)
-                    out_stream.flush()
-                    os.fsync(out_stream.fileno())
-            except BaseException:
-                dest.unlink(missing_ok=True)
-                raise
+        publish_temp_no_replace(temporary, dest)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)

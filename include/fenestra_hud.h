@@ -45,7 +45,8 @@ enum {
     FX_HUD_INPUT_KEY_PREV,
     FX_HUD_INPUT_DIAL_STEP,
     FX_HUD_INPUT_KEY_ACTIVATE,
-    FX_HUD_INPUT_KEY_DISMISS
+    FX_HUD_INPUT_KEY_DISMISS,
+    FX_HUD_INPUT_TOUCH_CANCEL
 };
 
 enum {
@@ -79,7 +80,10 @@ typedef struct {
     uint32_t bytes;
     uint32_t width;
     uint32_t height;
-    uint32_t revision;
+    uint32_t revision;        /* Visual dirty revision (increments on any visual/value/focus/press change) */
+    uint32_t layout_revision; /* Structural/interactive/opaque layout epoch (unaffected by telemetry value updates or press highlight) */
+    uint32_t gesture_revision;/* Revision captured on TOUCH_DOWN while pressed_id != 0 */
+    uint32_t gesture_layout;  /* layout_revision captured on TOUCH_DOWN while pressed_id != 0 */
     uint32_t focused_id;
     uint32_t pressed_id;
     uint32_t count;
@@ -90,7 +94,7 @@ typedef struct {
 
 typedef struct {
     uint32_t kind;
-    uint32_t revision; /* 0 = ignore revision fence; nonzero must match doc->revision */
+    uint32_t revision; /* 0 = ignore revision fence; nonzero matches doc->revision (or, for TOUCH_UP/TOUCH_CANCEL of an active gesture with unchanged layout_revision, gesture_revision or doc->revision) */
     uint16_t x, y;
     int32_t delta;
 } FxHudInput;

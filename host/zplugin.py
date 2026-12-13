@@ -16,7 +16,7 @@ import struct
 import tempfile
 import zlib
 
-from file_io import sha
+from file_io import publish_temp_no_replace, sha
 
 MAGIC = b'ZPLUGIN\x00'
 HOST_SUFFIX = '.zplugin'
@@ -402,21 +402,7 @@ def _atomic_write_verified(out_path: Path, payload: bytes, verify_fn) -> dict:
             f.flush()
             os.fsync(f.fileno())
         info = verify_fn(tmp_path.read_bytes())
-        try:
-            os.link(tmp_path, dest)
-        except FileExistsError:
-            raise
-        except OSError:
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0)
-            out_fd = os.open(dest, flags, 0o644)
-            try:
-                with os.fdopen(out_fd, 'wb') as out_f:
-                    out_f.write(payload)
-                    out_f.flush()
-                    os.fsync(out_f.fileno())
-            except BaseException:
-                dest.unlink(missing_ok=True)
-                raise
+        publish_temp_no_replace(tmp_path, dest)
         info['path'] = str(dest)
         return info
     finally:

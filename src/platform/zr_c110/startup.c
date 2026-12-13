@@ -77,7 +77,7 @@ static void worker(void *argument) {
                 publish(s);atomic_store_explicit(&s->shutdown_done,1u,memory_order_release);
             }
         } else if(!atomic_load(&s->shutdown)) {
-            uint32_t command=atomic_exchange_explicit(&s->command,0u,memory_order_acquire);
+            uint32_t command=atomic_load_explicit(&s->command,memory_order_acquire);
             uint32_t inspect=atomic_exchange_explicit(&s->inspect_requested,0u,memory_order_acquire);
             if((command==FX_BOOT_INSPECT || inspect) && (s->journal.phase==FX_STARTUP_UNCHECKED || s->journal.phase==FX_STARTUP_IO_ERROR))
                 (void)fx_startup_inspect(&s->journal,&s->io);
@@ -105,6 +105,9 @@ static void worker(void *argument) {
                 last_nvm=cur_nvm;
                 publish(s);
             }
+            /* Keep s->command non-zero across journal I/O and publish() so Saving
+             * reflects active I/O and overlapping presses return FX_BUSY (START-06). */
+            if(command)atomic_store_explicit(&s->command,0u,memory_order_release);
         }
         uint32_t delay=33u;
         if(ptp && fx_c110_menu_ptp_active() &&

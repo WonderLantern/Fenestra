@@ -14,6 +14,78 @@ static int widget_interactive(const FxHudWidget *w) {
            (w->flags & FX_HUD_FLAG_FOCUSABLE);
 }
 
+static int widget_opaque(const FxHudWidget *w) {
+    if (!(w->flags & FX_HUD_FLAG_VISIBLE))
+        return 0;
+    if (w->kind == FX_HUD_BUTTON || w->kind == FX_HUD_BAR || w->kind == FX_HUD_IMAGE)
+        return 1;
+    return (w->flags & FX_HUD_FLAG_FILLED) != 0u;
+}
+
+static int widget_clipped_rect(const FxHudDocument *doc, const FxHudWidget *w,
+                               uint32_t *x0, uint32_t *y0, uint32_t *x1, uint32_t *y1) {
+    if (!w->w || !w->h || w->x >= doc->width || w->y >= doc->height)
+        return 0;
+    uint32_t cw = (w->w > doc->width - w->x) ? (doc->width - w->x) : w->w;
+    uint32_t ch = (w->h > doc->height - w->y) ? (doc->height - w->y) : w->h;
+    if (!cw || !ch)
+        return 0;
+    *x0 = w->x;
+    *y0 = w->y;
+    *x1 = (uint32_t)w->x + cw;
+    *y1 = (uint32_t)w->y + ch;
+    return 1;
+}
+
+static int widget_fully_occluded(const FxHudDocument *doc, uint32_t idx) {
+    const FxHudWidget *w = &doc->widgets[idx];
+    uint32_t x0, y0, x1, y1;
+    if (!widget_clipped_rect(doc, w, &x0, &y0, &x1, &y1))
+        return 1;
+    for (uint32_t j = 0u; j < doc->count; ++j) {
+        if (j == idx)
+            continue;
+        const FxHudWidget *o = &doc->widgets[j];
+        if (o->layer < w->layer || (o->layer == w->layer && j < idx))
+            continue;
+        if (!widget_opaque(o))
+            continue;
+        uint32_t ox0, oy0, ox1, oy1;
+        if (!widget_clipped_rect(doc, o, &ox0, &oy0, &ox1, &oy1))
+            continue;
+        if (ox0 <= x0 && oy0 <= y0 && ox1 >= x1 && oy1 >= y1)
+            return 1;
+    }
+    return 0;
+}
+
+static int widget_focusable(const FxHudDocument *doc, uint32_t idx) {
+    const FxHudWidget *w = &doc->widgets[idx];
+    uint32_t x0, y0, x1, y1;
+    return widget_interactive(w) &&
+           widget_clipped_rect(doc, w, &x0, &y0, &x1, &y1) &&
+           !widget_fully_occluded(doc, idx);
+}
+
+static void clear_gesture(FxHudDocument *doc) {
+    doc->pressed_id = 0u;
+    doc->gesture_revision = 0u;
+    doc->gesture_layout = 0u;
+}
+
+static void reconcile_active_targets(FxHudDocument *doc) {
+    if (doc->focused_id) {
+        int fidx = find_widget(doc, doc->focused_id);
+        if (fidx < 0 || !widget_focusable(doc, (uint32_t)fidx))
+            doc->focused_id = 0u;
+    }
+    if (doc->pressed_id) {
+        int pidx = find_widget(doc, doc->pressed_id);
+        if (pidx < 0 || !widget_focusable(doc, (uint32_t)pidx))
+            clear_gesture(doc);
+    }
+}
+
 static int emit(FxSceneCommand *out, uint32_t capacity, uint32_t *used, FxSceneCommand cmd) {
     if (*used >= capacity)
         return 0;
@@ -92,6 +164,7 @@ FxResult fx_hud_init(FxHudDocument *doc, uint32_t width, uint32_t height) {
     doc->height = height;
     doc->clear_enabled = 1u;
     doc->revision = 1u;
+    doc->layout_revision = 1u;
     return FX_OK;
 }
 
@@ -100,7 +173,8 @@ void fx_hud_clear(FxHudDocument *doc) {
         return;
     doc->count = 0u;
     doc->focused_id = 0u;
-    doc->pressed_id = 0u;
+    clear_gesture(doc);
+    ++doc->layout_revision;
     ++doc->revision;
 }
 
@@ -120,18 +194,25 @@ FxResult fx_hud_upsert(FxHudDocument *doc, const FxHudWidget *widget) {
     if (widget->kind == FX_HUD_HISTOGRAM && widget->max_value > FX_HUD_BINS_MAX)
         return FX_BOUNDS;
     int idx = find_widget(doc, widget->id);
+    int layout_changed = 0;
     if (idx < 0) {
         if (doc->count >= FX_HUD_MAX_WIDGETS)
             return FX_BUDGET;
         idx = (int)(doc->count++);
+        layout_changed = 1;
+    } else {
+        const FxHudWidget *prev = &doc->widgets[idx];
+        if (prev->kind != widget->kind || prev->layer != widget->layer ||
+            prev->x != widget->x || prev->y != widget->y ||
+            prev->w != widget->w || prev->h != widget->h ||
+            prev->flags != widget->flags)
+            layout_changed = 1;
     }
     doc->widgets[idx] = *widget;
     doc->widgets[idx].label[FX_HUD_LABEL_MAX - 1u] = '\0';
-    if (!widget_interactive(&doc->widgets[idx])) {
-        if (doc->focused_id == widget->id)
-            doc->focused_id = 0u;
-        if (doc->pressed_id == widget->id)
-            doc->pressed_id = 0u;
+    if (layout_changed) {
+        ++doc->layout_revision;
+        reconcile_active_targets(doc);
     }
     ++doc->revision;
     return FX_OK;
@@ -146,10 +227,8 @@ FxResult fx_hud_remove(FxHudDocument *doc, uint32_t id) {
     for (uint32_t i = (uint32_t)idx; i + 1u < doc->count; ++i)
         doc->widgets[i] = doc->widgets[i + 1u];
     --doc->count;
-    if (doc->focused_id == id)
-        doc->focused_id = 0u;
-    if (doc->pressed_id == id)
-        doc->pressed_id = 0u;
+    ++doc->layout_revision;
+    reconcile_active_targets(doc);
     ++doc->revision;
     return FX_OK;
 }
@@ -160,14 +239,14 @@ FxResult fx_hud_set_visible(FxHudDocument *doc, uint32_t id, int visible) {
     int idx = find_widget(doc, id);
     if (idx < 0)
         return FX_EMPTY;
+    uint32_t before = doc->widgets[idx].flags;
     if (visible)
         doc->widgets[idx].flags |= FX_HUD_FLAG_VISIBLE;
-    else {
+    else
         doc->widgets[idx].flags &= ~(uint32_t)FX_HUD_FLAG_VISIBLE;
-        if (doc->focused_id == id)
-            doc->focused_id = 0u;
-        if (doc->pressed_id == id)
-            doc->pressed_id = 0u;
+    if (doc->widgets[idx].flags != before) {
+        ++doc->layout_revision;
+        reconcile_active_targets(doc);
     }
     ++doc->revision;
     return FX_OK;
@@ -184,7 +263,7 @@ FxResult fx_hud_set_focus(FxHudDocument *doc, uint32_t id) {
     int idx = find_widget(doc, id);
     if (idx < 0)
         return FX_EMPTY;
-    if (!widget_interactive(&doc->widgets[idx]))
+    if (!widget_focusable(doc, (uint32_t)idx))
         return FX_STATE;
     doc->focused_id = id;
     ++doc->revision;
@@ -312,23 +391,19 @@ FxResult fx_hud_compile(const FxHudDocument *doc, FxSceneCommand *out, uint32_t 
     return FX_OK;
 }
 
-static int widget_opaque(const FxHudWidget *w) {
-    if (!(w->flags & FX_HUD_FLAG_VISIBLE))
-        return 0;
-    if (w->kind == FX_HUD_BUTTON || w->kind == FX_HUD_BAR || w->kind == FX_HUD_IMAGE)
-        return 1;
-    return (w->flags & FX_HUD_FLAG_FILLED) != 0u;
-}
-
 static uint32_t hit_test_topmost(const FxHudDocument *doc, uint16_t x, uint16_t y) {
+    if (x >= doc->width || y >= doc->height)
+        return 0u;
     for (int layer = (int)FX_HUD_MAX_LAYERS - 1; layer >= 0; --layer) {
         for (int i = (int)doc->count - 1; i >= 0; --i) {
             const FxHudWidget *w = &doc->widgets[i];
             if ((int)w->layer != layer || !(w->flags & FX_HUD_FLAG_VISIBLE))
                 continue;
-            if (x >= w->x && y >= w->y &&
-                (uint32_t)x < (uint32_t)w->x + w->w &&
-                (uint32_t)y < (uint32_t)w->y + w->h) {
+            uint32_t x0, y0, x1, y1;
+            if (!widget_clipped_rect(doc, w, &x0, &y0, &x1, &y1))
+                continue;
+            if ((uint32_t)x >= x0 && (uint32_t)y >= y0 &&
+                (uint32_t)x < x1 && (uint32_t)y < y1) {
                 if (widget_interactive(w))
                     return w->id;
                 if (widget_opaque(w))
@@ -346,7 +421,7 @@ static uint32_t step_focus(const FxHudDocument *doc, int dir) {
     for (uint32_t layer = 0u; layer < FX_HUD_MAX_LAYERS; ++layer) {
         for (uint32_t i = 0u; i < doc->count; ++i) {
             const FxHudWidget *w = &doc->widgets[i];
-            if (w->layer == layer && widget_interactive(w)) {
+            if (w->layer == layer && widget_focusable(doc, i)) {
                 if (w->id == doc->focused_id)
                     cur_pos = (int)n;
                 ids[n++] = w->id;
@@ -365,36 +440,80 @@ FxResult fx_hud_handle_input(FxHudDocument *doc, const FxHudInput *input, FxHudA
     if (!doc || doc->abi != FX_HUD_ABI || !input || !action_out)
         return FX_ARGUMENT;
     memset(action_out, 0, sizeof(*action_out));
-    if (input->revision && input->revision != doc->revision)
-        return FX_STALE;
     action_out->revision = doc->revision;
 
-    if (input->kind == FX_HUD_INPUT_TOUCH_DOWN) {
+    if (input->kind == FX_HUD_INPUT_TOUCH_CANCEL) {
         uint32_t was_pressed = doc->pressed_id;
-        uint32_t hit = hit_test_topmost(doc, input->x, input->y);
-        doc->pressed_id = hit;
-        if (hit) {
-            doc->focused_id = hit;
+        uint32_t saved_grev = doc->gesture_revision;
+        uint32_t saved_glay = doc->gesture_layout;
+        int rev_ok = !input->revision || input->revision == doc->revision ||
+                     (was_pressed && doc->layout_revision == saved_glay && input->revision == saved_grev);
+        if (was_pressed) {
+            clear_gesture(doc);
             ++doc->revision;
-            action_out->kind = FX_HUD_ACTION_FOCUS;
-            action_out->widget_id = hit;
             action_out->revision = doc->revision;
-        } else if (was_pressed) {
+        }
+        return rev_ok ? FX_OK : FX_STALE;
+    }
+
+    if (input->kind == FX_HUD_INPUT_TOUCH_UP) {
+        uint32_t was_pressed = doc->pressed_id;
+        uint32_t saved_grev = doc->gesture_revision;
+        uint32_t saved_glay = doc->gesture_layout;
+        int layout_intact = was_pressed && (doc->layout_revision == saved_glay);
+        int rev_ok = 1;
+        if (input->revision) {
+            if (was_pressed)
+                rev_ok = layout_intact &&
+                         (input->revision == doc->revision || input->revision == saved_grev);
+            else
+                rev_ok = (input->revision == doc->revision);
+        }
+        if (!rev_ok) {
+            /* Always release any in-flight pressed state on stale TOUCH_UP so
+             * interactive buttons cannot get stuck pressed (HUD-03). */
+            if (was_pressed) {
+                clear_gesture(doc);
+                ++doc->revision;
+                action_out->revision = doc->revision;
+            }
+            return FX_STALE;
+        }
+        uint32_t hit = hit_test_topmost(doc, input->x, input->y);
+        clear_gesture(doc);
+        if (was_pressed) {
             ++doc->revision;
+            action_out->revision = doc->revision;
+        }
+        if (layout_intact && hit == was_pressed) {
+            action_out->kind = FX_HUD_ACTION_ACTIVATE;
+            action_out->widget_id = hit;
             action_out->revision = doc->revision;
         }
         return FX_OK;
     }
-    if (input->kind == FX_HUD_INPUT_TOUCH_UP) {
-        uint32_t hit = hit_test_topmost(doc, input->x, input->y);
+
+    if (input->revision && input->revision != doc->revision)
+        return FX_STALE;
+
+    if (input->kind == FX_HUD_INPUT_TOUCH_DOWN) {
         uint32_t was_pressed = doc->pressed_id;
-        doc->pressed_id = 0u;
-        if (was_pressed)
+        uint32_t hit = hit_test_topmost(doc, input->x, input->y);
+        if (hit) {
+            doc->pressed_id = hit;
+            doc->focused_id = hit;
+            doc->gesture_revision = input->revision ? input->revision : doc->revision;
+            doc->gesture_layout = doc->layout_revision;
             ++doc->revision;
-        if (was_pressed && hit == was_pressed) {
-            action_out->kind = FX_HUD_ACTION_ACTIVATE;
+            action_out->kind = FX_HUD_ACTION_FOCUS;
             action_out->widget_id = hit;
             action_out->revision = doc->revision;
+        } else {
+            clear_gesture(doc);
+            if (was_pressed) {
+                ++doc->revision;
+                action_out->revision = doc->revision;
+            }
         }
         return FX_OK;
     }
@@ -413,7 +532,7 @@ FxResult fx_hud_handle_input(FxHudDocument *doc, const FxHudInput *input, FxHudA
         if (!doc->focused_id)
             return FX_OK;
         int idx = find_widget(doc, doc->focused_id);
-        if (idx >= 0 && widget_interactive(&doc->widgets[idx])) {
+        if (idx >= 0 && widget_focusable(doc, (uint32_t)idx)) {
             action_out->kind = FX_HUD_ACTION_DIAL;
             action_out->widget_id = doc->focused_id;
             action_out->delta = input->delta;
@@ -424,7 +543,7 @@ FxResult fx_hud_handle_input(FxHudDocument *doc, const FxHudInput *input, FxHudA
         if (!doc->focused_id)
             return FX_OK;
         int idx = find_widget(doc, doc->focused_id);
-        if (idx >= 0 && widget_interactive(&doc->widgets[idx])) {
+        if (idx >= 0 && widget_focusable(doc, (uint32_t)idx)) {
             action_out->kind = FX_HUD_ACTION_ACTIVATE;
             action_out->widget_id = doc->focused_id;
         }
@@ -432,7 +551,7 @@ FxResult fx_hud_handle_input(FxHudDocument *doc, const FxHudInput *input, FxHudA
     }
     if (input->kind == FX_HUD_INPUT_KEY_DISMISS) {
         if (doc->pressed_id) {
-            doc->pressed_id = 0u;
+            clear_gesture(doc);
             ++doc->revision;
             action_out->revision = doc->revision;
         }

@@ -26,8 +26,30 @@ FEATURE_ID_RE = re.compile(r'^[a-z0-9][a-z0-9._-]{0,62}$')
 PACKAGE_ID_RE = re.compile(r'^[a-z0-9_-]{1,15}$')
 SERVICE_NAME_RE = re.compile(r'^[a-z0-9][a-z0-9._/-]{0,62}$')
 SEMVER_RE = re.compile(r'^(\d+)\.(\d+)\.(\d+)$')
+SHA256_RE = re.compile(r'^[0-9a-fA-F]{64}$')
+WLM_FILE_RE = re.compile(r'^[A-Za-z0-9_-]{1,15}\.wlm$')
+_WINDOWS_RESERVED_IDS = {
+    'con', 'prn', 'aux', 'nul',
+    *(f'com{i}' for i in range(1, 10)),
+    *(f'lpt{i}' for i in range(1, 10)),
+}
 
 DEFAULT_SDK_CAP_MASK = 0x007f0000  # FX_SDK_CAPS (bits 16..22)
+
+
+def _check_non_bool_int(value, name: str, lo: int, hi: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not (lo <= value <= hi):
+        raise ValueError(f'invalid {name}: {value!r} (expected integer in [{lo}, {hi}])')
+    return value
+
+
+def _check_safe_rel_path(path: str, name: str) -> str:
+    if not isinstance(path, str) or not path or '\\' in path or ':' in path or path.startswith('/'):
+        raise ValueError(f'invalid {name}: {path!r}')
+    parts = path.split('/')
+    if any(not part or part in ('.', '..') for part in parts):
+        raise ValueError(f'invalid {name}: {path!r}')
+    return path
 
 
 def parse_semver(text: str) -> tuple[int, int, int]:
@@ -79,6 +101,8 @@ def parse_requirement_spec(spec: str) -> dict:
         parse_semver(min_v)
     if max_v is not None:
         parse_semver(max_v)
+    if min_v is not None and max_v is not None and parse_semver(min_v) >= parse_semver(max_v):
+        raise ValueError(f'empty/inverted version interval in requirement: {spec!r}')
     entry = dict(feature_id=fid, optional=optional)
     if min_v is not None:
         entry['min_version'] = min_v
@@ -107,67 +131,132 @@ def build_manifest(
     nor_overlays: list[dict] | None = None,
     allow_unknown_target: bool = False,
 ) -> dict:
-    if not PACKAGE_ID_RE.fullmatch(package_id):
+    if not isinstance(package_id, str) or not PACKAGE_ID_RE.fullmatch(package_id) or package_id in _WINDOWS_RESERVED_IDS:
         raise ValueError(f'invalid package_id: {package_id!r}')
-    if not FEATURE_ID_RE.fullmatch(feature_id):
+    if not isinstance(feature_id, str) or not FEATURE_ID_RE.fullmatch(feature_id):
         raise ValueError(f'invalid feature_id: {feature_id!r}')
     parse_semver(version)
-    parse_semver(sdk_min)
+    sdk_min_t = parse_semver(sdk_min)
     if sdk_max is not None:
-        parse_semver(sdk_max)
-    if target != 'portable' and not allow_unknown_target and target not in PROFILES:
+        sdk_max_t = parse_semver(sdk_max)
+        if sdk_min_t >= sdk_max_t:
+            raise ValueError(f'empty/inverted sdk version interval: [{sdk_min}, {sdk_max})')
+    if not isinstance(target, str) or (target != 'portable' and not allow_unknown_target and target not in PROFILES):
         raise ValueError(f'unknown manifest target: {target!r}')
-    if entry_abi not in (1, 2):
-        raise ValueError(f'invalid entry_abi: {entry_abi!r}')
+    entry_abi = _check_non_bool_int(entry_abi, 'entry_abi', 1, 2)
+    req_caps = _check_non_bool_int(required_capabilities, 'required_capabilities', 0, 0xffffffff)
+    opt_caps = _check_non_bool_int(optional_capabilities, 'optional_capabilities', 0, 0xffffffffffffffff)
+    byte_size = _check_non_bool_int(byte_size, 'bytes', 0, 64 * 1024 * 1024)
+    if not isinstance(sha256, str) or (sha256 != '' and not SHA256_RE.fullmatch(sha256)):
+        raise ValueError(f'invalid sha256 digest: {sha256!r}')
+    norm_sha = sha256.lower()
+    if file_name is None:
+        norm_file = f'{package_id}.wlm'
+    else:
+        if not isinstance(file_name, str) or not WLM_FILE_RE.fullmatch(file_name):
+            raise ValueError(f'invalid manifest file name: {file_name!r}')
+        if file_name[:-4].lower() in _WINDOWS_RESERVED_IDS:
+            raise ValueError(f'reserved manifest file stem: {file_name!r}')
+        norm_file = file_name
+    norm_nor = []
+    if nor_overlays is not None and not isinstance(nor_overlays, list):
+        raise ValueError('nor_overlays must be a list')
+    for ov in (nor_overlays or []):
+        if not isinstance(ov, dict):
+            raise ValueError(f'invalid nor_overlays entry: {ov!r}')
+        ov_path = _check_safe_rel_path(ov.get('path'), 'nor_overlays.path')
+        ov_opt = ov.get('optional', False)
+        if not isinstance(ov_opt, bool):
+            raise ValueError(f'nor_overlays.optional must be boolean: {ov!r}')
+        ov_sha = ov.get('sha256', '')
+        if not isinstance(ov_sha, str) or (ov_sha != '' and not SHA256_RE.fullmatch(ov_sha)):
+            raise ValueError(f'invalid nor_overlays.sha256: {ov!r}')
+        entry = dict(ov, path=ov_path, optional=ov_opt)
+        if ov_sha:
+            entry['sha256'] = ov_sha.lower()
+        norm_nor.append(entry)
     if target == 'portable':
         if entry_abi != 1:
             raise ValueError('portable modules must use EL0 entry_abi=1')
-        if int(required_capabilities) & 0x80000:
+        if req_caps & 0x80000:
             raise ValueError('portable modules cannot require FX_SDK_NATIVE (0x80000)')
-        if nor_overlays:
+        if norm_nor:
             raise ValueError('portable modules cannot declare target-pinned .nor overlays')
+    if requires is not None and not isinstance(requires, list):
+        raise ValueError('requires must be a list')
     norm_req = []
     for item in (requires or []):
-        if not isinstance(item, dict) or not (item.get('feature_id') or item.get('package_id') or item.get('service')):
+        if not isinstance(item, dict):
             raise ValueError(f'invalid requirement entry: {item!r}')
-        if item.get('feature_id') and not FEATURE_ID_RE.fullmatch(item['feature_id']):
-            raise ValueError(f'invalid requirement feature_id: {item!r}')
-        if item.get('package_id') and not PACKAGE_ID_RE.fullmatch(item['package_id']):
-            raise ValueError(f'invalid requirement package_id: {item!r}')
-        if item.get('service') and not SERVICE_NAME_RE.fullmatch(item['service']):
-            raise ValueError(f'invalid requirement service: {item!r}')
-        if item.get('min_version') is not None:
-            parse_semver(item['min_version'])
-        if item.get('max_version') is not None:
-            parse_semver(item['max_version'])
-        norm_req.append(dict(item, optional=bool(item.get('optional', False))))
-    norm_prov = sorted({s.strip() for s in (provides_services or []) if s.strip()})
-    for s in norm_prov:
+        selectors = [k for k in ('feature_id', 'package_id', 'service') if item.get(k) not in (None, '')]
+        if len(selectors) != 1:
+            raise ValueError(f'requirement must specify exactly one of feature_id/package_id/service: {item!r}')
+        if item.get('feature_id') is not None:
+            if not isinstance(item['feature_id'], str) or not FEATURE_ID_RE.fullmatch(item['feature_id']):
+                raise ValueError(f'invalid requirement feature_id: {item!r}')
+        if item.get('package_id') is not None:
+            if (not isinstance(item['package_id'], str) or
+                    not PACKAGE_ID_RE.fullmatch(item['package_id']) or
+                    item['package_id'] in _WINDOWS_RESERVED_IDS):
+                raise ValueError(f'invalid requirement package_id: {item!r}')
+        if item.get('service') is not None:
+            if not isinstance(item['service'], str) or not SERVICE_NAME_RE.fullmatch(item['service']):
+                raise ValueError(f'invalid requirement service: {item!r}')
+        min_v = item.get('min_version')
+        max_v = item.get('max_version')
+        min_t = parse_semver(min_v) if min_v is not None else None
+        max_t = parse_semver(max_v) if max_v is not None else None
+        if min_t is not None and max_t is not None and min_t >= max_t:
+            raise ValueError(f'empty/inverted requirement version interval: {item!r}')
+        opt_raw = item.get('optional', False)
+        if not isinstance(opt_raw, bool):
+            raise ValueError(f'requirement optional must be boolean: {item!r}')
+        norm_req.append(dict(item, optional=opt_raw))
+    if provides_services is not None and not isinstance(provides_services, list):
+        raise ValueError('provides_services must be a list')
+    norm_prov = []
+    for raw_s in (provides_services or []):
+        if not isinstance(raw_s, str):
+            raise ValueError(f'invalid provides_services entry: {raw_s!r}')
+        s = raw_s.strip()
+        if not s:
+            continue
         if not SERVICE_NAME_RE.fullmatch(s):
             raise ValueError(f'invalid provides_services entry: {s!r}')
-    norm_conf = sorted({c.strip() for c in (conflicts or []) if c.strip()})
-    for c in norm_conf:
+        norm_prov.append(s)
+    norm_prov = sorted(set(norm_prov))
+    if conflicts is not None and not isinstance(conflicts, list):
+        raise ValueError('conflicts must be a list')
+    norm_conf = []
+    for raw_c in (conflicts or []):
+        if not isinstance(raw_c, str):
+            raise ValueError(f'invalid conflicts entry: {raw_c!r}')
+        c = raw_c.strip()
+        if not c:
+            continue
         if not FEATURE_ID_RE.fullmatch(c):
             raise ValueError(f'invalid conflicts feature_id: {c!r}')
+        norm_conf.append(c)
+    norm_conf = sorted(set(norm_conf))
     return dict(
         schema=SCHEMA,
         feature_id=feature_id,
         package_id=package_id,
-        file=file_name or f'{package_id}.wlm',
+        file=norm_file,
         version=version,
         target=target,
         portable=(target == 'portable'),
         entry_abi=entry_abi,
-        sha256=sha256,
-        bytes=int(byte_size),
+        sha256=norm_sha,
+        bytes=byte_size,
         sdk_min=sdk_min,
         sdk_max=sdk_max,
-        required_capabilities=int(required_capabilities),
-        optional_capabilities=int(optional_capabilities),
+        required_capabilities=req_caps,
+        optional_capabilities=opt_caps,
         requires=norm_req,
         provides_services=norm_prov,
         conflicts=norm_conf,
-        nor_overlays=list(nor_overlays or []),
+        nor_overlays=norm_nor,
     )
 
 
@@ -297,8 +386,19 @@ def resolve_card_set(
                     else:
                         errors.append(rec)
 
+    # Diagnose duplicate global named-service providers among active packages (MAN-02).
+    for svc, provs in sorted(by_service.items()):
+        if len(provs) > 1:
+            errors.append(dict(
+                code='DUPLICATE_SERVICE_PROVIDER',
+                service=svc,
+                packages=sorted(p['package_id'] for p in provs),
+                message=f'multiple active packages provide global service {svc!r} on target {target!r}',
+            ))
+
     # Check dependencies and conflicts among active packages.
-    edges: dict[str, set[str]] = {m['package_id']: set() for m in active}
+    req_edges: dict[str, set[str]] = {m['package_id']: set() for m in active}
+    opt_edges: list[tuple[str, str]] = []
     for m in active:
         pid = m['package_id']
         for cf in m['conflicts']:
@@ -340,27 +440,63 @@ def resolve_card_set(
                 (warnings if opt else errors).append(entry)
                 continue
             if provider['package_id'] != pid:
-                edges[pid].add(provider['package_id'])
+                if opt:
+                    opt_edges.append((pid, provider['package_id']))
+                else:
+                    req_edges[pid].add(provider['package_id'])
 
-    # Kahn topological order (dependencies first, deterministic lexicographical tie-break).
-    in_deg = {pid: len(deps) for pid, deps in edges.items()}
-    rev: dict[str, list[str]] = {pid: [] for pid in edges}
-    for pid, deps in edges.items():
-        for dep in deps:
-            rev[dep].append(pid)
-    ready = sorted(pid for pid, deg in in_deg.items() if deg == 0)
-    load_order: list[str] = []
-    while ready:
-        cur = ready.pop(0)
-        load_order.append(cur)
-        for nxt in sorted(rev[cur]):
-            in_deg[nxt] -= 1
-            if in_deg[nxt] == 0:
-                ready.append(nxt)
-                ready.sort()
-    if len(load_order) != len(edges):
-        cycle_nodes = sorted(pid for pid, deg in in_deg.items() if deg > 0)
-        errors.append(dict(code='DEPENDENCY_CYCLE', packages=cycle_nodes))
+    def _kahn_order(graph: dict[str, set[str]]) -> tuple[list[str], list[str]]:
+        in_deg = {pid: len(deps) for pid, deps in graph.items()}
+        rev: dict[str, list[str]] = {pid: [] for pid in graph}
+        for pid, deps in graph.items():
+            for dep in deps:
+                rev[dep].append(pid)
+        ready = sorted(pid for pid, deg in in_deg.items() if deg == 0)
+        order: list[str] = []
+        while ready:
+            cur = ready.pop(0)
+            order.append(cur)
+            for nxt in sorted(rev[cur]):
+                in_deg[nxt] -= 1
+                if in_deg[nxt] == 0:
+                    ready.append(nxt)
+                    ready.sort()
+        cycle = sorted(pid for pid, deg in in_deg.items() if deg > 0)
+        return order, cycle
+
+    def _reachable(graph: dict[str, set[str]], start: str, goal: str) -> bool:
+        seen = set()
+        stack = [start]
+        while stack:
+            node = stack.pop()
+            if node == goal:
+                return True
+            if node in seen:
+                continue
+            seen.add(node)
+            stack.extend(graph.get(node, ()))
+        return False
+
+    # Required edges form a hard DAG; optional edges only add soft ordering
+    # preferences when they do not introduce a cycle (MAN-03).
+    load_order, req_cycle = _kahn_order(req_edges)
+    if req_cycle:
+        errors.append(dict(code='DEPENDENCY_CYCLE', packages=req_cycle))
+    else:
+        combined: dict[str, set[str]] = {pid: set(deps) for pid, deps in req_edges.items()}
+        for pid, dep in sorted(set(opt_edges)):
+            if dep in combined[pid]:
+                continue
+            if _reachable(combined, dep, pid):
+                warnings.append(dict(
+                    code='OPTIONAL_DEPENDENCY_CYCLE_IGNORED',
+                    package_id=pid,
+                    provider_package=dep,
+                    message=f'ignoring optional ordering edge {pid!r} -> {dep!r} to avoid cycle',
+                ))
+            else:
+                combined[pid].add(dep)
+        load_order, _ = _kahn_order(combined)
 
     return dict(
         schema=CATALOG_SCHEMA,
