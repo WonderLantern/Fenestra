@@ -4436,8 +4436,8 @@
     },
     {
       "path": "tests/test_pre_v10_freeze_audit.py",
-      "bytes": 56713,
-      "sha256": "1ce5127d9bf435022defe82718e01c8c76c6b3152c00217cc11ba4b11633210e",
+      "bytes": 56714,
+      "sha256": "93b9de9ee9885a043d2adfa8b7b3560729d52bed377272ef167b47cac1baf7b6",
       "origin": "authored-for-public-distribution",
       "snapshot_sha256": null,
       "transformed": false,

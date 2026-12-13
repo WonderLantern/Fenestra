@@ -1002,7 +1002,7 @@ static uint32_t sf_dnext(int32_t fd, void *entry) {{
     memset(raw, 0, 0x220u);
     if (fd == 1) {{
         if (g_root_cursor++ == 0) {{
-            strcpy((char *)raw, "CLIPDATA");
+            memcpy(raw, "CLIPDATA", 9u);
             raw[0x20e] = g_clip_attr;
             return 0u;
         }}
@@ -1031,7 +1031,7 @@ static FxResult d_next(void *c, FxModuleDirectoryEntry *out) {{
     (void)c;
     if (g_dir_i++ > 0) return FX_EMPTY;
     memset(out, 0, sizeof(*out));
-    strcpy(out->name, "opt64.wlm");
+    memcpy(out->name, "opt64.wlm", 10u);
     out->bytes = sizeof(g_pkg);
     return FX_OK;
 }}
