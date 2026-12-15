@@ -11,7 +11,7 @@ import uuid
 
 from build_card_fenestra import build_core as build_card_core, build_port as build_card_port
 from build_card_loader import CONTROL, LOADER, build as build_loader
-from card_payload import ADDRESS, CAPACITY
+from card_payload import ADDRESS, CAPACITY, PIE_MAX_BYTES
 from file_io import atomic_new, sha
 from platform_profiles import (
     FENESTRA_VERSION,
@@ -135,7 +135,7 @@ def build_dist(
             bytes=len(shared_boot_bytes),
             sha256=shared_boot_sha,
         )]
-        port_capacity = LOADER - core_report['port_address']
+        port_capacity = PIE_MAX_BYTES
         target_budgets = {}
 
         for target, fw_path in sorted(targets_firmwares.items()):
@@ -194,8 +194,14 @@ def build_dist(
             target_budgets[target] = dict(
                 firmware_tag=port_report['firmware_tag'],
                 port_bytes=port_report['port_bytes'],
+                port_rx_bytes=port_report['port_rx_bytes'],
+                port_rw_mem_bytes=port_report['port_rw_mem_bytes'],
+                port_total_mem_bytes=port_report['port_total_mem_bytes'],
+                port_reloc_count=port_report['port_reloc_count'],
+                port_core_imports=port_report['port_core_imports'],
                 port_capacity=port_capacity,
-                port_headroom_bytes=port_capacity - port_report['port_bytes'],
+                port_headroom_bytes=port_capacity - port_report['port_total_mem_bytes'],
+                veneer_island_bytes=port_report['veneer_island_bytes'],
                 loader_bytes=loader_report['loader_bytes'],
                 loader_capacity=loader_report['loader_capacity'],
                 loader_headroom_bytes=loader_report['loader_headroom_bytes'],
@@ -225,7 +231,6 @@ def build_dist(
                 ))
 
         shutil.rmtree(work)
-        core_aligned = core_report['port_address'] - ADDRESS
         boot_drives = sorted({p['boot_drive'] for p in plugin_entries if p['kind'] == 'card-loader'})
         manifest = dict(
             schema='fenestra.anyzcam-dist/v1',
@@ -233,7 +238,9 @@ def build_dist(
             installer='https://github.com/AnyZcam',
             boot_drive=boot_drives[0] if len(boot_drives) == 1 else 'per-target',
             boot_drives=boot_drives,
-            payload_format='FNB3',
+            payload_format='FNB3+FPI1',
+            core_port_abi=core_report['abi'],
+            core_abi_sha256=core_report['core_abi_sha256'],
             shared_boot_file=shared_boot_rel,
             targets=sorted(targets_firmwares.keys()),
             core_sha256=core_report['core_sha256'],
@@ -243,10 +250,15 @@ def build_dist(
                 capacity=CAPACITY,
                 loader_address=LOADER,
                 loader_capacity=CONTROL - LOADER,
+                pie_ddr_capacity=PIE_MAX_BYTES,
                 core_bytes=core_report['core_bytes'],
-                core_aligned_bytes=core_aligned,
-                core_alignment_padding_bytes=core_aligned - core_report['core_bytes'],
-                port_address=core_report['port_address'],
+                core_boot_bytes=core_report['boot_bytes'],
+                core_rx_bytes=core_report['rx_bytes'],
+                core_rw_mem_bytes=core_report['rw_mem_bytes'],
+                core_total_mem_bytes=core_report['total_mem_bytes'],
+                core_reloc_count=core_report['reloc_count'],
+                core_export_count=core_report['export_count'],
+                core_headroom_bytes=PIE_MAX_BYTES - core_report['total_mem_bytes'],
                 port_capacity=port_capacity,
                 targets=target_budgets,
             ),

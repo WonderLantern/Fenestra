@@ -1,5 +1,7 @@
 #include "module_stage.h"
 #include "fenestra_memory.h"
+#include "platform_port_profile.h"
+#include "fenestra_port_card_shim.h"
 /* Independently pinned C5.32 MAIN identity; intentionally not the ZR identity. */
 static const uint8_t target[32]={
     0x63,0x80,0xde,0xd1,0x83,0x95,0xce,0x11,0xcb,0x32,0x7c,0x76,0x67,0x21,0x27,0x4c,
@@ -9,7 +11,9 @@ static int overlap(const void *a,uint32_t an,const void *b,uint32_t bn) {
     return x>UINTPTR_MAX-an || y>UINTPTR_MAX-bn || (x<y+bn && y<x+an);
 }
 static int paths(const char *native,const char *module,char copy[48]) {
-    const char a[]="A:\\FENESTRA\\",b[]="FENESTRA/";
+    char a[]="A:\\FENESTRA\\";
+    a[0]=fx_port_active_drive();
+    const char b[]="FENESTRA/";
     for(uint32_t i=0;i<sizeof(a)-1u;++i)if(native[i]!=a[i])return 0;
     for(uint32_t i=0;i<sizeof(b)-1u;++i)if(module[i]!=b[i])return 0;
     uint32_t i=0;
@@ -41,6 +45,7 @@ FxResult fx_z9_module_stage(FxZ9ModuleStage *s,const char *native_path,const cha
     /* Inputs may reside in discovery RAM beside this scope; snapshot them before
      * any native read or Loader initialization can change scratch storage. */
     char logical[48]={0},native[64]="A:\\FENESTRA\\";uint8_t pin[32];
+    native[0]=fx_port_active_drive();
     if(!paths(native_path,module_path,logical))return FX_ARGUMENT;
     memcpy(native+12u,logical+9u,32u);
     memcpy(pin,digest,sizeof(pin));

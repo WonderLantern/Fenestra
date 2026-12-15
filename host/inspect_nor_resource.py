@@ -165,6 +165,9 @@ def verify_nor_resource(target, data):
         if pc+delta*4 in (getter,getter2):callers.append(pc+4)
         if pc+delta*4==copy:copy_callers.append(pc+4)
     if not callers:raise ValueError('no original resource pointer consumers')
+    from platform_profiles import PROFILES as PLATFORM_PROFILES
+    ddr_min, ddr_max = PLATFORM_PROFILES.get(target, {}).get('ddr_range', (0xa00000000, 0xa80000000))
+    ddr_span = ddr_max - ddr_min
     return dict(schema='fenestra.nor-resource/v1', **{k:v for k,v in p.items() if k!='latched'},
                 latched_slots=latched_slots,
                 site=getter+16,
@@ -179,8 +182,8 @@ def verify_nor_resource(target, data):
                 copy_callers=copy_callers,
                 copy_sha256=hashlib.sha256(data[copy-BASE:copy-BASE+0x2a4]).hexdigest(),
                 copy_submit_sha256=hashlib.sha256(data[submit-BASE:submit-BASE+0x108]).hexdigest(),
-                copy_ram=[0xa00000000,0xa40000000],
-                copy_alt_ram=[0x880000000,0x8c0000000],
+                copy_ram=[ddr_min, ddr_max],
+                copy_alt_ram=[0x880000000, 0x880000000 + ddr_span],
                 reader_sha256=hashlib.sha256(data[inner-BASE:inner-BASE+40]).hexdigest(),
                 descriptor_sha256=hashlib.sha256(data[describe-BASE:describe-BASE+128]).hexdigest(),
                 descriptor_helper_sha256=hashlib.sha256(data[helper-BASE:helper-BASE+236]).hexdigest(),

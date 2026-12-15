@@ -11,6 +11,7 @@
 #include "fenestra_slot_pool.h"
 #include "fenestra_worker_wait.h"
 #include "fenestra_capacity.h"
+#include "fenestra_port_card_shim.h"
 typedef struct {void *address;uint64_t token;uint32_t bytes,released,escaped;FxCapacityClaim claim;} Buffer;
 typedef struct {int32_t fd;uint32_t uncertain,mode,directory;uint64_t id;FxCapacityClaim claim;} File;
 typedef struct {int32_t id;uint32_t released,escaped;uint64_t token;uintptr_t context,set,set_irq;FxPlatformOwner *owner;FxCapacityClaim claim;} Event;

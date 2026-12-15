@@ -12,9 +12,9 @@
  * `bytes` sizes so existing compiled .wlm packages keep working unchanged. */
 #define FX_SDK_ABI_MAJOR             1u
 #define FX_SDK_ABI_MINOR             0u
-#define FX_LOADER_ABI_VER            2u
-#define FX_BOOT_PAYLOAD_ABI_VER      1u /* FNB3 (24..256 B extensible header + IEEE CRC-32) */
-#define FX_CORE_PORT_ABI_VER         1u
+#define FX_LOADER_ABI_VER            3u
+#define FX_BOOT_PAYLOAD_ABI_VER      1u /* FNB3 (24..256 B extensible header + optional FPI1 PIE + IEEE CRC-32) */
+#define FX_CORE_PORT_ABI_VER         2u
 #define FX_MODULE_PACKAGE_MIN_VER    1u
 #define FX_MODULE_PACKAGE_MAX_VER    4u
 #define FX_SERVICE_ABI_VER           1u

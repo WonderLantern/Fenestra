@@ -126,8 +126,11 @@ int main(void) {
     f=example_ext(second,sizeof(second),4u,UINT32_C(0x00010000),meta,sizeof(meta));
     f.file[26u]^=0x80u;
     assert(read_payload(&f)==FX_INTEGRITY && !f.entered && f.released);
-    /* Unknown mandatory flag (lower 16 bits) with valid CRC must fail closed with FX_CAPABILITY. */
-    f=example_ext(second,sizeof(second),4u,UINT32_C(0x00000001),0,0u);
+    /* PIE flag (bit 0) without FPI1 extension header fails closed with FX_INTEGRITY. */
+    f=example_ext(second,sizeof(second),4u,FX_CARD_PAYLOAD_FLAG_PIE,0,0u);
+    assert(read_payload(&f)==FX_INTEGRITY && !f.entered && f.released);
+    /* Unknown mandatory flag (bit 1 in lower 16 bits) with valid CRC must fail closed with FX_CAPABILITY. */
+    f=example_ext(second,sizeof(second),4u,UINT32_C(0x00000002),0,0u);
     assert(read_payload(&f)==FX_CAPABILITY && !f.entered && f.released);
     /* Corrupted mandatory flag (CRC mismatch) must report FX_INTEGRITY before capability check. */
     f=example_ext(second,sizeof(second),4u,0u,0,0u);

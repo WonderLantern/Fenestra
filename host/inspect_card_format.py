@@ -15,7 +15,7 @@ SPECS = {
         rmdir_before='f40f1ef8f37b01a914de81d2b460a0f2',
         setattr=0x402e8ed8,
         setattr_before='f553bea9f37b01a915de81d2b560a0f2',
-        media_dirs=('A:\\DCIM', 'A:\\CLIPDATA', 'A:\\MISC'),
+        media_dirs=('DCIM', 'CLIPDATA', 'MISC'),
     ),
     'z9-c532': dict(
         format_site=0x402dd304,
@@ -28,7 +28,7 @@ SPECS = {
         rmdir_before='f40f1ef8f37b01a9148582d2545da0f2',
         setattr=0x402dcff4,
         setattr_before='f553bea9f37b01a9158582d2555da0f2',
-        media_dirs=('A:\\DCIM', 'A:\\MISC'),
+        media_dirs=('DCIM', 'MISC'),
     ),
 }
 

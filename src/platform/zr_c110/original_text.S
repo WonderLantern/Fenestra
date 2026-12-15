@@ -6,4 +6,7 @@
 .type fx_c110_original_text,%function
 fx_c110_original_text:
 #include "fx_c110_original_text.inc"
-    b fx_c110_native_text_resume
+    ldr x16,1f
+    br x16
+    .balign 8
+1:  .quad fx_c110_native_text_resume

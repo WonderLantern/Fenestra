@@ -49,10 +49,18 @@ extern uint32_t fx_port_shim_test_rename(const char *, const char *);
 #endif
 #endif
 
+#ifdef FX_UNIVERSAL_CORE
+char fx_core_boot_drive(void);
+static inline char fx_port_active_drive(void) {
+    /* Universal Core queries the live slot 0 boot drive passed by Loader (SL-08). */
+    return fx_core_boot_drive();
+}
+#else
 static inline char fx_port_active_drive(void) {
     /* Compatibility helper: Fenestra boots exclusively from physical slot 0. */
     return (char)FX_PORT_BOOT_DRIVE;
 }
+#endif
 
 static inline char fx_port_ascii_lower(char c) {
     return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;

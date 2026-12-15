@@ -10,6 +10,9 @@
 #include "fenestra_native_scene.h"
 #include "platform_port_profile.h"
 #include "fenestra_port_card_shim.h"
+#ifdef FX_CARD_PORT_INPUTS
+#include "fenestra_core_port.h"
+#endif
 #include <stdatomic.h>
 extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
 #define MAGIC UINT32_C(0x465a3957)
@@ -34,7 +37,16 @@ static int native_ram(const void *p,uint32_t n) {
 static int overlap(const void *a,uint32_t an,const void *b,uint32_t bn) {
     return (uintptr_t)a<(uintptr_t)b+bn && (uintptr_t)b<(uintptr_t)a+an;
 }
-static int callback(uintptr_t a){return !(a&3u) && a>=(uintptr_t)__fx_core_code_begin && a<(uintptr_t)__fx_core_code_end;}
+static int callback(uintptr_t a){
+    if(a&3u)return 0;
+#ifdef FX_CARD_PORT_INPUTS
+    FxImageBounds b={0};
+    fx_core_image_bounds(&b);
+    return (a>=b.port_rx_begin && a<b.port_rx_end) || (a>=b.core_rx_begin && a<b.core_rx_end);
+#else
+    return a>=(uintptr_t)__fx_core_code_begin && a<(uintptr_t)__fx_core_code_end;
+#endif
+}
 static void fault_worker(FxZ9ModuleWorker *w,FxResult result) {
     if(atomic_load_explicit(&w->phase,memory_order_acquire)==FX_Z9_WORKER_FAULT)return;
     if(result==FX_OK)result=FX_INTEGRITY;

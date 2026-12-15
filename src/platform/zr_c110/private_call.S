@@ -71,7 +71,12 @@ fx_c110_private_call:
     msr mair_el1,x8
     mov x8,#0x3519
     movk x8,#0x80,lsl #16
-    movk x8,#2,lsl #32
+    ldr x10,[sp,#120]
+    ubfx x10,x10,#32,#3
+    cmp x10,#2
+    mov x11,#2
+    csel x10,x10,x11,hs
+    orr x8,x8,x10,lsl #32
     msr tcr_el1,x8
     msr ttbr1_el1,xzr
     orr x8,x19,#0x1000000000000 /* ASID 1: non-global private EL1 view */

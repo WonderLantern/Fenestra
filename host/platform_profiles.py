@@ -400,6 +400,15 @@ def generate(target,firmware,output):
         f'(int32_t (*)(int32_t))UINT64_C({nor_access["try_lock"]}),'
         f'(int32_t (*)(int32_t))UINT64_C({nor_access["unlock"]}),'
         '{NULL,fx_native_nor_read_words}}};\n'
+        'static const FxNorApi fx_target_nor_api={\n'
+        '    .abi=1u,.bytes=sizeof(FxNorApi),.region=fx_overlay_ranges_region,\n'
+        '    .ranges_init=fx_overlay_ranges_init_io,.ranges_verify=fx_overlay_ranges_verify_io,\n'
+        '    .window_read=fx_nor_window_read,.view_init=fx_nor_view_init,\n'
+        '    .view_read=fx_nor_view_read,.view_apply=fx_nor_view_apply,.store_init=fx_nor_store_init,\n'
+        '    .publish=fx_nor_store_publish,.open=fx_nor_store_open,.read=fx_nor_lease_read,\n'
+        '    .apply=fx_nor_lease_apply,.close=fx_nor_store_close,.collect=fx_nor_store_collect,\n'
+        '    .image_begin=fx_nor_image_begin,.image_step=fx_nor_image_step,.image_borrow=fx_nor_image_borrow,\n'
+        '    .image_cancel=fx_nor_image_cancel,.image_finish=fx_nor_image_finish\n};\n'
         'static FxResult fx_target_nor_resource(void *context,uint32_t op,const FxNamedBinding *binding,'
         'FxPlatformOwner *owner,uint64_t token,uint64_t *cookie,const FxServiceRequest *q,FxServiceReply *a) {\n'
         '    (void)context;return fx_native_nor_resource(&fx_target_nor,op,binding,owner,token,cookie,q,a);\n}')
@@ -411,7 +420,7 @@ def generate(target,firmware,output):
     records.append(dict(name='camera.nor.window',kind='table',abi='native-FxNorWindow',version=1,
                         bytes=48,native_provider=True,read_only=True,lifetime='Port; retained through reboot'))
     lines.append('{"camera.nor.api",FX_BIND_TABLE,FX_CALL_BYTES,1,FX_BIND_READ|FX_BIND_ESCAPE,FX_SDK_BINDING|FX_SDK_NATIVE,'
-                 'sizeof(FxNorApi),(uintptr_t)&fx_native_nor_api,{0}},')
+                 'sizeof(FxNorApi),(uintptr_t)&fx_target_nor_api,{0}},')
     records.append(dict(name='camera.nor.api',kind='table',abi='native-FxNorApi',version=1,
                         bytes=160,native_provider=True,read_only=True,lifetime='Core; retained through reboot'))
     # Card Ports install the independently checked getter, copier, and XIP routes.

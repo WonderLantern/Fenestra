@@ -1,4 +1,7 @@
 #include "fenestra_native_ui_editor.h"
+#ifdef FX_CARD_PORT_INPUTS
+#include "fenestra_core_port.h"
+#endif
 extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
 #include "fenestra_native_ui_reader.h"
 #include "fenestra_native_font.h"
@@ -83,7 +86,7 @@ typedef struct {
     FxRtos rtos;
     FxLinuxBridge linux;
     FxNativeFont font_scope;
-    FxTextRegions text_regions;FxTextRegion state_text_region,image_text_region;
+    FxTextRegions text_regions;FxTextRegion state_text_region,image_text_region,core_text_region;
     FxSharedAccounts accounting;
     FxCapacityRegistry capacity_registry;FxNativeCapacityDomains capacity_domains;
     FxNativeApps apps_storage;
@@ -474,7 +477,7 @@ static FxNativeUi *instance_ui(State *s,uint32_t index,const FxNativePage *paren
     uint32_t physical=0u;
     if(fx_native_ui_space_take(&s->ui_space,primary_pages,&physical)!=FX_OK){map_release(0,u);fx_allocation_observe(observer,(uint32_t)sizeof(*u),FX_ALLOC_FREE_PENDING);return 0;}
     if(fx_native_ui_init(u,owner,&profile,allocate,physical,
-        MODULE_TEXT_BASE+slot*MODULE_TEXT_STRIDE,0x8000u+slot*64u,fx_native_ui_actions,fx_native_ui_options,callbacks)!=FX_OK){fx_native_ui_space_rollback(&s->ui_space,physical,primary_pages);map_release(0,u);fx_allocation_observe(observer,(uint32_t)sizeof(*u),FX_ALLOC_FREE_PENDING);return 0;}
+        MODULE_TEXT_BASE+slot*MODULE_TEXT_STRIDE,0x8000u+slot*64u,fx_native_ui_actions_table(),fx_native_ui_options_table(),callbacks)!=FX_OK){fx_native_ui_space_rollback(&s->ui_space,physical,primary_pages);map_release(0,u);fx_allocation_observe(observer,(uint32_t)sizeof(*u),FX_ALLOC_FREE_PENDING);return 0;}
     if(primary_pages==2u)u->picker_page=physical+1u;
     u->dialog=&ui_dialog;u->editor_profile=&ui_editor_profile;u->reader_profile=&ui_reader_profile;
     u->request_refresh=fx_native_ui_refresh_owner;
@@ -962,6 +965,19 @@ static State *ensure_early_state(void) {
     extern const FxStartupFileProfile fx_z9_startup_file_profile;
     s->startup_files=(FxStartupFiles){.profile=&fx_z9_startup_file_profile,.shutdown=&s->startup.shutdown,
         .cleanup_window=&s->startup.cleanup_window,.observer=fx_capacity_file_observer(&s->capacity_registry)};
+#ifdef FX_CARD_PORT_INPUTS
+    FxImageBounds img={0};
+    fx_core_image_bounds(&img);
+    if(fx_startup_files(&s->startup.io,&s->startup_files)!=FX_OK ||
+       fx_text_regions_add(&s->text_regions,&s->state_text_region,s,sizeof(*s))!=FX_OK ||
+       fx_text_regions_add(&s->text_regions,&s->image_text_region,(const void *)img.port_rx_begin,
+           img.port_rx_end-img.port_rx_begin)!=FX_OK ||
+       fx_text_regions_add(&s->text_regions,&s->core_text_region,(const void *)img.core_rx_begin,
+           img.core_rx_end-img.core_rx_begin)!=FX_OK) {
+        map_release(0,s);
+        return 0;
+    }
+#else
     if(fx_startup_files(&s->startup.io,&s->startup_files)!=FX_OK ||
        fx_text_regions_add(&s->text_regions,&s->state_text_region,s,sizeof(*s))!=FX_OK ||
        fx_text_regions_add(&s->text_regions,&s->image_text_region,__fx_core_code_begin,
@@ -969,6 +985,7 @@ static State *ensure_early_state(void) {
         map_release(0,s);
         return 0;
     }
+#endif
     fx_z9_ptp_init(&s->ptp);
     s->ui_dispatch.text_regions=&s->text_regions;
     s->magic = MAGIC;
@@ -1287,7 +1304,7 @@ uint64_t fx_z9_system_dispatch(void *message, uint32_t sync) {
              * call hangs. Never remove the flag after the card cleanup window. */
             atomic_store(&s->startup.cleanup_window,1u);
             atomic_store_explicit(&s->startup.shutdown,1u,memory_order_release);
-            for(uint32_t i=0;i<15u && !atomic_load_explicit(&s->startup.shutdown_done,memory_order_acquire);++i)
+            for(uint32_t i=0;i<60u && !atomic_load_explicit(&s->startup.shutdown_done,memory_order_acquire);++i)
                 (void)fx_z9_task_delay_ticks(33u);
             atomic_store(&s->startup.cleanup_window,0u);
         }

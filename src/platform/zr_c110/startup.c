@@ -147,9 +147,8 @@ void fx_c110_startup_shutdown(FxC110Startup *s) {
     if(!s || !s->started || s->task<=0)return;
     atomic_store(&s->cleanup_window,1u);
     atomic_store_explicit(&s->shutdown,1u,memory_order_release);
-    /* Do not delay Nikon shutdown indefinitely if a module/native call hangs.
-     * Missing acknowledgement leaves boot.flag intact for the next boot. */
-    for(uint32_t i=0;i<15u && !atomic_load_explicit(&s->shutdown_done,memory_order_acquire);++i)
+    /* Bounded shutdown wait (SL-10): up to ~2 s so multi-module/NVM flushes finish cleanly. */
+    for(uint32_t i=0;i<60u && !atomic_load_explicit(&s->shutdown_done,memory_order_acquire);++i)
         (void)FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(33u);
     atomic_store(&s->cleanup_window,0u);
 }

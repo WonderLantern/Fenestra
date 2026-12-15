@@ -5,54 +5,87 @@
 #include <stdatomic.h>
 
 typedef struct {
-    uint32_t site,before,link,gate;
+    uint64_t gate;
+    uint32_t site,before,link,reserved;
 } FxPortRoute;
+
+enum { FX_VENEER_WORDS = 6u, FX_VENEER_BYTES = 24u };
 
 #ifndef FX_PORT_INSTALL_TEST
 #include "card_port_routes.h"
 #define FX_ROUTE_SITE_PTR(s) ((uintptr_t)(s))
 #define FX_ROUTE_ALIAS_PTR(base, idx) ((base) + (idx) * FX_BOOT_PAGE)
 #define FX_ROUTE_WRITE_PTR(alias_base, off) ((alias_base) + (off))
-#define FX_PHASE_ALIAS_ADDR (FX_BOOT_ALIAS_ADDRESS + ((FX_CARD_PAYLOAD_CAPACITY + FX_BOOT_PAGE + 0xffffu) & ~0xffffu))
-#define FX_ROUTE_ALIASES_ADDR (FX_PHASE_ALIAS_ADDR + FX_BOOT_PAGE)
+#define FX_ACTIVE_ALIAS() fx_card_boot_active_alias()
+#define FX_ROUTE_ALIASES_BASE(alias) ((alias) + UINT32_C(0x10000))
 #define ROUTE_COUNT (sizeof(fx_card_port_routes)/sizeof(fx_card_port_routes[0]))
 #else
 #include "card_port_install_test_defs.h"
+#ifndef FX_ACTIVE_ALIAS
+#define FX_ACTIVE_ALIAS() ((uintptr_t)FX_BOOT_ALIAS_ADDRESS)
+#endif
+#ifndef FX_ROUTE_ALIASES_BASE
+#define FX_ROUTE_ALIASES_BASE(alias) FX_ROUTE_ALIASES_ADDR
+#endif
 #endif
 
-#ifndef FX_PORT_INSTALL_TEST
-extern const _Atomic uint32_t fx_card_port_phase;
-#else
 extern _Atomic uint32_t fx_card_port_phase;
-#endif
 
 #define PHASE_R ((const _Atomic uint32_t *)(uintptr_t)FX_BOOT_CONTROL_ADDRESS)
 #define GATE_R ((const _Atomic uint32_t *)(uintptr_t)(FX_BOOT_CONTROL_ADDRESS + 4u))
-#define GATE_W ((_Atomic uint32_t *)(uintptr_t)(FX_BOOT_ALIAS_ADDRESS + 4u))
 #define STATE_R ((const _Atomic uintptr_t *)(uintptr_t)(FX_BOOT_CONTROL_ADDRESS + 8u))
-#define STATE_W ((_Atomic uintptr_t *)(uintptr_t)(FX_BOOT_ALIAS_ADDRESS + 8u))
+#define PROGRESS_R ((const _Atomic uint32_t *)(uintptr_t)FX_BOOT_PROGRESS_ADDRESS)
+#define GATE_W(alias) ((_Atomic uint32_t *)((alias) + 4u))
+#define STATE_W(alias) ((_Atomic uintptr_t *)((alias) + 8u))
 
-static void gate_finish_commit(uint32_t set_bits) {
+static void gate_finish_commit(uintptr_t alias, uint32_t set_bits) {
     uint32_t g = atomic_load_explicit(GATE_R, memory_order_acquire);
     for (;;) {
         uint32_t next = (g & ~(uint32_t)FX_BOOT_GATE_COMMITTING) | set_bits;
         if (atomic_compare_exchange_weak_explicit(
-                GATE_W, &g, next, memory_order_acq_rel, memory_order_acquire))
+                GATE_W(alias), &g, next, memory_order_acq_rel, memory_order_acquire))
             return;
     }
 }
 
-FxResult fx_card_port_install(void) {
+FxResult fx_card_port_install(const FxCardPayloadBoot *boot) {
     if (atomic_load_explicit(GATE_R, memory_order_acquire) & FX_BOOT_GATE_ABORT)
         return FX_INTERRUPTED;
-    const uintptr_t phase = (uintptr_t)&fx_card_port_phase;
-    const uintptr_t phase_page = phase & ~(uintptr_t)(FX_BOOT_PAGE - 1u);
     if (atomic_load_explicit(&fx_card_port_phase, memory_order_acquire))
         return FX_STATE;
-    FxResult result = fx_card_boot_ensure_alias(FX_BOOT_CONTROL_ADDRESS, FX_BOOT_ALIAS_ADDRESS);
+    const uintptr_t ctrl_alias = (boot && boot->bytes >= FX_CARD_BOOT_V2_MIN_BYTES && boot->alias_address)
+        ? (uintptr_t)boot->alias_address : FX_ACTIVE_ALIAS();
+    FxResult result = fx_card_boot_ensure_alias(FX_BOOT_CONTROL_ADDRESS, ctrl_alias);
     if (result != FX_OK) return result;
-    result = fx_card_boot_map_alias(phase_page, FX_PHASE_ALIAS_ADDR);
-    if (result != FX_OK) return result;
+
+#ifdef FX_PORT_INSTALL_TEST
+    const int use_veneers = (boot && boot->copy != 0);
+#else
+    /* Production PIE gates pop (x16, x17) pushed by the 24-byte veneer island;
+     * branching directly to route->gate without veneers would corrupt SP. */
+    if (!boot || !boot->copy) return FX_ARGUMENT;
+    const int use_veneers = 1;
+#endif
+    const uintptr_t veneer_base = (boot && boot->bytes >= FX_CARD_BOOT_V2_MIN_BYTES && boot->arena_address)
+        ? (uintptr_t)boot->arena_address : (uintptr_t)FX_CARD_PAYLOAD_ADDRESS;
+    if (use_veneers) {
+        const uint32_t veneer_bytes = (uint32_t)(ROUTE_COUNT * FX_VENEER_BYTES);
+        if (veneer_bytes > boot->capacity) return FX_BOUNDS;
+        uint32_t veneers[ROUTE_COUNT * FX_VENEER_WORDS];
+        for (size_t i = 0u; i < ROUTE_COUNT; ++i) {
+            uint64_t target = fx_card_port_routes[i].gate;
+            if (!target || (target & 3u)) return FX_INTEGRITY;
+            uint32_t *v = &veneers[i * FX_VENEER_WORDS];
+            v[0] = UINT32_C(0xa9bf47f0); /* stp x16, x17, [sp, #-16]! */
+            v[1] = UINT32_C(0x58000070); /* ldr x16, [pc, #12]        */
+            v[2] = UINT32_C(0xd61f0200); /* br  x16                   */
+            v[3] = UINT32_C(0xd503201f); /* nop                       */
+            v[4] = (uint32_t)(target & UINT32_C(0xffffffff));
+            v[5] = (uint32_t)(target >> 32);
+        }
+        result = boot->copy(0u, veneers, veneer_bytes);
+        if (result != FX_OK) return result;
+    }
 
     uintptr_t page_va[ROUTE_COUNT];
     uintptr_t page_alias[ROUTE_COUNT];
@@ -61,13 +94,15 @@ FxResult fx_card_port_install(void) {
     uint16_t route_off[ROUTE_COUNT];
     uint32_t branches[ROUTE_COUNT];
     size_t mapped = 0u;
+    const uintptr_t route_aliases_base = FX_ROUTE_ALIASES_BASE(ctrl_alias);
 
     /* Batch raw alias mappings and perform ONE TLB invalidation before verifying preimages (P1-03). */
     for (size_t i = 0u; i < ROUTE_COUNT; ++i) {
         const FxPortRoute *route = &fx_card_port_routes[i];
         uintptr_t site_ptr = FX_ROUTE_SITE_PTR(route->site);
         uintptr_t page = site_ptr & ~(uintptr_t)(FX_BOOT_PAGE - 1u);
-        int64_t delta = (int64_t)route->gate - (int64_t)route->site;
+        int64_t dest = use_veneers ? (int64_t)(veneer_base + i * FX_VENEER_BYTES) : (int64_t)route->gate;
+        int64_t delta = dest - (int64_t)route->site;
         if ((delta & 3) || delta < -(INT64_C(1) << 27) || delta >= (INT64_C(1) << 27) ||
             *(const volatile uint32_t *)site_ptr != route->before) {
             result = FX_INTEGRITY;
@@ -78,7 +113,7 @@ FxResult fx_card_port_install(void) {
             if (page_va[k] == page) { pi = k; break; }
         }
         if (pi == mapped) {
-            uintptr_t alias = FX_ROUTE_ALIAS_PTR(FX_ROUTE_ALIASES_ADDR, mapped);
+            uintptr_t alias = FX_ROUTE_ALIAS_PTR(route_aliases_base, mapped);
 #ifndef FX_PORT_INSTALL_TEST
             /* If a route page lives in SPI NOR XIP (PA == VA), migrate non-MMU pages
              * to DDR backing first (copy-on-remap); already-DDR pages are a fast no-op. */
@@ -123,7 +158,7 @@ FxResult fx_card_port_install(void) {
                 break;
             }
             if (atomic_compare_exchange_weak_explicit(
-                    GATE_W, &g, g | FX_BOOT_GATE_COMMITTING,
+                    GATE_W(ctrl_alias), &g, g | FX_BOOT_GATE_COMMITTING,
                     memory_order_acq_rel, memory_order_acquire)) {
                 committing = 1;
                 break;
@@ -226,16 +261,14 @@ FxResult fx_card_port_install(void) {
 #endif
 
     if (result == FX_OK && committing) {
-        const uintptr_t address = FX_ROUTE_WRITE_PTR(FX_PHASE_ALIAS_ADDR, phase - phase_page);
-        atomic_store_explicit((_Atomic uint32_t *)address, 1u, memory_order_release);
-        fx_card_boot_clean(address, 4u);
+        /* PIE Port has real writable .data: publish phase directly without alias churn. */
+        atomic_store_explicit(&fx_card_port_phase, 1u, memory_order_release);
         fx_card_boot_sync_instructions();
         finish_bits |= FX_BOOT_GATE_COMMITTED;
         /* Publication owns these retained routes for the rest of the boot. */
     }
     if (committing)
-        gate_finish_commit(finish_bits);
-    (void)fx_card_boot_unmap_alias(FX_PHASE_ALIAS_ADDR);
+        gate_finish_commit(ctrl_alias, finish_bits);
     return result;
 }
 
@@ -246,9 +279,10 @@ uintptr_t fx_card_port_state_get(void) {
 uintptr_t fx_card_port_state_publish(uintptr_t candidate) {
     uintptr_t current = fx_card_port_state_get();
     if (current || !candidate) return current;
-    if (fx_card_boot_ensure_alias(FX_BOOT_CONTROL_ADDRESS, FX_BOOT_ALIAS_ADDRESS) != FX_OK) return 0u;
+    uintptr_t alias = FX_ACTIVE_ALIAS();
+    if (fx_card_boot_ensure_alias(FX_BOOT_CONTROL_ADDRESS, alias) != FX_OK) return 0u;
     uintptr_t expected = 0u;
-    if (atomic_compare_exchange_strong_explicit(STATE_W, &expected, candidate,
+    if (atomic_compare_exchange_strong_explicit(STATE_W(alias), &expected, candidate,
             memory_order_acq_rel, memory_order_acquire)) {
         return candidate;
     }
@@ -256,9 +290,10 @@ uintptr_t fx_card_port_state_publish(uintptr_t candidate) {
 }
 
 void fx_card_port_notify_shutdown(void) {
+    uintptr_t alias = FX_ACTIVE_ALIAS();
     if (atomic_load_explicit(PHASE_R, memory_order_acquire) != 0u &&
-        fx_card_boot_ensure_alias(FX_BOOT_CONTROL_ADDRESS, FX_BOOT_ALIAS_ADDRESS) == FX_OK)
-        atomic_fetch_or_explicit(GATE_W, FX_BOOT_GATE_ABORT, memory_order_release);
+        fx_card_boot_ensure_alias(FX_BOOT_CONTROL_ADDRESS, alias) == FX_OK)
+        atomic_fetch_or_explicit(GATE_W(alias), FX_BOOT_GATE_ABORT, memory_order_release);
 }
 
 int fx_card_port_boot_aborted(void) {
@@ -278,30 +313,47 @@ void fx_card_port_wait_boot(void) {
         (FX_BOOT_GATE_READY | FX_BOOT_GATE_ABORT | FX_BOOT_GATE_BARRIER_EXPIRED))
         return;
     const uint64_t began = fx_card_boot_clock_ms(0);
-    /* Independent iteration cap bounds the wait even if cntfrq_el0 == 0 or clock stalls. */
-    for (uint32_t iter = 0u; iter < 2001u; ++iter) {
+    uint64_t last_progress_ms = began;
+    uint32_t last_seq = atomic_load_explicit(PROGRESS_R, memory_order_acquire);
+    uint32_t idle_iters = 0u;
+    /* Progress-lease wait (SL-10): renews 10 s idle lease while progress_seq advances,
+     * bounded by 30 s hard cap and independent iteration caps. */
+    for (uint32_t iter = 0u; iter < 6001u; ++iter) {
         phase = atomic_load_explicit(PHASE_R, memory_order_acquire);
         if (phase == 0u || phase == 2u || phase == 4u) return;
         uint32_t gate = atomic_load_explicit(GATE_R, memory_order_acquire);
         if (gate & (FX_BOOT_GATE_READY | FX_BOOT_GATE_ABORT | FX_BOOT_GATE_BARRIER_EXPIRED)) return;
         if (phase == 1u && fx_card_boot_mount_state(0) == FX_CARD_MOUNT_FAILED) return;
         uint64_t now = fx_card_boot_clock_ms(0);
-        if (now >= began && (now - began) >= 10000u) break;
+        uint32_t seq = atomic_load_explicit(PROGRESS_R, memory_order_acquire);
+        if (seq != last_seq) {
+            last_seq = seq;
+            last_progress_ms = now;
+            idle_iters = 0u;
+        } else {
+            ++idle_iters;
+        }
+        if (idle_iters >= 2001u ||
+            (now >= last_progress_ms && (now - last_progress_ms) >= 10000u) ||
+            (now >= began && (now - began) >= 30000u))
+            break;
         if (fx_card_boot_wait_ms(0, 5u) != FX_OK) break;
     }
-    /* Latch BARRIER_EXPIRED so subsequent Stage-4 events never stack 5 x 10s hangs (P1-05). */
-    if (fx_card_boot_ensure_alias(FX_BOOT_CONTROL_ADDRESS, FX_BOOT_ALIAS_ADDRESS) == FX_OK)
-        atomic_fetch_or_explicit(GATE_W, FX_BOOT_GATE_BARRIER_EXPIRED, memory_order_release);
+    /* Latch BARRIER_EXPIRED so subsequent Stage-4 events never stack hangs (P1-05). */
+    uintptr_t alias = FX_ACTIVE_ALIAS();
+    if (fx_card_boot_ensure_alias(FX_BOOT_CONTROL_ADDRESS, alias) == FX_OK)
+        atomic_fetch_or_explicit(GATE_W(alias), FX_BOOT_GATE_BARRIER_EXPIRED, memory_order_release);
 }
 
 #if !defined(FX_PORT_INSTALL_TEST) || defined(FX_PORT_INSTALL_TEST_ATTACH)
 FxResult fx_card_port_attach(void) {
-    FxResult r = fx_card_boot_ensure_alias(FX_BOOT_CONTROL_ADDRESS, FX_BOOT_ALIAS_ADDRESS);
+    uintptr_t alias = FX_ACTIVE_ALIAS();
+    FxResult r = fx_card_boot_ensure_alias(FX_BOOT_CONTROL_ADDRESS, alias);
     if (r != FX_OK) return r;
     uint32_t state = atomic_load_explicit(GATE_R, memory_order_acquire);
     if (state & FX_BOOT_GATE_ABORT) return FX_INTERRUPTED;
     if (state & FX_BOOT_GATE_ATTACHED) return FX_BUSY;
-    uint32_t prev = atomic_fetch_or_explicit(GATE_W, FX_BOOT_GATE_ATTACHED, memory_order_acq_rel);
+    uint32_t prev = atomic_fetch_or_explicit(GATE_W(alias), FX_BOOT_GATE_ATTACHED, memory_order_acq_rel);
     if (prev & FX_BOOT_GATE_ABORT) return FX_INTERRUPTED;
     if (prev & FX_BOOT_GATE_ATTACHED) return FX_BUSY;
 #ifdef FX_PORT_INSTALL_TEST_ATTACH
@@ -315,7 +367,7 @@ FxResult fx_card_port_attach(void) {
     r = fx_port_card_attach();
 #endif
     if (r == FX_OK)
-        atomic_fetch_or_explicit(GATE_W, FX_BOOT_GATE_READY, memory_order_release);
+        atomic_fetch_or_explicit(GATE_W(alias), FX_BOOT_GATE_READY, memory_order_release);
     return r;
 }
 #endif

@@ -121,13 +121,15 @@ class Observation:
                'unsupported observation policy')
         names=('normal_ram_read','video_pool_read','configuration_snapshot','offline_observation',
                'software_submit_trace','real_rec_events','frame_completion_and_lease','roi_sample')
+        from platform_profiles import PROFILES as PLATFORM_PROFILES
+        ddr_min, ddr_max = PLATFORM_PROFILES['zr-c110'].get('ddr_range', (0xa00000000, 0xa80000000))
         self.description=dict(schema='FXOV/1',base_sha256=BASE,package_base_sha256=PACKAGE,
             build_identity=build,build_identity_kind='source-and-build-configuration/v1',
             boot_epoch=boot,activation_epoch=activation,available={n:bool(caps&(1<<i)) for i,n in enumerate(names)},
             readonly=True,chunk_bytes=chunk,budget_bytes=budget,maximum_duration_ms=duration,
             maximum_hz=hz,maximum_records=records,maximum_captures_per_boot=jobs,template=template,
             record_bytes=record_size,retained_captures=1,internal_flash_persistence=False,
-            normal_ram_physical_range=['0xa00000000','0xa40000000'],
+            normal_ram_physical_range=[hex(ddr_min),hex(ddr_max)],
             video_pool_identity_range=[hex(POOL_START),hex(POOL_END)],
             reboot_loses_records=True)
         return self.description

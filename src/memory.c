@@ -4,7 +4,7 @@
 /* The supported GNU/Clang native toolchains provide a byte-alias-safe word
  * type. Never cast an unaligned pointer, overread a tail, or access beyond the
  * supplied object. Strictly honors -mstrict-align on AArch64. */
-#if defined(__GNUC__) || defined(__clang__)
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(FX_RAM_TINY)
 typedef uint64_t FxRamWord __attribute__((__may_alias__));
 typedef uint32_t FxRamWord32 __attribute__((__may_alias__));
 #define FX_RAM_WORDS 1

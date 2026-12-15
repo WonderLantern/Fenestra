@@ -3,8 +3,8 @@
 #include "fenestra_module.h"
 
 #define FX_EXEC_PAGE 4096u
-#define FX_EXEC_PAGES 16384u
-#define FX_EXEC_LEAF_TABLES 33u
+#define FX_EXEC_PAGES 65536u
+#define FX_EXEC_LEAF_TABLES 129u
 #define FX_EXEC_PA_MASK UINT64_C(0x0000fffffffff000)
 #define FX_EXEC_NG (UINT64_C(1) << 11)
 #define FX_EXEC_PXN (UINT64_C(1) << 53)

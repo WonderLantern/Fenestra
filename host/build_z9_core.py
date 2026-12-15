@@ -44,7 +44,7 @@ def build(firmware,output,*,card_port_inputs=False):
     names=['src/scene.c','src/native_scene.c','src/native_display.c','src/native_vg_call.S','src/platform/z9_c532/display_profile.c','src/module_bus.c','src/native_resources.c','src/worker_wait.c','src/capacity.c','src/slot_pool.c','src/machine.c','src/hooks.c','src/native_hook_pages.c','src/module_manager.c','src/native_modules.c','src/platform.c','src/binding_store.c','src/records.c','src/video_configuration.c','src/capture_profile.c','src/native_call.c','src/native_call_a64.S','src/platform_native.c','src/native_editor.c','src/native_menu.c','src/native_ui.c','src/native_ui_routes.c','src/native_ui_pager.c','src/native_ui_editor.c','src/ui_document.c','src/native_ui_reader.c','src/text_page.c','src/native_visibility.c','src/native_title.c','src/native_ui_callbacks.c','src/native_text.c','src/native_font.c','src/text_regions.c','src/native_apps.c','src/text_fit.c','src/services.c','src/memory.c',
            'src/sha256.c','src/module.c','src/loader.c','src/card.c','src/exec.c','src/module_load_buffer.c','src/accounting.c','src/file_card.c','src/runtime.c']
     names+=['src/nor.c','src/native_nor.c','src/overlay_ranges.c','src/nor_redirect.c','src/native_nor_redirect.c','src/nor_cpu.c','src/native_nor_cpu.c',
-            'src/audio.c','src/extensions.c','src/extensions_native.c','src/resident.c','src/resident_native.c','src/stream.c']
+            'src/extensions.c','src/extensions_native.c','src/resident.c','src/resident_native.c','src/stream.c']
     names+=['src/platform/z9_c532/'+s for s in ('menu.c','services.c','task.c','card.c','module_stage.c',
         'address_space.c','exec_context.c','module_session.c','module_worker.c','private_call.S','user_call.S','startup_trampoline.S')]
     names+=['src/ui_dispatch.c','src/native_ui_dispatch.c','src/platform/z9_c532/ui_dispatch_profile.c','src/tasks.c','src/native_tasks.c',
@@ -84,9 +84,7 @@ def build(firmware,output,*,card_port_inputs=False):
                '-fno-unwind-tables','-fno-asynchronous-unwind-tables','-ffunction-sections','-fdata-sections',
                '-DFX_FREESTANDING=1','-DFX_PLATFORM_PROFILE=1','-DFX_NATIVE_SCENE=1','-DFX_NATIVE_TASKS=1','-DFX_NATIVE_UI_INPUT=1','-I','include','-I',str(out/'bindings'),'-I',str(out)]
         if name.endswith('.S'):flags=['--target=aarch64-none-elf','-I','include','-I',str(out)]
-        if card_port_inputs:flags.append('-DFX_CARD_NOR_REDIRECT=1')
-        if card_port_inputs and name=='src/platform/z9_c532/menu.c':
-            flags.append('-DFX_CARD_PORT_INPUTS=1')
+        elif card_port_inputs:flags += ['-fpie','-fvisibility=hidden','-DFX_CARD_NOR_REDIRECT=1','-DFX_CARD_PORT_INPUTS=1']
         dep=obj.with_suffix('.d')
         command=[cc,*flags,'-MMD','-MF',str(dep),'-MT','fx_core','-c',name,'-o',str(obj)]
         run(command);compilations[name]=command
@@ -99,6 +97,7 @@ def build(firmware,output,*,card_port_inputs=False):
     obj_rsp.write_text('\n'.join('"'+Path(o).as_posix()+'"' for o in objects)+'\n',encoding='utf-8')
     run([ld,'-m','aarch64elf','-T','emulation/z9_core.ld','--gc-sections',
          *(['--undefined=fx_z9_card_port_attach','--defsym=fx_card_nor_cpu_profile=0',
+            '--defsym=fx_core_image_bounds=0',
             '--defsym=fx_card_port_wait_boot=0','--defsym=fx_card_port_notify_shutdown=0',
             '--defsym=fx_card_port_boot_aborted=0','--defsym=fx_card_port_card_mounted=0',
             '--defsym=fx_card_port_state_get=0','--defsym=fx_card_port_state_publish=0'] if card_port_inputs else []),

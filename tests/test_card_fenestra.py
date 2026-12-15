@@ -17,7 +17,7 @@ class CorePortTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='core-port-',dir=build) as temporary:
             binary = Path(temporary)/'fixture.exe'
             command = [compiler,'-std=c11','-Wall','-Wextra','-Werror','-Wconversion','-Wshadow',
-                       '-I','include','src/core_port.c','src/memory.c','tests/test_core_port.c','-o',str(binary)]
+                       '-I','include','src/core_port.c','src/sha256.c','src/memory.c','tests/test_core_port.c','-o',str(binary)]
             built = subprocess.run(command,cwd=ROOT,capture_output=True,text=True,timeout=120)
             self.assertEqual(built.returncode,0,built.stdout+built.stderr)
             result = subprocess.run([str(binary)],cwd=ROOT,capture_output=True,text=True,timeout=10)

@@ -27,6 +27,10 @@ NATIVE = {
     'MAP': 'rtos.mmu.map',
     'UNMAP': 'rtos.mmu.unmap',
     'ATTRIBUTES': 'rtos.mmu.attributes',
+    'CTX_MAP': 'rtos.mmu.context.map',
+    'CTX_UNMAP': 'rtos.mmu.context.unmap',
+    'CTX_PROTECT': 'rtos.mmu.context.protect',
+    'CTX_ATTRIBUTES': 'rtos.mmu.context.attributes',
     'INVALIDATE_ALL': 'rtos.mmu.invalidate-all',
 }
 
@@ -84,6 +88,11 @@ def native_inputs(target, profile, original, out):
         if not isinstance(max_idx, int) or max_idx < 0 or max_idx > 15:
             raise ValueError(f'invalid boot_max_drive_index {max_idx!r}')
         ddr_macros += f'#define FX_BOOT_MAX_DRIVE_INDEX {max_idx}u\n'
+    if 'boot_alias_address' in profile:
+        alias_va = profile['boot_alias_address']
+        if not isinstance(alias_va, int) or alias_va <= 0 or (alias_va & 0xfff) != 0:
+            raise ValueError(f'invalid boot_alias_address {alias_va!r}')
+        ddr_macros += f'#define FX_BOOT_ALIAS_ADDRESS UINT64_C({alias_va:#x})\n'
     identity = ','.join(str(byte) for byte in bytes.fromhex(profile['sha256']))
     boot_name = boot_filename(profile['sha256'])
     port_tag = port_target_tag(target, profile['sha256'])
@@ -115,8 +124,8 @@ def link_loader(out, trampoline, continuation):
     objects = []
     for source in (*sources,trampoline):
         obj = out/(source.stem+'.o')
-        flags = ['-std=c11','-Oz','-Wall','-Wextra','-Werror','-Wconversion','-Wshadow',
-                 '-DFX_FREESTANDING=1','-ffreestanding','-fno-builtin','-mgeneral-regs-only',
+        flags = ['-std=c11','-Oz','-flto','-moutline','-Wall','-Wextra','-Werror','-Wconversion','-Wshadow',
+                 '-DFX_FREESTANDING=1','-DFX_RAM_TINY=1','-ffreestanding','-fno-builtin','-mgeneral-regs-only',
                  '-mstrict-align','-fno-stack-protector','-fno-asynchronous-unwind-tables',
                  '-ffunction-sections','-fdata-sections'] if source.suffix == '.c' else []
         run(cc,'--target=aarch64-none-elf',*flags,'-I',ROOT/'include','-I',out,'-c',source,'-o',obj)
@@ -162,7 +171,7 @@ def build(target, firmware, output, *, emit_main=False):
     spans = sorted([(start, start+len(loader)), (offset, offset+4)])
     zplugin_name = profile['zplugin']['loader_name']
     zp = build_target_zplugin(target, original, candidate, out/zplugin_name, spans=spans)
-    report = dict(fenestra_version=FENESTRA_VERSION, target=target, loader_abi=2,
+    report = dict(fenestra_version=FENESTRA_VERSION, target=target, loader_abi=3,
                   boot_drive=profile.get('boot_drive', 'A'), boot_file='FENESTRA/'+boot_filename(profile['sha256']),
                   original_sha256=profile['sha256'], candidate_sha256=sha(candidate),
                   loader_address=LOADER, loader_bytes=len(loader),

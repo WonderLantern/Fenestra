@@ -81,15 +81,23 @@ HOOKS={p:'fx_c110_event_'+format(p,'x') for p,*_ in POINTS}
 MASK=sum(1<<n for n in TEMPLATES)
 
 
-def emit(image):
+def emit(image, *, pie=False):
     if hashlib.sha256(image).hexdigest()!=SHA:raise ValueError('fixed C110 official image required')
     from capstone import Cs,CS_ARCH_ARM64,CS_MODE_ARM
     cs=Cs(CS_ARCH_ARM64,CS_MODE_ARM)
     lines=['.text']
     targets={}
+    lit_idx=[0]
     def native(address):
         address=int(address.strip().lstrip('#'),0) if isinstance(address,str) else address
         name='fx_c110_event_pc_'+format(address,'x');targets[name]=address;return name
+    def jump_native(address):
+        sym=native(address)
+        if not pie:
+            return ['b '+sym]
+        lbl=f'.L_ev_{lit_idx[0]}'
+        lit_idx[0]+=1
+        return [f'ldr x16,{lbl}','br x16','.balign 8',f'{lbl}: .quad {sym}']
     def link_return(pc):
         return [f'movz x30,#{(pc+4)&65535}',f'movk x30,#{(pc+4)>>16},lsl #16']
     # Shared save/observe/restore helper: stub already ran sub sp,#320, saved original
@@ -112,23 +120,23 @@ def emit(image):
         lines+=['.global '+name,'.type '+name+',%function',name+':','sub sp,sp,#320',
             'str x30,[sp,#240]','str x1,[sp,#8]',f'mov w1,#{index}',
             'bl fx_c110_event_common','ldr x30,[sp,#240]','add sp,sp,#320']
-        if op=='b':lines+=['b '+native(args)]
+        if op=='b':lines+=jump_native(args)
         elif op=='bl':
-            lines += link_return(pc)+['b '+native(args)]
+            lines += link_return(pc)+jump_native(args)
         elif op=='blr':
             if args=='x30':raise ValueError('indirect LR target not supported')
             lines += link_return(pc)+['br '+args]
         elif op=='ret':lines += ['ret '+args]
         elif op in ('cbz','cbnz','tbz','tbnz'):
             inv={'cbz':'cbnz','cbnz':'cbz','tbz':'tbnz','tbnz':'tbz'}[op]
-            fields=args.rsplit(',',1);lines += [inv+' '+fields[0]+',1f','b '+native(fields[1]),'1:','b '+native(pc+4)]
+            fields=args.rsplit(',',1);lines += [inv+' '+fields[0]+',1f',*jump_native(fields[1]),'1:',*jump_native(pc+4)]
         elif op.startswith('b.'):
             inv={'eq':'ne','ne':'eq','lo':'hs','hs':'lo','lt':'ge','ge':'lt','le':'gt','gt':'le','hi':'ls','ls':'hi','mi':'pl','pl':'mi','vs':'vc','vc':'vs'}
-            lines += ['b.'+inv[op[2:]]+' 1f','b '+native(args),'1:','b '+native(pc+4)]
+            lines += ['b.'+inv[op[2:]]+' 1f',*jump_native(args),'1:',*jump_native(pc+4)]
         else:
             if op in ('adr','adrp') or '#' in args and op in ('ldr','ldrsw') and '[' not in args:
                 raise ValueError('PC-relative event site requires explicit relocation '+hex(pc))
-            lines += ['.inst '+hex(struct.unpack('<I',raw)[0]),'b '+native(pc+4)]
+            lines += ['.inst '+hex(struct.unpack('<I',raw)[0]),*jump_native(pc+4)]
         lines+=['.size '+name+',.-'+name]
     header='#include <stdint.h>\n#define FX_C110_EVENT_MASK UINT64_C('+hex(MASK)+')\n'
     header+='static const struct {uint64_t pc;uint32_t template_id,event,kind,depth;} fx_event_sites[]={\n'

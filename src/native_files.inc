@@ -1,15 +1,17 @@
-/* Normal original card functions only. Allows subdirectories under A:\FENESTRA\
- * as well as explicit A:/ or B:/ card paths while blocking ".." traversal,
+/* Normal original card functions only. Allows subdirectories under <boot>:\FENESTRA\
+ * as well as explicit <boot>:/, A:/, or B:/ card paths while blocking ".." traversal,
  * control characters, wildcards, and non-card/internal volumes. */
 static int card_path(char out[80], const char name[64]) {
     if (!name || !out) return 0;
     uint32_t len = 0u;
     while (len < 64u && name[len]) ++len;
     if (!len || len >= 64u) return 0;
+    char boot_drv = fx_port_active_drive();
     uint32_t src = 0u, dst = 0u;
-    if (len >= 3u && (name[0] == 'A' || name[0] == 'a' || name[0] == 'B' || name[0] == 'b') &&
-        name[1] == ':' && (name[2] == '/' || name[2] == '\\')) {
-        out[0] = (name[0] == 'b' || name[0] == 'B') ? 'B' : 'A';
+    if (len >= 3u && name[1] == ':' && (name[2] == '/' || name[2] == '\\')) {
+        char up = (name[0] >= 'a' && name[0] <= 'z') ? (char)(name[0] - 32) : name[0];
+        if (up != boot_drv && up != 'A' && up != 'B') return 0;
+        out[0] = up;
         out[1] = ':';
         out[2] = '\\';
         src = 3u;
@@ -17,6 +19,7 @@ static int card_path(char out[80], const char name[64]) {
         if (src == len) { out[dst] = 0; return 1; }
     } else {
         memcpy(out, "A:\\FENESTRA\\", 12u);
+        out[0] = boot_drv;
         dst = 12u;
     }
     uint32_t seg_start = src;
@@ -97,6 +100,7 @@ static FxResult extended_file_call(FxPlatformOwner *o, Resources *s, const FxSer
         char dir_path[80];
         if (!q->bytes) {
             memcpy(dir_path, "A:\\FENESTRA", 12u);
+            dir_path[0] = fx_port_active_drive();
         } else {
             char req_path[64] = {0};
             memcpy(req_path, q->data, q->bytes);

@@ -30,6 +30,8 @@ uint32_t fx_native_ui_condition_dispatch(const FxNativePage *page,const FxNative
 #define GATE(n) (uintptr_t)fx_native_ui_condition_gate,
 const uintptr_t fx_native_ui_actions[16]={FX_EACH_UI_SLOT(GATE)};
 const uintptr_t fx_native_ui_options[8]={FX_EACH_UI_OPTION(GATE)};
+const uintptr_t *fx_native_ui_actions_table(void){return fx_native_ui_actions;}
+const uintptr_t *fx_native_ui_options_table(void){return fx_native_ui_options;}
 FxNativeUi *fx_native_ui_find_page(uint32_t page) {
     FxNativeUi *u=fx_ui_dispatch_find_page(fx_native_ui_dispatch_domain(),page);
     return u && u->source && u->source->resolve?u->source->resolve(u,page):u;

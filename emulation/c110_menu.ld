@@ -5,7 +5,7 @@ SECTIONS {
     . = 0x401a0000;
     __fx_core_code_begin = .;
     .text : { *(.text*) }
-    .rodata : { *(.rodata*) }
+    .rodata : { *(.rodata*) *(.data.rel.ro*) *(.got*) }
     .data : { *(.data*) }
     .bss : { *(.bss*) *(COMMON) }
     __fx_core_code_end = .;

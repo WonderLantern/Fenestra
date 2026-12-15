@@ -54,7 +54,7 @@ def main():
     load_profile()
     from platform_profiles import load,generate
     firmware=args.firmware
-    _,official=load('zr-c110',firmware)
+    profile,official=load('zr-c110',firmware)
     original=official
     source_kind='official-c110-eg'
     source_sha=hashlib.sha256(original).hexdigest()
@@ -95,9 +95,10 @@ def main():
         raise ValueError('bounded demo card module required')
     digest=hashlib.sha256(package).digest() if package else bytes(32)
     def array(value):return ','.join(str(v) for v in value)
+    boot_drive = profile.get('boot_drive', 'A') if 'profile' in locals() else 'A'
     (out/'c110_demo_config.h').write_text(
         '#define FX_C110_MODULE_PATH "'+('FENESTRA/faulty.wlm' if fault_case else 'Fenestra core')+'"\n'+
-        '#define FX_C110_NATIVE_MODULE_PATH "A:\\\\FENESTRA\\\\'+('faulty.wlm' if fault_case else 'demo.wlm')+'"\n'+
+        f'#define FX_C110_NATIVE_MODULE_PATH "{boot_drive}:\\\\FENESTRA\\\\'+('faulty.wlm' if fault_case else 'demo.wlm')+'"\n'+
         '#define FX_C110_DEMO_PACKAGE_SIZE '+str(len(package))+'u\n'+
         '#define FX_C110_DEMO_FRAME_LIMIT '+str(args.demo_frames)+'u\n'+
         'static const unsigned char fx_c110_demo_package_sha[32]={'+array(digest)+'};\n'+
@@ -121,7 +122,7 @@ def main():
              "src/loader.c","src/exec.c","src/module.c","src/memory.c","src/sha256.c","src/card.c",
              "src/text.c","src/platform/zr_c110/text.c"]
     sources+=['src/nor.c','src/native_nor.c','src/overlay_ranges.c','src/nor_redirect.c','src/native_nor_redirect.c','src/nor_cpu.c','src/native_nor_cpu.c',
-              'src/audio.c','src/extensions.c','src/extensions_native.c','src/resident.c','src/resident_native.c','src/stream.c']
+              'src/extensions.c','src/extensions_native.c','src/resident.c','src/resident_native.c','src/stream.c']
     if fault_case:sources.append('modules/card_test/menu.c')
     hooks=dict(HOOKS)
     ui_hooks=ui_sites('zr-c110');font_hooks=font_sites('zr-c110');hooks.update(ui_hooks);hooks.update(font_hooks)
@@ -138,7 +139,7 @@ def main():
     event_hooks={};event_link=[]
     if args.event_trace:
         from c110_event_sites import HOOKS as event_hooks,emit as emit_events,link_args as event_link_args
-        assembly,header=emit_events(official)
+        assembly,header=emit_events(official,pie=args.card_port_inputs)
         event_link=event_link_args(assembly)
         generated=out/'event_gates.S';generated.write_text(assembly)
         config=out/'c110_event_config.h';config.write_text(header);generated_headers.append(config.relative_to(ROOT).as_posix())
@@ -194,7 +195,7 @@ def main():
              "-mstrict-align","-fno-stack-protector","-fno-unwind-tables",
              "-fno-asynchronous-unwind-tables","-ffunction-sections","-fdata-sections",
              "-DFX_FREESTANDING=1","-DFX_PLATFORM_PROFILE=1","-DFX_NATIVE_SCENE=1","-DFX_NATIVE_TASKS=1","-DFX_NATIVE_UI_INPUT=1","-I","include","-I",str(out),"-I",str(out/'bindings')]
-        if args.card_port_inputs:flags += ['-DFX_CARD_NOR_REDIRECT=1','-DFX_CARD_PORT_INPUTS=1']
+        if args.card_port_inputs:flags += ['-fpie','-fvisibility=hidden','-DFX_CARD_NOR_REDIRECT=1','-DFX_CARD_PORT_INPUTS=1']
         if args.native_file_test_backend:flags += ['-DFX_NATIVE_FILE_TEST_BACKEND=1','-I','emulation']
         if args.qemu_test:flags += ['-DFX_C110_QEMU_TEST=1']
         if capture:flags += ['-DFX_C110_CAPTURE_EXPERIMENT=1']
@@ -247,6 +248,7 @@ def main():
          *(['--undefined=fx_c110_file_test_metadata'] if args.native_file_test_backend else []),
          *(['--undefined=fx_c110_card_port_attach',
             '--defsym=fx_card_nor_cpu_profile=0',
+            '--defsym=fx_core_image_bounds=0',
             '--defsym=fx_card_port_wait_boot=0',
             '--defsym=fx_card_port_notify_shutdown=0',
             '--defsym=fx_card_port_boot_aborted=0',

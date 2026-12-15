@@ -6,10 +6,10 @@
 .global \name
 .type \name,%function
 \name:
-    adrp x16,__fx_native_port
-    add x16,x16,:lo12:__fx_native_port
-    ldr x16,[x16,#(FX_CORE_PORT_IMPORT_OFFSET + 8 * \slot)]
-    br x16
+    adrp x16,fx_active_port
+    ldr  x16,[x16,:lo12:fx_active_port]
+    ldr  x16,[x16,#(FX_CORE_PORT_IMPORT_OFFSET + 8 * \slot)]
+    br   x16
 .size \name,.-\name
 .endm
 
@@ -21,9 +21,9 @@ FX_CORE_PORT_IMPORTS(FX_PORT_DECLARE)
 .global \accessor
 .type \accessor,%function
 \accessor:
-    adrp x0,__fx_native_port
-    add x0,x0,:lo12:__fx_native_port
-    ldr x0,[x0,#(FX_CORE_PORT_IMPORT_OFFSET + 8 * \slot)]
+    adrp x0,fx_active_port
+    ldr  x0,[x0,:lo12:fx_active_port]
+    ldr  x0,[x0,#(FX_CORE_PORT_IMPORT_OFFSET + 8 * \slot)]
     ret
 .size \accessor,.-\accessor
 .endm

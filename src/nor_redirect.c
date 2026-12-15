@@ -2,6 +2,7 @@
 #include "fenestra_capacity.h"
 #include "fenestra_memory.h"
 #include "fenestra_machine.h"
+#include "fenestra_port_card_shim.h"
 
 enum { SPAN_OFF = 0u, SPAN_LIVE = 1u, SPAN_UNCERTAIN = 2u };
 enum { PAGE_ORIGINAL = 0u, PAGE_SHADOW = 1u, PAGE_UNCERTAIN = 2u };
@@ -1217,7 +1218,7 @@ static FxResult load_external_nor(FxNorRedirectRegistry *registry, const FxNorRe
     if (decl->reserved || (decl->flags & ~(FX_NOR_DECL_HAS_SHA256 | FX_NOR_DECL_OPTIONAL)))
         return FX_ARGUMENT;
     char native_path[160];
-    if (!fx_nor_decl_native_path(decl->path, native_path)) return FX_ARGUMENT;
+    if (!fx_nor_decl_native_path_drive(fx_port_active_drive(), decl->path, native_path)) return FX_ARGUMENT;
     int32_t fd = open_fn(native_path, 0u, 0u);
     FxCapacityClaim file_claim = fx_capacity_file_open(
         fx_capacity_find(owner->capacity, "camera.card.streams.a"), fd);

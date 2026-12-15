@@ -5,15 +5,17 @@ static FxResult text_bank(FxIndexMemory memory,const FxNativeTextBank *old,const
         const uintptr_t *attributes,uint32_t stock,uint32_t languages,uint32_t required,
         uint8_t font,uint8_t attribute,FxNativeTextBank **out) {
     if(!out || *out || !memory.allocate || !memory.release || !fonts || !attributes ||
-       !stock || !languages || languages>32u || required<stock || required>FX_NATIVE_TEXT_LIMIT)return FX_ARGUMENT;
-    for(uint32_t i=0;i<languages;++i)if(!attributes[i])return FX_ARGUMENT;
+       !stock || !languages || required<stock || required>FX_NATIVE_TEXT_LIMIT)return FX_ARGUMENT;
     uint32_t extra=required-stock,room=16u;
     while(room<extra)room*=2u;
     uint32_t capacity=stock+(room>FX_NATIVE_TEXT_LIMIT-stock?FX_NATIVE_TEXT_LIMIT-stock:room);
-    uint32_t roots=(uint32_t)((sizeof(FxNativeTextBank)+7u)&~(size_t)7u);
-    uint32_t pointers=roots+languages*(uint32_t)sizeof(uintptr_t);
-    uint32_t bytes=pointers+capacity*(languages+1u),retained=old?old->retained_bytes:0u;
-    if(retained>FX_NATIVE_TEXT_BUDGET || bytes>FX_NATIVE_TEXT_BUDGET-retained)return FX_BUDGET;
+    uint64_t roots=(uint64_t)((sizeof(FxNativeTextBank)+7u)&~(size_t)7u);
+    uint64_t pointers=roots+(uint64_t)languages*(uint64_t)sizeof(uintptr_t);
+    uint64_t bytes64=pointers+(uint64_t)capacity*((uint64_t)languages+1u);
+    uint32_t retained=old?old->retained_bytes:0u;
+    if(retained>FX_NATIVE_TEXT_BUDGET || bytes64>(uint64_t)(FX_NATIVE_TEXT_BUDGET-retained))return FX_BUDGET;
+    for(uint32_t i=0;i<languages;++i)if(!attributes[i])return FX_ARGUMENT;
+    uint32_t bytes=(uint32_t)bytes64;
     FxNativeTextBank *bank=memory.allocate(memory.context,bytes);if(!bank)return FX_BUDGET;
     memset(bank,0,bytes);bank->previous=old;bank->stock=stock;bank->capacity=capacity;
     bank->languages=languages;bank->bytes=bytes;bank->retained_bytes=retained+bytes;

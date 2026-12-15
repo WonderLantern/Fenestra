@@ -56,6 +56,9 @@
 #define PACKAGE_BYTES FX_NATIVE_MODULE_PACKAGE_LIMIT
 #define TABLES 16u
 /* The linked core, rather than optional trace features, defines its RX span. */
+#ifdef FX_CARD_PORT_INPUTS
+#include "fenestra_core_port.h"
+#endif
 extern const uint8_t __fx_core_code_begin[],__fx_c110_code_end[];
 #define FN(a,t) ((t)(uintptr_t)(a))
 #ifdef FX_C110_FAULT_TEST
@@ -251,15 +254,6 @@ static int map(FxC110Demo *d,uintptr_t start,uintptr_t end,uint64_t permission,i
     }
     return 1;
 }
-static int private_view(FxC110Demo *d) {
-    d->table_count=1u;
-    memset(d->table,0,d->layout.tables*4096u);
-    if(!map(d,d->base,(uintptr_t)d->stack-4096u,PTE_RW,0) ||
-       !map(d,(uintptr_t)d->stack,d->end,PTE_RW,0) ||
-       !map(d,(uintptr_t)__fx_core_code_begin,align((uintptr_t)__fx_c110_code_end,4096u),PTE_RX,1)) return 0;
-    d->image_leaf=leaf(d,(uintptr_t)d->image);
-    return d->image_leaf!=0;
-}
 static int user_map(FxC110Demo *d,uintptr_t start,uintptr_t end,uint64_t flags,int allow_code) {
     for(uintptr_t va=start;va<end;va+=4096u) {
         uint64_t pa=0u;
@@ -270,6 +264,37 @@ static int user_map(FxC110Demo *d,uintptr_t start,uintptr_t end,uint64_t flags,i
     }
     return 1;
 }
+static int map_runtime_images(FxC110Demo *d,int user) {
+#ifdef FX_CARD_PORT_INPUTS
+    FxImageBounds b={0};
+    fx_core_image_bounds(&b);
+    if(b.core_rx_end<=b.core_rx_begin || b.port_rx_end<=b.port_rx_begin)return 0;
+    if(user) {
+        if(!user_map(d,b.core_rx_begin,b.core_rx_end,PTE_RX,1))return 0;
+        if(b.core_rw_end>b.core_rw_begin && !user_map(d,b.core_rw_begin,b.core_rw_end,PTE_RW,1))return 0;
+        if(!user_map(d,b.port_rx_begin,b.port_rx_end,PTE_RX,1))return 0;
+        if(b.port_rw_end>b.port_rw_begin && !user_map(d,b.port_rw_begin,b.port_rw_end,PTE_RW,1))return 0;
+        return 1;
+    }
+    if(!map(d,b.core_rx_begin,b.core_rx_end,PTE_RX,1))return 0;
+    if(b.core_rw_end>b.core_rw_begin && !map(d,b.core_rw_begin,b.core_rw_end,PTE_RW,1))return 0;
+    if(!map(d,b.port_rx_begin,b.port_rx_end,PTE_RX,1))return 0;
+    if(b.port_rw_end>b.port_rw_begin && !map(d,b.port_rw_begin,b.port_rw_end,PTE_RW,1))return 0;
+    return 1;
+#else
+    return user ? user_map(d,(uintptr_t)__fx_core_code_begin,align((uintptr_t)__fx_c110_code_end,4096u),PTE_RX,1)
+                : map(d,(uintptr_t)__fx_core_code_begin,align((uintptr_t)__fx_c110_code_end,4096u),PTE_RX,1);
+#endif
+}
+static int private_view(FxC110Demo *d) {
+    d->table_count=1u;
+    memset(d->table,0,d->layout.tables*4096u);
+    if(!map(d,d->base,(uintptr_t)d->stack-4096u,PTE_RW,0) ||
+       !map(d,(uintptr_t)d->stack,d->end,PTE_RW,0) ||
+       !map_runtime_images(d,0)) return 0;
+    d->image_leaf=leaf(d,(uintptr_t)d->image);
+    return d->image_leaf!=0;
+}
 static int user_view(FxC110Demo *d) {
     d->user_table_count=1u;
     memset(d->user_table,0,d->layout.tables*4096u);
@@ -278,7 +303,7 @@ static int user_view(FxC110Demo *d) {
     if(!user_map(d,d->base,(uintptr_t)d->stack-4096u,PTE_RW,0) ||
        !user_map(d,(uintptr_t)d->stack,(uintptr_t)d->image,PTE_RW,0) ||
        !user_map(d,(uintptr_t)d->image+d->layout.image_bytes,d->end,PTE_RW,0) ||
-       !user_map(d,(uintptr_t)__fx_core_code_begin,align((uintptr_t)__fx_c110_code_end,4096u),PTE_RX,1)) return 0;
+       !map_runtime_images(d,1)) return 0;
     for(uint32_t i=0u;i<d->arena.pages;++i) {
         volatile uint64_t *p=leaf_in(d->user_table,&d->user_table_count,d->layout.tables,(uintptr_t)d->image+i*4096u);
         if(!p) return 0;

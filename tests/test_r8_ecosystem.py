@@ -816,16 +816,15 @@ int main(void) {
 #include <stdint.h>
 #include <string.h>
 #include "fenestra_core_port.h"
-static struct { uint8_t core[4096]; FxCorePort port; } g_arena;
+static uint8_t g_core_img[8192] __attribute__((aligned(4096)));
 static uint8_t g_ctrl[4096] __attribute__((aligned(4096)));
+const FxCoreExport fx_core_exports[1] = {{0u, 0}};
+const uint32_t fx_core_export_count = 0u;
 #define FX_UNIVERSAL_CORE 1
 #undef FX_BOOT_CONTROL_ADDRESS
 #undef FX_BOOT_ALIAS_ADDRESS
-#undef FX_CARD_PAYLOAD_ADDRESS
 #define FX_BOOT_CONTROL_ADDRESS ((uintptr_t)g_ctrl)
 #define FX_BOOT_ALIAS_ADDRESS ((uintptr_t)g_ctrl)
-#define FX_CARD_PAYLOAD_ADDRESS ((uintptr_t)g_arena.core)
-#define FX_NATIVE_PORT_REF (g_arena.port)
 #include "core_port.c"
 
 static char g_opened[64];
@@ -844,6 +843,7 @@ static int32_t m_open(void *c, const char *path, uint32_t mode) {
 static uint32_t m_read(void *c, int32_t fd, void *b, uint32_t m, uint32_t *a) { (void)c; (void)fd; (void)b; (void)m; *a = 0u; return 0u; }
 static uint32_t m_close(void *c, int32_t fd) { (void)c; (void)fd; return 0u; }
 static FxResult m_copy(uint32_t off, const void *d, uint32_t n) { (void)off; (void)d; (void)n; return FX_OK; }
+static FxResult m_protect_rx(uintptr_t base, uint32_t rx, uint32_t rw) { (void)base; (void)rx; (void)rw; return FX_OK; }
 
 int main(void) {
     const uint8_t app_sha[32] = {1u};
@@ -853,55 +853,78 @@ int main(void) {
         .files = {.open = m_open, .read = m_read, .close = m_close},
         .missing_file_error = UINT32_C(0x80000010),
     };
-    /* 1. v2 88-byte handoff with custom boot_drive='B' and custom control page */
+    /* 1. v3 144-byte PIE DDR handoff with custom boot_drive='B' and custom control page */
     uint8_t custom_ctrl[4096];
     memset(custom_ctrl, 0, sizeof(custom_ctrl));
     memset(g_ctrl, 0, sizeof(g_ctrl));
     FxCardPayloadBoot boot = {
         .abi = FX_CARD_PAYLOAD_ABI, .bytes = (uint32_t)sizeof(boot),
         .io = &io, .target = "P_DAY0", .application = app_sha,
-        .image_bytes = 64u, .capacity = 8192u, .copy = m_copy,
+        .image_bytes = 4096u, .capacity = FX_CARD_PAYLOAD_CAPACITY, .copy = m_copy,
         .loader_abi = FX_BOOT_LOADER_ABI,
-        .loader_flags = FX_CARD_BOOT_FLAG_EARLY_BARRIER | FX_CARD_BOOT_FLAG_FNB3_EXT_HDR,
-        .arena_address = (uint64_t)(uintptr_t)g_arena.core,
+        .loader_flags = FX_CARD_BOOT_FLAG_EARLY_BARRIER | FX_CARD_BOOT_FLAG_FNB3_EXT_HDR | FX_CARD_BOOT_FLAG_PIE_DDR,
+        .arena_address = FX_CARD_PAYLOAD_ADDRESS,
         .control_address = (uint64_t)(uintptr_t)custom_ctrl,
         .alias_address = (uint64_t)(uintptr_t)custom_ctrl,
         .boot_drive = (uint32_t)'B',
+        .image_base = (uint64_t)(uintptr_t)g_core_img,
+        .image_rx_bytes = 4096u,
+        .image_mem_bytes = 8192u,
+        .protect_rx = m_protect_rx,
+        .ddr_min = UINT64_C(0xa00000000),
+        .ddr_max = UINT64_C(0xa80000000),
     };
+    assert(boot.bytes == FX_CARD_BOOT_V3_MIN_BYTES);
     fx_universal_core_start(&boot);
     assert(!strcmp(g_opened, "B:\\FENESTRA\\PORTS\\P_DAY0.BIN"));
+    assert(fx_core_boot_drive() == 'B');
+    FxImageBounds bounds = {0};
+    fx_core_image_bounds(&bounds);
+    assert(bounds.core_rx_begin == (uintptr_t)g_core_img && bounds.core_rx_end == (uintptr_t)g_core_img + 4096u);
+    assert(bounds.core_rw_begin == (uintptr_t)g_core_img + 4096u && bounds.core_rw_end == (uintptr_t)g_core_img + 8192u);
     assert(atomic_load((_Atomic uint32_t *)(custom_ctrl + 20u)) == FX_BOOT_STAGE_PORT_READ);
     assert(atomic_load((_Atomic uint32_t *)(custom_ctrl + 24u)) == (uint32_t)FX_EMPTY);
     assert(atomic_load((_Atomic uint32_t *)(g_ctrl + 20u)) == 0u);
 
-    /* 2. v1 48-byte prefix handoff falls back cleanly to drive 'A' and default control page */
+    /* 2. Legacy v2 handoff (bytes == FX_CARD_BOOT_V2_MIN_BYTES < V3) adopts boot.alias_address and fails closed */
+    memset(custom_ctrl, 0, sizeof(custom_ctrl));
     memset(g_ctrl, 0, sizeof(g_ctrl));
     memset(g_opened, 0, sizeof(g_opened));
-    boot.bytes = FX_CARD_BOOT_V1_BYTES;
+    boot.bytes = FX_CARD_BOOT_V2_MIN_BYTES;
     fx_universal_core_start(&boot);
-    assert(!strcmp(g_opened, "A:\\FENESTRA\\PORTS\\P_DAY0.BIN"));
-    assert(atomic_load((_Atomic uint32_t *)(g_ctrl + 20u)) == FX_BOOT_STAGE_PORT_READ);
-    assert(atomic_load((_Atomic uint32_t *)(g_ctrl + 24u)) == (uint32_t)FX_EMPTY);
+    assert(g_opened[0] == '\0');
+    assert(atomic_load((_Atomic uint32_t *)(custom_ctrl + 20u)) == FX_BOOT_STAGE_CORE_ENTERED);
+    assert(atomic_load((_Atomic uint32_t *)(custom_ctrl + 24u)) == (uint32_t)FX_ARGUMENT);
+    assert(atomic_load((_Atomic uint32_t *)(g_ctrl + 20u)) == 0u);
 
-    /* 3. Truncated boot.bytes < FX_CARD_BOOT_V1_BYTES fails closed with FX_ARGUMENT */
-    memset(g_ctrl, 0, sizeof(g_ctrl));
-    boot.bytes = FX_CARD_BOOT_V1_BYTES - 4u;
+    /* 2b. Legacy v1 handoff (bytes == FX_CARD_BOOT_V1_BYTES) records to default alias; NULL boot is safe no-op */
+    boot.bytes = FX_CARD_BOOT_V1_BYTES;
     fx_universal_core_start(&boot);
     assert(atomic_load((_Atomic uint32_t *)(g_ctrl + 20u)) == FX_BOOT_STAGE_CORE_ENTERED);
     assert(atomic_load((_Atomic uint32_t *)(g_ctrl + 24u)) == (uint32_t)FX_ARGUMENT);
+    memset(g_ctrl, 0, sizeof(g_ctrl));
+    fx_universal_core_start(0);
+    assert(atomic_load((_Atomic uint32_t *)(g_ctrl + 20u)) == 0u);
 
-    /* 4. P0-02: mismatched arena_address fails closed with FX_CAPABILITY instead of silently using compile-time base */
+    /* 3. Missing FX_CARD_BOOT_FLAG_PIE_DDR or protect_rx fails closed with FX_CAPABILITY */
     memset(custom_ctrl, 0, sizeof(custom_ctrl));
     boot.bytes = (uint32_t)sizeof(boot);
-    assert(boot.bytes == 104u);
-    boot.arena_address = (uint64_t)(uintptr_t)g_arena.core + 4096u;
+    boot.loader_flags &= ~(uint32_t)FX_CARD_BOOT_FLAG_PIE_DDR;
+    fx_universal_core_start(&boot);
+    assert(atomic_load((_Atomic uint32_t *)(custom_ctrl + 20u)) == FX_BOOT_STAGE_CORE_ENTERED);
+    assert(atomic_load((_Atomic uint32_t *)(custom_ctrl + 24u)) == (uint32_t)FX_CAPABILITY);
+
+    /* 4. Unaligned image_base fails closed with FX_CAPABILITY */
+    memset(custom_ctrl, 0, sizeof(custom_ctrl));
+    boot.loader_flags |= FX_CARD_BOOT_FLAG_PIE_DDR;
+    boot.image_base = (uint64_t)(uintptr_t)g_core_img + 16u;
     fx_universal_core_start(&boot);
     assert(atomic_load((_Atomic uint32_t *)(custom_ctrl + 20u)) == FX_BOOT_STAGE_CORE_ENTERED);
     assert(atomic_load((_Atomic uint32_t *)(custom_ctrl + 24u)) == (uint32_t)FX_CAPABILITY);
 
     /* 5. Invalid boot_drive fails closed with FX_ARGUMENT */
     memset(custom_ctrl, 0, sizeof(custom_ctrl));
-    boot.arena_address = (uint64_t)(uintptr_t)g_arena.core;
+    boot.image_base = (uint64_t)(uintptr_t)g_core_img;
     boot.boot_drive = (uint32_t)'1';
     fx_universal_core_start(&boot);
     assert(atomic_load((_Atomic uint32_t *)(custom_ctrl + 20u)) == FX_BOOT_STAGE_CORE_ENTERED);
