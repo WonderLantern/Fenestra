@@ -3,6 +3,7 @@
  * mutated. The experimental capture_menu owner links these adapters only in
  * explicit test builds pending complete transition/recording qualification. */
 #include "fenestra_c110_capture_hooks.h"
+#include "fenestra_c110_capture_menu.h"
 #include "fenestra_memory.h"
 
 extern uint64_t fx_c110_original_capture_source(uint64_t,const uint32_t *,void *);
@@ -87,10 +88,11 @@ FxResult fx_c110_capture_hooks_prepare(FxC110CaptureHooks *s,const void *data,ui
     FxResult r=fx_video_configuration_check(data,bytes);if(r!=FX_OK)return r;
     const FxVideoConfigurationData *p=data;
     static const uint32_t sizes[FX_VIDEO_RECORDS]={48,108,4,4,4,16,5,24,376,56,4,2};
-    /* This adapter binds Nikon's R3D producer layout. The common profile
-     * contract accepts other codecs; their native record ABIs need bindings. */
-    for(uint32_t m=0;m<p->count;++m)
-        if(p->modes[m].profile.codec!=FX_CAPTURE_CODEC_R3D || p->modes[m].native_codec!=7u)return FX_CAPABILITY;
+    /* Accept all 7 verified ZR C1.10 codec families (H.264/H.265/ProRes/RAW/R3D). */
+    for(uint32_t m=0;m<p->count;++m) {
+        if(!fx_c110_codec_matches(p->modes[m].profile.codec,p->modes[m].native_codec))return FX_CAPABILITY;
+        if(p->modes[m].row_template>=109u || p->modes[m].quick_template>=17u)return FX_ARGUMENT;
+    }
     for(uint32_t m=0;m<p->count;++m)for(uint32_t i=0;i<FX_VIDEO_RECORDS;++i)
         if(p->modes[m].records[i].bytes!=sizes[i])return FX_ARGUMENT;
     /* Obtain the original immutable records through their native ABI. Their
@@ -212,7 +214,8 @@ uint64_t fx_c110_capture_sensor(const uint32_t *q) {
 
 uint64_t fx_c110_capture_pool(const uint32_t *q,uint32_t count) {
     FxC110CaptureHooks *s;const FxCaptureProfile *p=selected(&s);
-    if(!frame_context(p,q))return fx_c110_original_capture_pool(q,count);
+    if(!frame_context(p,q) || !fx_capture_codec_is_raw(p->codec) || !p->raw_total_bytes)
+        return fx_c110_original_capture_pool(q,count);
     /* 41244890's original R3D branch creates a child region inside resource80.
      * The master region remains stock (1,086,873,600 bytes). Only this native
      * child descriptor changes. Original40ee880c derives indexed addresses

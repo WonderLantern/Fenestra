@@ -10,9 +10,10 @@ typedef struct { uint64_t word[5]; } FxC110QuickVariant;
 typedef struct { uint64_t id,data,count,cells[4]; } FxC110QuickWidget;
 typedef struct { uint32_t index,kind,resource,reserved[3]; } FxC110QuickValue;
 typedef struct { uint32_t id,kind; uint64_t entries,count; } FxC110QuickControl;
+#define FX_C110_QUICK_ENTRIES (3u + 17u + FX_VIDEO_MAX_MODES)
 typedef struct {
     FxC110QuickControl control;
-    FxC110QuickEntry entries[63];
+    FxC110QuickEntry entries[FX_C110_QUICK_ENTRIES > 63u ? FX_C110_QUICK_ENTRIES : 63u];
     FxC110QuickVariant variants[17u+FX_VIDEO_MAX_MODES][2],caption_variant;
     FxC110QuickWidget widgets[17u+FX_VIDEO_MAX_MODES][2],caption;
     FxC110QuickValue icons[2][17u+FX_VIDEO_MAX_MODES],captions[17u+FX_VIDEO_MAX_MODES];

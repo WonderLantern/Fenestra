@@ -2,9 +2,9 @@
 
 ## Connection and identity
 
-Start the camera normally, activate Fenestra as needed, and enable USB Debug. Host tools use native PTP vendor operations. No external root-shell utility or replacement Windows camera driver is required. Importing a Python module does not open a device; an explicit CLI command establishes the connection.
+Start the camera normally and enable `USB Debug` in the Fenestra menu. `USB Debug` is **decoupled from module activation** on both `zr-c110` and `z9-c532` — it can be toggled on and polled by the persistent port worker even when `Enable` is `Off` or the camera is in `Safe mode` (`B_<TAG6>.FLG`), while `zr-c110` module-specific demo diagnostics return `FX_PTP_CLOSED` whenever no module runtime is active. Host tools use native PTP vendor operations. No external root-shell utility or replacement Windows camera driver is required. Importing a Python module does not open a device; an explicit CLI command establishes the connection.
 
-Windows uses WPD; Linux uses PyUSB/libusb. Install `requirements-host.txt`. On Windows, COM type libraries are loaded from the system directory and generated caches go under the source tree's `build/` directory. Linux requires device access permissions. The tools do not automatically detach kernel drivers or close unrelated PTP sessions.
+Windows uses WPD (64 KiB chunks, deterministic multi-camera selection via `WpdPtp.select_match`); Linux and macOS (`darwin`) use PyUSB/libusb. Install `requirements-host.txt`. On Windows, COM type libraries are loaded from the system directory and generated caches go under the source tree's `build/` directory. Linux/macOS require USB device access permissions; pass `--serial <serial>` or `--device-index <N>` (or set `FENESTRA_PTP_SERIAL` / `FENESTRA_PTP_DEVICE_INDEX`) when multiple cameras are connected. Kernel drivers are not detached automatically unless explicitly requested via `--detach-kernel-driver` / `FENESTRA_PTP_DETACH_KERNEL_DRIVER=1`.
 
 Set `FENESTRA_PTP_PROFILE` to `zr-c110`, `z9-c532` or `auto`. The client checks the connected camera's model and firmware before establishing an FXP2 session.
 
@@ -22,19 +22,35 @@ A disconnect or mismatched reply can leave execution status unknown. Query retai
 
 ## RTOS
 
-`host/ptp_rtos.py` supports registers, address translation, memory reads and writes, dumps, native execution, shell/call operations and job management. Consult `--help` for arguments. Addresses accept hexadecimal notation.
+`host/ptp_rtos.py` supports registers, address translation, memory reads and writes (using natural-width volatile 64/32/16/8-bit accesses when aligned so 32/64-bit MMIO registers keep their bus width), dumps, native execution (`op = 5` and extended `op = 11` `FX_RTOS_OP_CALL_EXT` supporting up to 16 arguments, SIMD/FP vectors, and 128-bit returns), shell/call operations, worker recovery (`op = 10` `FX_RTOS_OP_RECOVER`), and job management. Consult `--help` for arguments. Addresses accept hexadecimal notation. `fx_rtos_read` and `fx_rtos_debug` probe each 4 KiB page via `fx_translation_probe()` before dereferencing, returning `FX_PTP_ARGUMENT` cleanly on unmapped pages instead of faulting EL1. Camera-side PTP polling adapts from `10 ms` idle down to `1 ms` during active bursts. Base `FxPtp` buffers default to `1024 B`, and ports can attach extended buffers up to `256 KiB` (`FX_PTP_MAX_PAYLOAD = 262144`) via `fx_ptp_attach_buffers()`; `host/ptp_client.py` honors the negotiated `payload_limit` (`1024..262144 B`), supports configurable timeouts up to `300 s`, and uses adaptive fetch backoff (`2 ms → 25 ms`). Output buffers hold `64 KiB` (`FX_RTOS_OUTPUT = 65536`) and command lines accept up to `2048 B` (`FX_RTOS_COMMAND_BYTES`).
 
 ```sh
 python host/ptp_rtos.py registers
 python host/ptp_rtos.py status
 python host/ptp_rtos.py execute --line "echo Fenestra"
+python host/ptp_rtos.py load-exec --binary build/my_probe.bin --arg 0x1 --arg 0x2
+python host/ptp_rtos.py bin-list
+python host/ptp_rtos.py bin-free --slot 0
 ```
 
-MMIO reads can have device side effects. Native calls require the correct ABI, execution context, locks and object lifetime. Debug privileges do not establish a boundary that prevents Flash writes.
+### Programmable USB Debug binary loader (`op = 9`), recovery (`op = 10`), and extended calls (`op = 11`)
 
-## Linux agent
+To keep default camera Ports clean instead of embedding redundant hardcoded trace hooks (while PIE DDR Ports have `<= 16 MiB` capacity), legacy `--sensor-trace` and `--event-trace` hooks are **off by default** in `fenestra.py dist` (still opt-in for custom `card-port` / `build_c110_menu.py` builds). Instead, PTP query `7` (`FX_PTP_RTOS_MONITOR`) exposes a 16-slot executable binary loader (`op = 9`, advertised by capability bit `6` / `0x40` in `FXT1`, `FX_RTOS_BIN_SLOTS = 16`, `max_bytes = 16 MiB` per slot) on **both** `zr-c110` and `z9-c532`, alongside `op = 10` (`FX_RTOS_OP_RECOVER`, which clears a timed-out/expired job once `worker_busy == 0` so the monitor recovers without rebooting) and `op = 11` (`FX_RTOS_OP_CALL_EXT`, executing an `FxNativeCallFrame` + optional stack arguments via `fx_native_aapcs64_ext()`):
 
-The agent source is `linux/fenestra_agent.c`; the source archive does not contain a compiled agent. Build it with an AArch64 Linux toolchain capable of static linking:
+- `subop = 0` (`INFO`): returns slot count (`16`), max size (`16 MiB`), page size, active count, and per-slot address/span/bytes/state (`0` `empty`, `1` `rw`, `2` `rx`, `3` `dirty`).
+- `subop = 1` (`ALLOC`): refuses with `FX_PTP_BUSY` when the RTOS debug state is `closed`/revoked; allocates `span + 4096` bytes to page-isolate the 4 KiB-aligned `[aligned, aligned + span)` region (`bytes <= 16 MiB`) from neighboring stock heap metadata, and checks that every 4 KiB page in `span` is writable (`(attr & 1) == 0`) and shares uniform base MMU attributes before recording `orig_attr`. Upload binary chunks with standard `op = 3` (`write`), automatically chunked to the negotiated PTP payload limit.
+- `subop = 2` (`PREPARE`): refuses with `FX_PTP_BUSY` while any debug job is running or `closed`/revoked; optionally verifies IEEE CRC-32 (`flags & 1`), updates all SMP MMU roots under `fx_native_mmu_lock` to RX (default) or RWX (`flags & 2`), invalidates TLBs, cleans D-cache (`dc cvau`), and executes `dsb ish; ic ialluis; dsb ish; isb`. If `mmu_protect` fails partway through pages or SMP MMU roots, the slot transitions to `dirty` (`3`) and TLBs are invalidated so callers do not execute a half-protected region and `FREE` is forced to restore `orig_attr` before releasing heap memory.
+- `subop = 3` (`FREE`): refuses with `FX_PTP_BUSY` while any debug job is queued/running or `closed`/revoked; for `rx` and `dirty` slots, restores `orig_attr` across all SMP MMU roots and invalidates TLBs before returning memory to the heap, marking the slot `dirty` and retaining it if attribute restoration fails (never returning read-only/executable pages to the stock heap).
+
+`host/ptp_rtos.py load-exec` wraps `ALLOC` → chunked upload → `PREPARE` (with mandatory CRC-32 check) → `submit_call` on the dedicated RTOS worker task (capturing `printf` output up to `64 KiB`) → `acknowledge` → `FREE` (pass `--keep` to leave a resident helper loaded across repeated `call` invocations, or `--writable` for self-contained RWX globals). Pre-submit failures (upload, CRC mismatch, or `PREPARE` error) trigger automatic `bin_free(slot)`; post-submit timeouts or disconnects leave the job, output, and slot retained until inspected/recovered (`op = 10`) and freed by the caller.
+
+**Lifetime and serialization contract (`op = 9`):** all PTP requests execute serially on the single polling owner (`fx_ptp_poll()`). Slots are intentionally **not** auto-freed on PTP session disconnect or `fx_rtos_revoke()`, so pages potentially referenced by a revoked worker task or resident helper stay mapped until reboot or an explicit post-quiesce `FREE`. Because `op = 9` runs arbitrary privileged EL1 machine code (equivalent to `op = 3` write + `op = 5 kind = 1` / `op = 11` call), firmware cannot detect hooks, saved callbacks, or background tasks spawned inside an uploaded binary; callers loading code that outlives its entry return **must** pass `--keep` and leave the slot allocated until those callbacks/tasks have stopped or the camera reboots.
+
+MMIO reads can have device side effects. Native calls require the correct ABI, execution context, locks and object lifetime. Debug privileges do not establish a boundary that prevents Flash writes. Turning `USB Debug` to `Off` in the Setup menu immediately revokes active USB/Linux debug sessions on both ZR and Z9.
+
+## Linux bridge and agent
+
+The Linux shared-memory bridge (`include/fenestra_native_linux.h`, `src/native_linux.c`) allocates a `128 KiB` `FXL3` self-describing shared window (`FX_LINUX_SHARED_BYTES = 131072`, `req_off = 4096`, `res_off = 69632`, `status_off = 128`, `slot_cap = 61432 B`, plus a `64 KiB` `FX_USB_LOG` ring) and supports fast binary staging (`op = 8`, up to `16 MiB` with IEEE CRC-32 verification + `op = 7 stage = 4` `dd if=/dev/oscom_memhelper` bootstrap, replacing slow hex-echo staging while keeping legacy fallback). The agent source is `linux/fenestra_agent.c` (`LIMIT = 65536 B`, `JOBS = 16`, `FILES = 32`, `RING = 131072 B`, `MAX_ARGV = 128`, `3600 s` job timeout, adaptive `50 us → 2 ms` poll, configurable `FX_AGENT_HEARTBEAT_MS`, compatible with both legacy `FXL2` and `128 KiB` `FXL3` shared headers); the source archive does not contain a compiled agent. Build it with an AArch64 Linux toolchain capable of static linking:
 
 ```sh
 python host/build_linux_agent.py --cc aarch64-linux-gnu-gcc --output-dir build/linux-agent
@@ -42,11 +58,11 @@ python host/ptp_linux.py --agent build/linux-agent/fenestra-agent info
 python host/ptp_linux.py --agent build/linux-agent/fenestra-agent exec -- /bin/uname -a
 ```
 
-Run the builder in Linux or supply an available cross-compiler. It does not select a WSL distribution, container or remote host. Bootstrap checks that `/tmp` is tmpfs before creating a directory there. Access is limited by the native process's UID/GID. The agent provides shell, exec, file and process-memory access under those permissions.
+Run the builder in Linux or supply an available cross-compiler. It does not select a WSL distribution, container or remote host. Bootstrap checks that `/tmp` is tmpfs before creating a directory there. Access is limited by the native process's UID/GID. The agent provides shell, exec, file and process-memory access under those permissions. Once a direct child exits and is reaped (`j->done`), `JOB_CLOSE` closes any remaining inherited pipe descriptors (e.g. held by a background grandchild) so job slots cannot wedge. Ordinary raw `sh` commands that do not reference `memhelper`, `/dev/mem`, or the shared memory window quiesce cleanly on revoke.
 
-## Observation and pixel data
+## Observation, traces, and pixel data
 
-`ptp_observe.py`, `ptp_sensor_trace.py`, `ptp_event_trace.py` and `ptp_frame_sample.py` implement their respective host schemas. Query firmware capabilities and schema versions first. ZR observation templates are not Z9 capture implementations.
+`ptp_observe.py`, `ptp_sensor_trace.py`, `ptp_event_trace.py` and `ptp_frame_sample.py` implement their respective host schemas and honor the negotiated `client.payload_limit`. Both `zr-c110` and `z9-c532` expose `FX_PTP_OBSERVATION` (`src/observation.c`: circular nonce ring removing the 128-job reboot cap, `512 KiB` buffer, `256` records, `300 s` max duration, parameterized `FxObservationIO`, and built-in `FX_OBS_DESCRIBE`). On opt-in ZR trace builds, sensor traces support `256` pairs, `256 B` SPI TX capture, `512 B` records, `x29 <= 1024`, circular nonce rings, and `300 s` duration; event traces support `1024` records, `128` scopes, circular nonce rings, and `300 s` duration; and frame debug supports `128 KiB` samples, `256×256` ROI, `65536 B` packets, and parameterized `bits_per_pixel` (`8`/`10`/`12`/`14`/`16`). Core's framed serial debug protocol (`include/fenestra_debug.h`) supports `1024 B` payloads and `64 × 128 B` target-neutral logs. Query firmware capabilities and schema versions first; ZR observation templates are not Z9 capture implementations.
 
 Interpret pixel data together with dimensions, stride, packing, source address space, lease lifetime and first-fault information. A recorded format or buffer address alone does not establish sensor ADC depth or complete-frame capture.
 

@@ -71,10 +71,17 @@ fx_c110_private_call:
     msr mair_el1,x8
     mov x8,#0x3519
     movk x8,#0x80,lsl #16
-    movk x8,#2,lsl #32
+    ldr x10,[sp,#120]
+    ubfx x10,x10,#32,#3
+    cmp x10,#2
+    mov x11,#2
+    csel x10,x10,x11,hs
+    orr x8,x8,x10,lsl #32
     msr tcr_el1,x8
     msr ttbr1_el1,xzr
-    msr ttbr0_el1,x19
+    orr x8,x19,#0x1000000000000 /* ASID 1: non-global private EL1 view */
+    dsb ishst
+    msr ttbr0_el1,x8
     dsb ish
     tlbi vmalle1
     dsb ish
@@ -95,9 +102,13 @@ fx_c110_private_restore:
     msr mair_el1,x8
     msr vbar_el1,x9
     ldp x8,x9,[sp,#96]
+    dsb ishst
     msr ttbr0_el1,x9
     dsb ish
-    tlbi vmalle1
+    mov x10,#0x1000000000000
+    tlbi aside1,x10
+    mov x10,#0x2000000000000
+    tlbi aside1,x10
     dsb ish
     isb
     ldp x10,x11,[sp,#144]

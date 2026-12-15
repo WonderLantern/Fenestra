@@ -11,13 +11,16 @@ typedef struct {
     _Atomic uint32_t accept,fault;
     _Atomic uint32_t *storage,*state;_Atomic uint64_t *gate;
     FxHookRegistry *registry;uintptr_t entry;
-    uint32_t uploaded,installed,pinned;
+    uint32_t uploaded,upload_target,installed,pinned;
     FxPlatformOwner *owner;uint64_t token;
     _Atomic uintptr_t *slot;
     FxHookProgram *upload;Policy *policy;
     void *(*allocate)(uint32_t,uint32_t);void (*release)(void *);
     uint64_t failure_result,original;uint32_t policy_bytes;
     FxAllocationObserver observer;uint32_t retained_mask;
+    uint32_t code_patch,code_orig,code_patched,reserved_cp;
+    uintptr_t code_addr;
+    FxHookCodePatch code_req;
 } Hook;
 enum {RETAIN_HOOK=1u,RETAIN_UPLOAD=2u,RETAIN_POLICY=4u};
 static void retain_allocation(Hook *s,uint32_t bit,uint32_t bytes) {
@@ -34,20 +37,31 @@ static FxResult instructions(const FxHookInstruction *p,uint32_t count) {
     if(count>FX_HOOK_STEPS)return FX_BOUNDS;
     for(uint32_t i=0;i<count;++i) {
         const FxHookInstruction *q=&p[i];
-        if(q->op<FX_VM_CONSTANT || q->op>FX_VM_RETURN || q->dst>15u || q->a>15u || q->b>15u)return FX_ARGUMENT;
+        if(q->op<FX_VM_CONSTANT || q->op>FX_VM_JUMP_ZERO || q->dst>15u || q->a>15u || q->b>15u)return FX_ARGUMENT;
         if((q->op==FX_VM_LOAD || q->op==FX_VM_STORE) &&
            q->b!=1u && q->b!=2u && q->b!=4u && q->b!=8u)return FX_ARGUMENT;
         if(q->op==FX_VM_SKIP_ZERO && q->value>count-i-1u)return FX_BOUNDS;
+        if(q->op==FX_VM_JUMP || q->op==FX_VM_JUMP_ZERO) {
+            int64_t delta=(int64_t)q->value;
+            int64_t target=(int64_t)(i+1u)+delta;
+            if(delta<-(int64_t)FX_HOOK_STEPS || delta>(int64_t)FX_HOOK_STEPS ||
+               target<0 || target>(int64_t)count)return FX_BOUNDS;
+        }
     }
     return FX_OK;
 }
 FxResult fx_hook_program_check(const FxHookProgram *p) {
-    if(!p || p->abi!=1u || p->bytes!=sizeof(*p) || !p->table || !p->expected || (p->expected&3u) || (p->offset&7u))return FX_ARGUMENT;
+    if(!p || (p->abi!=1u && p->abi!=2u) ||
+       (p->bytes!=sizeof(FxHookProgram) && p->bytes!=sizeof(FxHookProgramV1)) ||
+       !p->table || !p->expected || (p->expected&3u) || (p->offset&7u))return FX_ARGUMENT;
     FxResult r=instructions(p->before,p->before_count);return r==FX_OK?instructions(p->after,p->after_count):r;
 }
 static FxResult execute(Hook *s,const FxHookInstruction *p,const uint64_t *targets,uint32_t count,uint64_t r[16]) {
-    for(uint32_t i=0;i<count;++i) {
+    uint32_t fuel=0u;
+    for(uint32_t i=0;i<count;) {
+        if(++fuel>FX_HOOK_VM_FUEL)return FX_TIMEOUT;
         const FxHookInstruction *q=&p[i];uint64_t a=r[q->a],b=r[q->b];
+        uint32_t next=i+1u;
         switch(q->op) {
         case FX_VM_CONSTANT:r[q->dst]=q->value;break;
         case FX_VM_MOVE:r[q->dst]=a;break;
@@ -59,7 +73,11 @@ static FxResult execute(Hook *s,const FxHookInstruction *p,const uint64_t *targe
         case FX_VM_SHIFT_LEFT:r[q->dst]=a<<(b&63u);break;
         case FX_VM_SHIFT_RIGHT:r[q->dst]=a>>(b&63u);break;
         case FX_VM_EQUAL:r[q->dst]=(uint64_t)(a==b);break;
-        case FX_VM_SKIP_ZERO:if(!a)i+=(uint32_t)q->value;break;
+        case FX_VM_LESS:r[q->dst]=(uint64_t)(a<b);break;
+        case FX_VM_LESS_SIGNED:r[q->dst]=(uint64_t)((int64_t)a<(int64_t)b);break;
+        case FX_VM_SKIP_ZERO:if(!a)next=i+1u+(uint32_t)q->value;break;
+        case FX_VM_JUMP:next=(uint32_t)((int64_t)(i+1u)+(int64_t)q->value);break;
+        case FX_VM_JUMP_ZERO:if(!a)next=(uint32_t)((int64_t)(i+1u)+(int64_t)q->value);break;
         case FX_VM_CALL: {
             Native fn=(Native)(uintptr_t)targets[i];
             r[q->dst]=fn(r[0],r[1],r[2],r[3],r[4],r[5],r[6],r[7]);break;
@@ -90,6 +108,7 @@ static FxResult execute(Hook *s,const FxHookInstruction *p,const uint64_t *targe
         }
         default:return FX_INTEGRITY;
         }
+        i=next;
     }
     return FX_OK;
 }
@@ -215,7 +234,20 @@ static FxResult acquire_cell(FxHookRegistry *r,FxPlatformOwner *owner,Hook *allo
 static void drop_policy(Hook *s){if(s->policy){hook_release(s,s->policy,s->policy_bytes,RETAIN_POLICY);
     atomic_fetch_sub(s->storage,s->policy_bytes);}s->policy=0;s->policy_bytes=0u;}
 static FxResult install(Hook *s) {
-    const FxHookProgram *u=s->upload;
+    FxHookProgram *u=s->upload;
+    if(s->upload_target==sizeof(FxHookProgramV1)) {
+        /* Up-convert ABI 1 32-step program layout into 128-step internal struct. */
+        FxHookProgramV1 v1;
+        memcpy(&v1,u,sizeof(v1));
+        if(v1.abi!=1u || v1.bytes!=sizeof(v1) || v1.before_count>FX_HOOK_STEPS_V1 || v1.after_count>FX_HOOK_STEPS_V1)
+            return FX_ARGUMENT;
+        memset(u,0,sizeof(*u));
+        u->abi=1u;u->bytes=(uint32_t)sizeof(*u);
+        u->before_count=v1.before_count;u->after_count=v1.after_count;
+        u->table=v1.table;u->offset=v1.offset;u->expected=v1.expected;
+        memcpy(u->before,v1.before,v1.before_count*sizeof(FxHookInstruction));
+        memcpy(u->after,v1.after,v1.after_count*sizeof(FxHookInstruction));
+    }
     FxResult r=fx_hook_program_check(u);if(r!=FX_OK)return r;
     uint32_t count=u->before_count+u->after_count;
     uint32_t bytes=(uint32_t)sizeof(Policy)+count*((uint32_t)sizeof(FxHookInstruction)+8u);
@@ -231,16 +263,32 @@ static FxResult install(Hook *s) {
         if(fn->kind!=FX_BIND_FUNCTION || fn->abi!=FX_CALL_U64_8){drop_policy(s);return FX_CAPABILITY;}
         targets[i]=fn->address;
     }
-    const FxNamedBinding *b=fx_platform_open_binding(s->owner,u->table);
-    if(!b){drop_policy(s);return FX_STALE;}
-    if(b->kind!=FX_BIND_TABLE || !(b->flags&FX_BIND_WRITE) || u->offset>b->bytes ||
-       8u>b->bytes-u->offset || ((b->address+u->offset)&7u)){drop_policy(s);return FX_BOUNDS;}
-    s->slot=(_Atomic uintptr_t *)(uintptr_t)(b->address+u->offset);
-    s->original=u->expected;
-    uintptr_t expected=(uintptr_t)s->original;
-    atomic_store_explicit(&s->accept,1u,memory_order_release);
-    if(!atomic_compare_exchange_strong_explicit(s->slot,&expected,s->entry,memory_order_acq_rel,memory_order_acquire)) {
-        atomic_store(&s->accept,0u);drop_policy(s);return FX_STALE;
+    if(s->code_patch) {
+        if(!s->registry->patch_ddr){drop_policy(s);return FX_CAPABILITY;}
+        const FxNamedBinding *fn=fx_platform_open_binding(s->owner,s->code_req.function_binding);
+        if(!fn){drop_policy(s);return FX_STALE;}
+        if(fn->kind!=FX_BIND_FUNCTION || (s->code_req.target_offset&3u)){drop_policy(s);return FX_BOUNDS;}
+        uintptr_t target_addr=(uintptr_t)(fn->address+s->code_req.target_offset);
+        int64_t diff=(int64_t)s->entry-(int64_t)target_addr;
+        if((diff&3)!=0 || diff<-(INT64_C(1)<<27) || diff>=((INT64_C(1)<<27)-4)){drop_policy(s);return FX_BOUNDS;}
+        uint32_t branch_insn=0x14000000u|((uint32_t)(diff>>2)&0x03ffffffu);
+        s->original=u->expected;
+        atomic_store_explicit(&s->accept,1u,memory_order_release);
+        FxResult pr=s->registry->patch_ddr(s->registry->patch_context,target_addr,s->code_req.expected_insn,branch_insn);
+        if(pr!=FX_OK){atomic_store(&s->accept,0u);drop_policy(s);return pr;}
+        s->code_addr=target_addr;s->code_orig=s->code_req.expected_insn;s->code_patched=branch_insn;
+    } else {
+        const FxNamedBinding *b=fx_platform_open_binding(s->owner,u->table);
+        if(!b){drop_policy(s);return FX_STALE;}
+        if(b->kind!=FX_BIND_TABLE || !(b->flags&FX_BIND_WRITE) || u->offset>b->bytes ||
+           8u>b->bytes-u->offset || ((b->address+u->offset)&7u)){drop_policy(s);return FX_BOUNDS;}
+        s->slot=(_Atomic uintptr_t *)(uintptr_t)(b->address+u->offset);
+        s->original=u->expected;
+        uintptr_t expected=(uintptr_t)s->original;
+        atomic_store_explicit(&s->accept,1u,memory_order_release);
+        if(!atomic_compare_exchange_strong_explicit(s->slot,&expected,s->entry,memory_order_acq_rel,memory_order_acquire)) {
+            atomic_store(&s->accept,0u);drop_policy(s);return FX_STALE;
+        }
     }
     s->pinned=1u;s->installed=1u;atomic_store(s->state,3u);
     retain_allocation(s,RETAIN_HOOK,(uint32_t)sizeof(*s));retain_allocation(s,RETAIN_POLICY,s->policy_bytes);
@@ -290,8 +338,14 @@ FxResult fx_hook_resource(void *context,uint32_t op,const FxNamedBinding *bindin
         }
         close_gate(s);
         if(s->installed) {
-            uintptr_t expected=s->entry;
-            if(!atomic_compare_exchange_strong(s->slot,&expected,(uintptr_t)s->original))return FX_BUSY;
+            if(s->code_patch) {
+                if(!s->registry->patch_ddr)return FX_CAPABILITY;
+                FxResult pr=s->registry->patch_ddr(s->registry->patch_context,s->code_addr,s->code_patched,s->code_orig);
+                if(pr!=FX_OK)return FX_BUSY;
+            } else {
+                uintptr_t expected=s->entry;
+                if(!atomic_compare_exchange_strong(s->slot,&expected,(uintptr_t)s->original))return FX_BUSY;
+            }
             s->installed=0;atomic_store(s->state,4u);
         }
         if(atomic_load_explicit(s->gate,memory_order_acquire)&CALLS)return FX_BUSY;
@@ -304,8 +358,9 @@ FxResult fx_hook_resource(void *context,uint32_t op,const FxNamedBinding *bindin
     if(op!=FX_RESOURCE_CALL || !q || !a)return FX_ARGUMENT;
     if(q->arg[2]==FX_INTERCEPT_QUERY) {
         if(q->bytes || q->arg[3])return FX_ARGUMENT;
-        FxHookInfo info={1u,sizeof(info),0xffu,0u};memcpy(a->data,&info,sizeof(info));a->bytes=sizeof(info);
-        a->value[0]=1u;a->value[1]=sizeof(FxHookProgram);a->value[2]=0u; /* Dynamic: use RESOURCES/CAPACITY. */a->value[3]=FX_HOOK_STEPS;return FX_OK;
+        uint32_t ops=0xffu|(registry->patch_ddr?(1u<<FX_INTERCEPT_CODE_PATCH):0u);
+        FxHookInfo info={1u,sizeof(info),ops,FX_HOOK_VM_FUEL};memcpy(a->data,&info,sizeof(info));a->bytes=sizeof(info);
+        a->value[0]=1u;a->value[1]=sizeof(FxHookProgram);a->value[2]=sizeof(FxHookProgramV1);a->value[3]=FX_HOOK_STEPS;return FX_OK;
     }
     if(q->arg[2]==FX_INTERCEPT_RESOURCES) {
         if(q->bytes || q->arg[3])return FX_ARGUMENT;
@@ -344,15 +399,25 @@ FxResult fx_hook_resource(void *context,uint32_t op,const FxNamedBinding *bindin
         if(q->bytes!=sizeof(s->failure_result) || q->arg[3])return FX_ARGUMENT;
         memcpy(&s->failure_result,q->data,sizeof(s->failure_result));return FX_OK;
     }
-    if(q->arg[2]==FX_INTERCEPT_BEGIN && !q->bytes && q->arg[3]==sizeof(FxHookProgram)) {
+    if(q->arg[2]==FX_INTERCEPT_CODE_PATCH) {
+        if(!registry->patch_ddr)return FX_CAPABILITY;
+        if(q->bytes!=sizeof(FxHookCodePatch) || q->arg[3])return FX_ARGUMENT;
+        FxHookCodePatch cp;memcpy(&cp,q->data,sizeof(cp));
+        if(!cp.function_binding || cp.reserved || (cp.target_offset&3u))return FX_ARGUMENT;
+        s->code_req=cp;s->code_patch=1u;return FX_OK;
+    }
+    if(q->arg[2]==FX_INTERCEPT_BEGIN && !q->bytes &&
+       (q->arg[3]==sizeof(FxHookProgram) || q->arg[3]==sizeof(FxHookProgramV1))) {
         if(!s->upload){s->upload=hook_allocate(s,(uint32_t)sizeof(*s->upload));
             if(s->upload)atomic_fetch_add(s->storage,(uint32_t)sizeof(*s->upload));}
         if(!s->upload)return FX_BUDGET;
-        s->uploaded=0;memset(s->upload,0,sizeof(*s->upload));return FX_OK;
+        s->uploaded=0;s->upload_target=(uint32_t)q->arg[3];
+        memset(s->upload,0,sizeof(*s->upload));return FX_OK;
     }
-    if(q->arg[2]==FX_INTERCEPT_APPEND && q->bytes && q->arg[3]==s->uploaded && s->upload && q->bytes<=sizeof(*s->upload)-s->uploaded) {
+    if(q->arg[2]==FX_INTERCEPT_APPEND && q->bytes && q->arg[3]==s->uploaded && s->upload &&
+       s->upload_target && q->bytes<=s->upload_target-s->uploaded) {
         memcpy((uint8_t *)s->upload+s->uploaded,q->data,q->bytes);s->uploaded+=q->bytes;a->value[0]=s->uploaded;return FX_OK;
     }
-    if(q->arg[2]==FX_INTERCEPT_COMMIT && !q->bytes && !q->arg[3] && s->uploaded==sizeof(FxHookProgram))return install(s);
+    if(q->arg[2]==FX_INTERCEPT_COMMIT && !q->bytes && !q->arg[3] && s->upload_target && s->uploaded==s->upload_target)return install(s);
     return FX_ARGUMENT;
 }

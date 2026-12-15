@@ -39,27 +39,63 @@ def device_info(raw):
 
 
 class UsbPtp:
-    def __init__(self,timeout_ms=5000,profile='auto'):
-        if not 1<=timeout_ms<=30000:raise ValueError('USB timeout1..30000 ms')
+    def __init__(self,timeout_ms=5000,profile='auto',*,serial=None,device_index=None,
+                 detach_kernel_driver=False,read_chunk=4096):
+        if not 1<=timeout_ms<=300000:raise ValueError('USB timeout 1..300000 ms')
+        if not (512<=read_chunk<=65536 and read_chunk%512==0):raise ValueError('USB read chunk 512..65536 (512B aligned)')
+        if serial is not None and device_index is not None:
+            raise ValueError('specify at most one of serial or device_index')
+        if device_index is not None and (type(device_index) is not int or device_index<0):
+            raise ValueError('device_index must be a non-negative integer')
         self.timeout_ms=timeout_ms;self.device=None;self.interface=None;self.opened=False
         self.tainted=False;self.tid=0;self.buffer=bytearray();self.util=None
         self.expected_profile=check_profile(profile)
+        self.serial=serial;self.device_index=device_index
+        self.detach_kernel_driver=bool(detach_kernel_driver);self.detached_kernel=False
+        self.read_chunk=read_chunk
+
+    @staticmethod
+    def _device_serial(dev):
+        try:return getattr(dev,'serial_number',None)
+        except Exception:return None
+
+    def _select_device(self,matches):
+        if not matches:raise RuntimeError('no Nikon USB device found')
+        if self.serial is not None:
+            wanted=str(self.serial).strip()
+            found=[d for d in matches if (self._device_serial(d) or '').strip()==wanted]
+            if len(found)!=1:
+                avail=[self._device_serial(d) for d in matches]
+                raise RuntimeError(f'expected one Nikon USB device with serial {wanted!r} (found {len(found)}; available={avail!r})')
+            return found[0]
+        if self.device_index is not None:
+            if not 0<=self.device_index<len(matches):
+                raise RuntimeError(f'Nikon USB device index {self.device_index} out of range (found {len(matches)})')
+            return matches[self.device_index]
+        if len(matches)!=1:
+            avail=[self._device_serial(d) for d in matches]
+            raise RuntimeError(f'expected exactly one Nikon USB device (found {len(matches)}; pass --serial or --device-index; serials={avail!r})')
+        return matches[0]
 
     def __enter__(self):
         import usb.core
         import usb.util
         self.util=usb.util
         matches=list(usb.core.find(find_all=True,idVendor=0x04b0))
-        if len(matches)!=1:raise RuntimeError('expected exactly one Nikon USB device')
-        self.device=matches[0]
+        self.device=self._select_device(matches)
         try:
             config=self.device.get_active_configuration()
             interfaces=[i for i in config if (i.bInterfaceClass,i.bInterfaceSubClass,i.bInterfaceProtocol)==(6,1,1)
                         and i.bAlternateSetting==0]
             if len(interfaces)!=1:raise RuntimeError('expected one active Still Image/PTP interface')
             interface=interfaces[0]
-            if self.device.is_kernel_driver_active(interface.bInterfaceNumber):
-                raise RuntimeError('PTP interface is owned by a kernel driver; no automatic detach')
+            try:kernel_active=self.device.is_kernel_driver_active(interface.bInterfaceNumber)
+            except NotImplementedError:kernel_active=False
+            if kernel_active:
+                if not self.detach_kernel_driver:
+                    raise RuntimeError('PTP interface is owned by a kernel driver; pass --detach-kernel-driver to detach explicitly')
+                self.device.detach_kernel_driver(interface.bInterfaceNumber)
+                self.detached_kernel=True
             endpoints=[e for e in interface if e.bmAttributes&3==2]
             incoming=[e for e in endpoints if e.bEndpointAddress&0x80]
             outgoing=[e for e in endpoints if not e.bEndpointAddress&0x80]
@@ -99,13 +135,14 @@ class UsbPtp:
                 raise OSError('USB data-phase ZLP failed')
 
     def _container(self,tid,maximum,deadline):
+        chunk=self.read_chunk
         def fill(n):
             while len(self.buffer)<n:
                 # A bulk read buffer must be a packet multiple; read ahead is
                 # retained so coalesced data/response containers work as well.
-                part=bytes(self.device.read(self.ep_in,4096,timeout=self._milliseconds(deadline)))
+                part=bytes(self.device.read(self.ep_in,chunk,timeout=self._milliseconds(deadline)))
                 if not part:continue # USB ZLP is not a PTP container
-                if len(part)>4096:raise ValueError('USB read exceeded requested buffer')
+                if len(part)>chunk:raise ValueError('USB read exceeded requested buffer')
                 self.buffer.extend(part)
         fill(12)
         length,kind,code,transaction=HEADER.unpack_from(self.buffer)
@@ -155,8 +192,11 @@ class UsbPtp:
             self.opened=False
             try:
                 if self.interface is not None:self.util.release_interface(self.device,self.interface)
+                if self.detached_kernel and self.device is not None and self.interface is not None:
+                    try:self.device.attach_kernel_driver(self.interface)
+                    except Exception:pass
             finally:
-                self.interface=None
+                self.interface=None;self.detached_kernel=False
                 if self.device is not None:
                     self.util.dispose_resources(self.device);self.device=None
 

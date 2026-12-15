@@ -1,17 +1,16 @@
 """Independent, user-firmware-backed native binding verification."""
 import hashlib
 from pathlib import Path
+from file_io import resolve_source_path
 import native_binding_inventory
 ROOT=Path(__file__).resolve().parents[1]
 BASE=0x40160000
 def sha256(data):return hashlib.sha256(data).hexdigest()
 def require(ok,message):
     if not ok:raise ValueError(message)
-def local(name):
-    p=(ROOT/name).resolve(strict=True)
-    require(p.is_relative_to(ROOT),'source outside tree')
-    return p
-def verify_binding_windows(build, original):
+def local(name,build_dir=None):
+    return resolve_source_path(name,ROOT,build_dir)
+def verify_binding_windows(build, original, build_dir=None):
     """Reconstruct the complete native-call inventory and check immutable bytes."""
     from platform_profiles import PROFILES
     require(hashlib.sha256(original).hexdigest()==PROFILES['zr-c110']['sha256'], 'original EG fingerprint differs')
@@ -22,7 +21,7 @@ def verify_binding_windows(build, original):
             require(at>=0 and data and original[at:at+len(data)]==data,'native ABI preimage differs: '+name)
             expected.append(dict(name=kind+'/'+name,address=window['address'],bytes=len(data),sha256=hashlib.sha256(data).hexdigest()))
     from native_binding_inventory import addresses as native_addresses
-    addresses=native_addresses(build,resolve_source=local)
+    addresses=native_addresses(build,resolve_source=lambda n: local(n,build_dir))
     for address in sorted(addresses):
         at=address-0x40160000
         require(0<=at and at+32<=len(original),'native call outside original EG')
@@ -30,6 +29,6 @@ def verify_binding_windows(build, original):
     require(build.get('native_binding_windows')==expected,'native binding inventory or original bytes differ')
     return len(expected)
 
-def binding_evidence(build, receipt, original):
-    count=verify_binding_windows(build,original)
+def binding_evidence(build, receipt, original, build_dir=None):
+    count=verify_binding_windows(build,original,build_dir=build_dir)
     require(receipt.get('native_binding_windows_matched')==count,'incomplete C1.10 binding audit')

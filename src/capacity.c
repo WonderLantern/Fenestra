@@ -1,6 +1,7 @@
 #include "fenestra_capacity.h"
 #include "fenestra_file_observer.h"
 #include "fenestra_memory.h"
+#include "fenestra_port_card_shim.h"
 struct FxCapacityWatch {
     FxCapacityWatch *next,*owner_next;FxCapacityDomain *domain;FxPlatformOwner *owner;
     _Atomic uint64_t armed;
@@ -69,8 +70,20 @@ FxCapacityClaim fx_capacity_file_open(FxCapacityDomain *d,int32_t result) {
     if(result<0){fx_capacity_failed(d,(uint32_t)result);return (FxCapacityClaim){0};}
     return fx_capacity_acquire(d,1u);
 }
+void fx_capacity_card_domain_name(char out[32]) {
+    static const char prefix[]="camera.card.streams.";
+    memcpy(out,prefix,sizeof(prefix)-1u);
+    out[sizeof(prefix)-1u]=fx_port_ascii_lower(fx_port_active_drive());
+    out[sizeof(prefix)]=0;
+}
+FxCapacityDomain *fx_capacity_find_card_domain(FxCapacityRegistry *r) {
+    char name[32];
+    fx_capacity_card_domain_name(name);
+    FxCapacityDomain *d=fx_capacity_find(r,name);
+    return d?d:fx_capacity_find(r,"camera.card.streams.a");
+}
 static FxCapacityClaim file_opened(void *context,int32_t result) {
-    return fx_capacity_file_open(fx_capacity_find(context,"camera.card.streams.a"),result);
+    return fx_capacity_file_open(fx_capacity_find_card_domain(context),result);
 }
 FxFileObserver fx_capacity_file_observer(FxCapacityRegistry *r) {
     return (FxFileObserver){r,file_opened,fx_capacity_release,fx_capacity_retain};

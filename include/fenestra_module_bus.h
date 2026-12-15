@@ -4,9 +4,15 @@
 #include "fenestra_slot_pool.h"
 #define FX_BUS_BUDGET (4u * 1024u * 1024u)
 #define FX_BUS_DEFAULT_QUEUE 8u
-#define FX_BUS_BYTES 128u
+#define FX_BUS_BYTES 512u
+#define FX_BUS_MSG_BULK 1u
 enum {FX_BUS_PUBLISH=1u,FX_BUS_LOOKUP,FX_BUS_SEND,FX_BUS_POLL,FX_BUS_REMOVE,FX_BUS_QUERY,FX_BUS_ENUM,
-    FX_BUS_RESERVE,FX_BUS_CAPACITY};
+    FX_BUS_RESERVE,FX_BUS_CAPACITY,FX_BUS_SEND_BULK,FX_BUS_POLL_BULK};
+typedef struct {
+    uint64_t endpoint,correlation,buffer_handle;
+    uint32_t sender,generation,offset,bytes,flags,reserved;
+} FxBusBulkMessage;
+_Static_assert(sizeof(FxBusBulkMessage)==48u,"bus bulk message ABI");
 typedef struct {uint64_t endpoint;uint32_t capacity,reserved;} FxBusQueueRequest;
 typedef struct {uint32_t abi,bytes,budget,used,peak,endpoint_slots,active_endpoints,allocated_queues,
     queued_messages,queue_slots,queued_peak,default_queue,max_queue,max_payload,reserved[2];} FxBusCapacity;
@@ -33,6 +39,7 @@ typedef struct {
     FxAllocationObserver queue_observer;
 } FxModuleEndpoint;
 typedef struct {
+    _Atomic uintptr_t extensions;
     _Atomic uint32_t lock;FxSlotBudget budget;FxSlotPool endpoints;
     FxAllocationObserver metadata;
     FxAllocationObserver (*owner_queue)(FxPlatformOwner *);

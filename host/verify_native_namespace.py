@@ -5,23 +5,21 @@ card hardware or original application transition is simulated as success.
 """
 import argparse,hashlib,json,struct
 from pathlib import Path
-from platform_profiles import ROOT,BASE,load,verify_page_namespace
+from file_io import resolve_source_path
+from platform_profiles import ROOT,BASE,PROFILES,load,target_build_descriptor,verify_page_namespace
 
-BINDINGS={
- 'zr-c110':dict(root=0xa034dfc20,navigate=0x403bba78,apply=0x403b9c74,prefix='fx_c110',
-                image='c110-menu.snapshot',code='c110-menu.bin'),
- 'z9-c532':dict(root=0xa032d5de8,navigate=0x403afa44,apply=0x403adbac,prefix='fx_z9',
-                image='z9-core.main',code='core.bin')}
+BINDINGS={name:cfg['build']['native_namespace'] for name,cfg in PROFILES.items() if 'build' in cfg}
 
 def verify(target,firmware,build):
     if not __debug__:raise ValueError('native instruction verification requires assertions; do not use Python -O')
-    profile,original=load(target,firmware);namespace=verify_page_namespace(profile,original);b=BINDINGS[target]
+    profile,original=load(target,firmware);namespace=verify_page_namespace(profile,original)
+    desc=target_build_descriptor(target);b=desc['native_namespace']
     report=json.loads((build/'build.json').read_text());candidate=(build/b['image']).read_bytes()
-    digest=report['candidate_sha256'] if target=='z9-c532' else report['sha256']
+    digest=report[desc['candidate_sha_key']]
     if hashlib.sha256(candidate).hexdigest()!=digest:raise ValueError('candidate differs')
     if report.get('navigation_hook_version')!=1:raise ValueError('missing separate page namespace/navigation')
     for name,value in report['source_sha256'].items():
-        if hashlib.sha256((ROOT/name).read_bytes()).hexdigest()!=value:raise ValueError('source changed '+name)
+        if hashlib.sha256(resolve_source_path(name,ROOT,build).read_bytes()).hexdigest()!=value:raise ValueError('source changed '+name)
     symbols={k:int(v,16) if isinstance(v,str) else v for k,v in report['symbols'].items()}
     from unicorn import Uc,UC_ARCH_ARM64,UC_MODE_ARM,UC_HOOK_CODE,UC_HOOK_MEM_WRITE,UC_PROT_READ,UC_PROT_EXEC
     from unicorn.arm64_const import UC_ARM64_REG_X0,UC_ARM64_REG_X1,UC_ARM64_REG_X20,UC_ARM64_REG_X30,UC_ARM64_REG_SP,UC_ARM64_REG_PC
@@ -78,7 +76,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--target',choices=tuple(BINDINGS),required=True)
     p.add_argument('--firmware',required=True);p.add_argument('--build',type=Path,required=True);p.add_argument('--output',type=Path,required=True)
     a=p.parse_args();out=a.output.resolve()
-    if not out.is_relative_to(ROOT) or out.exists():raise ValueError('new owned output required')
+    if out.exists():raise ValueError('new owned output required')
     result=verify(a.target,a.firmware,a.build);out.parent.mkdir(parents=True,exist_ok=True)
     with out.open('x') as f:json.dump(result,f,indent=2)
     print(json.dumps(result))

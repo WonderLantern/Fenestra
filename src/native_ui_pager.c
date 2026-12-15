@@ -203,8 +203,37 @@ static FxResult window_snapshot(FxNativeUi *u,FxUiControl *out,uint32_t *count,u
     out[0].flags|=FX_UI_ROOT;
     if(!out[0].id) {
         out[0].parent=UINT32_MAX;
-        uint32_t n=0u;while(n<FX_UI_TEXT-1u && p->root->contribution_title[n]) {
-            out[0].label[n]=(char)(p->root->contribution_title[n]<128u?p->root->contribution_title[n]:'?');++n;
+        /* Encode UTF-16LE contribution_title to valid UTF-8 without replacing
+         * non-ASCII/CJK characters with '?' (SL-19). */
+        uint32_t s=0u,n=0u;
+        const uint16_t *src=p->root->contribution_title;
+        while(s<FX_UI_TEXT_V2 && src[s]) {
+            uint32_t cp=src[s++];
+            if(cp>=0xd800u && cp<=0xdbffu && s<FX_UI_TEXT_V2 &&
+               src[s]>=0xdc00u && src[s]<=0xdfffu) {
+                cp=0x10000u+((cp-0xd800u)<<10)+(src[s++]-0xdc00u);
+            } else if(cp>=0xd800u && cp<=0xdfffu) {
+                continue;
+            }
+            if(cp<0x80u) {
+                if(n+1u>=FX_UI_TEXT)break;
+                out[0].label[n++]=(char)cp;
+            } else if(cp<0x800u) {
+                if(n+2u>=FX_UI_TEXT)break;
+                out[0].label[n++]=(char)(0xc0u|(cp>>6));
+                out[0].label[n++]=(char)(0x80u|(cp&0x3fu));
+            } else if(cp<0x10000u) {
+                if(n+3u>=FX_UI_TEXT)break;
+                out[0].label[n++]=(char)(0xe0u|(cp>>12));
+                out[0].label[n++]=(char)(0x80u|((cp>>6)&0x3fu));
+                out[0].label[n++]=(char)(0x80u|(cp&0x3fu));
+            } else {
+                if(n+4u>=FX_UI_TEXT)break;
+                out[0].label[n++]=(char)(0xf0u|(cp>>18));
+                out[0].label[n++]=(char)(0x80u|((cp>>12)&0x3fu));
+                out[0].label[n++]=(char)(0x80u|((cp>>6)&0x3fu));
+                out[0].label[n++]=(char)(0x80u|(cp&0x3fu));
+            }
         }
         out[0].label[n]=0;
     }

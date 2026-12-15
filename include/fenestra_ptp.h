@@ -13,6 +13,8 @@
 #define FX_PTP_HEADER 32u
 #define FX_PTP_PAYLOAD 1024u
 #define FX_PTP_FRAME (FX_PTP_HEADER+FX_PTP_PAYLOAD)
+#define FX_PTP_MAX_PAYLOAD 262144u
+#define FX_PTP_MAX_FRAME (FX_PTP_HEADER+FX_PTP_MAX_PAYLOAD)
 #define FX_PTP_VERSION 2u
 enum { FX_PTP_OK, FX_PTP_ARGUMENT, FX_PTP_CLOSED, FX_PTP_STALE,
        FX_PTP_BUSY, FX_PTP_UNSUPPORTED, FX_PTP_INTEGRITY };
@@ -50,10 +52,15 @@ typedef struct {
     _Atomic uint64_t backend_session;
     const FxPtpIdentity *identity;
     uint32_t cancel_requested; /* Under locked; RUNNING storage remains owned. */
+    uint32_t ext_payload;      /* Optional negotiated payload ceiling (>1024, <=262144, multiple of 64). */
+    uint8_t *ext_request,*ext_response,*ext_completion;
 } FxPtp;
 
 void fx_ptp_init(FxPtp *);
 void fx_ptp_init_target(FxPtp *,const FxPtpIdentity *);
+uint32_t fx_ptp_payload_limit(const FxPtp *);
+uint32_t fx_ptp_attach_buffers(FxPtp *,uint8_t *request_buf,uint8_t *response_buf,
+                               uint8_t *completion_buf,uint32_t payload_bytes);
 uint32_t fx_ptp_identity(const FxPtp *,const uint8_t *,uint32_t,uint8_t *,uint32_t *);
 void fx_ptp_enable(FxPtp *,int);
 void fx_ptp_disconnect(FxPtp *);
@@ -75,7 +82,9 @@ uint32_t fx_ptp_extend_operations(uint8_t *,uint32_t,const uint8_t *,uint32_t);
 FxPtp *fx_c110_menu_ptp(void);
 void fx_c110_ptp_init(FxPtp *);
 int fx_c110_menu_ptp_active(void);
+int fx_c110_menu_modules_active(void);
 struct FxC110Demo;
+struct FxC110Demo *fx_c110_menu_demo(void);
 void fx_c110_ptp_poll(struct FxC110Demo *);
 uint32_t fx_c110_rtos_debug(const uint8_t *,uint32_t,uint8_t *,uint32_t *);
 #endif

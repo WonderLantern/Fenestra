@@ -1,14 +1,16 @@
 #include "fenestra_c110_startup.h"
+#include "platform_port_profile.h"
+#include "fenestra_port_card_shim.h"
 #define FN(a,t) ((t)(uintptr_t)(a))
-/* Keep the existing C110 paths and record identity. Policy and short-transfer
- * handling are shared with Z9; every native entry is independently bound. */
+/* Per-firmware-tag startup paths allow ZR C1.10 and other targets/versions to
+ * share one card without colliding on boot flags or startup journal slots. */
 const FxStartupFileProfile fx_c110_startup_file_profile={
-    FN(0x402e883c,int32_t (*)(const char *,uint32_t,uint32_t)),
-    FN(0x402e8a0c,uint32_t (*)(int32_t,void *,uint32_t,uint32_t *)),
-    FN(0x402e8ad0,uint32_t (*)(int32_t,const void *,uint32_t,uint32_t *,void *)),
-    FN(0x402e889c,uint32_t (*)(int32_t)),
-    FN(0x402e8d98,uint32_t (*)(const char *)),
-    {"A:\\FENESTRA\\boot.flag","A:\\FENESTRA\\startup.0","A:\\FENESTRA\\startup.1"},
+    fx_port_card_open,
+    FN(FX_PORT_CARD_READ,uint32_t (*)(int32_t,void *,uint32_t,uint32_t *)),
+    FN(FX_PORT_CARD_WRITE,uint32_t (*)(int32_t,const void *,uint32_t,uint32_t *,void *)),
+    FN(FX_PORT_CARD_CLOSE,uint32_t (*)(int32_t)),
+    fx_port_card_unlink,
+    {FX_TARGET_BOOT_FLAG_PATH,FX_TARGET_STARTUP_SLOT0_PATH,FX_TARGET_STARTUP_SLOT1_PATH},
     UINT32_C(0x80000010)
 };
 void fx_c110_startup_files(FxC110Startup *s) {

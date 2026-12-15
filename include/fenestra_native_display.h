@@ -65,7 +65,18 @@ typedef struct {
     uintptr_t vgCreateImage,vgDestroyImage,vgImageSubData,vgDrawImage;
     uintptr_t vgLoadMatrix,vgGetMatrix;
     uintptr_t vgGetPixels,vgSetPixels;
+    uintptr_t draw_utf8_text; /* Optional native UTF-8 OpenVG vector font callback (SL-20). */
 } FxNativeDisplayProfile;
+#define FX_VG_IMAGE_CACHE_SLOTS 16u
+#define FX_NATIVE_DISPLAY_MAX_OBJECTS 64u
+typedef struct {
+    uint64_t hash;
+    uint32_t handle,width,height,stride,format,last_used,valid;
+} FxVgImageCacheEntry;
+typedef struct {
+    FxVgImageCacheEntry entries[FX_VG_IMAGE_CACHE_SLOTS];
+    uint32_t clock,hits,misses,evictions;
+} FxVgImageCache;
 /* Owned modal page only, on the original GUI task. Capture precedes first
  * native paint; restore does not redraw a hidden logical parent. */
 FxResult fx_native_backdrop_open(FxNativePage *);
@@ -86,7 +97,7 @@ typedef struct {
     /* Bounded driver transactions, independent of frame/scene size. */
     uint8_t segments[128u*5u];
     uint32_t coordinates[128u*8u]; /* IEEE-754 bits; no task-side FP arithmetic */
-    uint64_t original_objects[32][4];
+    uint64_t original_objects[FX_NATIVE_DISPLAY_MAX_OBJECTS][4];
     uint32_t original_object_count;
     uintptr_t application;
     uint32_t global_overlay,original_visible;
@@ -95,8 +106,15 @@ typedef struct {
     _Atomic uint32_t readers;
     uint32_t exact_colors;
     uint32_t target[3],target_was_enabled;
+    uint32_t object_id,preserve_backdrop; /* Multi-layer global compositor ID & overlay mode (SL-21). */
+    FxVgImageCache image_cache; /* LRU OpenVG texture cache (SL-21). */
 } FxNativeDisplay;
 typedef struct { uintptr_t address;uint32_t id,state; } FxNativeView;
+
+uint64_t fx_vg_image_hash(const void *pixels,uint32_t width,uint32_t height,uint32_t stride,uint32_t format);
+uint32_t fx_vg_cache_lookup(FxVgImageCache *cache,uint64_t hash,uint32_t width,uint32_t height,uint32_t stride,uint32_t format);
+uint32_t fx_vg_cache_insert(FxVgImageCache *cache,uint64_t hash,uint32_t width,uint32_t height,uint32_t stride,uint32_t format,uint32_t handle);
+uint32_t fx_vg_cache_clear(FxVgImageCache *cache,void (*destroy_fn)(uint32_t));
 
 FxNativeView fx_native_current_view(void);
 uint32_t fx_native_display_capabilities(void);
@@ -107,4 +125,5 @@ FxResult fx_native_display_attach(FxNativeDisplay *,void *,const FxDemoScene *);
 FxResult fx_native_display_present(FxNativeDisplay *,const FxDemoScene *);
 void fx_native_display_detach(FxNativeDisplay *);
 void *fx_native_display_current_page(uint32_t expected_id);
+void *fx_native_display_current_page_id(uint32_t *page_id_out);
 #endif

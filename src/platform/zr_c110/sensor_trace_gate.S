@@ -64,9 +64,12 @@ fx_c110_sensor_trace_pre:
     bl fx_c110_sensor_trace_enter
     str x0,[sp,#256]
     restore
-    adrp x30,fx_c110_sensor_trace_native_return
-    add x30,x30,:lo12:fx_c110_sensor_trace_native_return
-    b fx_c110_sensor_trace_native_spi
+    ldr x30,1f
+    ldr x16,2f
+    br x16
+    .balign 8
+1:  .quad fx_c110_sensor_trace_native_return
+2:  .quad fx_c110_sensor_trace_native_spi
 .size fx_c110_sensor_trace_pre,.-fx_c110_sensor_trace_pre
 .global fx_c110_sensor_trace_post
 .type fx_c110_sensor_trace_post,%function
@@ -81,5 +84,8 @@ fx_c110_sensor_trace_post:
     restore
     add sp,sp,#320
     cmp w0,#0 /* Exact original instruction displaced at413522ac. */
-    b fx_c110_sensor_trace_native_after_cmp
+    ldr x16,3f
+    br x16
+    .balign 8
+3:  .quad fx_c110_sensor_trace_native_after_cmp
 .size fx_c110_sensor_trace_post,.-fx_c110_sensor_trace_post

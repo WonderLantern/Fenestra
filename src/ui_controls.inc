@@ -4,9 +4,15 @@
  * Native descriptors use copied snapshots, never these private arrays. */
 #define UI_CONTROL_CHUNK 16u
 
+struct FxUiControlExt {
+    char label[FX_UI_TEXT_V2],text[FX_UI_TEXT_V2];
+    char options[FX_UI_MAX_OPTIONS][FX_UI_TEXT_V2];
+    uint32_t has_label,has_text,option_mask;
+};
 typedef struct {
     FxUiControl control;
     uint32_t revision,order,next;
+    FxUiControlExt *ext;
 } UiControlNode;
 typedef struct {UiControlNode nodes[UI_CONTROL_CHUNK];} UiControlBlock;
 struct FxUiControlStore {
@@ -25,6 +31,12 @@ static FxUiControl *ui_control_at(const FxPlatformOwner *s,uint32_t index) {
 }
 static uint32_t *ui_control_revision(const FxPlatformOwner *s,uint32_t index) {
     return index<FX_UI_CONTROLS?(uint32_t *)&s->control_revisions[index]:&ui_control_node(s,index)->revision;
+}
+static FxUiControlExt **ui_control_ext_slot(FxPlatformOwner *s,uint32_t index) {
+    return index<FX_UI_CONTROLS?&s->ui_inline_ext[index]:&ui_control_node(s,index)->ext;
+}
+static const FxUiControlExt *ui_control_ext_const(const FxPlatformOwner *s,uint32_t index) {
+    return index<FX_UI_CONTROLS?s->ui_inline_ext[index]:ui_control_node(s,index)->ext;
 }
 static uint32_t ui_control_order(const FxPlatformOwner *s,uint32_t index) {
     if(!s->ui_controls)return s->ui_order[index];
@@ -149,4 +161,27 @@ failed:
         memory.release(memory.context,store);fx_allocation_observe(observer,(uint32_t)sizeof(*store),FX_ALLOC_FREE_PENDING);
     }
     return result;
+}
+static FxUiControlExt *ui_control_ext_ensure(FxPlatformOwner *s,uint32_t index) {
+    FxUiControlExt **slot=ui_control_ext_slot(s,index);
+    if(*slot)return *slot;
+    uint32_t bytes=(uint32_t)sizeof(FxUiControlExt);
+    FxUiControlExt *ext=0;
+    if(s->ui_controls) {
+        ext=ui_controls_allocate(s,s->ui_controls,bytes);
+        if(!ext)return 0;
+        memset(ext,0,bytes);
+        fx_allocation_observe(s->ui_controls->observer,bytes,FX_ALLOC_PUBLISHED);
+    } else {
+        FxIndexMemory memory=s->ui_control_memory;
+        if(!memory.allocate || !memory.release || bytes>s->ui_control_budget)return 0;
+        FxAllocationObserver observer=fx_platform_account_observer(s,"ui.controls");
+        ext=memory.allocate(memory.context,bytes);
+        if(!ext)return 0;
+        memset(ext,0,bytes);
+        fx_allocation_observe(observer,bytes,FX_ALLOC_REQUESTED);
+        fx_allocation_observe(observer,bytes,FX_ALLOC_PUBLISHED);
+    }
+    *slot=ext;
+    return ext;
 }

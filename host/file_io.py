@@ -1,0 +1,141 @@
+"""Bounded file reading, SHA-256 helpers, and atomic new-file publication."""
+import ctypes
+import errno
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+
+MAX_FIRMWARE = 256 * 1024 * 1024
+_AT_FDCWD = -100
+_RENAME_NOREPLACE = 1
+
+
+def sha(data: bytes | bytearray | memoryview) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def read_bounded(path: Path | str, limit: int = MAX_FIRMWARE) -> bytes:
+    with Path(path).open('rb') as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError('input exceeds supported size')
+    return data
+
+
+def _linux_rename_noreplace(src: Path, dest: Path) -> bool:
+    """Attempt Linux renameat2(RENAME_NOREPLACE). Returns True on success,
+    False if unsupported by kernel/filesystem, raises FileExistsError on EEXIST."""
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        fn = libc.renameat2
+        fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        fn.restype = ctypes.c_int
+    except (AttributeError, OSError):
+        return False
+    rc = fn(_AT_FDCWD, os.fsencode(src), _AT_FDCWD, os.fsencode(dest), _RENAME_NOREPLACE)
+    if rc == 0:
+        return True
+    err = ctypes.get_errno()
+    if err == errno.EEXIST:
+        raise FileExistsError(err, os.strerror(err), str(dest))
+    if err in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP, errno.EPERM):
+        return False
+    raise OSError(err, os.strerror(err), str(src), None, str(dest))
+
+
+def publish_temp_no_replace(temporary: Path | str, destination: Path | str) -> None:
+    """Publish a fully written & fsynced sibling temporary file to destination
+    without ever exposing partial bytes at destination or replacing an existing file.
+
+    - Primary path (NTFS / ext4 / APFS): os.link() gives atomic full-file
+      visibility and atomic EEXIST refusal.
+    - Fallback when the filesystem lacks hard links (e.g. FAT32 / exFAT):
+      * Windows: os.rename() (MoveFileW) is both atomic-visibility and refuses
+        existing destinations with FileExistsError.
+      * Linux: renameat2(RENAME_NOREPLACE) is both atomic-visibility and refuses
+        existing destinations; if the kernel/FS lacks RENAME_NOREPLACE, falls back
+        to a final non-existence check followed by atomic os.rename().
+      * Other POSIX: final non-existence check followed by atomic os.rename()
+        (preserves full-file visibility; concurrent creators must still avoid
+        racing on the same destination on filesystems lacking link/noreplace).
+    """
+    tmp = Path(temporary)
+    dest = Path(destination)
+    try:
+        os.link(tmp, dest)
+        return
+    except FileExistsError:
+        raise
+    except OSError:
+        pass
+
+    if os.name == 'nt':
+        os.rename(tmp, dest)
+        return
+    if sys.platform.startswith('linux'):
+        if _linux_rename_noreplace(tmp, dest):
+            return
+    if dest.exists() or dest.is_symlink():
+        raise FileExistsError(f'destination already exists: {dest}')
+    os.rename(tmp, dest)
+
+
+def atomic_new(path: Path | str, data: bytes | bytearray | memoryview) -> None:
+    """Publish a fully written file without replacing an existing destination."""
+    dest = Path(path)
+    if dest.exists() or dest.is_symlink():
+        raise FileExistsError(f'destination already exists: {dest}')
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix='.fenestra-', dir=dest.parent)
+    try:
+        with os.fdopen(descriptor, 'wb') as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        publish_temp_no_replace(temporary, dest)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def prepare_output_dir(
+    path: Path | str,
+    *,
+    root: Path | str,
+    overwrite: bool = False,
+    create: bool = True,
+) -> Path:
+    """Validate an in-tree or out-of-tree output directory, refusing root/repo clobbering."""
+    out = Path(path).resolve()
+    repo = Path(root).resolve()
+    if out == repo or out == out.parent or repo.is_relative_to(out) or out == repo / 'build':
+        raise ValueError(f'refusing unsafe output directory: {out}')
+    if out.exists() or out.is_symlink():
+        if not overwrite:
+            raise FileExistsError(f'output directory already exists: {out}')
+        if out.is_symlink() or out.is_file():
+            out.unlink()
+        else:
+            shutil.rmtree(out)
+    if create:
+        out.mkdir(parents=True, exist_ok=False)
+    return out
+
+
+def resolve_source_path(name: str, root: Path | str, build: Path | str | None = None) -> Path:
+    """Resolve a canonical source or build-generated path (supports out-of-tree build dirs)."""
+    repo = Path(root).resolve(strict=True)
+    bdir = Path(build).resolve(strict=True) if build is not None else None
+    if bdir is not None and name.startswith('generated/'):
+        candidate = (bdir / name[len('generated/'):]).resolve(strict=True)
+        if not candidate.is_relative_to(bdir):
+            raise ValueError(f'generated input escapes build directory: {name}')
+        return candidate
+    raw = Path(name)
+    candidate = raw.resolve(strict=True) if raw.is_absolute() else (repo / name).resolve(strict=True)
+    if candidate.is_relative_to(repo) or (bdir is not None and candidate.is_relative_to(bdir)):
+        return candidate
+    raise ValueError(f'input outside project and build directory: {name}')

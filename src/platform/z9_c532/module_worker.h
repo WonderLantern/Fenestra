@@ -3,10 +3,9 @@
 #include "fenestra_services.h"
 #include "module_session.h"
 #include "task.h"
-#include "fenestra_panic.h"
 typedef struct FxZ9ModuleWorker FxZ9ModuleWorker;
 enum {FX_Z9_WORKER_EMPTY,FX_Z9_WORKER_LOADING,FX_Z9_WORKER_ACTIVE,
-      FX_Z9_WORKER_STOPPING,FX_Z9_WORKER_QUIESCED,FX_Z9_WORKER_PANIC,FX_Z9_WORKER_FINISHED};
+      FX_Z9_WORKER_STOPPING,FX_Z9_WORKER_QUIESCED,FX_Z9_WORKER_FAULT,FX_Z9_WORKER_FINISHED};
 uint32_t fx_z9_worker_bytes(void);
 /* Verified directory entry + native backend, after Activate only. Both allocations
  * come from the normal Nikon allocator and are retained until camera reboot.
@@ -23,10 +22,9 @@ FxResult fx_z9_worker_action(FxZ9ModuleWorker *,uint32_t action);
 /* Native shutdown only: closes admission, waits for backend stop ACK; retains
  * all allocations/unfinished EL0 continuation. No UI Deactivate or unload. */
 void fx_z9_worker_shutdown(FxZ9ModuleWorker *);
+int fx_z9_worker_quiesced(const FxZ9ModuleWorker *);
 uint32_t fx_z9_worker_phase(const FxZ9ModuleWorker *);
 uint32_t fx_z9_worker_error(const FxZ9ModuleWorker *);
 /* Boot-retained copied identity; independent of the discovery snapshot. */
 const char *fx_z9_worker_identity(const FxZ9ModuleWorker *);
-/* Snapshot is immutable only after the acquire-observed Panic publication. */
-FxResult fx_z9_worker_panic_report(const FxZ9ModuleWorker *,FxPanicReport *);
 #endif

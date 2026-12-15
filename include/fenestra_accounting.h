@@ -3,7 +3,9 @@
 #include "fenestra_module_index.h"
 #include "fenestra_allocation_observer.h"
 #include <stdatomic.h>
-#define FX_ACCOUNT_METADATA_BUDGET (1024u * 1024u)
+#ifndef FX_ACCOUNT_METADATA_BUDGET
+#define FX_ACCOUNT_METADATA_BUDGET (4u * 1024u * 1024u)
+#endif
 /* MANAGED counts a directly requested allocation once. VIEW describes bytes
  * already counted elsewhere. EXTERNAL counts objects with unknown native cost.
  * SHARED is an attribution qualifier, never a second owner of the same bytes. */

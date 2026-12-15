@@ -139,28 +139,30 @@ static uint32_t status(FxEventTrace *s,const FxObservationIO *io,uint8_t *out,ui
 }
 uint32_t fx_event_trace_request(FxEventTrace *s,const FxObservationIO *io,uint64_t supported,
     const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t *n) {
-    *n=0;if(!s || !io || bytes<4u)return FX_PTP_ARGUMENT;
+    uint32_t out_cap=*n;*n=0;if(!s || !io || bytes<4u)return FX_PTP_ARGUMENT;
     if(!lock(s))return FX_PTP_BUSY;
     uint32_t op=fx_ptp_get32(in),result=FX_PTP_ARGUMENT;
     if(op==1u && bytes==44u) {
         uint32_t duration=fx_ptp_get32(in+20),maximum=fx_ptp_get32(in+24),flags=fx_ptp_get32(in+28);
         uint64_t mask=fx_ptp_get64(in+36);uint8_t nonzero=0;for(uint32_t i=4u;i<20u;++i)nonzero|=in[i];
-        if(!nonzero || !duration || duration>30000u || !maximum || maximum>FX_ET_RECORDS ||
+        if(!nonzero || !duration || duration>FX_OBS_MAX_DURATION_MS || !maximum || maximum>FX_ET_RECORDS ||
            flags&~(FX_OBS_ALLOW_DISCONNECT|FX_ET_WAIT_REC_START) || fx_ptp_get32(in+32) || !mask || mask&~supported ||
            ((flags&FX_ET_WAIT_REC_START) && !(mask&(UINT64_C(1)<<15))) ||
            !io->frequency || !io->boot || !io->activation)goto done;
-        for(uint32_t i=0;i<s->jobs;++i)if(!memcmp(s->nonces[i],in+4,16u)) {
+        uint32_t ring_n=s->jobs<FX_OBS_JOBS?s->jobs:FX_OBS_JOBS;
+        for(uint32_t i=0;i<ring_n;++i)if(!memcmp(s->nonces[i],in+4,16u)) {
             result=s->phase!=FX_OBS_IDLE && s->boot==io->boot && s->activation==io->activation &&
                 !memcmp(s->nonce,in+4,16u)?status(s,io,out,n):FX_PTP_STALE;goto done;
         }
-        if(s->phase!=FX_OBS_IDLE || s->jobs>=FX_OBS_JOBS){result=FX_PTP_BUSY;goto done;}
+        if(s->phase!=FX_OBS_IDLE){result=FX_PTP_BUSY;goto done;}
         if(atomic_load_explicit(&s->callbacks,memory_order_acquire)){result=FX_PTP_BUSY;goto done;}
         uint64_t now=io->clock(io->context);
-        if(io->frequency>UINT64_MAX/30000u || !(io->frequency*duration/1000u) || now>UINT64_MAX-io->frequency*30000u/1000u)goto done;
-        memcpy(s->nonce,in+4,16u);memcpy(s->nonces[s->jobs++],in+4,16u);++s->generation;
+        uint64_t span=(io->frequency/1000u)*duration + ((io->frequency%1000u)*duration)/1000u;
+        if(io->frequency>UINT64_C(10000000000) || !span || now>UINT64_MAX-span)goto done;
+        memcpy(s->nonce,in+4,16u);memcpy(s->nonces[s->jobs%FX_OBS_JOBS],in+4,16u);++s->jobs;++s->generation;
         s->duration_ms=duration;s->maximum=maximum;s->flags=flags;s->mask=mask;
         s->boot=io->boot;s->activation=io->activation;s->connection=io->connection;s->frequency=io->frequency;
-        s->start=now;s->end=0;s->deadline=now+io->frequency*duration/1000u;
+        s->start=now;s->end=0;s->deadline=now+span;
         uint8_t identity[80],digest[32];memcpy(identity,s->nonce,16u);memcpy(identity+16,io->build,32u);
         fx_ptp_put64(identity+48,s->boot);fx_ptp_put64(identity+56,s->activation);fx_ptp_put64(identity+64,s->generation);memcpy(identity+72,"FXEVENT1",8u);
         fx_sha256(identity,sizeof(identity),digest);s->id=fx_ptp_get64(digest);if(!s->id)s->id=1;
@@ -180,8 +182,10 @@ uint32_t fx_event_trace_request(FxEventTrace *s,const FxObservationIO *io,uint64
             else {s->phase=FX_OBS_IDLE;result=FX_PTP_OK;}
         } else if(op==3u && bytes==36u) {
             uint32_t offset=fx_ptp_get32(in+28),count=fx_ptp_get32(in+32),used=s->records*FX_ET_RECORD;
+            uint32_t max_r=io->max_read_bytes?io->max_read_bytes:1008u;
+            if(out_cap && max_r>out_cap)max_r=out_cap;
             if(s->phase<FX_OBS_COMPLETE)result=FX_PTP_BUSY;
-            else if(count && count<=1008u && offset<=used && count<=used-offset){memcpy(out,s->data+offset,count);*n=count;result=FX_PTP_OK;}
+            else if(count && count<=max_r && offset<=used && count<=used-offset){memcpy(out,s->data+offset,count);*n=count;result=FX_PTP_OK;}
         }
     }
 done:unlock(s);return result;

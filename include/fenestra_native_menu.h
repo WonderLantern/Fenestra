@@ -1,7 +1,7 @@
 #ifndef FENESTRA_NATIVE_MENU_H
 #define FENESTRA_NATIVE_MENU_H
 #include "fenestra_platform.h"
-#define FX_NATIVE_ROWS 18u
+#define FX_NATIVE_ROWS 34u
 #define FX_NATIVE_EVENTS 18u
 typedef struct {uint32_t word[11];} FxNativeRow;
 typedef struct {uint64_t event,callback,condition,next;} FxNativeEvent;

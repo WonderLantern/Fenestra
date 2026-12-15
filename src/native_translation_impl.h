@@ -5,6 +5,7 @@
  * caller-buffer writes, table edits or task switch occurs in this interval. */
 static inline uint64_t fx_translation_probe(uint64_t address,uint64_t access) {
     if(access>FX_TRANSLATE_EL0_WRITE)return UINT64_MAX;
+#if defined(__aarch64__)
     uint64_t saved_daif,saved_par,result;
     __asm__ volatile("mrs %0,daif; msr daifset,#15; mrs %1,par_el1"
         :"=&r"(saved_daif),"=&r"(saved_par)::"memory");
@@ -17,5 +18,9 @@ static inline uint64_t fx_translation_probe(uint64_t address,uint64_t access) {
     __asm__ volatile("isb; mrs %0,par_el1; msr par_el1,%1; msr daif,%2"
         :"=&r"(result):"r"(saved_par),"r"(saved_daif):"memory");
     return result;
+#else
+    (void)address;
+    return 1u;
+#endif
 }
 #endif

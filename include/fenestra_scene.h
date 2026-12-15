@@ -3,20 +3,25 @@
 #include "fenestra_platform.h"
 #define FX_SCENE_ABI 1u
 #define FX_SCENE_COMMANDS 4096u
-#define FX_SCENE_EXTENT 4096u
+#define FX_SCENE_EXTENT 8192u
 #define FX_SCENE_DATA_BYTES (4u*1024u*1024u)
+#define FX_SCENE_MAX_LAYERS 8u
 #define FX_SCENE_GLOBAL_PAGE UINT32_MAX
-enum {FX_SCENE_CAP_PAGE=1u,FX_SCENE_CAP_GLOBAL=2u,FX_SCENE_CAP_IMAGE=4u,FX_SCENE_CAP_CAPACITY=8u};
-enum {FX_SCENE_CLEAR=1u,FX_SCENE_GLYPH,FX_SCENE_RECT,FX_SCENE_IMAGE};
-enum {FX_SCENE_QUERY,FX_SCENE_SUBMIT,FX_SCENE_HIDE,FX_SCENE_STATUS,FX_SCENE_CAPACITY};
+enum {FX_SCENE_CAP_PAGE=1u,FX_SCENE_CAP_GLOBAL=2u,FX_SCENE_CAP_IMAGE=4u,FX_SCENE_CAP_CAPACITY=8u,
+      FX_SCENE_CAP_ALPHA=16u,FX_SCENE_CAP_TEXT_UTF8=32u,FX_SCENE_CAP_MULTI_LAYER=64u};
+#define FX_SCENE_CLEAR_TRANSPARENT 1u
+enum {FX_SCENE_CLEAR=1u,FX_SCENE_GLYPH,FX_SCENE_RECT,FX_SCENE_IMAGE,FX_SCENE_TEXT_UTF8};
+enum {FX_SCENE_QUERY,FX_SCENE_SUBMIT,FX_SCENE_HIDE,FX_SCENE_STATUS,FX_SCENE_CAPACITY,FX_SCENE_SET_ZORDER};
 /* RGB888. GLYPH uses ASCII glyph and integer scale. RECT reuses glyph as
- * width and scale as height. SDK constructors hide that compact wire union. */
+ * width and scale as height. TEXT_UTF8 uses glyph/scale as bounding box w/h
+ * and rgb as 4-byte-aligned offset of FxSceneText in submitted data (SL-20). */
 typedef struct {uint16_t kind,x,y,glyph;uint32_t scale,rgb;} FxSceneCommand;
 /* IMAGE uses glyph/scale for destination width/height and rgb for the offset
  * of an FxSceneImage descriptor in the submitted data. Pixels are top-down,
  * non-premultiplied sRGB RGBA bytes; stride may include padding. */
 enum {FX_SCENE_RGBA8=1u};
 typedef struct {uint32_t width,height,stride,format,pixels,reserved;} FxSceneImage;
+typedef struct {uint32_t text_offset,text_bytes,color_rgb,font_px;} FxSceneText;
 typedef struct {uint32_t width,height,capacity,count;FxSceneCommand *commands;
     uint8_t *data;uint32_t data_bytes,data_capacity;} FxScene;
 typedef struct {uint32_t abi,bytes,page,width,height,count;uint64_t commands;} FxSceneSubmission;

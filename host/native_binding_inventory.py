@@ -5,9 +5,20 @@ and named function bindings instead of only the FN(UINT64_C(...)) spelling.
 It is an inventory of these declarations, not arbitrary binary call discovery.
 """
 import re
+from file_io import resolve_source_path
 from platform_profiles import ROOT,PROFILES
 
-def addresses(build,target='zr-c110',resolve_source=None):
+PORT_FUNCTION_KEYS=(
+    'HEAP_ALLOCATE','HEAP_RELEASE','TASK_CREATE','TASK_RESUME','TASK_DELAY',
+    'CARD_OPEN','CARD_READ','CARD_WRITE','CARD_CLOSE','CARD_UNLINK',
+    'CARD_DIR_OPEN','CARD_DIR_NEXT','CARD_DIR_CLOSE','MENU_NAVIGATE_GROUP',
+    'GUI_LOCK_FN','GUI_UNLOCK_FN','GUI_CURRENT_PAGE','GUI_FIND_ROW',
+    'GUI_ROW_CHILD','GUI_MARK_DIRTY','GUI_COMPOSITOR_SUBMIT',
+    'FONT_LOCK_FN','FONT_UNLOCK_FN','FONT_SELECT_FN','FONT_PREPARE_FN',
+    'FONT_MEASURE_FN','FONT_SET_LAYOUT_FN',
+)
+
+def addresses(build,target='zr-c110',resolve_source=None,build_dir=None):
     version=build.get('native_binding_inventory_version',1)
     if version not in (1,2):raise ValueError('unknown native binding inventory version')
     result=set()
@@ -18,8 +29,10 @@ def addresses(build,target='zr-c110',resolve_source=None):
     pattern=r'FN\(UINT64_C\((0x4[0-9a-fA-F]+)\)' if version==1 else r'FN\(\s*(?:UINT64_C\(\s*)?(0x4[0-9a-fA-F]+)'
     for name in build['source_sha256']:
         if name.endswith(('.c','.S')):
-            path=resolve_source(name) if resolve_source else (ROOT/name).resolve(strict=True)
-            if resolve_source is None and not path.is_relative_to(ROOT):raise ValueError('source inventory escapes project')
+            path=resolve_source(name) if resolve_source else resolve_source_path(name,ROOT,build_dir)
             result.update(int(value,16) for value in re.findall(pattern,path.read_text()))
-    if version==2:result.update(PROFILES[target]['functions'].values())
+    if version==2:
+        result.update(PROFILES[target]['functions'].values())
+        port=PROFILES[target].get('port',{})
+        result.update(port[k] for k in PORT_FUNCTION_KEYS if port.get(k))
     return result

@@ -20,8 +20,8 @@ def status_decode(raw):
     begin,end,hz=struct.unpack_from('<3Q',raw,96);dropped,orphans=struct.unpack_from('<2I',raw,120)
     demand(phase in range(1,8) and capture and boot and activation and mask and not mask&~MASK and flags<=7 and
            (not flags&4 or flags&2) and (not flags&2 or mask&(1<<15)) and
-           1<=duration<=30000 and 1<=maximum<=256 and records<=maximum and scopes<=64 and
-           used==records*512 and budget==131072 and hz and reason<=7 and error<=6,'event status bounds')
+           1<=duration<=300000 and 1<=maximum<=1024 and records<=maximum and scopes<=128 and
+           used==records*512 and budget in (131072,524288) and hz and reason<=7 and error<=6,'event status bounds')
     demand(phase<4 or end>=begin,'event freeze clock')
     return dict(schema='FXEC/1',capture_id=capture,boot_epoch=boot,activation_epoch=activation,
         nonce=raw[40:56].hex(),phase=PHASES[phase],phase_code=phase,template_mask=mask,
@@ -328,7 +328,9 @@ class EventTrace:
             if error.code!=5:raise
             self.description=dict(available=False,reason='core has no fixed native event service');return self.description
         demand(len(r)==224 and r[:12]==struct.pack('<4sII',b'FXED',1,224),'event DESCRIBE schema')
-        demand(struct.unpack_from('<7I',r,12)==(7,512,131072,30000,256,192,64),'event limits differ')
+        caps,rec_bytes,budget,max_dur,max_recs,pay_bytes,max_scopes=struct.unpack_from('<7I',r,12)
+        demand(caps==7 and rec_bytes==512 and budget==max_recs*512 and 1<=max_dur<=300000 and
+               1<=max_recs<=1024 and pay_bytes==192 and 1<=max_scopes<=128,'event limits differ')
         supported=struct.unpack_from('<Q',r,40)[0]
         demand(supported and not supported&~MASK,'unknown event templates')
         demand(struct.unpack_from('<2Q',r,48)==(base['boot_epoch'],base['activation_epoch']) and
@@ -337,8 +339,8 @@ class EventTrace:
         self.description=dict(available=True,schema='FXED/1',build_identity=base['build_identity'],
             boot_epoch=base['boot_epoch'],activation_epoch=base['activation_epoch'],
             templates={k:v for k,v in TEMPLATES.items() if supported&(1<<k)},
-            template_mask=supported,maximum_duration_ms=30000,maximum_records=256,budget_bytes=131072,
-            record_bytes=512,payload_bytes=192,maximum_scopes=64,source_atomic=False,
+            template_mask=supported,maximum_duration_ms=max_dur,maximum_records=max_recs,budget_bytes=budget,
+            record_bytes=512,payload_bytes=192,maximum_scopes=max_scopes,source_atomic=False,
             original_rec_callbacks=bool(supported&(1<<15)),native_raw_input_trace=bool(supported&(1<<17)),
             native_pixel_boundary_trace=(supported&sum(1<<k for k in range(20,26)))==sum(1<<k for k in range(20,26)),
             wait_for_original_rec_start=True,physical_qualification=False,
@@ -357,7 +359,7 @@ class EventTrace:
         d=self.description or self.describe();demand(d['available'],'fixed native event trace unavailable')
         supported=d.get('template_mask',MASK)
         if mask is None:mask=supported
-        demand(isinstance(nonce,bytes) and len(nonce)==16 and any(nonce) and 1<=duration_ms<=30000 and 1<=maximum<=256 and mask and not mask&~supported,'event ARM arguments')
+        demand(isinstance(nonce,bytes) and len(nonce)==16 and any(nonce) and 1<=duration_ms<=d['maximum_duration_ms'] and 1<=maximum<=d['maximum_records'] and mask and not mask&~supported,'event ARM arguments')
         demand(not wait_for_rec_start or mask&(1<<15),'REC trigger requires recording-callback template')
         flags=int(allow_disconnect)|(int(wait_for_rec_start)<<1)
         row=self.checked(self.query(1,nonce+struct.pack('<4IQ',duration_ms,maximum,flags,0,mask)))
@@ -371,8 +373,9 @@ class EventTrace:
     def export(self,ticket,path):
         sidecar=path.with_name(path.name+'.json');demand(not any(p.exists() or p.is_symlink() for p in (path,sidecar)),'event export already exists')
         row=self.status(ticket);demand(row['phase_code']>=4,'event capture is not frozen');raw=bytearray()
-        for offset in range(0,row['bytes'],1008):
-            n=min(1008,row['bytes']-offset);part=self.query(3,self.key(row)+struct.pack('<2I',offset,n));demand(len(part)==n,'short event chunk');raw.extend(part)
+        step=max(64,(getattr(self.observer.client,'payload_limit',1024) or 1024)-48)
+        for offset in range(0,row['bytes'],step):
+            n=min(step,row['bytes']-offset);part=self.query(3,self.key(row)+struct.pack('<2I',offset,n));demand(len(part)==n,'short event chunk');raw.extend(part)
         demand(hashlib.sha256(raw).hexdigest()==row['sha256'],'event digest differs')
         decoded=records_decode(raw,row);demand(self.status(row)==row,'frozen event status changed')
         with path.open('xb') as stream:stream.write(raw)

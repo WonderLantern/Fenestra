@@ -2,9 +2,12 @@
 #include "fenestra_c110_display.h"
 #include "fenestra_extension_services.h"
 #include "fenestra_memory.h"
+#include "../../native_translation_impl.h"
 #include "fenestra_accounting_service.h"
 #include "fenestra_shared_accounts.h"
 #ifdef FX_PLATFORM_PROFILE
+#include "platform_port_profile.h"
+#include "fenestra_port_card_shim.h"
 #include "fenestra_platform_native.h"
 #include "fenestra_native_ui_callbacks.h"
 #include "fenestra_native_ui_dispatch.h"
@@ -19,12 +22,15 @@ static FxResult platform_owner(FxC110Services *s,FxPlatformOwner **out) {
         FxResult r=fx_platform_init(p,fx_platform_target(),s->owner,s->generation,s->capabilities);
         if(r==FX_OK)p->capacity=fx_native_capacity_registry();
         if(r==FX_OK && s->accounting){p->accounting=&s->accounting->state;p->accounting->shared=fx_native_shared_accounts();}
-        if(r==FX_OK && s->module)r=fx_platform_bind_module(p,s->module,s->module_image,s->module->bytes);
         if(r==FX_OK && s->worker_wait)r=fx_worker_wait_bind(p,s->worker_wait);
         if(r==FX_OK)r=fx_ui_dispatch_register(fx_native_ui_dispatch_domain(),p);
+        if(r==FX_OK && s->module)r=fx_platform_bind_module(p,s->module,s->module_image,s->module->bytes);
         if(r!=FX_OK) {
-            ((void (*)(void *))(uintptr_t)UINT64_C(0x40f410c4))(p);
-            if(s->accounting)(void)fx_account_release(&s->accounting->allocation,sizeof(*p),1u,0u);
+            /* Retain p if global .nor auto-apply left an uncertain cookie. */
+            if(!p->nor_auto_cookie) {
+                ((void (*)(void *))(uintptr_t)UINT64_C(0x40f410c4))(p);
+                if(s->accounting)(void)fx_account_release(&s->accounting->allocation,sizeof(*p),1u,0u);
+            }
             return r;
         }
         fx_account_owner_bind(p);
@@ -44,6 +50,15 @@ static FxResult platform_call(FxC110Services *s,const FxServiceRequest *q,FxServ
     return result;
 }
 #endif
+FxResult fx_c110_service_bind(FxC110Services *s) {
+    if(!s)return FX_ARGUMENT;
+#ifdef FX_PLATFORM_PROFILE
+    FxPlatformOwner *p=0;
+    return platform_owner(s,&p);
+#else
+    return FX_OK;
+#endif
+}
 #ifdef FX_C110_CAPTURE_EXPERIMENT
 #include "fenestra_c110_capture_menu.h"
 #include "fenestra_capture_service.h"
@@ -57,23 +72,34 @@ static FxFileObserver file_observer(void) {
 #endif
 }
 
-static int path(char out[96],const char *file) {
-    if(!fx_service_name(file,32u,1))return 0;
-    static const char prefix[]="A:\\FENESTRA\\";
-    memcpy(out,prefix,sizeof(prefix)-1u);
-    uint32_t i=0;for(;i<32u && file[i];++i)out[sizeof(prefix)-1u+i]=file[i];
-    out[sizeof(prefix)-1u+i]=0;return 1;
+static char active_drive(void) {
+#ifdef FX_PLATFORM_PROFILE
+    return fx_port_active_drive();
+#else
+    return 'A';
+#endif
+}
+static int path(char out[128],const char *file) {
+    if(!fx_service_name(file,FX_MODULE_FILE_BYTES,1))return 0;
+    static const char suffix[]=":\\FENESTRA\\";
+    out[0]=active_drive();
+    memcpy(out+1u,suffix,sizeof(suffix)-1u);
+    uint32_t i=0;for(;i<FX_MODULE_FILE_BYTES && file[i];++i)out[sizeof(suffix)+i]=file[i];
+    out[sizeof(suffix)+i]=0;return 1;
 }
 FxResult fx_c110_module_read(const char *file,uint8_t *data,uint32_t capacity,uint32_t *bytes) {
-    char p[96];if(!data || !bytes || !capacity || capacity>FX_NATIVE_MODULE_PACKAGE_LIMIT+1u || !path(p,file))return FX_ARGUMENT;
+    char p[128];if(!data || !bytes || !capacity || capacity>FX_NATIVE_MODULE_PACKAGE_LIMIT+1u || !path(p,file))return FX_ARGUMENT;
     *bytes=0;
+#ifdef FX_PLATFORM_PROFILE
+    int32_t fd=fx_port_card_open(p,0u,0u);
+#else
     int32_t fd=FN(UINT64_C(0x402e883c),int32_t (*)(const char *,uint32_t,uint32_t))(p,0u,0u);
+#endif
     FxFileObserver observer=file_observer();FxCapacityClaim claim=fx_file_observe_open(observer,fd);
     if((uint32_t)fd==UINT32_C(0x80000010))return FX_EMPTY;
     if(fd<0)return FX_IO;
-    uint32_t r=0,calls=0;
+    uint32_t r=0;
     while(*bytes<capacity) {
-        if(++calls>FX_READ_CALL_LIMIT) {r=1u;break;}
         uint32_t done=0,n=capacity-*bytes;
         r=FN(UINT64_C(0x402e8a0c),uint32_t (*)(int32_t,void *,uint32_t,uint32_t *))(fd,data+*bytes,n,&done);
         if(r || done>n) {r=1u;break;}
@@ -89,13 +115,23 @@ static uint32_t directory_u32(const uint8_t *p) {
 }
 static FxResult directory_open(void *context) {
     Directory *d=context;d->fd=-1;
-    uint32_t r=FN(UINT64_C(0x402e8fb8),uint32_t (*)(const char *,int32_t *))("A:\\FENESTRA",&d->fd);
+    char dir[12]="A:\\FENESTRA";
+    dir[0]=active_drive();
+#ifdef FX_PLATFORM_PROFILE
+    uint32_t r=fx_port_card_dir_open(dir,&d->fd);
+#else
+    uint32_t r=FN(UINT64_C(0x402e8fb8),uint32_t (*)(const char *,int32_t *))(dir,&d->fd);
+#endif
     if(r==UINT32_C(0x80000010))return FX_EMPTY;
     return r || d->fd<0?FX_IO:FX_OK;
 }
 static FxResult directory_next(void *context,FxModuleDirectoryEntry *out) {
     Directory *d=context;uint8_t data[0x220] __attribute__((aligned(8)))={0};
+#ifdef FX_PLATFORM_PROFILE
+    uint32_t r=fx_port_card_dir_next(d->fd,data);
+#else
     uint32_t r=FN(UINT64_C(0x402e9068),uint32_t (*)(int32_t,void *))(d->fd,data);
+#endif
     if(r==UINT32_C(0x80000030))return FX_EMPTY;
     if(r)return FX_IO;
     memset(out,0,sizeof(*out));out->attributes=data[0x20e];
@@ -106,7 +142,7 @@ static FxResult directory_next(void *context,FxModuleDirectoryEntry *out) {
     for(;length<256u;++length) {
         uint32_t ch=(uint32_t)data[14u+2u*length]|(uint32_t)data[15u+2u*length]<<8;
         if(!ch)break;
-        if(length>=31u || ch>127u){out->name[0]=0;return FX_OK;}
+        if(length>=FX_MODULE_FILE_BYTES-1u || ch>127u){out->name[0]=0;return FX_OK;}
         out->name[length]=(char)(ch>='A' && ch<='Z'?ch+('a'-'A'):ch);
     }
     if(!length)for(uint32_t i=0;i<13u && data[i];++i)out->name[i]=(char)(data[i]>='A' && data[i]<='Z'?data[i]+('a'-'A'):data[i]);
@@ -130,14 +166,14 @@ FxResult fx_c110_modules_read(FxModuleInventory *out,uint8_t *scratch,uint32_t c
 #ifdef FX_PLATFORM_PROFILE
     shared=fx_native_shared_accounts();
 #endif
-    return fx_modules_discover_accounted(&io,firmware,FX_SDK_CAPS,scratch,capacity,out,(FxIndexMemory){0,index_allocate,index_release},
-        fx_account_observer(fx_shared_account_row(shared,"module.indexes")),fx_account_observer(fx_shared_account_row(shared,"module.inspect")));
+    return fx_modules_discover_accounted_ex(&io,firmware,FX_SDK_CAPS,scratch,capacity,out,(FxIndexMemory){0,index_allocate,index_release},
+        fx_account_observer(fx_shared_account_row(shared,"module.indexes")),fx_account_observer(fx_shared_account_row(shared,"module.inspect")),FX_DISCOVER_PREFLIGHT);
 }
-static int file_name(const FxC110Services *s,const uint8_t *data,char file[32]) {
-    memcpy(file,data,32u);
+static int file_name(const FxC110Services *s,const uint8_t *data,char file[FX_MODULE_FILE_BYTES]) {
+    memset(file,0,FX_MODULE_FILE_BYTES);memcpy(file,data,32u);
     if(!fx_service_name(file,32u,1))return 0;
-    uint32_t n=0;while(n<16u && s->id[n])++n;
-    return n && n<16u && !memcmp(file,s->id,n) && file[n]=='-';
+    uint32_t n=0;while(n<FX_MODULE_ID_BYTES && s->id[n])++n;
+    return n && n<FX_MODULE_ID_BYTES && n<31u && !memcmp(file,s->id,n) && file[n]=='-';
 }
 FxResult fx_c110_service_stop(void *context,uint32_t panic) {
     FxC110Services *s=context;if(!s)return FX_ARGUMENT;s->io_revoked=1u;
@@ -164,14 +200,18 @@ FxResult fx_c110_service_stop(void *context,uint32_t panic) {
 }
 static FxResult stream_call(FxC110Services *s,const FxServiceRequest *q,FxServiceReply *a) {
     if(q->operation==FX_S_FILE_OPEN) {
-        char file[32],p[96];
+        char file[FX_MODULE_FILE_BYTES],p[128];
         if(q->bytes!=32u || q->arg[0] || q->arg[1] || q->arg[2] || q->arg[3] ||
            !file_name(s,q->data,file) || !path(p,file))return FX_ARGUMENT;
         if(s->next_stream==UINT64_MAX)return FX_BUDGET;
         FxC110FileStream *stream=0;
         for(uint32_t i=0;i<FX_C110_FILE_STREAMS;++i)if(!s->streams[i].id){stream=&s->streams[i];break;}
         if(!stream)return FX_BUDGET;
-        int32_t fd=FN(UINT64_C(0x402e883c),int32_t (*)(const char *,uint32_t,uint32_t))(p,0u,0u);
+    #ifdef FX_PLATFORM_PROFILE
+    int32_t fd=fx_port_card_open(p,0u,0u);
+#else
+    int32_t fd=FN(UINT64_C(0x402e883c),int32_t (*)(const char *,uint32_t,uint32_t))(p,0u,0u);
+#endif
         FxCapacityClaim claim=fx_file_observe_open(file_observer(),fd);
         if((uint32_t)fd==UINT32_C(0x80000010))return FX_EMPTY;
         if(fd<0){s->last_native_error=(uint32_t)fd;return FX_IO;}
@@ -267,8 +307,7 @@ FxResult fx_c110_service_call(void *context,const FxServiceRequest *q,FxServiceR
             memcpy(a->data,text,sizeof(text));a->bytes=sizeof(text);a->value[0]=1u;return FX_OK;
         }
         if(q->arg[0]!=1u)return FX_CAPABILITY;
-        uint64_t par;
-        __asm__ volatile("at s1e1r,%1; isb; mrs %0,par_el1":"=r"(par):"r"(UINT64_C(0xa02c54178)):"memory");
+        uint64_t par=fx_translation_probe(UINT64_C(0xa02c54178),FX_TRANSLATE_EL1_READ);
         if(par&1u)return FX_CAPABILITY;
         a->value[0]=*(volatile uint16_t *)(uintptr_t)UINT64_C(0xa02c54178);
         a->value[1]=*(volatile uint16_t *)(uintptr_t)UINT64_C(0xa02c5417a);
@@ -288,7 +327,11 @@ FxResult fx_c110_service_call(void *context,const FxServiceRequest *q,FxServiceR
             memcpy(a->data,data,n);a->bytes=n;return FX_OK;
         }
         char p[96];if(!path(p,file) || q->bytes==32u)return FX_ARGUMENT;
+#ifdef FX_PLATFORM_PROFILE
+        int32_t fd=fx_port_card_open(p,0x101u,0u);
+#else
         int32_t fd=FN(UINT64_C(0x402e883c),int32_t (*)(const char *,uint32_t,uint32_t))(p,0x101u,0u);
+#endif
         FxFileObserver observer=file_observer();FxCapacityClaim claim=fx_file_observe_open(observer,fd);
         if(fd<0){s->last_native_error=(uint32_t)fd;return FX_IO;}
         uint32_t n=q->bytes-32u,done=0;

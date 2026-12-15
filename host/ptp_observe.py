@@ -39,8 +39,9 @@ def status_decode(raw):
     template,flags,period,duration,maximum,records,used,budget,reason,error=struct.unpack_from('<10I',raw,56)
     start,end,frequency=struct.unpack_from('<3Q',raw,96)
     demand(capture and boot and activation and frequency and template==1 and flags<=1 and
-           100<=period<=30000 and 1<=duration<=30000 and 1<=maximum<=64 and
-           records<=maximum and used==records*2154 and used<=budget<=196608,
+           100<=period<=300000 and 1<=duration<=300000 and 1<=maximum<=256 and
+           records<=maximum and ((records==0 and used==0) or (records>0 and used%records==0 and 128<=used//records<=8192)) and
+           used<=budget<=524288,
            'observation status bounds')
     demand(raw[120:128]==bytes(8),'unknown observation proof flags')
     return dict(capture_id=capture,boot_epoch=boot,activation_epoch=activation,
@@ -109,25 +110,29 @@ class Observation:
         demand(len(raw)==224 and raw[:12]==struct.pack('<4sII',b'FXOV',1,224),'observation schema')
         caps,chunk,budget,duration,hz,records,jobs,template,record_size=struct.unpack_from('<9I',raw,12)
         boot,activation=struct.unpack_from('<2Q',raw,48)
-        demand(caps&~255==0 and 1<=chunk<=1008 and 1<=budget<=196608 and
-               1<=duration<=30000 and 1<=hz<=10 and 1<=records<=64 and 1<=jobs<=128 and
-               template==1 and record_size==2154 and boot and activation,'observation limits')
-        demand(raw[64:96].hex()==BASE and raw[128:160].hex()==PACKAGE,'observation target/base differs')
+        demand(caps&~255==0 and 1<=chunk<=262144 and 1<=budget<=524288 and
+               1<=duration<=300000 and 0<=hz<=16 and 1<=records<=256 and 1<=jobs<=128 and
+               template==1 and 128<=record_size<=8192 and boot and activation,'observation limits')
+        is_zr_fixed=bool(caps&2)
+        if is_zr_fixed:
+            demand(raw[64:96].hex()==BASE and raw[128:160].hex()==PACKAGE,'observation target/base differs')
         build=raw[96:128].hex()
         demand(any(raw[96:128]) and (self.expected_build is None or build==self.expected_build),
                'observation build identity differs')
         demand(struct.unpack_from('<2I',raw,160)==(1,1) and
-               struct.unpack_from('<2Q',raw,168)==(POOL_START,POOL_END) and not any(raw[184:]),
+               (not is_zr_fixed or struct.unpack_from('<2Q',raw,168)==(POOL_START,POOL_END)) and not any(raw[184:]),
                'unsupported observation policy')
         names=('normal_ram_read','video_pool_read','configuration_snapshot','offline_observation',
                'software_submit_trace','real_rec_events','frame_completion_and_lease','roi_sample')
+        from platform_profiles import PROFILES as PLATFORM_PROFILES
+        ddr_min, ddr_max = PLATFORM_PROFILES['zr-c110'].get('ddr_range', (0xa00000000, 0xa80000000))
         self.description=dict(schema='FXOV/1',base_sha256=BASE,package_base_sha256=PACKAGE,
             build_identity=build,build_identity_kind='source-and-build-configuration/v1',
             boot_epoch=boot,activation_epoch=activation,available={n:bool(caps&(1<<i)) for i,n in enumerate(names)},
             readonly=True,chunk_bytes=chunk,budget_bytes=budget,maximum_duration_ms=duration,
             maximum_hz=hz,maximum_records=records,maximum_captures_per_boot=jobs,template=template,
             record_bytes=record_size,retained_captures=1,internal_flash_persistence=False,
-            normal_ram_physical_range=['0xa00000000','0xa40000000'],
+            normal_ram_physical_range=[hex(ddr_min),hex(ddr_max)],
             video_pool_identity_range=[hex(POOL_START),hex(POOL_END)],
             reboot_loses_records=True)
         return self.description
@@ -149,9 +154,10 @@ class Observation:
         return result
 
     def arm(self,nonce,*,period_ms=1000,duration_ms=30000,maximum=32,allow_disconnect=False,snapshot=False):
-        self.ensure('configuration_snapshot' if snapshot else 'offline_observation')
+        d=self.ensure('configuration_snapshot' if snapshot else 'offline_observation')
+        max_dur=d['maximum_duration_ms'];max_rec=d['maximum_records']
         demand(isinstance(nonce,bytes) and len(nonce)==16 and any(nonce),'nonzero 16-byte arm nonce')
-        demand(100<=period_ms<=30000 and 1<=duration_ms<=30000 and 1<=maximum<=64 and
+        demand(100<=period_ms<=max_dur and 1<=duration_ms<=max_dur and 1<=maximum<=max_rec and
                isinstance(allow_disconnect,bool),'arm limits')
         if snapshot:demand(maximum==1 and not allow_disconnect,'snapshot limits')
         raw=self.query(1 if snapshot else 2,nonce+struct.pack('<6I',1,period_ms,duration_ms,
@@ -179,9 +185,11 @@ class Observation:
         status=self.status(ticket)
         demand(status['phase_code']>=4,'capture must be stopped before export')
         digest=hashlib.sha256();offset=0;raw=bytearray()
+        d=self.description or self.describe()
+        step=min(d['chunk_bytes'],max(64,(getattr(self.client,'payload_limit',1024) or 1024)-48))
         with Path(path).open('xb') as stream:
             while offset<status['bytes']:
-                count=min(1008,status['bytes']-offset)
+                count=min(step,status['bytes']-offset)
                 block=self.query(4,ticket_bytes(ticket)+struct.pack('<2I',offset,count))
                 demand(len(block)==count,'short saved-copy chunk')
                 stream.write(block);digest.update(block);raw.extend(block);offset+=count

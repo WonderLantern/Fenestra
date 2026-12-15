@@ -37,21 +37,48 @@ FxResult fx_module_manager_account(FxModuleManager *m,FxAllocationObserver index
     return FX_OK;
 }
 static void copy_text(char *out,const char *in,uint32_t cap) {
-    uint32_t i=0;for(;i+1u<cap && in[i];++i)out[i]=in[i];out[i]=0;
+    if(!cap)return;
+    uint32_t i=0;for(;i+1u<cap && in[i];++i)out[i]=in[i];
+    /* Never split a trailing multi-byte UTF-8 sequence when truncating. */
+    while(i>0u && ((uint8_t)out[i-1u]&0xc0u)==0x80u && (uint8_t)in[i]>=0x80u)--i;
+    if(i>0u && (uint8_t)out[i-1u]>=0xc0u && ((uint8_t)in[i]&0xc0u)==0x80u)--i;
+    out[i]=0;
 }
-static int filename(const char *file,char id[16],uint32_t *enabled) {
-    if(!fx_service_name(file,32u,1))return 0;
-    uint32_t n=0;while(n<32u && file[n])++n;
+static int valid_utf8_filter(const char *s,uint32_t bytes) {
+    if(!s || !bytes || bytes>FX_MANAGER_FILTER_BYTES || s[bytes-1u])return 0;
+    uint32_t n=bytes-1u;
+    for(uint32_t i=0u;i<n;) {
+        uint32_t c=(uint8_t)s[i++];
+        if(c<32u || c==127u)return 0;
+        if(c<128u)continue;
+        uint32_t extra=0u,min_cp=0u;
+        if(c>=0xc2u && c<0xe0u){c&=31u;extra=1u;min_cp=128u;}
+        else if(c>=0xe0u && c<0xf0u){c&=15u;extra=2u;min_cp=2048u;}
+        else if(c>=0xf0u && c<0xf5u){c&=7u;extra=3u;min_cp=65536u;}
+        else return 0;
+        if(extra>n-i)return 0;
+        for(uint32_t j=0u;j<extra;++j) {
+            uint32_t b=(uint8_t)s[i++];
+            if((b&0xc0u)!=0x80u)return 0;
+            c=(c<<6)|(b&63u);
+        }
+        if(c<min_cp || c>0x10ffffu || (c>=0xd800u && c<=0xdfffu))return 0;
+    }
+    return 1;
+}
+static int filename(const char *file,char id[FX_MODULE_ID_BYTES],uint32_t *enabled) {
+    if(!fx_service_name(file,FX_MODULE_FILE_BYTES,1))return 0;
+    uint32_t n=0;while(n<FX_MODULE_FILE_BYTES && file[n])++n;
     *enabled=!(n>9u && !memcmp(file+n-9u,".disabled",9u));
     if(!*enabled)n-=9u;
-    if(n<5u || n>19u || memcmp(file+n-4u,".wlm",4u))return 0;
-    memset(id,0,16u);memcpy(id,file,n-4u);
-    return fx_service_name(id,16u,0);
+    if(n<5u || n>FX_MODULE_ID_BYTES+3u || memcmp(file+n-4u,".wlm",4u))return 0;
+    memset(id,0,FX_MODULE_ID_BYTES);memcpy(id,file,n-4u);
+    return fx_service_name(id,FX_MODULE_ID_BYTES,0);
 }
 static FxResult inspect(FxModuleManager *m,FxManagedModule *e,uint64_t size) {
     FxModule module;
     FxResult r=fx_module_directory_inspect_accounted(&m->io.directory,e->file,size,m->firmware,m->capabilities,
-        m->io.memory,m->scratch,sizeof(m->scratch),&module,e->digest,m->inspect_observer);
+        m->io.memory,m->scratch,sizeof(m->scratch),&module,NULL,m->inspect_observer);
     if(r!=FX_OK)return r;
     e->valid=1u;e->error=0u;e->bytes=(uint32_t)size;e->image_bytes=module.bytes;
     e->required=(uint32_t)module.required_capabilities;return FX_OK;
@@ -121,7 +148,7 @@ static void publish(FxModuleManager *m) {
     m->filtered_count=matched_count(m);uint32_t pages=pages_for(m->filtered_count);
     if(m->page>=pages)m->page=pages-1u;
     const char *status=m->uncertain?"Restart":m->loading?"Loading":m->error==FX_BUDGET?"Resource limit":m->error?"Card error":!m->scanned?"Not scanned":
-        m->filter[0] && !m->filtered_count?"No matches":m->activated?"Next boot":"On Activate";
+        m->filter[0] && !m->filtered_count?"No matches":"Next boot";
     char title[FX_UI_TEXT]="Modules";
     uint32_t at=7u;
     if(pages>1u){title[at++]=' ';at+=decimal(title+at,m->page+1u);title[at++]='/';at+=decimal(title+at,pages);}
@@ -147,14 +174,14 @@ static void publish(FxModuleManager *m) {
             copy_text(label+n,e->error==FX_CAPABILITY?" (incompatible)":" (invalid)",sizeof(label)-n);
         }
         if(!label[0])copy_text(label," ",sizeof(label));
-        int remapped=!m->rows[i].revision || memcmp(m->rows[i].id,e->id,16u)!=0;
+        int remapped=!m->rows[i].revision || memcmp(m->rows[i].id,e->id,FX_MODULE_ID_BYTES)!=0;
         if(put(m,4u+i,FX_UI_SWITCH,label,why,e->enabled,flags)!=FX_OK)return;
-        if(remapped){memcpy(m->rows[i].id,e->id,16u);m->rows[i].revision=m->last_ui_revision;
+        if(remapped){memcpy(m->rows[i].id,e->id,FX_MODULE_ID_BYTES);m->rows[i].revision=m->last_ui_revision;
             m->rows[i].serial_floor=m->last_ui_serial;}
     }
     if(put(m,FX_MANAGER_PREVIOUS,FX_UI_ACTION,"Previous page","",0u,pages>1u?(FX_UI_VISIBLE|(m->page?FX_UI_ENABLED:0u)):0u)!=FX_OK)return;
     if(put(m,FX_MANAGER_NEXT,FX_UI_ACTION,"Next page","",0u,pages>1u?(FX_UI_VISIBLE|(m->page+1u<pages?FX_UI_ENABLED:0u)):0u)!=FX_OK)return;
-    if(put(m,FX_MANAGER_SEARCH,FX_UI_EDIT,"Search modules",m->filter,36u,FX_UI_VISIBLE|FX_UI_ENABLED)!=FX_OK)return;
+    if(put(m,FX_MANAGER_SEARCH,FX_UI_EDIT,"Search modules",m->filter,FX_MANAGER_FILTER_BYTES-1u,FX_UI_VISIBLE|FX_UI_ENABLED)!=FX_OK)return;
     if(!m->search_ready || m->search_revision!=m->last_ui_revision){
         m->search_revision=m->last_ui_revision;m->search_serial_floor=m->last_ui_serial;m->search_ready=1u;
     }
@@ -164,8 +191,7 @@ static void publish(FxModuleManager *m) {
     m->ui_pending=0u;
 }
 static FxResult filter_locked(FxModuleManager *m,const char *query,uint32_t bytes) {
-    if(!query || !bytes || bytes>FX_MANAGER_FILTER_BYTES || query[bytes-1u])return FX_ARGUMENT;
-    for(uint32_t i=0u;i+1u<bytes;++i)if((uint8_t)query[i]<32u || (uint8_t)query[i]>126u)return FX_ARGUMENT;
+    if(!valid_utf8_filter(query,bytes))return FX_ARGUMENT;
     char next[FX_MANAGER_FILTER_BYTES]={0};memcpy(next,query,bytes);
     if(!memcmp(m->filter,next,sizeof(next)))return FX_OK;
     memcpy(m->filter,next,sizeof(next));
@@ -209,18 +235,24 @@ static FxResult scan_locked(FxModuleManager *m) {
             if(item.attributes&0x18u)continue;
             /* FAT/exFAT and Nikon rename may return upper-case names. One
              * case-insensitive identity must survive that round trip. */
-            for(uint32_t i=0;i<32u && item.name[i];++i)
+            for(uint32_t i=0;i<FX_MODULE_FILE_BYTES && item.name[i];++i)
                 if(item.name[i]>='A' && item.name[i]<='Z')item.name[i]=(char)(item.name[i]+('a'-'A'));
-            char id[16];uint32_t enabled;
+            char id[FX_MODULE_ID_BYTES];uint32_t enabled;
             if(!filename(item.name,id,&enabled))continue;
             uint32_t slot=0;FxResult found=fx_module_index_find(&next_index,id,&slot);
             if(found==FX_EMPTY){r=fx_module_index_add(&next_index,id,&slot);if(r!=FX_OK)break;}
             else if(found!=FX_OK){r=found;break;}
             next=next_index.records;count=next_index.count;
             FxManagedModule *e=&next[slot];
-            if(e->present){r=FX_INTEGRITY;break;} /* .wlm + .wlm.disabled conflict */
+            if(e->present){
+                /* Isolate .wlm + .wlm.disabled name conflict to this entry so
+                 * unrelated modules remain discoverable and neither file is chosen. */
+                e->valid=0u;e->enabled=0u;e->error=(uint32_t)FX_INTEGRITY;
+                if(!m->activated)e->current=0u;
+                continue;
+            }
             uint32_t current=e->current;
-            memset(e,0,sizeof(*e));memcpy(e->id,id,16u);memcpy(e->file,item.name,32u);
+            memset(e,0,sizeof(*e));memcpy(e->id,id,FX_MODULE_ID_BYTES);memcpy(e->file,item.name,FX_MODULE_FILE_BYTES);
             e->present=1u;e->enabled=enabled;
             e->current=m->activated?(m->io.current?m->io.current(m->io.context,id):current):enabled;
             e->bytes=item.bytes<=UINT32_MAX?(uint32_t)item.bytes:0u;
@@ -273,10 +305,10 @@ static FxResult enable_locked(FxModuleManager *m,uint32_t slot,uint32_t enabled)
                     m->error=(uint32_t)r;publish(m);return r;
                 }
             }
-            char file[32]={0};copy_text(file,e->id,16u);uint32_t n=0;while(file[n])++n;
-            copy_text(file+n,enabled?".wlm":".wlm.disabled",32u-n);
+            char file[FX_MODULE_FILE_BYTES]={0};copy_text(file,e->id,FX_MODULE_ID_BYTES);uint32_t n=0;while(file[n])++n;
+            copy_text(file+n,enabled?".wlm":".wlm.disabled",FX_MODULE_FILE_BYTES-n);
             r=m->io.rename(m->io.context,e->file,file);
-            if(r==FX_OK){memcpy(e->file,file,32u);e->enabled=enabled;if(!m->activated)e->current=enabled;}
+            if(r==FX_OK){memcpy(e->file,file,FX_MODULE_FILE_BYTES);e->enabled=enabled;if(!m->activated)e->current=enabled;}
             /* Native close/rename uncertainty retains potentially live handles.
              * Recovery is reboot, not a rescan of those same handles. */
             else if(r==FX_CLOSE)m->uncertain=1u;
@@ -344,7 +376,7 @@ void fx_module_manager_tick(FxModuleManager *m) {
             uint32_t row=e.control-4u,slot;
             if(!m->rows[row].revision || e.serial<=m->rows[row].serial_floor ||
                (e.reserved && (int32_t)(e.reserved-m->rows[row].revision)<0)) {publish(m);continue;}
-            if(fx_module_index_find(&m->index,m->rows[row].id,&slot)==FX_OK)
+            if(e.value<=1u && fx_module_index_find(&m->index,m->rows[row].id,&slot)==FX_OK)
                 (void)enable_locked(m,slot,e.value);
         }
     }
