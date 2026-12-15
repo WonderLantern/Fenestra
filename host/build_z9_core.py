@@ -43,7 +43,7 @@ def build(firmware,output,*,card_port_inputs=False):
     cc,ld,objcopy,nm=tools
     names=['src/scene.c','src/native_scene.c','src/native_display.c','src/native_vg_call.S','src/platform/z9_c532/display_profile.c','src/module_bus.c','src/native_resources.c','src/worker_wait.c','src/capacity.c','src/slot_pool.c','src/machine.c','src/hooks.c','src/native_hook_pages.c','src/module_manager.c','src/native_modules.c','src/platform.c','src/binding_store.c','src/records.c','src/video_configuration.c','src/capture_profile.c','src/native_call.c','src/native_call_a64.S','src/platform_native.c','src/native_editor.c','src/native_menu.c','src/native_ui.c','src/native_ui_routes.c','src/native_ui_pager.c','src/native_ui_editor.c','src/ui_document.c','src/native_ui_reader.c','src/text_page.c','src/native_visibility.c','src/native_title.c','src/native_ui_callbacks.c','src/native_text.c','src/native_font.c','src/text_regions.c','src/native_apps.c','src/text_fit.c','src/services.c','src/memory.c',
            'src/sha256.c','src/module.c','src/loader.c','src/card.c','src/exec.c','src/module_load_buffer.c','src/accounting.c','src/file_card.c','src/runtime.c']
-    names+=['src/nor.c','src/native_nor.c','src/overlay_ranges.c','src/nor_redirect.c','src/native_nor_redirect.c','src/nor_cpu.c','src/native_nor_cpu.c',
+    names+=['src/nor.c','src/native_nor.c','src/overlay_ranges.c','src/nor_redirect.c','src/native_nor_redirect.c','src/nor_cpu.c','src/native_nor_cpu.c','src/native_mmu_engine.c',
             'src/extensions.c','src/extensions_native.c','src/resident.c','src/resident_native.c','src/stream.c']
     names+=['src/platform/z9_c532/'+s for s in ('menu.c','services.c','task.c','card.c','module_stage.c',
         'address_space.c','exec_context.c','module_session.c','module_worker.c','private_call.S','user_call.S','startup_trampoline.S')]
@@ -100,7 +100,9 @@ def build(firmware,output,*,card_port_inputs=False):
             '--defsym=fx_core_image_bounds=0',
             '--defsym=fx_card_port_wait_boot=0','--defsym=fx_card_port_notify_shutdown=0',
             '--defsym=fx_card_port_boot_aborted=0','--defsym=fx_card_port_card_mounted=0',
-            '--defsym=fx_card_port_state_get=0','--defsym=fx_card_port_state_publish=0'] if card_port_inputs else []),
+            '--defsym=fx_card_port_state_get=0','--defsym=fx_card_port_state_publish=0',
+            '--defsym=fx_card_port_nvm_on_latch=0','--defsym=fx_card_port_nvm_poll=0',
+            '--defsym=fx_card_port_nvm_clear=0','--defsym=fx_card_port_nvm_status=0'] if card_port_inputs else []),
          *['--undefined='+name for name in [*HOOKS.values(),'fx_z9_menu_metadata','fx_z9_startup_metadata','fx_z9_ptp_metadata','fx_native_rtos_metadata','fx_native_modules_metadata','fx_native_scene_metadata','fx_native_load_buffer_metadata','fx_native_load_owner_metadata','fx_worker_wait_metadata','fx_native_font_index_metadata','fx_native_ui_dispatch_metadata','fx_native_ui_topology_metadata','fx_native_ui_editor_metadata','fx_native_ui_reader_metadata','fx_ui_controls_metadata','fx_native_ui_pager_metadata']],f'@{obj_rsp}','-o',str(elf)])
     run([objcopy,'-O','binary',str(elf),str(binary)])
     symbols={p[2]:int(p[0],16) for line in subprocess.check_output([nm,'--defined-only',str(elf)],text=True).splitlines() if len(p:=line.split())==3}

@@ -84,12 +84,14 @@ def make_synthetic_image(target: str) -> bytearray:
     spec = nvm_mod.SPECS[target]
     max_end = max(
         spec['write_schema_site'] + 16,
+        spec['read_schema_site'] + 16,
         spec['write_block_site'] + 16,
+        spec['read_block_site'] + 16,
         spec['erase_block_site'] + 16,
         spec['block_table'] + spec['block_table_count'] * 0x20,
     ) - BASE
     buf = bytearray(max_end)
-    for prefix in ('write_schema', 'write_block', 'erase_block'):
+    for prefix in ('write_schema', 'read_schema', 'write_block', 'read_block', 'erase_block'):
         off = spec[f'{prefix}_site'] - BASE
         buf[off:off + 16] = bytes.fromhex(spec[f'{prefix}_sig'])
     tbl_off = spec['block_table'] - BASE
@@ -139,7 +141,7 @@ class NvmGuardTests(unittest.TestCase):
                 (res['mask_lo'], res['mask_hi']),
                 nvm_mod.block_id_masks(spec['block_ids']),
             )
-            for prefix in ('write_schema', 'write_block', 'erase_block'):
+            for prefix in ('write_schema', 'read_schema', 'write_block', 'read_block', 'erase_block'):
                 bad = bytearray(img)
                 bad[spec[f'{prefix}_site'] - BASE + 4] ^= 0x01
                 with self.assertRaises(ValueError):

@@ -171,7 +171,12 @@ def build_manifest(
         ov_sha = ov.get('sha256', '')
         if not isinstance(ov_sha, str) or (ov_sha != '' and not SHA256_RE.fullmatch(ov_sha)):
             raise ValueError(f'invalid nor_overlays.sha256: {ov!r}')
+        ov_mt = ov.get('multi_target', False)
+        if not isinstance(ov_mt, bool):
+            raise ValueError(f'nor_overlays.multi_target must be boolean: {ov!r}')
         entry = dict(ov, path=ov_path, optional=ov_opt)
+        if ov_mt:
+            entry['multi_target'] = True
         if ov_sha:
             entry['sha256'] = ov_sha.lower()
         norm_nor.append(entry)
@@ -180,8 +185,8 @@ def build_manifest(
             raise ValueError('portable modules must use EL0 entry_abi=1')
         if req_caps & 0x80000:
             raise ValueError('portable modules cannot require FX_SDK_NATIVE (0x80000)')
-        if norm_nor:
-            raise ValueError('portable modules cannot declare target-pinned .nor overlays')
+        if any(not ov.get('multi_target', False) for ov in norm_nor):
+            raise ValueError('portable modules cannot declare target-pinned .nor overlays (set multi_target=True for FNOR v2)')
     if requires is not None and not isinstance(requires, list):
         raise ValueError('requires must be a list')
     norm_req = []

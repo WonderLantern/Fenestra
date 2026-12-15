@@ -46,11 +46,11 @@ SHARED = tuple('src/' + name for name in '''
     extensions.c extensions_native.c file_card.c hooks.c loader.c machine.c memory.c module.c module_bus.c
     module_load_buffer.c module_manager.c native_apps.c native_call.c
     native_call_a64.S native_display.c native_editor.c native_font.c
-    native_hook_pages.c native_linux.c native_menu.c native_modules.c
+    native_hook_pages.c native_linux.c native_menu.c native_mmu_engine.c native_modules.c
     native_ptp.c native_resources.c native_rtos.c native_rtos_monitor.c native_scene.c
     native_tasks.c native_text.c native_title.c native_ui.c native_ui_callbacks.c
     native_ui_dispatch.c native_ui_editor.c native_ui_pager.c native_ui_reader.c
-    native_ui_routes.c native_vg_call.S native_visibility.c overlay.c
+    native_ui_routes.c native_vg_call.S native_visibility.c nvm_virtual.c overlay.c
     overlay_bulk.c overlay_file.c overlay_ranges.c overlay_service.c nor.c native_nor.c
     nor_redirect.c native_nor_redirect.c nor_cpu.c native_nor_cpu.c platform.c ptp.c
     ptp_device_info.c records.c resident.c resident_native.c runtime.c scene.c services.c sha256.c slot_pool.c
@@ -244,7 +244,7 @@ def compile_pie_sources(out, name, sources, *, defines=()):
         else:
             args = []
         run('clang', '--target=aarch64-none-elf', *args, *['-D' + value for value in defines],
-            '-I', ROOT / 'include', '-I', out, '-c', path, '-o', obj)
+            '-I', ROOT / 'include', '-I', ROOT / 'src', '-I', out, '-c', path, '-o', obj)
         inputs.append(obj)
     return inputs
 
@@ -483,7 +483,9 @@ def make_port_source(out, plan, core, original, boot_site):
         dict(site=card_fmt['format_site'], symbol='fx_card_safe_format_gate', link=False, before=card_fmt['format_before']),
         dict(site=card_fmt['format_mbr_site'], symbol='fx_card_safe_format_mbr_gate', link=False, before=card_fmt['format_mbr_before']),
         dict(site=nvm_guard['write_schema_site'], symbol='fx_card_nvm_write_schema_gate', link=False, before=nvm_guard['write_schema_before']),
+        dict(site=nvm_guard['read_schema_site'], symbol='fx_card_nvm_read_schema_gate', link=False, before=nvm_guard['read_schema_before']),
         dict(site=nvm_guard['write_block_site'], symbol='fx_card_nvm_write_block_gate', link=False, before=nvm_guard['write_block_before']),
+        dict(site=nvm_guard['read_block_site'], symbol='fx_card_nvm_read_block_gate', link=False, before=nvm_guard['read_block_before']),
         dict(site=nvm_guard['erase_block_site'], symbol='fx_card_nvm_erase_block_gate', link=False, before=nvm_guard['erase_block_before']),
     ]
     routes.sort(key=lambda row: row['site'])
@@ -625,16 +627,16 @@ def make_port_source(out, plan, core, original, boot_site):
         '}\n',
         encoding='ascii',
     )
-    for gate, site_addr, before_hex in (
-        ('fx_card_nvm_write_schema_gate', nvm_guard['write_schema_site'], nvm_guard['write_schema_before']),
-        ('fx_card_nvm_write_block_gate', nvm_guard['write_block_site'], nvm_guard['write_block_before']),
-        ('fx_card_nvm_erase_block_gate', nvm_guard['erase_block_site'], nvm_guard['erase_block_before']),
+    for gate, handler, site_addr, before_hex in (
+        ('fx_card_nvm_write_schema_gate', 'fx_card_port_nvm_write_schema', nvm_guard['write_schema_site'], nvm_guard['write_schema_before']),
+        ('fx_card_nvm_write_block_gate', 'fx_card_port_nvm_write_block', nvm_guard['write_block_site'], nvm_guard['write_block_before']),
+        ('fx_card_nvm_erase_block_gate', 'fx_card_port_nvm_erase_block', nvm_guard['erase_block_site'], nvm_guard['erase_block_before']),
     ):
         assembly.extend((
             '.p2align 2', f'.global {gate}', f'{gate}:',
             'stp x29,x30,[sp,#-80]!',
             'stp x0,x1,[sp,#16]', 'stp x2,x3,[sp,#32]', 'stp x4,x5,[sp,#48]', 'stp x6,x7,[sp,#64]',
-            'bl fx_card_port_nvm_should_block',
+            f'bl {handler}',
             f'cbz w0,{gate}_pass',
             'mov w0,#1', 'ldp x29,x30,[sp],#80', 'ret',
             f'{gate}_pass:',
@@ -644,18 +646,150 @@ def make_port_source(out, plan, core, original, boot_site):
             f'ldr x16,.L_{gate}_tail', 'br x16',
             '.balign 8', f'.L_{gate}_tail: .quad {site_addr + 4:#x}',
         ))
+    assembly.extend((
+        '.p2align 2', '.global fx_card_nvm_read_schema_gate', 'fx_card_nvm_read_schema_gate:',
+        'stp x29,x30,[sp,#-96]!',
+        'stp x19,x20,[sp,#16]',
+        'stp x0,x1,[sp,#32]', 'stp x2,x3,[sp,#48]', 'stp x4,x5,[sp,#64]', 'stp x6,x7,[sp,#80]',
+        'bl fx_card_port_nvm_read_pre',
+        'cbnz w0,fx_card_nvm_read_schema_erased',
+        'ldp x0,x1,[sp,#32]', 'ldp x2,x3,[sp,#48]', 'ldp x4,x5,[sp,#64]', 'ldp x6,x7,[sp,#80]',
+        'mov w19,w0', 'mov x20,x1',
+        'bl fx_card_nvm_read_schema_original',
+        'mov w2,w0', 'mov w0,w19', 'mov x1,x20',
+        'bl fx_card_port_nvm_read_schema_post',
+        'ldp x19,x20,[sp,#16]', 'ldp x29,x30,[sp],#96', 'ret',
+        'fx_card_nvm_read_schema_erased:',
+        'mov w0,#0', 'ldp x19,x20,[sp,#16]', 'ldp x29,x30,[sp],#96', 'ret',
+        '.p2align 2', 'fx_card_nvm_read_schema_original:',
+        f'.inst {int.from_bytes(bytes.fromhex(nvm_guard["read_schema_before"]), "little"):#x}',
+        'ldr x16,.L_fx_card_nvm_read_schema_tail', 'br x16',
+        '.balign 8', f'.L_fx_card_nvm_read_schema_tail: .quad {nvm_guard["read_schema_site"] + 4:#x}',
+        '.p2align 2', '.global fx_card_nvm_read_block_gate', 'fx_card_nvm_read_block_gate:',
+        'stp x29,x30,[sp,#-112]!',
+        'stp x19,x20,[sp,#16]', 'stp x21,x22,[sp,#32]',
+        'stp x0,x1,[sp,#48]', 'stp x2,x3,[sp,#64]', 'stp x4,x5,[sp,#80]', 'stp x6,x7,[sp,#96]',
+        'bl fx_card_port_nvm_read_pre',
+        'cbnz w0,fx_card_nvm_read_block_erased',
+        'ldp x0,x1,[sp,#48]', 'ldp x2,x3,[sp,#64]', 'ldp x4,x5,[sp,#80]', 'ldp x6,x7,[sp,#96]',
+        'mov w19,w0', 'mov x20,x1', 'mov w21,w2',
+        'bl fx_card_nvm_read_block_original',
+        'mov w3,w0', 'mov w0,w19', 'mov x1,x20', 'mov w2,w21',
+        'bl fx_card_port_nvm_read_block_post',
+        'ldp x21,x22,[sp,#32]', 'ldp x19,x20,[sp,#16]', 'ldp x29,x30,[sp],#112', 'ret',
+        'fx_card_nvm_read_block_erased:',
+        'mov w0,#0', 'ldp x21,x22,[sp,#32]', 'ldp x19,x20,[sp,#16]', 'ldp x29,x30,[sp],#112', 'ret',
+        '.p2align 2', 'fx_card_nvm_read_block_original:',
+        f'.inst {int.from_bytes(bytes.fromhex(nvm_guard["read_block_before"]), "little"):#x}',
+        'ldr x16,.L_fx_card_nvm_read_block_tail', 'br x16',
+        '.balign 8', f'.L_fx_card_nvm_read_block_tail: .quad {nvm_guard["read_block_site"] + 4:#x}',
+    ))
     nvm_mask_literals = ', '.join(f'UINT64_C({w:#018x})' for w in nvm_guard['masks'])
+    replay_rows = ',\n    '.join(
+        f'{{{bid:#x}u, {sz:#x}u, (uintptr_t)UINT64_C({ram:#x})}}'
+        for bid, ram, sz in nvm_guard['replay_blocks']
+    )
+    app_sha_bytes = ', '.join(str(b) for b in bytes.fromhex(plan['application_sha256']))
+    nvm_tag6 = firmware_tag(plan['application_sha256'])
+    ram_lo, ram_hi = nor_cpu['ram_range']
     (out / 'card_nvm_guard_port.c').write_text(
         '#include "fenestra_nvm_guard.h"\n'
-        f'static const uint64_t fx_port_nvm_guard_masks[] = {{{nvm_mask_literals}}};\n'
+        '#include "fenestra_nvm_virtual.h"\n'
+        '#include "native_translation_impl.h"\n'
+        'static const uint64_t fx_port_nvm_guard_masks[] = {' + nvm_mask_literals + '};\n'
         'static const FxNvmGuard fx_port_nvm_guard = {\n'
         '    .active = fx_port_nvm_guard_active,\n'
         '    .masks = fx_port_nvm_guard_masks,\n'
         f'    .mask_words = {len(nvm_guard["masks"])}u,\n'
         '    .fail_closed_above = 0u,\n'
         '};\n'
+        'static const FxNvmReplaySpec fx_port_nvm_replay_specs[] = {\n'
+        f'    {replay_rows}\n'
+        '};\n'
+        'static FxNvmVirtualStore fx_port_nvm_store;\n'
+        'static uint64_t fx_port_nvm_now_ms(void) {\n'
+        '    uint64_t ticks = 0u, freq = 0u;\n'
+        '    __asm__ volatile("isb; mrs %0, cntpct_el0; mrs %1, cntfrq_el0" : "=&r"(ticks), "=r"(freq));\n'
+        '    if (!freq || freq > UINT64_MAX / 1000u) return 0u;\n'
+        '    return (ticks / freq) * 1000u + ((ticks % freq) * 1000u) / freq;\n'
+        '}\n'
+        'static int fx_port_nvm_ram_writable(uintptr_t addr, uint32_t bytes) {\n'
+        '    if (!addr || !bytes || addr > UINTPTR_MAX - bytes) return 0;\n'
+        '    for (uint64_t at = (uint64_t)addr; at < (uint64_t)addr + bytes; ) {\n'
+        '        uint64_t par = fx_translation_probe((uintptr_t)at, FX_TRANSLATE_EL1_WRITE);\n'
+        '        uint64_t pa = par & UINT64_C(0x0000fffffffff000);\n'
+        f'        if ((par & 1u) || pa < UINT64_C({ram_lo:#x}) || pa >= UINT64_C({ram_hi:#x})) return 0;\n'
+        '        uint64_t step = 4096u - (at & 4095u);\n'
+        '        if (step > ((uint64_t)addr + bytes) - at) step = ((uint64_t)addr + bytes) - at;\n'
+        '        at += step;\n'
+        '    }\n'
+        '    return 1;\n'
+        '}\n'
+        'static const FxNvmVirtualIO fx_port_nvm_io = {\n'
+        f'    .allocate = (void *(*)(uint32_t, uint32_t))(uintptr_t)UINT64_C({port_cfg["HEAP_ALLOCATE"]:#x}),\n'
+        f'    .release = (void (*)(void *))(uintptr_t)UINT64_C({port_cfg["HEAP_RELEASE"]:#x}),\n'
+        f'    .open = (int32_t (*)(const char *, uint32_t, uint32_t))(uintptr_t)UINT64_C({port_cfg["CARD_OPEN"]:#x}),\n'
+        f'    .read = (uint32_t (*)(int32_t, void *, uint32_t, uint32_t *))(uintptr_t)UINT64_C({port_cfg["CARD_READ"]:#x}),\n'
+        f'    .write = (uint32_t (*)(int32_t, const void *, uint32_t, uint32_t *, void *))(uintptr_t)UINT64_C({port_cfg["CARD_WRITE"]:#x}),\n'
+        f'    .close = (uint32_t (*)(int32_t))(uintptr_t)UINT64_C({port_cfg["CARD_CLOSE"]:#x}),\n'
+        f'    .unlink = (uint32_t (*)(const char *))(uintptr_t)UINT64_C({port_cfg["CARD_UNLINK"]:#x}),\n'
+        f'    .mkdir = (uint32_t (*)(const char *))(uintptr_t)UINT64_C({card_fmt["mkdir"]:#x}),\n'
+        '    .now_ms = fx_port_nvm_now_ms,\n'
+        '    .ram_writable = fx_port_nvm_ram_writable,\n'
+        f"    .drive = '{boot_drive}',\n"
+        f'    .tag6 = "{nvm_tag6}",\n'
+        f'    .target_sha256 = {{{app_sha_bytes}}},\n'
+        '};\n'
+        'void fx_card_port_nvm_on_latch(void) {\n'
+        '    (void)fx_nvm_virtual_activate(&fx_port_nvm_store, &fx_port_nvm_io,\n'
+        '        fx_port_nvm_replay_specs, (uint32_t)(sizeof(fx_port_nvm_replay_specs) / sizeof(fx_port_nvm_replay_specs[0])));\n'
+        '}\n'
+        'void fx_card_port_nvm_poll(uint64_t now_ms, int force_all) {\n'
+        '    if (!now_ms && !force_all) now_ms = fx_port_nvm_now_ms();\n'
+        '    (void)fx_nvm_virtual_poll_flush(&fx_port_nvm_store, now_ms, force_all);\n'
+        '}\n'
+        'void fx_card_port_nvm_clear(void) {\n'
+        '    (void)fx_nvm_virtual_clear(&fx_port_nvm_store,\n'
+        '        fx_port_nvm_replay_specs, (uint32_t)(sizeof(fx_port_nvm_replay_specs) / sizeof(fx_port_nvm_replay_specs[0])));\n'
+        '}\n'
+        'uint32_t fx_card_port_nvm_status(int clearing) {\n'
+        '    return fx_nvm_virtual_status(&fx_port_nvm_store, fx_port_nvm_guard_active(), clearing);\n'
+        '}\n'
         'int fx_card_port_nvm_should_block(uint32_t block_id) {\n'
         '    return fx_nvm_guard_should_block(&fx_port_nvm_guard, block_id);\n'
+        '}\n'
+        'int fx_card_port_nvm_write_schema(uint32_t block_id, const void *desc) {\n'
+        '    if (!fx_nvm_guard_should_block(&fx_port_nvm_guard, block_id)) return 0;\n'
+        '    if (desc) {\n'
+        '        const void *buf = *(const void *const *)desc;\n'
+        '        uint32_t bytes = *(const uint32_t *)((const uint8_t *)desc + 8u);\n'
+        '        (void)fx_nvm_virtual_write(&fx_port_nvm_store, block_id, buf, bytes);\n'
+        '    }\n'
+        '    return 1;\n'
+        '}\n'
+        'int fx_card_port_nvm_write_block(uint32_t block_id, const void *buf, uint32_t bytes) {\n'
+        '    if (!fx_nvm_guard_should_block(&fx_port_nvm_guard, block_id)) return 0;\n'
+        '    (void)fx_nvm_virtual_write(&fx_port_nvm_store, block_id, buf, bytes);\n'
+        '    return 1;\n'
+        '}\n'
+        'int fx_card_port_nvm_erase_block(uint32_t block_id) {\n'
+        '    if (!fx_nvm_guard_should_block(&fx_port_nvm_guard, block_id)) return 0;\n'
+        '    (void)fx_nvm_virtual_erase(&fx_port_nvm_store, block_id);\n'
+        '    return 1;\n'
+        '}\n'
+        'int fx_card_port_nvm_read_pre(uint32_t block_id) {\n'
+        '    if (!fx_nvm_guard_should_block(&fx_port_nvm_guard, block_id)) return 0;\n'
+        '    return fx_nvm_virtual_is_erased(&fx_port_nvm_store, block_id);\n'
+        '}\n'
+        'uint32_t fx_card_port_nvm_read_schema_post(uint32_t block_id, void *desc, uint32_t orig_res) {\n'
+        '    if (!fx_nvm_guard_should_block(&fx_port_nvm_guard, block_id) || !desc) return orig_res;\n'
+        '    void *buf = *(void *const *)desc;\n'
+        '    uint32_t bytes = *(const uint32_t *)((const uint8_t *)desc + 8u);\n'
+        '    return fx_nvm_virtual_read(&fx_port_nvm_store, block_id, buf, bytes) ? 1u : orig_res;\n'
+        '}\n'
+        'uint32_t fx_card_port_nvm_read_block_post(uint32_t block_id, void *buf, uint32_t bytes, uint32_t orig_res) {\n'
+        '    if (!fx_nvm_guard_should_block(&fx_port_nvm_guard, block_id) || !buf) return orig_res;\n'
+        '    return fx_nvm_virtual_read(&fx_port_nvm_store, block_id, buf, bytes) ? 1u : orig_res;\n'
         '}\n',
         encoding='ascii',
     )
@@ -806,7 +940,7 @@ def build_port(target, firmware, core_dir, destination, *, native_capture=True, 
         out, 'port',
         (source, 'src/card_boot_native.c', 'src/card_port_install.c',
          'src/card_safe_format.c', safe_fmt_port, 'src/nvm_guard.c', nvm_guard_port),
-        defines=(f'FX_CARD_PORT_ATTACH={desc["card_port_attach"]}',),
+        defines=(f'FX_CARD_PORT_ATTACH={desc["card_port_attach"]}', 'FX_CARD_PORT_INPUTS=1'),
     )
     all_port_objs = [*port_c_objs, *objects]
     iat_src, imported_core_syms = build_port_iat_source(out, core['exports'], all_port_objs)
@@ -890,6 +1024,7 @@ def build_port(target, firmware, core_dir, destination, *, native_capture=True, 
         nor_global_solid=True,
         safe_format_protection=True,
         nvm_persistence_guard=True,
+        nvm_virtual_persistence=True,
     )
     (out / 'build.json').write_text(json.dumps(report, indent=2) + '\n', encoding='ascii')
     return report

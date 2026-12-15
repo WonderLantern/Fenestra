@@ -2,6 +2,9 @@
 #include "fenestra_hooks.h"
 #include "fenestra_memory.h"
 #include "native_translation_impl.h"
+#ifdef FX_UNIVERSAL_CORE
+#include "fenestra_core_port.h"
+#endif
 
 #if defined(__aarch64__)
 static inline void cpu_yield(void){__asm__ volatile("yield":::"memory");}
@@ -33,6 +36,12 @@ static inline void cpu_daif_restore(uint64_t daif){(void)daif;}
 
 static FxNorCpuNativeState *state(void) {
     FxHookRegistry *r=fx_native_hooks();return r?&r->nor_cpu:NULL;
+}
+FxNativeL3Pool *fx_native_mmu_l3_pool(void) {
+    FxNorCpuNativeState *s=state();
+    if(!s)return NULL;
+    if(!s->l3_pool.max_tables)fx_native_l3_pool_init(&s->l3_pool,FX_MMU_L3_DEFAULT_MAX_TABLES);
+    return &s->l3_pool;
 }
 static void ensure_spinlock_ready(FxNorCpuNativeState *s) {
     if(atomic_load_explicit(&s->enabled,memory_order_acquire)==2u)return;
@@ -189,19 +198,10 @@ static FxResult native_snapshot(void *context,FxResult (*body)(void *),void *arg
 }
 static FxResult roots(void *context,uint64_t *out,uint32_t capacity,uint32_t *required) {
     const FxNorCpuNativeProfile *p=context;const FxNativeMmuContext *m=p->mmu;
-    /* Unified deduplicated 1..4 root collection including m->root (P0-13). */
-    uint64_t unique[4]={m->root,0u,0u,0u};
-    uint32_t count=1u;
-    if(!unique[0] || (unique[0]&4095u))return FX_STATE;
-    if(m->private_roots) {
-        for(uint32_t i=0u;i<3u;++i) {
-            uint64_t r=m->roots[i];
-            if(!r || (r&4095u))return FX_STATE;
-            uint32_t seen=0u;
-            for(uint32_t j=0u;j<count;++j)if(unique[j]==r)seen=1u;
-            if(!seen)unique[count++]=r;
-        }
-    }
+    uint64_t unique[FX_NOR_CPU_MAX_ROOTS];
+    uint32_t count=0u;
+    FxResult r=fx_native_mmu_collect_roots_locked(m,unique,&count);
+    if(r!=FX_OK)return r;
     *required=count;
     if(capacity<count)return FX_BUDGET;
     if(!out)return FX_ARGUMENT;
@@ -252,6 +252,8 @@ static FxResult read_page(void *context,uint64_t va,void *destination,uint32_t b
 static uint32_t free_tables(void *context) {
     const FxNorCpuNativeProfile *p=context;
     if(!p || !p->mmu)return 0u;
+    FxNativeL3Pool *pool=fx_native_mmu_l3_pool();
+    if(pool)return fx_native_l3_pool_available(pool);
     uint32_t total=fx_native_mmu_view_pages(p->mmu),free_count=0u;
     for(uint32_t i=0u;i<total;++i) {
         if(!(p->mmu->allocated[i>>3u]&(1u<<(i&7u))))++free_count;
@@ -264,6 +266,53 @@ static FxResult physical(void *context,uintptr_t address,uint64_t *out) {
     if((par&1u) || (address&4095u) || pa<p->ram_begin || pa>=p->ram_end || FX_NOR_CPU_PAGE>p->ram_end-pa)return FX_CAPABILITY;
     *out=pa;return FX_OK;
 }
+static FxResult prepare_tables(void *context,uint32_t need_tables,
+    void *(*alloc_fn)(uint32_t,uint32_t),void (*free_fn)(void *)) {
+    FxNativeL3Pool *pool=fx_native_mmu_l3_pool();
+    if(!pool || !need_tables)return FX_OK;
+    return fx_native_l3_pool_ensure(pool,need_tables,alloc_fn,free_fn,physical,context);
+}
+static int is_ddr_pa(void *context,uint64_t pa,uint32_t bytes) {
+    const FxNorCpuNativeProfile *p=context;
+    if(!p || !bytes || p->ram_end<=p->ram_begin)return 0;
+    return pa>=p->ram_begin && pa<p->ram_end && (uint64_t)bytes<=p->ram_end-pa;
+}
+static FxResult patch_ddr(void *context,uint64_t va,uint64_t pa,const void *src,uint32_t bytes) {
+    const FxNorCpuNativeProfile *p=context;
+    if(!p || !is_ddr_pa(context,pa,bytes))return FX_CAPABILITY;
+    FxNativeMmuGeometry geo;
+    FxResult gr=fx_native_mmu_geometry(&geo);
+    if(gr!=FX_OK)return gr;
+    return fx_native_mmu_patch_ddr_in_place(p->mmu,fx_native_mmu_l3_pool(),&geo,
+        va,pa,src,bytes,NULL,NULL,p->invalidate);
+}
+static FxResult query_pte(void *context,uint64_t root,uint64_t va,uint64_t *pte_out) {
+    const FxNorCpuNativeProfile *p=context;
+    if(!p || !p->mmu || !pte_out)return FX_ARGUMENT;
+    FxNativeMmuGeometry geo;
+    FxResult gr=fx_native_mmu_geometry(&geo);
+    if(gr!=FX_OK)return gr;
+    uint64_t *ptr=NULL;
+    FxResult wr=fx_native_mmu_walk_locked(p->mmu,fx_native_mmu_l3_pool(),&geo,
+        root,va,NULL,NULL,&ptr,NULL,NULL);
+    if(wr!=FX_OK)return wr;
+    *pte_out=*ptr;
+    return FX_OK;
+}
+static FxResult map_pte(void *context,uint64_t root,uint64_t va,uint64_t pa,uint64_t pte_attrs) {
+    const FxNorCpuNativeProfile *p=context;
+    FxNativeL3Pool *pool=fx_native_mmu_l3_pool();
+    if(!p || !p->mmu || !pool || (pa&4095u))return FX_ARGUMENT;
+    FxNativeMmuGeometry geo;
+    FxResult gr=fx_native_mmu_geometry(&geo);
+    if(gr!=FX_OK)return gr;
+    uint64_t *pte=NULL;
+    FxResult er=fx_native_mmu_ensure_l3_locked(p->mmu,pool,&geo,root,va,0,NULL,NULL,p->invalidate,&pte);
+    if(er!=FX_OK)return er;
+    uint64_t attrs=pte_attrs & ~(FX_MMU_PA_MASK | UINT64_C(3) | (UINT64_C(1) << 52u));
+    fx_native_mmu_write_pte_locked(pte,attrs | (pa & FX_MMU_PA_MASK) | UINT64_C(3));
+    return FX_OK;
+}
 static FxResult map(void *context,uint64_t root,uint64_t va,uint64_t pa,uint32_t attributes) {
     const FxNorCpuNativeProfile *p=context;FxNativeMmuContext v;
     FxResult result=view(p,root,&v);if(result!=FX_OK)return result;
@@ -271,7 +320,22 @@ static FxResult map(void *context,uint64_t root,uint64_t va,uint64_t pa,uint32_t
     memcpy(p->mmu->allocated,v.allocated,sizeof(v.allocated));return code?FX_IO:FX_OK;
 }
 static FxResult unmap(void *context,uint64_t root,uint64_t va) {
-    const FxNorCpuNativeProfile *p=context;FxNativeMmuContext v;
+    const FxNorCpuNativeProfile *p=context;
+    FxNativeL3Pool *pool=fx_native_mmu_l3_pool();
+    if(p && p->mmu && pool && pool->total_tables) {
+        FxNativeMmuGeometry geo;
+        if(fx_native_mmu_geometry(&geo)==FX_OK) {
+            uint64_t *pte=NULL;
+            FxResult er=fx_native_mmu_ensure_l3_locked(p->mmu,pool,&geo,root,va,0,NULL,NULL,p->invalidate,&pte);
+            if(er==FX_OK) {
+                fx_native_mmu_write_pte_locked(pte,0u);
+                cpu_dsb_ishst();
+                return FX_OK;
+            }
+            if(er!=FX_CAPABILITY)return er;
+        }
+    }
+    FxNativeMmuContext v;
     FxResult result=view(p,root,&v);if(result!=FX_OK)return result;
     int32_t code=p->unmap(&v,va,FX_NOR_CPU_PAGE,1u,-1);
     memcpy(p->mmu->allocated,v.allocated,sizeof(v.allocated));cpu_dsb_ishst();return code?FX_IO:FX_OK;
@@ -290,27 +354,81 @@ static FxResult sync(void *context,uintptr_t ram,uint32_t bytes,uint32_t instruc
 static int overlaps(uint64_t a,uint64_t an,uint64_t b,uint64_t bn) {
     return an && bn && a<b+bn && b<a+an;
 }
+static int range_is_ddr_backed(const FxNorCpuNativeProfile *p,uint64_t va,uint32_t bytes) {
+    if(!p || !bytes || p->ram_end<=p->ram_begin || va>UINT64_MAX-bytes)return 0;
+#if defined(__aarch64__)
+    for(uint64_t at=va;at<va+bytes;) {
+        uint64_t par=fx_translation_probe((uintptr_t)at,FX_TRANSLATE_EL1_READ);
+        uint64_t pa=par&FX_MMU_PA_MASK;
+        if((par&1u) || pa<p->ram_begin || pa>=p->ram_end || FX_NOR_CPU_PAGE>p->ram_end-pa)return 0;
+        uint64_t step=FX_NOR_CPU_PAGE-(at&(FX_NOR_CPU_PAGE-1u));
+        if(step>(va+bytes)-at)step=(va+bytes)-at;
+        at+=step;
+    }
+    return 1;
+#else
+    (void)va;
+    return 0;
+#endif
+}
+static FxResult check_protected_and_self(const FxNorCpuNativeProfile *p,uint64_t va,uint32_t bytes,int page_round) {
+    uint64_t chk_va=va;
+    uint32_t chk_len=bytes;
+    if(page_round) {
+        if(va>UINT64_MAX-bytes-(FX_NOR_CPU_PAGE-1u))return FX_CAPABILITY;
+        uint64_t first=va&~UINT64_C(4095);
+        uint64_t end=(va+bytes+4095u)&~UINT64_C(4095);
+        if(end<first || end-first>UINT32_MAX)return FX_CAPABILITY;
+        chk_va=first;
+        chk_len=(uint32_t)(end-first);
+    }
+    for(uint32_t i=0u;i<p->protected_count;++i) {
+        const FxNorCpuRange *r=p->protected_ranges+i;
+        if(r->end>r->begin && overlaps(chk_va,chk_len,r->begin,r->end-r->begin))return FX_CAPABILITY;
+    }
+    uint64_t stack_page=((uint64_t)(uintptr_t)&va)&~UINT64_C(4095);
+    if(overlaps(chk_va,chk_len,stack_page,FX_NOR_CPU_PAGE))return FX_CAPABILITY;
+    if(overlaps(chk_va,chk_len,(uint64_t)(uintptr_t)p,sizeof(*p)))return FX_CAPABILITY;
+    FxNorCpuNativeState *s=state();
+    if(s && overlaps(chk_va,chk_len,(uint64_t)(uintptr_t)s,sizeof(*s)))return FX_CAPABILITY;
+    return FX_OK;
+}
 static FxResult target(void *context,uint64_t va,uint32_t bytes) {
     const FxNorCpuNativeProfile *p=context;
     if(!p || !bytes || va>UINT64_MAX-bytes)return FX_CAPABILITY;
     if(va<p->code_begin || p->code_end<=p->code_begin || va+bytes>p->code_end)return FX_CAPABILITY;
-    uint64_t first=va&~UINT64_C(4095);
-    uint64_t end=(va+bytes+4095u)&~UINT64_C(4095);
-    if(end<first || end-first>UINT32_MAX)return FX_CAPABILITY;
-    uint32_t page_span=(uint32_t)(end-first);
-    for(uint32_t i=0u;i<p->protected_count;++i) {
-        const FxNorCpuRange *r=p->protected_ranges+i;
-        if(r->end>r->begin && overlaps(first,page_span,r->begin,r->end-r->begin))return FX_CAPABILITY;
+    /* DDR-backed .text/cave patches in-place at exact byte granularity so a
+     * .nor patch can coexist on the same 4 KiB page as a Fenestra hook (SL-06).
+     * True SPI NOR shadow pages swap whole 4 KiB pages and remain page-guarded. */
+    int ddr=range_is_ddr_backed(p,va,bytes);
+    return check_protected_and_self(p,va,bytes,!ddr);
+}
+static FxResult target_live_data(void *context,uint64_t va,uint32_t bytes) {
+    const FxNorCpuNativeProfile *p=context;
+    if(!p || !bytes || va>UINT64_MAX-bytes || p->ram_end<=p->ram_begin)return FX_CAPABILITY;
+    if(va<p->ram_begin || va>=p->ram_end || (uint64_t)bytes>p->ram_end-va)return FX_CAPABILITY;
+#ifdef FX_UNIVERSAL_CORE
+    {
+        FxImageBounds img={0};
+        fx_core_image_bounds(&img);
+        if(img.core_rx_end>img.core_rx_begin && overlaps(va,bytes,img.core_rx_begin,img.core_rx_end-img.core_rx_begin))return FX_CAPABILITY;
+        if(img.core_rw_end>img.core_rw_begin && overlaps(va,bytes,img.core_rw_begin,img.core_rw_end-img.core_rw_begin))return FX_CAPABILITY;
+        if(img.port_rx_end>img.port_rx_begin && overlaps(va,bytes,img.port_rx_begin,img.port_rx_end-img.port_rx_begin))return FX_CAPABILITY;
+        if(img.port_rw_end>img.port_rw_begin && overlaps(va,bytes,img.port_rw_begin,img.port_rw_end-img.port_rw_begin))return FX_CAPABILITY;
     }
-    uint64_t stack_page=((uint64_t)(uintptr_t)&va)&~UINT64_C(4095);
-    if(overlaps(first,page_span,stack_page,FX_NOR_CPU_PAGE))return FX_CAPABILITY;
-    if(overlaps(first,page_span,(uint64_t)(uintptr_t)p,sizeof(*p)))return FX_CAPABILITY;
-    FxNorCpuNativeState *s=state();
-    if(s && overlaps(first,page_span,(uint64_t)(uintptr_t)s,sizeof(*s)))return FX_CAPABILITY;
-    return FX_OK;
+#endif
+    if(p->mmu && overlaps(va,bytes,(uint64_t)(uintptr_t)p->mmu,sizeof(*p->mmu)))return FX_CAPABILITY;
+    if(p->mmu && p->mmu->root && overlaps(va,bytes,(uint64_t)p->mmu->root,FX_NOR_CPU_PAGE))return FX_CAPABILITY;
+    if(p->mmu && p->mmu->pool) {
+        uint64_t pbytes=(uint64_t)(p->mmu->pages?p->mmu->pages:160u)*FX_NOR_CPU_PAGE;
+        if(overlaps(va,bytes,(uint64_t)p->mmu->pool,pbytes))return FX_CAPABILITY;
+    }
+    return check_protected_and_self(p,va,bytes,0);
 }
 FxNorCpuPort fx_native_nor_cpu_port(const FxNorCpuNativeProfile *p) {
-    return (FxNorCpuPort){(void *)p,roots,query,read_page,physical,unmap,map,sync,native_snapshot,native_transaction,target,free_tables};
+    return (FxNorCpuPort){(void *)p,roots,query,read_page,physical,unmap,map,sync,
+        native_snapshot,native_transaction,target,free_tables,
+        prepare_tables,is_ddr_pa,patch_ddr,target_live_data,query_pte,map_pte};
 }
 FxNorCpuPort fx_native_nor_cpu_make_port(const void *p) {
     return fx_native_nor_cpu_port((const FxNorCpuNativeProfile *)p);

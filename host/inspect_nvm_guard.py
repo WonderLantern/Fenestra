@@ -1,4 +1,4 @@
-"""Pinned internal-NVM DataService writer/eraser preimage and block-mask checks."""
+"""Pinned internal-NVM DataService reader/writer/eraser preimage and block-table checks."""
 from __future__ import annotations
 
 import struct
@@ -13,9 +13,15 @@ SPECS = {
         write_schema_site=0x40f82b60,
         write_schema_before='ff8302d1',
         write_schema_sig='ff8302d1f63b00f9f55308a9f37b09a9',
+        read_schema_site=0x40f82a78,
+        read_schema_before='ff4302d1',
+        read_schema_sig='ff4302d1f63300f9f55307a9f37b08a9',
         write_block_site=0x40f82168,
         write_block_before='ff8302d1',
         write_block_sig='ff8302d1f83300f9f75b07a9f55308a9',
+        read_block_site=0x40f8283c,
+        read_block_before='f80f1cf8',
+        read_block_sig='f80f1cf8f75b01a9f55302a9f37b03a9',
         erase_block_site=0x40f82c34,
         erase_block_before='ff0301d1',
         erase_block_sig='ff0301d1f41300f9f37b03a9f303002a',
@@ -27,9 +33,15 @@ SPECS = {
         write_schema_site=0x40d7173c,
         write_schema_before='ff8302d1',
         write_schema_sig='ff8302d1f63b00f9f55308a9f37b09a9',
+        read_schema_site=0x40d71654,
+        read_schema_before='ff4302d1',
+        read_schema_sig='ff4302d1f63300f9f55307a9f37b08a9',
         write_block_site=0x40d71268,
         write_block_before='ff4302d1',
         write_block_sig='ff4302d1f63300f9f55307a9f37b08a9',
+        read_block_site=0x40d71418,
+        read_block_before='f80f1cf8',
+        read_block_sig='f80f1cf8f75b01a9f55302a9f37b03a9',
         erase_block_site=0x40d71810,
         erase_block_before='ff0301d1',
         erase_block_sig='ff0301d1f41300f9f37b03a9f303002a',
@@ -61,7 +73,7 @@ def inspect_nvm_guard(target: str, original: bytes) -> dict:
     if target not in SPECS:
         raise ValueError(f'no NVM persistence guard spec for target {target!r}')
     spec = dict(SPECS[target])
-    for prefix in ('write_schema', 'write_block', 'erase_block'):
+    for prefix in ('write_schema', 'read_schema', 'write_block', 'read_block', 'erase_block'):
         addr = spec[f'{prefix}_site']
         want4 = bytes.fromhex(spec[f'{prefix}_before'])
         want16 = bytes.fromhex(spec[f'{prefix}_sig'])
@@ -76,14 +88,19 @@ def inspect_nvm_guard(target: str, original: bytes) -> dict:
     count = spec['block_table_count']
     if tbl_off < 0 or tbl_off + count * 0x20 > len(original):
         raise ValueError(f'{target} DataService block table exceeds image bounds')
-    observed = set()
+    observed: dict[int, tuple[int, int]] = {}
     for i in range(count):
         bid, ram, size, _meta = struct.unpack_from('<QQQQ', original, tbl_off + i * 0x20)
         if bid == 0 and ram == 0:
             continue
-        if not (0 < bid < MAX_BLOCK_ID) or size == 0:
+        if not (0 < bid < MAX_BLOCK_ID) or size == 0 or ram == 0:
             raise ValueError(f'{target} unexpected DataService NVM entry [{i:#x}]: bid={bid:#x} ram={ram:#x} size={size:#x}')
-        observed.add(bid)
+        prev = observed.get(bid)
+        if prev is not None and prev != (ram, size):
+            raise ValueError(
+                f'{target} inconsistent DataService RAM mapping for bid={bid:#x}: {prev} vs {(ram, size)}'
+            )
+        observed[bid] = (ram, size)
     expected = tuple(sorted(spec['block_ids']))
     if tuple(sorted(observed)) != expected:
         raise ValueError(
@@ -94,4 +111,5 @@ def inspect_nvm_guard(target: str, original: bytes) -> dict:
     spec['masks'] = masks
     spec['mask_lo'] = masks[0]
     spec['mask_hi'] = masks[1]
+    spec['replay_blocks'] = tuple((bid, observed[bid][0], observed[bid][1]) for bid in expected)
     return spec

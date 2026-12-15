@@ -27,8 +27,20 @@ typedef struct {
     FxResult (*target)(void *,uint64_t va,uint32_t bytes);
     /* Optional: reports free MMU L3 table pool pages before splitting 2 MiB blocks. */
     uint32_t (*free_tables)(void *);
+    /* Optional Wave 2 (SL-06) unified MMU v2 hooks:
+     * - prepare_tables: pre-allocates DDR L3 page tables OUTSIDE IRQ-off/spinlock.
+     * - is_ddr_pa: returns 1 if [pa, pa+bytes) is DDR-backed (eligible for in-place patch).
+     * - patch_ddr: patches exact bytes into DDR physical page under transaction().
+     * - target_live_data: validates live DDR .data target range [va, va+bytes).
+     * - query_pte / map_pte: exact 64-bit L3 PTE query & write backed by FxNativeL3Pool. */
+    FxResult (*prepare_tables)(void *,uint32_t need_tables,void *(*alloc_fn)(uint32_t,uint32_t),void (*free_fn)(void *));
+    int (*is_ddr_pa)(void *,uint64_t pa,uint32_t bytes);
+    FxResult (*patch_ddr)(void *,uint64_t va,uint64_t pa,const void *src,uint32_t bytes);
+    FxResult (*target_live_data)(void *,uint64_t va,uint32_t bytes);
+    FxResult (*query_pte)(void *,uint64_t root,uint64_t va,uint64_t *pte_out);
+    FxResult (*map_pte)(void *,uint64_t root,uint64_t va,uint64_t pa,uint64_t pte_attrs);
 } FxNorCpuPort;
-typedef struct {uint64_t physical;uint32_t attributes,touched;} FxNorCpuOld;
+typedef struct {uint64_t physical,pte_attrs;uint32_t attributes,touched,has_pte,reserved;} FxNorCpuOld;
 typedef struct {uint64_t physical;} FxNorCpuPage;
 typedef struct {
     FxNorCpuPort port;FxOverlayMemory memory;FxOverlayAllocation allocation;

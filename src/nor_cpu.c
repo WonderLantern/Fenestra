@@ -58,6 +58,13 @@ static FxResult prepare_snapshot(void *context) {
         FxNorCpuOld *old=j->old+(uint64_t)r*j->pages+i;
         result=page_query(j,r,i,&old->physical,&old->attributes);if(result!=FX_OK)return result;
         if(old->physical&4095u)return FX_INTEGRITY;
+        old->has_pte=0u;old->pte_attrs=0u;
+        if(j->port.query_pte) {
+            uint64_t raw_pte=0u;
+            if(j->port.query_pte(j->port.context,j->roots[r],ctx->address,&raw_pte)==FX_OK) {
+                old->pte_attrs=raw_pte;old->has_pte=1u;
+            }
+        }
         /* One shared VA must have identical original bytes across all roots.
          * Differing permissions are preserved per root. */
         if(r && old->physical!=j->old[i].physical)return FX_STALE;
@@ -97,24 +104,30 @@ FxResult fx_nor_cpu_step(FxNorCpuImage *j,uint32_t budget) {
     if(memcmp(digest,j->expected,32u)){j->phase=FX_NOR_CPU_FAILED;return j->error=FX_INTEGRITY;}
     j->phase=FX_NOR_CPU_READY;return FX_OK;
 }
-static FxResult exchange(FxNorCpuImage *j,uint32_t root,uint32_t page,uint64_t pa,uint32_t attributes) {
+static FxResult map_one(FxNorCpuImage *j,uint32_t root,uint32_t page,uint64_t pa,const FxNorCpuOld *old) {
+    uint64_t va=j->page_address+(uint64_t)page*FX_NOR_CPU_PAGE;
+    if(j->port.map_pte && old->has_pte)
+        return j->port.map_pte(j->port.context,j->roots[root],va,pa,old->pte_attrs);
+    return j->port.map(j->port.context,j->roots[root],va,pa,old->attributes);
+}
+static FxResult exchange(FxNorCpuImage *j,uint32_t root,uint32_t page,uint64_t pa,const FxNorCpuOld *old) {
     uint64_t va=j->page_address+(uint64_t)page*FX_NOR_CPU_PAGE;
     FxResult result=j->port.unmap(j->port.context,j->roots[root],va);
     if(result!=FX_OK)return result;
     result=j->port.sync(j->port.context,0u,0u,0u);if(result!=FX_OK)return result;
-    return j->port.map(j->port.context,j->roots[root],va,pa,attributes);
+    return map_one(j,root,page,pa,old);
 }
-static FxResult rollback_entry(FxNorCpuImage *j,uint32_t root,uint32_t page,uint64_t wanted,uint32_t attributes) {
+static FxResult rollback_entry(FxNorCpuImage *j,uint32_t root,uint32_t page,uint64_t wanted,const FxNorCpuOld *old) {
     uint64_t pa=0u;uint32_t cur_attr=0u;
     FxResult query=page_query(j,root,page,&pa,&cur_attr);
     if(query==FX_OK) {
-        if(pa==wanted && cur_attr==attributes)return FX_OK;
-        return exchange(j,root,page,wanted,attributes);
+        if(pa==wanted && cur_attr==old->attributes)return FX_OK;
+        return exchange(j,root,page,wanted,old);
     }
     if(query==FX_EMPTY) {
         FxResult synced=j->port.sync(j->port.context,0u,0u,0u);
         if(synced!=FX_OK)return synced;
-        return j->port.map(j->port.context,j->roots[root],j->page_address+(uint64_t)page*FX_NOR_CPU_PAGE,wanted,attributes);
+        return map_one(j,root,page,wanted,old);
     }
     return query;
 }
@@ -164,7 +177,7 @@ static FxResult transaction(void *context) {
             FxResult q=page_query(j,r,i,&pa,&attr);
             if(q==FX_OK && pa==wanted && attr==old->attributes)continue;
             if(q!=FX_EMPTY){result=q==FX_OK?FX_STALE:q;break;}
-            result=j->port.map(j->port.context,j->roots[r],j->page_address+(uint64_t)i*FX_NOR_CPU_PAGE,wanted,old->attributes);
+            result=map_one(j,r,i,wanted,old);
             if(result!=FX_OK)break;
         }
     }
@@ -173,7 +186,7 @@ static FxResult transaction(void *context) {
         for(uint32_t r=j->root_count;r>0u;--r)for(uint32_t i=j->pages;i>0u;--i) {
             FxNorCpuOld *old=j->old+(uint64_t)(r-1u)*j->pages+i-1u;if(!old->touched)continue;
             uint64_t wanted=restoring?j->page[i-1u].physical:old->physical;
-            FxResult rollback=rollback_entry(j,r-1u,i-1u,wanted,old->attributes);
+            FxResult rollback=rollback_entry(j,r-1u,i-1u,wanted,old);
             if(rollback!=FX_OK && j->rollback_error==FX_OK)j->rollback_error=rollback;
         }
         FxResult synced=j->port.sync(j->port.context,0u,0u,1u);

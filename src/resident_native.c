@@ -86,110 +86,81 @@ FxResult fx_native_resident_protect(void *context, FxPlatformOwner *o, uint8_t *
     }
 
     FxNativeMmuContext *source = (void *)(uintptr_t)binding->address;
-    uintptr_t roots[4] = {source->root, 0u, 0u, 0u};
-    uint32_t count = 1u;
-    if (source->private_roots)
-        for (uint32_t i = 0u; i < 3u; ++i) {
-            uint32_t seen = 0u;
-            for (uint32_t j = 0u; j < count; ++j)
-                if (roots[j] == source->roots[i])
-                    seen = 1u;
-            if (!seen)
-                roots[count++] = source->roots[i];
-        }
     for (uint32_t at = 0u; at < bytes && result == FX_OK; at += 4096u) {
+        FxNativeMmuContext view = *source;
+        uint64_t tok = 0u;
+#if defined(__aarch64__)
+        if (spin_try && spin_unlock)
+            tok = fx_native_mmu_lock_enter((int32_t (*)(void *))spin_try, source, &view);
+#endif
+        view = *source;
+        uint8_t before_alloc[sizeof(source->allocated)];
+        memcpy(before_alloc, view.allocated, sizeof(before_alloc));
+        uint64_t roots[FX_NOR_CPU_MAX_ROOTS];
+        uint32_t count = 0u;
         uint64_t first_pa = 0u;
-        uint32_t saved_old[4] = {0u, 0u, 0u, 0u};
+        uint32_t saved_old[FX_NOR_CPU_MAX_ROOTS] = {0u};
         uint32_t modified = 0u;
-        for (uint32_t i = 0u; i < count; ++i) {
-            if (!roots[i] || (roots[i] & 4095u)) {
-                result = FX_STATE;
-                break;
-            }
-            FxNativeMmuContext view = *source;
-            view.root = roots[i];
+        FxResult page_err = (tok >> 63) ? FX_IO : fx_native_mmu_collect_roots_locked(source, roots, &count);
+        for (uint32_t i = 0u; i < count && page_err == FX_OK; ++i) {
+            view.root = (uintptr_t)roots[i];
             view.private_roots = 0u;
             view.pages = fx_native_mmu_view_pages(source);
-            uint64_t tok = 0u;
-#if defined(__aarch64__)
-            if (spin_try && spin_unlock)
-                tok = fx_native_mmu_lock_enter((int32_t (*)(void *))spin_try, source, &view);
-#endif
-            uint8_t before_alloc[sizeof(source->allocated)];
-            memcpy(before_alloc, view.allocated, sizeof(before_alloc));
             uint64_t pa = 0u;
             uint32_t old = 0u, wanted = 0u, actual = 0u;
-            int32_t status = (tok >> 63) ? (int32_t)(int64_t)tok : 0;
-            FxResult step_err = FX_OK;
-            if (!status) {
-                if (((int32_t (*)(void *, uint64_t, uint64_t *, int32_t))translate)(&view, (uintptr_t)memory + at,
-                                                                                    &pa, -1) ||
-                    ((int32_t (*)(void *, uint64_t, uint32_t *, int32_t))attributes)(
-                        &view, (uintptr_t)memory + at, &old, -1) ||
-                    (i && pa != first_pa)) {
-                    step_err = FX_INTEGRITY;
-                } else {
-                    first_pa = pa;
-                    saved_old[i] = old;
-                    wanted = (old & ~3u) | ((flags & FX_WRITE) ? 0u : 1u) | ((flags & FX_EXECUTE) ? 2u : 0u);
-                    status = ((int32_t (*)(void *, uint64_t, uint64_t, uint32_t, uint32_t, int32_t))protect)(
-                        &view, (uintptr_t)memory + at, 4096u, wanted, 0u, -1);
-                    if (!status) {
-                        if (((int32_t (*)(void *, uint64_t, uint32_t *, int32_t))attributes)(
-                                &view, (uintptr_t)memory + at, &actual, -1) ||
-                            actual != wanted)
-                            step_err = FX_IO;
-                    } else {
-                        step_err = FX_IO;
-                    }
-                }
+            if (((int32_t (*)(void *, uint64_t, uint64_t *, int32_t))translate)(&view, (uintptr_t)memory + at,
+                                                                                &pa, -1) ||
+                ((int32_t (*)(void *, uint64_t, uint32_t *, int32_t))attributes)(
+                    &view, (uintptr_t)memory + at, &old, -1) ||
+                (i && pa != first_pa)) {
+                page_err = FX_INTEGRITY;
             } else {
-                step_err = FX_IO;
-            }
-#if defined(__aarch64__)
-            if (tok && !(tok >> 63)) {
-                int64_t ur = fx_native_mmu_lock_leave(tok, (int32_t (*)(void *))spin_unlock, source, &view);
-                if (step_err == FX_OK && ur) step_err = FX_IO;
-            } else if (!tok) {
-                for (uint32_t k = 0u; k < sizeof(source->allocated); ++k) {
-                    uint8_t added = (uint8_t)(view.allocated[k] & ~before_alloc[k]);
-                    if (added) source->allocated[k] |= added;
+                first_pa = pa;
+                saved_old[i] = old;
+                wanted = (old & ~3u) | ((flags & FX_WRITE) ? 0u : 1u) | ((flags & FX_EXECUTE) ? 2u : 0u);
+                int32_t status = ((int32_t (*)(void *, uint64_t, uint64_t, uint32_t, uint32_t, int32_t))protect)(
+                    &view, (uintptr_t)memory + at, 4096u, wanted, 0u, -1);
+                if (!status) {
+                    if (((int32_t (*)(void *, uint64_t, uint32_t *, int32_t))attributes)(
+                            &view, (uintptr_t)memory + at, &actual, -1) ||
+                        actual != wanted)
+                        page_err = FX_IO;
+                } else {
+                    page_err = FX_IO;
                 }
             }
-#else
-            (void)spin_try; (void)spin_unlock; (void)tok;
+            if (page_err == FX_OK)
+                modified = i + 1u;
+        }
+        /* Best-effort rollback of earlier roots on this page while still holding MMU lock. */
+        if (page_err != FX_OK && modified) {
+            for (uint32_t i = 0u; i < modified; ++i) {
+                view.root = (uintptr_t)roots[i];
+                view.private_roots = 0u;
+                view.pages = fx_native_mmu_view_pages(source);
+                (void)((int32_t (*)(void *, uint64_t, uint64_t, uint32_t, uint32_t, int32_t))protect)(
+                    &view, (uintptr_t)memory + at, 4096u, saved_old[i], 0u, -1);
+            }
+        }
+#if defined(__aarch64__)
+        if (tok && !(tok >> 63)) {
+            int64_t ur = fx_native_mmu_lock_leave(tok, (int32_t (*)(void *))spin_unlock, source, &view);
+            if (page_err == FX_OK && ur) page_err = FX_IO;
+        } else if (!tok) {
             for (uint32_t k = 0u; k < sizeof(source->allocated); ++k) {
                 uint8_t added = (uint8_t)(view.allocated[k] & ~before_alloc[k]);
                 if (added) source->allocated[k] |= added;
             }
-#endif
-            if (step_err != FX_OK) {
-                result = step_err;
-                break;
-            }
-            modified = i + 1u;
         }
-        /* Best-effort rollback of earlier roots on this page if a later root failed. */
-        if (result != FX_OK && modified) {
-            for (uint32_t i = 0u; i < modified; ++i) {
-                FxNativeMmuContext view = *source;
-                view.root = roots[i];
-                view.private_roots = 0u;
-                view.pages = fx_native_mmu_view_pages(source);
-                uint64_t tok = 0u;
-#if defined(__aarch64__)
-                if (spin_try && spin_unlock)
-                    tok = fx_native_mmu_lock_enter((int32_t (*)(void *))spin_try, source, &view);
-#endif
-                if (!(tok >> 63))
-                    (void)((int32_t (*)(void *, uint64_t, uint64_t, uint32_t, uint32_t, int32_t))protect)(
-                        &view, (uintptr_t)memory + at, 4096u, saved_old[i], 0u, -1);
-#if defined(__aarch64__)
-                if (tok && !(tok >> 63))
-                    (void)fx_native_mmu_lock_leave(tok, (int32_t (*)(void *))spin_unlock, source, &view);
-#endif
-            }
+#else
+        (void)spin_try; (void)spin_unlock; (void)tok;
+        for (uint32_t k = 0u; k < sizeof(source->allocated); ++k) {
+            uint8_t added = (uint8_t)(view.allocated[k] & ~before_alloc[k]);
+            if (added) source->allocated[k] |= added;
         }
+#endif
+        if (page_err != FX_OK)
+            result = page_err;
     }
     ((void (*)(void))invalidate)();
 #if defined(__aarch64__)

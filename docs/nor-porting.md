@@ -119,17 +119,23 @@ independently checked against the complete pinned application image:
 | MMU unmap / map / protect | `0x40172380` / `0x40172b88` / `0x401731c0` | `0x40172380` / `0x40172b88` / `0x401731c0` |
 
 `host/inspect_nor_resource.py` and `host/inspect_nor_cpu.py` verify both
-firmware images independently. The Port merges all 4 KiB-aligned coordinator,
-allocator, IRQ, NOR worker, and kernel/Loader/Core/Port reservation
-(`0x40160000..0x40200000`) pages together with resource helpers and displaced
-Port route addresses into `FxNorCpuNativeProfile.protected_ranges`, and
-`target()` rounds every XIP target range to 4 KiB page boundaries before
-checking `protected_ranges` so no XIP shadow page can ever collide with
-Fenestra, coordination code, or a 4 KiB page carrying a displaced Port route
-(while disjoint spans on clean `SOLID` 4 KiB pages remain composable across
-multiple modules). Native snapshot reads verify `AT S1E1R == table_pa` and MMU
-transactions pre-check free bitmap pages in `FxNativeMmuContext.allocated[]`
-before splitting 2 MiB blocks.
+firmware images independently. The Port merges all coordinator, allocator, IRQ,
+NOR worker, and kernel/Loader/Core/Port reservation (`0x40160000..0x40200000`)
+ranges together with resource helpers and displaced Port route addresses into
+`FxNorCpuNativeProfile.protected_ranges`:
+- For **DDR-backed `SOLID` `.text` (and `LIVE_DATA`)**, `target()` checks
+  `protected_ranges` at **exact byte granularity**, allowing in-place DDR
+  patches to coexist cleanly on the same 4 KiB page as a displaced Port route
+  while consuming zero L3 tables and zero shadow pages.
+- For **true SPI NOR XIP**, `target()` rounds to 4 KiB page boundaries and
+  pre-allocates L3 tables from Fenestra's self-managed `FxNativeL3Pool`
+  (`src/native_mmu_engine.c`, up to `4096` tables, allocated outside spinlocks
+  and never touching Nikon's `allocated[20]` bitmap), splitting 1 GiB / 2 MiB
+  blocks via ARMv8 BBM (clearing Contiguous hint bit 52) across all active MMU
+  roots collected inside `fx_native_mmu_lock_enter`.
+
+Native snapshot reads verify `AT S1E1R == table_pa` and recover unmodified
+bytes transparently across both DDR in-place spans and SPI NOR shadow pages.
 
 ## Scope and remaining boundaries
 

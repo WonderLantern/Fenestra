@@ -144,8 +144,10 @@ static FxResult cpu_target(void *ctx, uint64_t va, uint32_t bytes) {
 }
 static uint32_t cpu_free_tables(void *ctx) { (void)ctx; return 32u; }
 static FxNorCpuPort make_cpu(const void *ctx) {
-    return (FxNorCpuPort){(void *)ctx, cpu_roots, cpu_query, cpu_read, cpu_physical,
-                          cpu_unmap, cpu_map, cpu_sync, cpu_snap, cpu_tx, cpu_target, cpu_free_tables};
+    return (FxNorCpuPort){.context = (void *)ctx, .roots = cpu_roots, .query = cpu_query,
+        .read = cpu_read, .physical = cpu_physical, .unmap = cpu_unmap, .map = cpu_map,
+        .sync = cpu_sync, .snapshot = cpu_snap, .transaction = cpu_tx,
+        .target = cpu_target, .free_tables = cpu_free_tables};
 }
 
 static const FxNorWindow nor_window = {

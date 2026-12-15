@@ -2,6 +2,7 @@
 #define FENESTRA_NOR_CPU_NATIVE_H
 #include "fenestra_nor_cpu.h"
 #include "fenestra_mmu_context.h"
+#include "fenestra_native_mmu.h"
 #include <stdatomic.h>
 #include <stddef.h>
 
@@ -36,7 +37,9 @@ typedef struct {
     const FxNorCpuNativeProfile *profile;
     _Atomic uint32_t ran;
     FxResult result;
+    FxNativeL3Pool l3_pool;
 } FxNorCpuNativeState;
+FxNativeL3Pool *fx_native_mmu_l3_pool(void);
 uint64_t fx_native_mmu_lock_enter(int32_t (*spin_try)(void *),FxNativeMmuContext *source,FxNativeMmuContext *view);
 int64_t fx_native_mmu_lock_leave(uint64_t token,int32_t (*spin_unlock)(void *),FxNativeMmuContext *source,const FxNativeMmuContext *view);
 uint64_t fx_native_nor_mmu_enter(const FxNorCpuNativeProfile *,FxNativeMmuContext *);

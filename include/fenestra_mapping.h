@@ -7,7 +7,9 @@
  * No backing RAM allocation, MMIO initialization or Flash operation is implied. */
 enum {FX_MAPPING_QUERY=1u,FX_MAPPING_MAP,FX_MAPPING_TRANSLATE,
       FX_MAPPING_PROTECT,FX_MAPPING_RELEASE,FX_MAPPING_RECLAIM,FX_MAPPING_MAP_ROOT,FX_MAPPING_TRANSLATE_ROOT,
-      FX_MAPPING_MAP_LOCKED,FX_MAPPING_TRANSLATE_LOCKED};
+      FX_MAPPING_MAP_LOCKED,FX_MAPPING_TRANSLATE_LOCKED,FX_MAPPING_ALL_ROOTS=11u};
+#define FX_MAPPING_ROOT_ALL UINT32_C(0xfffffffe)
+#define FX_MAPPING_MAX_BYTES (UINT32_C(512)*1024u*1024u)
 typedef struct {uint64_t handle,address,physical,bytes;uint32_t attributes,reserved;} FxMappingRequest;
 /* Root operations select original roots[0..2]; legacy requests are unchanged.
  * QUERY's operations mask advertises support. These do not switch TTBR/ASID. */

@@ -71,12 +71,18 @@ static void worker(void *argument) {
                 if(core>=2u && core<=4u)fx_startup_running(&s->journal);
             }
             int stopped=s->stop(s->context);
-            if(stopped && atomic_load(&s->cleanup_window) && s->journal.phase==FX_STARTUP_RUNNING)
-                (void)fx_startup_clean_shutdown(&s->journal,&s->io,1);
+            if(stopped && atomic_load(&s->cleanup_window)) {
+                fx_c110_menu_nvm_poll(1);
+                if(s->journal.phase==FX_STARTUP_RUNNING)
+                    (void)fx_startup_clean_shutdown(&s->journal,&s->io,1);
+            }
             if(stopped) {
                 publish(s);atomic_store_explicit(&s->shutdown_done,1u,memory_order_release);
             }
-        } else if(!atomic_load(&s->shutdown)) {
+        } else if(atomic_load_explicit(&s->shutdown,memory_order_acquire)) {
+            /* Flush any late DataService shutdown writes while card stays mounted. */
+            fx_c110_menu_nvm_poll(1);
+        } else {
             uint32_t command=atomic_load_explicit(&s->command,memory_order_acquire);
             uint32_t inspect=atomic_exchange_explicit(&s->inspect_requested,0u,memory_order_acquire);
             if((command==FX_BOOT_INSPECT || inspect) && (s->journal.phase==FX_STARTUP_UNCHECKED || s->journal.phase==FX_STARTUP_IO_ERROR))
@@ -98,7 +104,13 @@ static void worker(void *argument) {
                 else if(phase==5u || phase==6u)s->journal.error=FX_INTEGRITY;
             } else if(s->journal.phase==FX_STARTUP_RUNNING && s->core_phase(s->context)==5u)
                 s->journal.error=FX_INTEGRITY;
-            uint32_t cur_nvm=(uint32_t)fx_port_nvm_guard_active();
+            fx_c110_menu_nvm_poll(0);
+            uint32_t cur_nvm=
+#ifdef FX_CARD_PORT_INPUTS
+                fx_card_port_nvm_status(0);
+#else
+                (uint32_t)fx_port_nvm_guard_active();
+#endif
             if(command || inspect || cur_nvm!=last_nvm || atomic_load(&s->phase)!=s->journal.phase ||
                atomic_load(&s->error)!=(uint32_t)s->journal.error ||
                atomic_load(&s->abnormal_flag)!=s->journal.abnormal_flag) {

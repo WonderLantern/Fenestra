@@ -10,6 +10,7 @@ extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
  * lives in ordinary Nikon heap RAM. No ZR addresses or startup event IDs. */
 #include "fenestra_memory.h"
 #include "fenestra_nvm_guard.h"
+#include "fenestra_nvm_virtual.h"
 #include "fenestra_startup_ui.h"
 #include "fenestra_native_menu.h"
 #include "fenestra_native_text.h"
@@ -55,7 +56,7 @@ extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
 typedef struct {
     FxNativeDescriptor setup;
     uint32_t magic;
-    _Atomic uint32_t installed, menu_attached, menu_claiming, safe_format_off, nvm_guard_latched;
+    _Atomic uint32_t installed, menu_attached, menu_claiming, safe_format_off, nvm_guard_latched, clear_nvm_requested;
     _Atomic uint32_t activation, phase, error, shutdown, retry;
     FxNativeRow rows[FX_PORT_SETUP_STOCK_ROW_COUNT + 2u];
     uintptr_t events[FX_PORT_SETUP_STOCK_ROW_COUNT + 2u];
@@ -151,8 +152,13 @@ int fx_z9_menu_ptp_active(void) {
 void fx_port_nvm_guard_latch(void) {
     State *s=state();
     if(!s)return;
-    atomic_store_explicit(&s->nvm_guard_latched,1u,memory_order_release);
+    uint32_t prev=atomic_exchange_explicit(&s->nvm_guard_latched,1u,memory_order_acq_rel);
     __asm__ volatile("dmb ish":::"memory");
+#ifdef FX_CARD_PORT_INPUTS
+    if(!prev)fx_card_port_nvm_on_latch();
+#else
+    (void)prev;
+#endif
 }
 int fx_port_nvm_guard_active(void) {
     State *s=state();
@@ -372,8 +378,13 @@ static uint32_t page_opened(void *context) {
             value=TEXT+(!atomic_load(&s->safe_format_off)?14u:15u);
             enabled=1;
         } else if(row==0x7ffau) {
-            value=TEXT+(fx_port_nvm_guard_active()?3u:13u);
+            uint32_t nst=fx_card_port_nvm_status((int)atomic_load_explicit(&s->clear_nvm_requested,memory_order_acquire));
+            value=TEXT+(nst==FX_NVM_STATUS_VIRTUAL?6u:nst==FX_NVM_STATUS_CLEARING?8u:
+                        nst==FX_NVM_STATUS_CLEARED?9u:nst==FX_NVM_STATUS_VOLATILE?3u:13u);
             enabled=0;
+        } else if(row==0x7ffbu) {
+            enabled=!atomic_load(&s->shutdown) && !atomic_load(&s->startup.shutdown) &&
+                fx_port_nvm_guard_active() && !atomic_load_explicit(&s->clear_nvm_requested,memory_order_acquire);
 #endif
         } else if(row==0x7ff9u) {
             enabled=!atomic_load(&s->shutdown) && !atomic_load(&s->startup.shutdown) &&
@@ -798,6 +809,11 @@ static FxResult startup_stop(void *context) {
         fx_z9_worker_shutdown(s->workers[i]);
         if(!fx_z9_worker_quiesced(s->workers[i]))pending=1;
     }
+#ifdef FX_CARD_PORT_INPUTS
+    if(!pending && atomic_load(&s->startup.cleanup_window) &&
+       atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire))
+        fx_card_port_nvm_poll(0u, 1);
+#endif
     return pending?FX_BUSY:FX_OK;
 }
 static uint64_t startup_token(void *context) {
@@ -822,8 +838,19 @@ static void loader(void *context) {
         uint32_t old_phase=atomic_load(&s->startup.phase),old_desired=atomic_load(&s->startup.desired),
             old_error=atomic_load(&s->startup.error),old_abnormal=atomic_load(&s->startup.abnormal_flag),
             old_cfg_err=atomic_load(&s->startup.config_error),old_cmd=atomic_load(&s->startup.command),
-            old_mphase=atomic_load(&s->phase),old_nvm=(uint32_t)fx_port_nvm_guard_active();
+            old_mphase=atomic_load(&s->phase),old_nvm=
+#ifdef FX_CARD_PORT_INPUTS
+                fx_card_port_nvm_status((int)atomic_load_explicit(&s->clear_nvm_requested,memory_order_acquire));
+#else
+                (uint32_t)fx_port_nvm_guard_active();
+#endif
         fx_startup_service_tick(&s->startup);
+#ifdef FX_CARD_PORT_INPUTS
+        if(atomic_exchange_explicit(&s->clear_nvm_requested,0u,memory_order_acq_rel))
+            fx_card_port_nvm_clear();
+        if(atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire))
+            fx_card_port_nvm_poll(0u, (atomic_load(&s->shutdown) || atomic_load(&s->startup.shutdown)) ? 1 : 0);
+#endif
         if (!atomic_load_explicit(&s->boot_settled, memory_order_relaxed)) {
             uint32_t cur_phase = atomic_load_explicit(&s->startup.phase, memory_order_acquire);
             if (cur_phase == FX_STARTUP_READY || cur_phase == FX_STARTUP_RUNNING ||
@@ -858,7 +885,13 @@ static void loader(void *context) {
            (old_phase!=atomic_load(&s->startup.phase) || old_desired!=atomic_load(&s->startup.desired) ||
             old_error!=atomic_load(&s->startup.error) || old_abnormal!=atomic_load(&s->startup.abnormal_flag) ||
             old_cfg_err!=atomic_load(&s->startup.config_error) || old_cmd!=atomic_load(&s->startup.command) ||
-            old_mphase!=atomic_load(&s->phase) || old_nvm!=(uint32_t)fx_port_nvm_guard_active()))refresh_core(s);
+            old_mphase!=atomic_load(&s->phase) || old_nvm!=
+#ifdef FX_CARD_PORT_INPUTS
+            fx_card_port_nvm_status((int)atomic_load_explicit(&s->clear_nvm_requested,memory_order_acquire))
+#else
+            (uint32_t)fx_port_nvm_guard_active()
+#endif
+            ))refresh_core(s);
         uint32_t delay = 10u;
         if (fx_z9_menu_ptp_active() && atomic_load_explicit(&s->ptp.enabled, memory_order_acquire)) {
             uint32_t execs = s->ptp.executions;
@@ -908,6 +941,14 @@ static uint32_t safe_format_toggle(void *p) {
     uint32_t next=atomic_load_explicit(&s->safe_format_off,memory_order_acquire)?0u:1u;
     atomic_store_explicit(&s->safe_format_off,next,memory_order_release);
     refresh_core(s);return 1u;
+}
+static uint32_t clear_nvm_action(void *p) {
+    (void)p;State *s=state();
+    if(s && !atomic_load(&s->shutdown) && !atomic_load(&s->startup.shutdown) && fx_port_nvm_guard_active()) {
+        atomic_store_explicit(&s->clear_nvm_requested,1u,memory_order_release);
+        refresh_core(s);
+    }
+    return 1u;
 }
 #endif
 static uint32_t manage_modules(void *p) {
@@ -1040,6 +1081,7 @@ static void try_install_menu(void) {
                             {TEXT + 20u, 0x7ff7u, 0, 1, (uintptr_t)usb_toggle, profile.stay},
 #ifdef FX_CARD_PORT_INPUTS
                             {TEXT + 23u, 0x7ff8u, 0, 1, (uintptr_t)safe_format_toggle, profile.stay},
+                            {TEXT + 7u, 0x7ffbu, 0, 0, (uintptr_t)clear_nvm_action, profile.stay},
 #endif
                             {TEXT + 16u, 0x7ff9u, 0, 0, (uintptr_t)reset_settings, profile.stay},
                             {TEXT + 4u, 0x7ff3u, 0, 0, (uintptr_t)noop, profile.back}};
@@ -1158,6 +1200,12 @@ static void fx_z9_menu_text_impl(int32_t language, int32_t id, const uint16_t **
         case 5:
             LABEL("No loaded modules");
             break;
+#ifdef FX_CARD_PORT_INPUTS
+        case 6:LABEL("Virtual");break;
+        case 7:LABEL("Clear virtual NVM");break;
+        case 8:LABEL("Clearing");break;
+        case 9:LABEL("Cleared");break;
+#endif
         case 11:
             LABEL("Modules");
             break;

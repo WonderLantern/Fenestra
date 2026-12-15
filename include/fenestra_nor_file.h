@@ -2,20 +2,34 @@
 #define FENESTRA_NOR_FILE_H
 #include "fenestra.h"
 
-/* Self-describing external .nor substitution file format (FNOR v1).
- * Layout:
+/* Self-describing external .nor substitution file format (FNOR v1 & v2).
+ *
+ * FNOR v1 / single-target v2 layout:
  *   [0 .. 95]                         FxNorFileHeader (96 B)
- *   [96 .. 96 + entry_count * 64)     FxNorManifestEntry[] (sorted by nor_offset, non-overlapping)
+ *   [header_bytes .. +entry_count*64) FxNorManifestEntry[] (sorted by nor_offset, non-overlapping)
  *   [manifest_end .. file_bytes)      Contiguous replacement payload bytes
- * payload_sha256 covers the entire body [header_bytes .. file_bytes) (manifest + payload). */
+ *
+ * FNOR v2 multi-target layout (version == 2, flags & FX_NOR_FILE_FLAG_MULTI_TARGET):
+ *   [0 .. 95]                         FxNorFileHeader (entry_count = target_count, target_sha256 = 0)
+ *   [header_bytes .. +target_count*64) FxNorTargetEntry[] (unique target_sha256, non-overlapping slices)
+ *   For each target t:
+ *     [t.manifest_offset .. +t.entry_count*64) FxNorManifestEntry[]
+ *     [t.payload_offset .. +t.payload_bytes)   Contiguous replacement payload bytes
+ *
+ * payload_sha256 covers the entire body [96 .. file_bytes). */
 #define FX_NOR_FILE_MAGIC "FNOR"
 #define FX_NOR_FILE_VERSION 1u
+#define FX_NOR_FILE_VERSION_2 2u
 #define FX_NOR_FILE_HEADER_BYTES 96u
 #define FX_NOR_FILE_HEADER_MAX 256u
+#define FX_NOR_FILE_FLAG_MULTI_TARGET 1u
 #define FX_NOR_FILE_FLAG_MANDATORY_MASK UINT32_C(0x0000ffff)
+#define FX_NOR_TARGET_ENTRY_BYTES 64u
+#define FX_NOR_FILE_MAX_TARGETS 64u
 #define FX_NOR_ENTRY_BYTES 64u
-#define FX_NOR_FILE_MAX_ENTRIES 4096u
+#define FX_NOR_FILE_MAX_ENTRIES 65536u
 #define FX_NOR_ENTRY_HAS_ORIG_SHA 1u
+#define FX_NOR_ENTRY_LIVE_DATA 2u
 #define FX_NOR_ENTRY_FLAG_MANDATORY_MASK UINT32_C(0x0000ffff)
 
 typedef struct {
@@ -26,7 +40,17 @@ typedef struct {
     uint64_t file_bytes;
     uint32_t entry_count, reserved;
 } FxNorFileHeader;
-_Static_assert(sizeof(FxNorFileHeader) == FX_NOR_FILE_HEADER_BYTES, "FNOR v1 header");
+_Static_assert(sizeof(FxNorFileHeader) == FX_NOR_FILE_HEADER_BYTES, "FNOR header");
+
+typedef struct {
+    uint8_t target_sha256[32];
+    uint64_t manifest_offset;
+    uint64_t payload_offset;
+    uint64_t payload_bytes;
+    uint32_t entry_count;
+    uint32_t flags;
+} FxNorTargetEntry;
+_Static_assert(sizeof(FxNorTargetEntry) == FX_NOR_TARGET_ENTRY_BYTES, "FNOR v2 target entry");
 
 typedef struct {
     uint64_t nor_offset;
@@ -35,7 +59,7 @@ typedef struct {
     uint8_t original_sha256[32];
     uint64_t reserved;
 } FxNorManifestEntry;
-_Static_assert(sizeof(FxNorManifestEntry) == FX_NOR_ENTRY_BYTES, "FNOR v1 manifest entry");
+_Static_assert(sizeof(FxNorManifestEntry) == FX_NOR_ENTRY_BYTES, "FNOR manifest entry");
 
 /* Tiny FX_READ declaration segment embedded in any .wlm (EL0 v1-v3 or EL1 v4).
  * Zero NOR payload lives inside .wlm; the module only declares external .nor files. */
@@ -43,7 +67,7 @@ _Static_assert(sizeof(FxNorManifestEntry) == FX_NOR_ENTRY_BYTES, "FNOR v1 manife
 #define FX_NOR_DECL_VERSION 1u
 #define FX_NOR_DECL_HEADER_BYTES 16u
 #define FX_NOR_DECL_ENTRY_BYTES 168u
-#define FX_NOR_DECL_MAX_FILES 32u
+#define FX_NOR_DECL_MAX_FILES 128u
 #define FX_NOR_DECL_PATH_BYTES 128u
 #define FX_NOR_DECL_HAS_SHA256 1u
 #define FX_NOR_DECL_OPTIONAL 2u

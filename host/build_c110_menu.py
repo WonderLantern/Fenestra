@@ -121,7 +121,7 @@ def main():
              "src/module_load_buffer.c","src/accounting.c","src/file_card.c",
              "src/loader.c","src/exec.c","src/module.c","src/memory.c","src/sha256.c","src/card.c",
              "src/text.c","src/platform/zr_c110/text.c"]
-    sources+=['src/nor.c','src/native_nor.c','src/overlay_ranges.c','src/nor_redirect.c','src/native_nor_redirect.c','src/nor_cpu.c','src/native_nor_cpu.c',
+    sources+=['src/nor.c','src/native_nor.c','src/overlay_ranges.c','src/nor_redirect.c','src/native_nor_redirect.c','src/nor_cpu.c','src/native_nor_cpu.c','src/native_mmu_engine.c',
               'src/extensions.c','src/extensions_native.c','src/resident.c','src/resident_native.c','src/stream.c']
     if fault_case:sources.append('modules/card_test/menu.c')
     hooks=dict(HOOKS)
@@ -253,7 +253,11 @@ def main():
             '--defsym=fx_card_port_notify_shutdown=0',
             '--defsym=fx_card_port_boot_aborted=0',
             '--defsym=fx_card_port_state_get=0',
-            '--defsym=fx_card_port_state_publish=0'] if args.card_port_inputs else []),
+            '--defsym=fx_card_port_state_publish=0',
+            '--defsym=fx_card_port_nvm_on_latch=0',
+            '--defsym=fx_card_port_nvm_poll=0',
+            '--defsym=fx_card_port_nvm_clear=0',
+            '--defsym=fx_card_port_nvm_status=0'] if args.card_port_inputs else []),
          "--undefined=fx_c110_menu_text","--undefined=fx_c110_menu_metadata",
          '--undefined=fx_native_modules_metadata','--undefined=fx_c110_menu_ui_metadata','--undefined=fx_c110_manager_ui_metadata',
          '--undefined=fx_native_load_buffer_metadata','--undefined=fx_native_load_owner_metadata','--undefined=fx_worker_wait_metadata','--undefined=fx_native_font_index_metadata','--undefined=fx_native_ui_dispatch_metadata','--undefined=fx_native_ui_topology_metadata','--undefined=fx_native_ui_editor_metadata','--undefined=fx_native_ui_reader_metadata','--undefined=fx_ui_controls_metadata','--undefined=fx_native_ui_pager_metadata',f"@{obj_rsp}","-o",str(elf)])
