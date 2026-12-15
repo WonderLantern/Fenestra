@@ -47,9 +47,10 @@ def parse_response(raw,session,request_id,operation,*,max_payload=MAX_PAYLOAD):
 
 
 class Client:
-    def __init__(self,transport):
+    def __init__(self,transport,*,timeout=3):
+        if not 0<timeout<=300:raise ValueError('bounded default timeout 0..300s required')
         self.transport=transport;self.session=0;self.last_id=0;self.pending=None;self.capabilities=0
-        self.control_available=False;self.payload_limit=MAX_PAYLOAD
+        self.control_available=False;self.payload_limit=MAX_PAYLOAD;self.default_timeout=timeout
 
     def hello(self):
         if self.pending is not None:raise RuntimeError('pending job must be resolved before a new handshake')
@@ -58,7 +59,7 @@ class Client:
         if len(raw)!=64 or raw[:4]!=b'FXP2' or struct.unpack_from('<I',raw,4)[0]!=2:
             raise ValueError('not a Fenestra FXP2 endpoint')
         token,limit,caps,firmware,retained=struct.unpack_from('<Q4I',raw,8)
-        if not token or not (1024<=limit<=65536 and limit%64==0) or not firmware or retained!=1:
+        if not token or not (1024<=limit<=262144 and limit%64==0) or not firmware or retained!=1:
             raise ValueError('endpoint contract differs')
         self.session=token;self.last_id=0;self.capabilities=caps;self.payload_limit=limit
         flags=struct.unpack_from('<I',raw,36)[0]
@@ -94,9 +95,10 @@ class Client:
         if self.pending is None:raise RuntimeError('no retained request')
         self.transport.write(SUBMIT,(),self.pending[2])
 
-    def fetch(self,timeout=3):
+    def fetch(self,timeout=None):
         if self.pending is None:raise RuntimeError('no pending request')
-        if not 0<timeout<=30:raise ValueError('bounded timeout required')
+        if timeout is None:timeout=self.default_timeout
+        if not 0<timeout<=300:raise ValueError('bounded timeout required')
         id,operation,_=self.pending;end=time.monotonic()+timeout
         frame_limit=self.payload_limit+32
         params=(self.session&0xffffffff,self.session>>32,id,0,frame_limit)

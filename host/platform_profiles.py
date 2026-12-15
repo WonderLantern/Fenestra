@@ -396,14 +396,14 @@ def load(target,firmware):
     verify_card_capacity(target,data)
     return p,data
 
-def generate(target,firmware,output):
+def generate(target,firmware,output,overwrite=False):
+    from file_io import prepare_output_dir
     from inspect_nor_layout import decode_layout
     from inspect_nor_access import verify_nor_access
     from inspect_nor_resource import verify_nor_resource
     from inspect_nor_cpu import verify_nor_cpu
-    p,data=load(target,firmware);out=Path(output)
-    if not out.resolve().is_relative_to(ROOT) or out.exists():raise ValueError('new owned binding output required')
-    out.mkdir(parents=True)
+    p,data=load(target,firmware)
+    out=prepare_output_dir(output,root=ROOT,overwrite=overwrite,create=True)
     records=[];lines=['/* Generated from a complete pinned original image. */',
                      'static const FxNamedBinding fx_target_bindings[]={']
     nor=decode_layout(data,p['nor_layout_offset'],BASE)

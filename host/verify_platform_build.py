@@ -1,6 +1,7 @@
 """Independent image reconstruction and linked-entry checks, without a camera."""
 import argparse,hashlib,json,shutil,struct,subprocess,sys
 from pathlib import Path
+from file_io import resolve_source_path
 from platform_profiles import ROOT,BASE,load,target_build_descriptor
 
 def main():
@@ -9,11 +10,11 @@ def main():
     profile,original=load(a.target,a.firmware);build=a.build.resolve(strict=True)
     desc=target_build_descriptor(a.target)
     namespace_output=a.output.with_suffix('.namespace.json')
-    if not build.is_relative_to(ROOT) or not a.output.resolve().is_relative_to(ROOT) or a.output.exists() or namespace_output.exists():raise ValueError('new owned verification outputs required')
+    if a.output.exists() or namespace_output.exists():raise ValueError('new owned verification outputs required')
     report=json.loads((build/'build.json').read_text())
     for name,digest in report['source_sha256'].items():
-        path=(ROOT/name).resolve(strict=True)
-        if not path.is_relative_to(ROOT) or hashlib.sha256(path.read_bytes()).hexdigest()!=digest:raise ValueError('source changed '+name)
+        path=resolve_source_path(name,ROOT,build)
+        if hashlib.sha256(path.read_bytes()).hexdigest()!=digest:raise ValueError('source changed '+name)
     if desc['verify_mode']=='standard-core':
         code=(build/desc['bin_file']).read_bytes();candidate=(build/desc['candidate_file']).read_bytes()
         ch=desc['core_hooks']
@@ -69,9 +70,9 @@ def main():
         if report.get('source_kind')=='official-c110-eg':
             from native_binding_check import binding_evidence,verify_binding_windows
             if (build/'candidate.json').is_file():
-                binding_evidence(report,json.loads((build/'candidate.json').read_text()),original)
+                binding_evidence(report,json.loads((build/'candidate.json').read_text()),original,build_dir=build)
             else:
-                verify_binding_windows(report,original)
+                verify_binding_windows(report,original,build_dir=build)
                 code=(build/desc['bin_file']).read_bytes()
                 if (len(code)!=report['code_bytes'] or
                     (build/desc['candidate_file']).read_bytes()[0x40000:0x40000+len(code)]!=code):

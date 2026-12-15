@@ -310,8 +310,8 @@ def main():
     parser.add_argument('--nor', action='append', default=[], help='declare external .nor file relative to FENESTRA/')
     args = parser.parse_args()
     if args.portable:
-        if args.entry_abi != 'services' or args.nor:
-            parser.error("--portable requires --entry-abi services and forbids --nor")
+        if args.entry_abi != 'services':
+            parser.error("--portable requires --entry-abi services")
         expected_id = PORTABLE_IDENTITY.hex()
     else:
         expected_id = PROFILES[args.target]['module_identity']

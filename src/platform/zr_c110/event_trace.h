@@ -3,9 +3,9 @@
 #include "fenestra_observation.h"
 #include "frame_sample.h"
 #define FX_ET_RECORD 512u
-#define FX_ET_RECORDS 256u
+#define FX_ET_RECORDS 1024u
 #define FX_ET_BYTES (FX_ET_RECORD*FX_ET_RECORDS)
-#define FX_ET_SCOPES 64u
+#define FX_ET_SCOPES 128u
 #define FX_ET_PAYLOAD 192u
 #define FX_ET_WAIT_REC_START 2u
 enum {FX_ET_ENTRY=1,FX_ET_EXIT,FX_ET_STAGE,FX_ET_TAIL};

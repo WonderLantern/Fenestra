@@ -9,6 +9,9 @@ import struct
 MAX_DATA = 992
 # Four bytes are consumed by the outer bridge operation inside FXP2.
 MAX_REQUEST = 1020
+MAX_DATA_V3 = 61400
+MAX_REQUEST_V3 = 61432
+MAX_ARGV = 128
 
 
 def _uint(value, bits, minimum=0):
@@ -17,10 +20,10 @@ def _uint(value, bits, minimum=0):
     return value
 
 
-def _range(offset, count):
+def _range(offset, count, max_data=MAX_DATA):
     _uint(offset, 63)
-    if not 1 <= count <= MAX_DATA or offset + count >= 1 << 63:
-        raise ValueError('nonempty range, at most 992 bytes, within signed 64-bit offsets required')
+    if not 1 <= count <= max_data or offset + count >= 1 << 63:
+        raise ValueError(f'nonempty range, at most {max_data} bytes, within signed 64-bit offsets required')
 
 
 def _path(path):
@@ -30,8 +33,8 @@ def _path(path):
 
 
 def _timeout(value):
-    if not isinstance(value, int) or not 100 <= value <= 300000:
-        raise ValueError('timeout must be 100..300000 ms')
+    if not isinstance(value, int) or not 100 <= value <= 3600000:
+        raise ValueError('timeout must be 100..3600000 ms')
     return value
 
 
@@ -43,15 +46,19 @@ class LinuxError(OSError):
 
 
 class LinuxDebug:
-    def __init__(self, exchange):
+    def __init__(self, exchange, *, max_request=MAX_REQUEST):
+        if not 1020 <= max_request <= MAX_REQUEST_V3:
+            raise ValueError(f'max_request must be 1020..{MAX_REQUEST_V3}')
         self.exchange = exchange
+        self.max_request = max_request
+        self.max_data = max_request - 28
 
     def request(self, op, data=b''):
         packet = struct.pack('<I', op) + data
-        if len(packet) > MAX_REQUEST:
-            raise ValueError('Linux request exceeds 1020-byte bridge payload')
+        if len(packet) > self.max_request:
+            raise ValueError(f'Linux request exceeds {self.max_request}-byte bridge payload')
         raw = self.exchange(packet)
-        if not 8 <= len(raw) <= 1024:
+        if not 8 <= len(raw) <= self.max_request + 4:
             raise ValueError('Linux response length')
         error, echoed = struct.unpack_from('<II', raw)
         if echoed != op:
@@ -70,8 +77,8 @@ class LinuxDebug:
         return result
 
     def execute(self, argv, timeout_ms=30000):
-        if not 1 <= len(argv) <= 32 or not argv[0].startswith('/') or any('\0' in v for v in argv):
-            raise ValueError('absolute executable and 1..32 NUL-free arguments required')
+        if not 1 <= len(argv) <= MAX_ARGV or not argv[0].startswith('/') or any('\0' in v for v in argv):
+            raise ValueError(f'absolute executable and 1..{MAX_ARGV} NUL-free arguments required')
         raw = self.request(2, struct.pack('<II', _timeout(timeout_ms), len(argv)) +
                            b''.join(v.encode('utf-8') + b'\0' for v in argv))
         return dict(zip(('id', 'pid', 'pty'), struct.unpack('<III', raw)))
@@ -90,11 +97,13 @@ class LinuxDebug:
     def close_job(self, job):
         self.request(6, struct.pack('<I', job))
 
-    def read(self, job, stream=0, offset=0, count=992):
+    def read(self, job, stream=0, offset=0, count=None):
+        if count is None:
+            count = self.max_data
         _uint(job, 32, 1)
         _uint(offset, 64)
-        if stream not in (0, 1) or not 1 <= count <= MAX_DATA:
-            raise ValueError('stream 0/1 and count 1..992 required')
+        if stream not in (0, 1) or not 1 <= count <= self.max_data:
+            raise ValueError(f'stream 0/1 and count 1..{self.max_data} required')
         raw = self.request(7, struct.pack('<IIQI', job, stream, offset, count))
         if len(raw) < 24:
             raise ValueError('short stream response')
@@ -105,8 +114,8 @@ class LinuxDebug:
 
     def write(self, job, data):
         data = bytes(data)
-        if not 1 <= len(data) <= MAX_DATA:
-            raise ValueError('stdin chunk must contain 1..992 bytes')
+        if not 1 <= len(data) <= self.max_data:
+            raise ValueError(f'stdin chunk must contain 1..{self.max_data} bytes')
         return self._written(self.request(8, struct.pack('<I', job) + data), len(data))
 
     def close_stdin(self, job):
@@ -124,13 +133,13 @@ class LinuxDebug:
         return struct.unpack('<IQ', self.request(10, struct.pack('<I', mode) + _path(path)))
 
     def file_read(self, handle, offset, count):
-        _range(offset, count)
+        _range(offset, count, self.max_data)
         raw = self.request(11, struct.pack('<IQI', handle, offset, count))
         return self._data(raw, count)
 
     def file_write(self, handle, offset, data):
         data = bytes(data)
-        _range(offset, len(data))
+        _range(offset, len(data), self.max_data)
         return self._written(self.request(12, struct.pack('<IQI', handle, offset, len(data)) + data), len(data))
 
     def file_close(self, handle):
@@ -155,18 +164,20 @@ class LinuxDebug:
 
     def memory_read(self, pid, address, count):
         _uint(pid, 31, 1)
-        _range(address, count)
+        _range(address, count, self.max_data)
         return self._data(self.request(15, struct.pack('<IQI', pid, address, count)), count)
 
     def memory_write(self, pid, address, data):
         _uint(pid, 31, 1)
         data = bytes(data)
-        _range(address, len(data))
+        _range(address, len(data), self.max_data)
         return self._written(self.request(16, struct.pack('<IQI', pid, address, len(data)) + data), len(data))
 
-    def maps(self, pid, offset=0, count=992):
+    def maps(self, pid, offset=0, count=None):
+        if count is None:
+            count = self.max_data
         _uint(pid, 31, 1)
-        _range(offset, count)
+        _range(offset, count, self.max_data)
         return self._data(self.request(17, struct.pack('<IQI', pid, offset, count)), count)
 
     @staticmethod

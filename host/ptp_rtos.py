@@ -14,11 +14,15 @@ import time
 import zlib
 from ptp_client import Client
 
-BIN_MAX_BYTES = 1024 * 1024
+BIN_MAX_BYTES = 16 * 1024 * 1024
+OUTPUT_MAX_BYTES = 65536
+COMMAND_MAX_BYTES = 2047
 
 
 class RtosDebug:
     def __init__(self, client):self.client=client
+    def _max_rw(self):return max(1,getattr(self.client,'payload_limit',1024)-16)
+    def _max_out(self):return max(1,getattr(self.client,'payload_limit',1024))
     def request(self, op, data=b''):return self.client.query(7,struct.pack('<I',op)+data)
     def registers(self):
         raw=self.request(0)
@@ -29,19 +33,22 @@ class RtosDebug:
         out=dict(zip(names,(f'0x{x:x}' for x in struct.unpack_from('<10Q',raw,16))))
         out['capabilities']=caps
         out['binary_loader']=bool(caps&64)
+        out['recoverable']=bool(caps&128)
         return out
     def translate(self,address,write=False):
         par=struct.unpack('<Q',self.request(1,struct.pack('<QI',address,int(write))))[0]
         return dict(par=f'0x{par:016x}',fault=bool(par&1),physical=None if par&1 else
                     f'0x{(par&0x0000fffffffff000)|(address&4095):x}',attribute=par>>56)
     def read(self,address,count):
-        if not 1<=count<=1008:raise ValueError('read count1..1008')
+        limit=self._max_rw()
+        if not 1<=count<=limit:raise ValueError(f'read count 1..{limit}')
         if not 0<=address<=(1<<64)-count:raise ValueError('uint64 address range required')
         raw=self.request(2,struct.pack('<QI',address,count))
         if len(raw)!=count:raise ValueError('short native RAM read')
         return raw
     def write(self,address,data):
-        if not 1<=len(data)<=1008:raise ValueError('write count1..1008')
+        limit=self._max_rw()
+        if not 1<=len(data)<=limit:raise ValueError(f'write count 1..{limit}')
         if not 0<=address<=(1<<64)-len(data):raise ValueError('uint64 address range required')
         written=struct.unpack('<I',self.request(3,struct.pack('<QI',address,len(data))+data))[0]
         if written!=len(data):raise ValueError('short native RAM write')
@@ -50,10 +57,10 @@ class RtosDebug:
     def dump(self,address,length,output):
         if not 0<=address<1<<64 or not 0<length<=(1<<64)-address:
             raise ValueError('uint64 address/length required')
-        digest=hashlib.sha256();offset=0
+        digest=hashlib.sha256();offset=0;chunk=self._max_rw()
         with Path(output).open('xb') as stream:
             while offset<length:
-                try:data=self.read(address+offset,min(1008,length-offset))
+                try:data=self.read(address+offset,min(chunk,length-offset))
                 except Exception as exc:
                     exc.add_note(f'RTOS dump stopped at +0x{offset:x}; partial output retained')
                     raise
@@ -67,21 +74,32 @@ class RtosDebug:
         caps,phase,job,task=struct.unpack_from('<4I',raw,8)
         if phase>5:raise ValueError('unknown RTOS job phase')
         result,produced,dropped,session,generation,closed,timeout,kind=struct.unpack_from('<QIIQ4I',raw,24)
-        if produced>8192 or kind>1 or closed>1:raise ValueError('RTOS job bounds')
+        if produced>OUTPUT_MAX_BYTES or kind>2 or closed>1:raise ValueError('RTOS job bounds')
         return dict(capabilities=caps,phase=phase,state=('idle','queued','running','done','expired','revoked')[phase],
-                    job=job,task=task,result=result if phase==3 and kind==1 else None,
+                    job=job,task=task,result=result if phase==3 and kind in (1,2) else None,
                     produced=produced,dropped=dropped,session=session,generation=generation,
                     restart_required=bool(closed),timeout_ms=timeout,kind=kind)
 
     def submit_command(self,line,timeout_ms=5000):
         raw=line.encode('utf-8')
-        if not 1<=len(raw)<=511:raise ValueError('command payload maximum511 bytes')
+        if not 1<=len(raw)<=COMMAND_MAX_BYTES:raise ValueError(f'command payload maximum {COMMAND_MAX_BYTES} bytes')
         return self._submit(0,raw,timeout_ms)
 
     def submit_call(self,address,args=(),timeout_ms=5000):
         args=tuple(args)
         if len(args)>8 or any(not 0<=x<1<<64 for x in args):raise ValueError('up to8 uint64 arguments required')
         return self._submit(1,struct.pack('<9Q',address,*(args+(0,)*(8-len(args)))),timeout_ms)
+
+    def submit_call_ext(self,address,frame_bytes,timeout_ms=5000):
+        if not 0<=address<1<<64 or not 0<=timeout_ms<1<<32 or len(frame_bytes)!=560:
+            raise ValueError('valid address, uint32 timeout, and 560-byte FxNativeCallFrame required')
+        raw=self.request(11,struct.pack('<QI',address,timeout_ms)+bytes(frame_bytes))
+        if len(raw)!=4 or not (job:=struct.unpack('<I',raw)[0]):raise ValueError('RTOS job identifier')
+        return job
+
+    def recover(self):
+        """Recover revoked/closed state without reboot when worker task is not inside native code."""
+        if self.request(10):raise ValueError('RTOS recover schema')
 
     def _submit(self,kind,data,timeout_ms):
         if not 0<=timeout_ms<1<<32:raise ValueError('uint32 timeout required')
@@ -92,7 +110,8 @@ class RtosDebug:
         return job
 
     def read_output(self,job,offset,count):
-        if not 0<job<1<<32 or not 0<=offset<=8192 or not 1<=count<=1024 or offset+count>8192:
+        max_out=self._max_out()
+        if not 0<job<1<<32 or not 0<=offset<=OUTPUT_MAX_BYTES or not 1<=count<=max_out or offset+count>OUTPUT_MAX_BYTES:
             raise ValueError('RTOS output bounds')
         raw=self.request(6,struct.pack('<III',job,offset,count))
         if len(raw)!=count:raise ValueError('short RTOS output')
@@ -151,8 +170,9 @@ class RtosDebug:
         freed=False
         submitted=False
         try:
-            for off in range(0,len(image),1008):
-                self.write(addr+off,image[off:off+1008])
+            chunk=self._max_rw()
+            for off in range(0,len(image),chunk):
+                self.write(addr+off,image[off:off+chunk])
             crc=zlib.crc32(image)&0xffffffff
             prep=self.bin_prepare(slot,crc32=crc,writable=writable)
             job=self.submit_call(addr+entry_offset,args,timeout_ms)
@@ -185,7 +205,7 @@ class RtosDebug:
                 raise ValueError(f"RTOS job identity mismatch: expected {job}, observed {status['job']}")
             if status['produced']<offset:raise ValueError('RTOS output cursor regressed')
             while offset<status['produced']:
-                data=self.read_output(job,offset,min(1024,status['produced']-offset))
+                data=self.read_output(job,offset,min(self._max_out(),status['produced']-offset))
                 offset+=len(data);output.extend(data)
                 if stream is not None:stream(data)
             if status['phase'] in (3,4,5):
@@ -197,7 +217,10 @@ class RtosDebug:
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('command',choices=['registers','translate','read','write','dump','status','execute','shell','call','ack','cancel','load-exec','bin-list','bin-free'])
+    p.add_argument('command',choices=['registers','translate','read','write','dump','status','execute','shell','call','ack','cancel','recover','load-exec','bin-list','bin-free'])
+    p.add_argument('--serial',help='select Nikon camera by USB/WPD serial number')
+    p.add_argument('--device-index',type=int,help='select Nikon camera by 0-based device index')
+    p.add_argument('--detach-kernel-driver',action='store_true',help='explicitly detach Linux kernel USB driver')
     p.add_argument('--address',type=lambda v:int(v,0))
     p.add_argument('--count',type=lambda v:int(v,0),default=256)
     p.add_argument('--hex')
@@ -224,18 +247,20 @@ def main():
     if a.output and a.command not in ('read','dump'):p.error('--output requires read/dump')
     if a.command=='dump' and a.output is None:p.error('dump requires --output')
     if a.command in ('read','dump'):
-        limit=1008 if a.command=='read' else (1<<64)-a.address
+        limit=(262144-16) if a.command=='read' else (1<<64)-a.address
         if not 1<=a.count<=limit or a.address+a.count>1<<64:p.error('invalid bounded read range')
     data=b''
     if a.command=='write':
         try:data=bytes.fromhex(a.hex)
         except ValueError:p.error('invalid --hex')
-        if not 1<=len(data)<=1008 or a.address+len(data)>1<<64:p.error('invalid bounded write range')
+        if not 1<=len(data)<=(262144-16) or a.address+len(data)>1<<64:p.error('invalid bounded write range')
     from ptp_transport import open_transport
-    with open_transport() as transport:
+    with open_transport(serial=a.serial,device_index=a.device_index,
+                        detach_kernel_driver=a.detach_kernel_driver) as transport:
         client=Client(transport);client.hello();debug=RtosDebug(client)
         if a.command=='registers':result=debug.registers()
         elif a.command=='status':result=debug.job_status()
+        elif a.command=='recover':debug.recover();result=debug.job_status()
         elif a.command=='bin-list':result=debug.bin_info()
         elif a.command=='bin-free':debug.bin_free(a.slot);result=dict(freed=a.slot)
         elif a.command=='load-exec':

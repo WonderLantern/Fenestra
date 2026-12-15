@@ -34,7 +34,7 @@ _WINDOWS_RESERVED_IDS = {
     *(f'lpt{i}' for i in range(1, 10)),
 }
 
-DEFAULT_SDK_CAP_MASK = 0x007f0000  # FX_SDK_CAPS (bits 16..22)
+DEFAULT_SDK_CAP_MASK = 0x01ff0000  # FX_SDK_CAPS (bits 16..22) + ACCELERATOR (23) + SUBSTITUTION (24)
 
 
 def _check_non_bool_int(value, name: str, lo: int, hi: int) -> int:

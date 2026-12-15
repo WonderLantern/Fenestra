@@ -40,18 +40,21 @@ def main():
     port = commands.add_parser('card-port', help='build a camera Port for a shared card Core')
     sdk_cmd = commands.add_parser('export-sdk', help='export the standalone firmware-free C module SDK')
     sdk_cmd.add_argument('--output', type=Path, required=True)
+    sdk_cmd.add_argument('--overwrite', action='store_true', help='replace an existing --output directory atomically')
 
     dist = commands.add_parser('dist', help='build a complete keyless AnyZCam deliverable bundle (plugins/*.zplugin + shared card/FENESTRA/)')
     dist.add_argument('--firmware', action='append', required=True, metavar='TARGET=PATH',
                       help='stock MAIN/EG or 128 MiB NOR dump for a target, e.g. zr-c110=inputs/eg.b (repeatable)')
     dist.add_argument('--no-embedded', action='store_true', help='emit only card-loader .zplugin(s) + shared card/FENESTRA/ runtime')
     dist.add_argument('--output', type=Path, required=True)
+    dist.add_argument('--overwrite', action='store_true', help='replace an existing --output directory atomically')
+    dist.add_argument('--timeout', type=int, default=180, help='per-tool compiler/linker timeout in seconds (default: 180)')
 
     zp_cmd = commands.add_parser('zplugin', help='pack or bundle AnyZCam SAPLUGIN v6/v7 .zplugin files offline')
     zp_cmd.add_argument('--target', choices=targets, help='registered target profile for v6 packing')
     zp_cmd.add_argument('--original', type=Path, help='stock MAIN/EG or 128 MiB NOR dump for v6 packing')
     zp_cmd.add_argument('--patched', type=Path, help='modified MAIN/EG image for v6 packing')
-    zp_cmd.add_argument('--bundle', nargs='+', type=Path, help='combine 1..3 existing v6 .zplugin members into a v7 bundle')
+    zp_cmd.add_argument('--bundle', nargs='+', type=Path, help='combine 1..64 existing v6 .zplugin members into a v7 bundle')
     zp_cmd.add_argument('--output', type=Path, required=True)
 
     zp_chk = commands.add_parser('zplugin-inspect', help='inspect and optionally replay-verify an AnyZCam .zplugin file')
@@ -100,19 +103,29 @@ def main():
         c.add_argument('--firmware', type=Path, required=True,
                        help='unencrypted stock MAIN/EG image, 128 MiB P0 NOR dump, or EG+CRC16 member (no keys needed)')
     build.add_argument('--output', type=Path, required=True)
+    build.add_argument('--overwrite', action='store_true', help='replace an existing --output directory')
+    build.add_argument('--timeout', type=int, default=120, help='per-tool compiler/linker timeout in seconds (default: 120)')
     loader.add_argument('--output', type=Path, required=True)
+    loader.add_argument('--overwrite', action='store_true', help='replace an existing --output directory')
+    loader.add_argument('--timeout', type=int, default=120, help='per-tool compiler/linker timeout in seconds (default: 120)')
     loader.add_argument('--emit-main', action='store_true')
     payload.add_argument('--image', type=Path, required=True)
     payload.add_argument('--entry-offset', type=lambda value: int(value, 0), default=0)
     payload.add_argument('--output', type=Path, required=True)
     core.add_argument('--output', type=Path, required=True)
+    core.add_argument('--overwrite', action='store_true', help='replace an existing --output directory')
+    core.add_argument('--timeout', type=int, default=180, help='per-tool compiler/linker timeout in seconds (default: 180)')
     port.add_argument('--core', type=Path, required=True)
     port.add_argument('--output', type=Path, required=True)
+    port.add_argument('--overwrite', action='store_true', help='replace an existing --output directory')
+    port.add_argument('--timeout', type=int, default=180, help='per-tool compiler/linker timeout in seconds (default: 180)')
     port.add_argument('--no-native-capture', action='store_true', help='ZR only: omit optional capture hooks')
     port.add_argument('--sensor-trace', action='store_true', help='ZR only: include passive SPI sensor trace hooks')
     port.add_argument('--event-trace', action='store_true', help='ZR only: include passive event trace hooks')
 
     args = p.parse_args()
+    if getattr(args, 'timeout', 1) < 1:
+        p.error('--timeout must be a positive integer')
     if args.command == 'range-substitution':
         from range_substitution import write
         print(json.dumps(write(args.manifest, args.output), indent=2))
@@ -226,11 +239,14 @@ def main():
     if args.command == 'dist':
         from build_dist import build_dist
         pairs = _parse_target_fw_pairs(args.firmware)
-        print(json.dumps(build_dist(pairs, args.output, include_embedded=not args.no_embedded), indent=2))
+        print(json.dumps(build_dist(pairs, args.output, include_embedded=not args.no_embedded,
+                                    overwrite=args.overwrite, timeout=args.timeout), indent=2))
         return
     if args.command == 'card-loader':
         from build_card_loader import build as build_loader
-        print(json.dumps(build_loader(args.target, args.firmware, args.output, emit_main=args.emit_main), indent=2))
+        print(json.dumps(build_loader(args.target, args.firmware, args.output,
+                                      emit_main=args.emit_main, overwrite=args.overwrite,
+                                      timeout=args.timeout), indent=2))
         return
     if args.command == 'card-payload':
         from card_payload import write
@@ -238,16 +254,18 @@ def main():
         return
     if args.command in ('card-core', 'card-port'):
         from build_card_fenestra import build_core, build_port
-        report = (build_core(args.output) if args.command == 'card-core'
+        report = (build_core(args.output, overwrite=args.overwrite, timeout=args.timeout) if args.command == 'card-core'
                   else build_port(args.target, args.firmware, args.core, args.output,
                                   native_capture=not args.no_native_capture,
                                   sensor_trace=args.sensor_trace,
-                                  event_trace=args.event_trace))
+                                  event_trace=args.event_trace,
+                                  overwrite=args.overwrite,
+                                  timeout=args.timeout))
         print(json.dumps(report, indent=2))
         return
     if args.command == 'export-sdk':
         from export_sdk import export as export_sdk
-        res = export_sdk(args.output)
+        res = export_sdk(args.output, overwrite=args.overwrite)
         print(json.dumps({'version': FENESTRA_VERSION, 'files': len(res['files']), 'output': str(args.output)}, indent=2))
         return
     if args.command == 'manifest':
@@ -264,7 +282,8 @@ def main():
         return
     if args.command == 'build':
         from build_dist import build_embedded
-        print(json.dumps(build_embedded(args.target, args.firmware.resolve(strict=True), args.output), indent=2))
+        print(json.dumps(build_embedded(args.target, args.firmware.resolve(strict=True), args.output,
+                                        overwrite=args.overwrite, timeout=args.timeout), indent=2))
         return
 
 

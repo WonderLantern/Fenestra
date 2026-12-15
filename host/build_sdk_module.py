@@ -60,11 +60,12 @@ def main(argv=None):
     p.add_argument('--include-dir', type=Path, action='append', default=[])
     p.add_argument('--library', type=Path, action='append', default=[])
     p.add_argument('--debug', action='store_true', help='keep source line information and frame pointers')
-    p.add_argument('--source', dest='support', type=Path, action='append', default=[], help='additional owned C translation unit')
-    p.add_argument('--nor', action='append', default=[], help='declare external .nor file relative to FENESTRA/ (repeatable)')
+    p.add_argument('--source', dest='support', type=Path, action='append', default=[], help='additional owned C/C++/asm (.c/.cpp/.cc/.S/.s) translation unit')
+    p.add_argument('--nor', action='append', default=[], help='declare external .nor file relative to FENESTRA/ (repeatable; portable requires multi-target FNOR v2)')
     p.add_argument('--nor-pin', type=Path, action='append', default=[], help='optional local .nor file(s) to pin exact SHA-256')
     p.add_argument('--nor-optional', action='store_true', help='mark declared .nor files as optional if missing on card')
     p.add_argument('--output-dir', type=Path, required=True)
+    p.add_argument('--overwrite', action='store_true', help='replace an existing --output-dir atomically')
     p.add_argument('--required', type=lambda x: int(x, 0), default=None)
     p.add_argument('--optimize', choices=('2', 's', 'z'), default='2', help='LLVM optimization level; s/z reduce card package size')
     p.add_argument('--simd', action='store_true', help='enable module FP/Advanced SIMD; requires the new core capability')
@@ -81,7 +82,7 @@ def main(argv=None):
                    help='v3: EL0 module stack, 4096..8388608 bytes, page aligned')
     p.add_argument('--target', choices=tuple(PROFILES), default='zr-c110')
     p.add_argument('--portable', action='store_true',
-                   help='build a cross-target portable EL0 service-ABI .wlm (no --native, FX_SDK_NATIVE, or --nor)')
+                   help='build a cross-target portable EL0 service-ABI .wlm (forbids --native and FX_SDK_NATIVE; allows multi-target FNOR v2 --nor)')
     p.add_argument('--feature-id', help='logical cross-body feature ID for <id>.manifest.json (ROAD-01 / ROAD-04)')
     p.add_argument('--version', default='1.0.0', help='module SemVer version for manifest output (default: 1.0.0)')
     p.add_argument('--sdk-min', help='minimum Fenestra SDK version for manifest output (default: current SDK)')
@@ -96,8 +97,8 @@ def main(argv=None):
         args.required = 0x370000 if args.portable else 0x3f0000
     if args.simd:
         args.required |= 0x400000
-    if args.portable and (args.native or args.nor or (args.required & 0x80000)):
-        p.error('--portable cannot be combined with --native, --nor, or FX_SDK_NATIVE (0x80000)')
+    if args.portable and (args.native or (args.required & 0x80000)):
+        p.error('--portable cannot be combined with --native or FX_SDK_NATIVE (0x80000)')
     if args.nor_pin and len(args.nor_pin) != len(args.nor):
         p.error('--nor-pin must match the number of --nor entries')
     if args.timeout < 1:
@@ -105,13 +106,15 @@ def main(argv=None):
     if args.native and (args.native_stack_bytes is not None or args.user_stack_bytes is not None):
         p.error('native entry uses the Loader stack; create owned RTOS tasks for resident work')
     source, out = args.source.resolve(strict=True), args.output_dir.resolve()
-    if source.suffix != '.c' or out == ROOT:
-        raise ValueError('C entry source and a new output directory required')
-    if out.exists() or out.is_symlink():
+    entry_exts = {'.c', '.cpp', '.cc'}
+    support_exts = {'.c', '.cpp', '.cc', '.S', '.s'}
+    if source.suffix not in entry_exts or out == ROOT or out == out.parent or ROOT.is_relative_to(out):
+        raise ValueError('C/C++ entry source and a safe output directory required')
+    if not args.overwrite and (out.exists() or out.is_symlink()):
         raise FileExistsError(f'output directory already exists: {out}')
     support = [f.resolve(strict=True) for f in args.support]
-    if any(f.suffix != '.c' for f in support) or len(set([source, *support])) != 1 + len(support):
-        raise ValueError('distinct owned C support sources required')
+    if any(f.suffix not in support_exts for f in support) or len(set([source, *support])) != 1 + len(support):
+        raise ValueError('distinct owned C/C++/assembly support sources (.c/.cpp/.cc/.S/.s) required')
     include_dirs = [directory.resolve(strict=True) for directory in args.include_dir]
     libraries = [f.resolve(strict=True) for f in args.library]
     if any(f.suffix != '.a' for f in libraries):
@@ -120,7 +123,7 @@ def main(argv=None):
                required=args.required, optional=args.optional, enabled=True)
     if (not args.id or len(args.id) > 15 or args.id in _WINDOWS_RESERVED_IDS or
         any(c not in 'abcdefghijklmnopqrstuvwxyz0123456789_-' for c in args.id) or
-        not 0 <= args.required <= 0x7f0000 or args.required & ~0x7f0000 or
+        not 0 <= args.required <= 0xffffffff or
         not 0 <= args.optional <= 0xffffffffffffffff):
         raise ValueError('invalid module identity/capabilities')
     clang_req = args.clang or os.environ.get('FENESTRA_CLANG') or 'clang'
@@ -132,15 +135,23 @@ def main(argv=None):
     warn_flags = ['-Wall', '-Wextra', '-Wconversion', '-Wshadow']
     if not args.no_werror:
         warn_flags.insert(2, '-Werror')
-    compile_flags = [clang, '--target=aarch64-none-elf', '-std=c11', '-O' + args.optimize, *warn_flags,
-                     '-ffreestanding', '-fno-builtin', *([] if args.simd else ['-mgeneral-regs-only']),
-                     '-mstrict-align', '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
-                     '-fpie', '-ffunction-sections', '-fdata-sections', '-DFX_FREESTANDING=1',
-                     *(('-DFX_PORTABLE=1',) if args.portable else ()), '-I', str(ROOT / 'include')]
+    common_arch = [clang, '--target=aarch64-none-elf', '-O' + args.optimize,
+                   '-ffreestanding', '-fno-builtin', *([] if args.simd else ['-mgeneral-regs-only']),
+                   '-mstrict-align', '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
+                   '-fpie', '-ffunction-sections', '-fdata-sections', '-DFX_FREESTANDING=1',
+                   *(('-DFX_PORTABLE=1',) if args.portable else ()), '-I', str(ROOT / 'include')]
     for directory in include_dirs:
-        compile_flags += ['-I', str(directory)]
+        common_arch += ['-I', str(directory)]
     if args.debug:
-        compile_flags += ['-g', '-fno-omit-frame-pointer']
+        common_arch += ['-g', '-fno-omit-frame-pointer']
+    c_flags = [*common_arch, '-std=c11', *warn_flags]
+    cpp_flags = [*common_arch, '-std=c++17', '-fno-exceptions', '-fno-rtti', '-fno-threadsafe-statics', *warn_flags]
+    asm_flags = [clang, '--target=aarch64-none-elf', '-fpie', '-DFX_FREESTANDING=1',
+                 *(('-DFX_PORTABLE=1',) if args.portable else ()), '-I', str(ROOT / 'include')]
+    for directory in include_dirs:
+        asm_flags += ['-I', str(directory)]
+    if args.debug:
+        asm_flags += ['-g']
     out.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=f'.{out.name}.stage-', dir=out.parent))
     try:
@@ -151,10 +162,20 @@ def main(argv=None):
             destination = obj if i == 0 else stage / f'support-{i}.o'
             objects.append(destination)
             dep = stage / f'support-{i}.d'
-            subprocess.run([*compile_flags, '-MMD', '-MF', str(dep), '-MT', 'fx_module', '-c', str(path), '-o', str(destination)], check=True, timeout=args.timeout)
-            for name in _parse_depfile(dep.read_text(encoding='utf-8')):
-                dependency = Path(name).resolve(strict=True)
-                dependencies.add(dependency)
+            suf = path.suffix
+            if suf == '.c':
+                cmd = [*c_flags, '-MMD', '-MF', str(dep), '-MT', 'fx_module', '-c', str(path), '-o', str(destination)]
+            elif suf in ('.cpp', '.cc'):
+                cmd = [*cpp_flags, '-MMD', '-MF', str(dep), '-MT', 'fx_module', '-c', str(path), '-o', str(destination)]
+            elif suf == '.S':
+                cmd = [*asm_flags, '-MMD', '-MF', str(dep), '-MT', 'fx_module', '-c', str(path), '-o', str(destination)]
+            else:
+                cmd = [*asm_flags, '-c', str(path), '-o', str(destination)]
+            subprocess.run(cmd, check=True, timeout=args.timeout)
+            if dep.is_file():
+                for name in _parse_depfile(dep.read_text(encoding='utf-8')):
+                    dependency = Path(name).resolve(strict=True)
+                    dependencies.add(dependency)
         subprocess.run([linker, '-m', 'aarch64elf', '-pie', '--no-dynamic-linker', '-Bsymbolic', '--gc-sections',
                         '-z', 'max-page-size=4096', '-e', 'fenestra_native_entry' if args.native else 'fenestra_module_entry',
                         *map(str, objects), *map(str, libraries), '-o', str(elf)], check=True, timeout=args.timeout)
@@ -168,10 +189,16 @@ def main(argv=None):
                 if args.nor_pin:
                     raw_nor = args.nor_pin[idx].resolve(strict=True).read_bytes()
                     parsed_nor = parse_nor(raw_nor)
-                    if parsed_nor['target_sha256'] != expected_app_sha:
-                        raise ValueError(f'--nor-pin target_sha256 does not match {args.target}')
+                    if args.portable:
+                        if parsed_nor.get('version', 1) < 2 or not parsed_nor.get('targets'):
+                            raise ValueError('--portable --nor-pin requires a multi-target FNOR v2 file')
+                    elif parsed_nor.get('target_sha256') != expected_app_sha:
+                        targets_map = parsed_nor.get('targets') or {}
+                        if expected_app_sha not in targets_map:
+                            raise ValueError(f'--nor-pin target_sha256 does not match {args.target}')
                     digest = hashlib.sha256(raw_nor).digest()
-                nor_decls.append(dict(path=rel, sha256=digest, optional=args.nor_optional))
+                nor_decls.append(dict(path=rel, sha256=digest, optional=args.nor_optional,
+                                      multi_target=bool(args.portable)))
         data = pack(elf.read_bytes(), bytes.fromhex(identity), args.required, entry_abi=2 if args.native else 1,
                     native_stack_bytes=args.native_stack_bytes, user_stack_bytes=args.user_stack_bytes,
                     nor_decls=nor_decls, optional_capabilities=args.optional)
@@ -212,7 +239,8 @@ def main(argv=None):
             from module_manifest import build_manifest, parse_requirement_spec
             from platform_profiles import FENESTRA_VERSION
             manifest_nor = [
-                dict(path=d['path'], sha256=d['sha256'].hex() if d['sha256'] else None, optional=bool(d['optional']))
+                dict(path=d['path'], sha256=d['sha256'].hex() if d['sha256'] else None,
+                     optional=bool(d['optional']), multi_target=bool(d.get('multi_target')))
                 for d in (nor_decls or [])
             ]
             manifest_doc = build_manifest(
@@ -238,7 +266,12 @@ def main(argv=None):
             report['manifest'] = manifest_file
         (stage / 'module.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
         if out.exists() or out.is_symlink():
-            raise FileExistsError(f'output directory already exists: {out}')
+            if not args.overwrite:
+                raise FileExistsError(f'output directory already exists: {out}')
+            if out.is_symlink() or out.is_file():
+                out.unlink()
+            else:
+                shutil.rmtree(out)
         stage.rename(out)
     except BaseException:
         shutil.rmtree(stage, ignore_errors=True)

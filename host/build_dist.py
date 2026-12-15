@@ -12,7 +12,7 @@ import uuid
 from build_card_fenestra import build_core as build_card_core, build_port as build_card_port
 from build_card_loader import CONTROL, LOADER, build as build_loader
 from card_payload import ADDRESS, CAPACITY, PIE_MAX_BYTES
-from file_io import atomic_new, sha
+from file_io import atomic_new, prepare_output_dir, sha
 from platform_profiles import (
     FENESTRA_VERSION,
     PROFILES,
@@ -33,16 +33,16 @@ def build_embedded(
     *,
     sensor_trace: bool = False,
     event_trace: bool = False,
+    overwrite: bool = False,
+    timeout: int = 120,
 ) -> dict:
     """Compile, verify, and package a standalone embedded Fenestra .zplugin (zero keys)."""
-    out = Path(output).resolve()
-    if not out.is_relative_to(ROOT / 'build') or out == ROOT / 'build' or out.exists():
-        raise ValueError('choose a new output directory beneath build/')
+    out = prepare_output_dir(output, root=ROOT, overwrite=overwrite, create=False)
     validate_target_descriptors()
     profile, original = load(target, firmware)
     desc = target_build_descriptor(target)
     fw_arg = str(Path(firmware).resolve(strict=True))
-    command = [desc['builder'], '--firmware', fw_arg, '--output-dir', str(out)]
+    command = [desc['builder'], '--firmware', fw_arg, '--output-dir', str(out), '--timeout', str(timeout)]
     if desc['supports_native_capture']:
         command.append('--native-capture')
     if desc['supports_trace_hooks']:
@@ -96,6 +96,8 @@ def build_dist(
     include_embedded: bool = True,
     sensor_trace: bool = False,
     event_trace: bool = False,
+    overwrite: bool = False,
+    timeout: int | None = None,
 ) -> dict:
     """Atomically produce an AnyZCam installation bundle: plugins/*.zplugin + shared card/FENESTRA/."""
     if not targets_firmwares:
@@ -104,9 +106,13 @@ def build_dist(
     for target in targets_firmwares:
         if target not in PROFILES:
             raise ValueError(f'unknown target {target!r}')
-    out = Path(output).resolve()
-    if not out.is_relative_to(ROOT / 'build') or out == ROOT / 'build' or out.exists():
-        raise ValueError('choose a new output directory beneath build/')
+    out = prepare_output_dir(output, root=ROOT, overwrite=False, create=False) if not overwrite else (
+        prepare_output_dir(output, root=ROOT, overwrite=False, create=False)
+        if not (Path(output).resolve().exists() or Path(output).resolve().is_symlink())
+        else Path(output).resolve()
+    )
+    if out == ROOT.resolve() or out == out.parent or ROOT.resolve().is_relative_to(out) or out == ROOT.resolve() / 'build':
+        raise ValueError(f'refusing unsafe output directory: {out}')
 
     out.parent.mkdir(parents=True, exist_ok=True)
     staging = out.parent / f'.{out.name}.staging-{os.getpid()}-{uuid.uuid4().hex[:8]}'
@@ -121,7 +127,8 @@ def build_dist(
     published = False
     try:
         core_dir = work / 'card-core'
-        core_report = build_card_core(core_dir)
+        timeout_kw = {'timeout': timeout} if timeout is not None else {}
+        core_report = build_card_core(core_dir, **timeout_kw)
         shared_boot_rel = f'FENESTRA/{SHARED_BOOT_FILENAME}'
         shared_boot_bytes = (core_dir / shared_boot_rel).read_bytes()
         atomic_new(staging / 'card' / shared_boot_rel, shared_boot_bytes)
@@ -143,7 +150,7 @@ def build_dist(
 
             # 1. Card-boot loader .zplugin (slot 0 'A:' exclusive, lightweight NOR hook).
             loader_dir = work / f'loader-{target}'
-            loader_report = build_loader(target, fw_resolved, loader_dir)
+            loader_report = build_loader(target, fw_resolved, loader_dir, **timeout_kw)
             loader_zp_src = loader_dir / loader_report['zplugin_file']
             loader_zp_dst = plugins_dir / loader_report['zplugin_file']
             atomic_new(loader_zp_dst, loader_zp_src.read_bytes())
@@ -156,6 +163,7 @@ def build_dist(
                 native_capture=bool(desc['supports_native_capture']),
                 sensor_trace=bool(sensor_trace and desc['supports_trace_hooks']),
                 event_trace=bool(event_trace and desc['supports_trace_hooks']),
+                **timeout_kw,
             )
             if port_report['boot_file'] != shared_boot_rel or port_report['boot_sha256'] != shared_boot_sha:
                 raise ValueError(f'shared BOOT.BIN mismatch for {target}')
@@ -214,6 +222,7 @@ def build_dist(
                 emb_report = build_embedded(
                     target, fw_resolved, emb_dir,
                     sensor_trace=sensor_trace, event_trace=event_trace,
+                    **timeout_kw,
                 )
                 emb_zp_src = emb_dir / emb_report['zplugin_file']
                 emb_zp_dst = plugins_dir / emb_report['zplugin_file']
@@ -268,8 +277,13 @@ def build_dist(
             flashable=False,
         )
         atomic_new(staging / 'manifest.json', (json.dumps(manifest, indent=2) + '\n').encode('utf-8'))
-        if out.exists():
-            raise FileExistsError(f'output directory already exists: {out}')
+        if out.exists() or out.is_symlink():
+            if not overwrite:
+                raise FileExistsError(f'output directory already exists: {out}')
+            if out.is_symlink() or out.is_file():
+                out.unlink()
+            else:
+                shutil.rmtree(out)
         staging.rename(out)
         published = True
         return manifest

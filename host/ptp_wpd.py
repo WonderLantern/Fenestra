@@ -15,8 +15,13 @@ MTP='{4D545058-1A2E-4106-A357-771E0819FC56}'
 
 
 class WpdPtp:
-    def __init__(self,profile='auto'):
+    def __init__(self,profile='auto',*,serial=None,device_index=None):
+        if serial is not None and device_index is not None:
+            raise ValueError('specify at most one of serial or device_index')
+        if device_index is not None and (type(device_index) is not int or device_index<0):
+            raise ValueError('device_index must be a non-negative integer')
         self.expected_profile=check_profile(profile)
+        self.serial=serial;self.device_index=device_index
         import comtypes
         import comtypes.client
         import comtypes.gen
@@ -57,6 +62,23 @@ class WpdPtp:
         v.SetIPortableDevicePropVariantCollectionValue(c.byref(self.key(1002)),collection)
         return v
 
+    @staticmethod
+    def select_match(matches,*,serial=None,device_index=None):
+        if not matches:raise RuntimeError('no Nikon WPD device found')
+        if serial is not None:
+            needle=str(serial).strip().lower()
+            found=[m for m in matches if needle in m.lower()]
+            if len(found)!=1:
+                raise RuntimeError(f'expected one Nikon WPD device matching serial {serial!r} (found {len(found)} of {len(matches)})')
+            return found[0]
+        if device_index is not None:
+            if not 0<=device_index<len(matches):
+                raise RuntimeError(f'Nikon WPD device index {device_index} out of range (found {len(matches)})')
+            return matches[device_index]
+        if len(matches)!=1:
+            raise RuntimeError(f'expected one Nikon WPD device (found {len(matches)}; pass --serial or --device-index)')
+        return matches[0]
+
     def __enter__(self):
         cfg=c.WinDLL('CfgMgr32.dll');guid=self.com.GUID('{6AC27878-A6FA-4155-BA85-F98F491D4F33}')
         cfg.CM_Get_Device_Interface_List_SizeW.argtypes=[c.POINTER(c.c_ulong),c.POINTER(self.com.GUID),c.c_wchar_p,c.c_ulong]
@@ -66,9 +88,9 @@ class WpdPtp:
         text=c.create_unicode_buffer(size.value)
         if cfg.CM_Get_Device_Interface_ListW(c.byref(guid),None,text,size.value,0):raise RuntimeError('WPD enumeration failed')
         matches=[x for x in text[:].split('\0') if nikon_interface(x)]
-        if len(matches)!=1:raise RuntimeError('expected one Nikon WPD device')
+        chosen=self.select_match(matches,serial=self.serial,device_index=self.device_index)
         d=self.client.CreateObject(self.api.PortableDeviceFTM,interface=self.api.IPortableDevice)
-        d.Open(matches[0],self.values());self.device=d
+        d.Open(chosen,self.values());self.device=d
         try:
             keys=self.client.CreateObject(self.types.PortableDeviceKeyCollection,interface=self.api.IPortableDeviceKeyCollection)
             model=self.key(8,'{26D4979A-E643-4626-9E2B-736DC0C92FDC}')
@@ -124,7 +146,7 @@ class WpdPtp:
             if total>(MAX_FRAME if writing else maximum):raise ValueError('unexpected transfer size')
             offset=0
             while offset<total:
-                n=min(4096,total-offset)
+                n=min(65536,total-offset)
                 v=self.context_command(16 if writing else 15,context)
                 v.SetUnsignedIntegerValue(c.byref(self.key(1010 if writing else 1008)),n)
                 raw=(c.c_ubyte*n).from_buffer_copy(payload[offset:offset+n] if writing else bytes(n))

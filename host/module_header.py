@@ -62,7 +62,10 @@ def stack_requirements(data):
     return native, user
 
 
-def validate_package(data, identity, *, capabilities=0x7f0000):
+ALL_CAPABILITIES_MASK = 0xffffffff
+
+
+def validate_package(data, identity, *, capabilities=ALL_CAPABILITIES_MASK):
     """Independent worker preflight; never allocates or changes an image.
 
     Mirrors the Loader's descriptor/relocation contract and the actual native

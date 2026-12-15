@@ -86,9 +86,9 @@ Merging onto one shared card (inserted into **slot 0 `"A:"`**, exFAT or FAT32):
 
 ```text
 FENESTRA/
-  BOOT.BIN                 # Single shared FNB3+FPI1 PIE Core (289,168 B file; 290,816 B / 16 MiB DDR; 550 exports)
+  BOOT.BIN                 # Single shared FNB3+FPI1 PIE Core (313,968 B file; 315,392 B / 16 MiB DDR; 582 exports)
   PORTS/
-    P_606D61.BIN           # ZR C1.10 PIE Port (124,272 B file; 126,976 B / 16 MiB DDR; 81 routes; 1,944 B veneer)
+    P_606D61.BIN           # ZR C1.10 PIE Port (120,176 B file; 122,880 B / 16 MiB DDR; 81 routes; 1,944 B veneer)
     P_6380DE.BIN           # Z9 C5.32 PIE Port (91,320 B file; 94,208 B / 16 MiB DDR; 52 routes; 1,248 B veneer)
   B_606D61.FLG             # ZR C1.10 startup flag (created at activation)
   S_606D61.0 / S_606D61.1  # ZR C1.10 dual-slot startup journal

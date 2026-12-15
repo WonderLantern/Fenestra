@@ -284,33 +284,40 @@ def locate_native_pages(data: bytes) -> dict:
 
 
 def locate_card_filesystem(data: bytes, base: int = BASE) -> dict:
-    # Unique 30-stream FCB loop tail: cmp x21, #30; b.lo -0x18
-    fcb_sig = struct.pack('<2I', 0xf1007abf, 0x54ffff43)
-    hits = _find_4aligned(data, fcb_sig)
-    if len(hits) != 1:
-        raise ValueError(f'expected unique 30-FCB allocation loop, found {len(hits)}')
-    loop_va = base + hits[0]
+    # Range-based FCB allocation loop tail (SL-33): cmp x<n>, #imm (16..128); b.lo -0x18.
+    blo_sig = struct.pack('<I', 0x54ffff43)
     err_sig = struct.pack('<2I', 0x52812035, 0x72b00015)  # mov w21, #0x80000901
-    matched = []
-    for off in _find_4aligned(data, err_sig):
-        if off < 0x48:
+    err_offs = [off for off in _find_4aligned(data, err_sig) if off >= 0x48]
+    loop_candidates: list[tuple[int, int]] = []
+    for blo_off in _find_4aligned(data, blo_sig):
+        if blo_off < 4:
             continue
-        if _decode_branch(base + off - 0x28, _u32(data, off - 0x28), link=True) != loop_va - 0x50:
-            continue
-        probe_va = base + off - 0x48
-        d_idx = _decode_branch(probe_va, _u32(data, off - 0x48), link=True)
-        d_stat = _decode_branch(probe_va + 16, _u32(data, off - 0x38), link=True)
-        if d_idx is not None and d_stat is not None and d_idx != d_stat:
-            matched.append((base + off, probe_va, d_idx, d_stat))
-    if not matched:
-        raise ValueError('failed to locate 0x80000901 FCB error site with drive probe calls')
-    # Both open(read/write) and open_dir/create share the same drive_index/drive_status pair;
-    # the primary file-open wrapper precedes the secondary helper in the filesystem module.
-    if len({(m[2], m[3]) for m in matched}) != 1:
-        raise ValueError('ambiguous drive_index / drive_status targets across FCB error sites')
-    err_va, probe_va, drive_index, drive_status = matched[0]
+        cmp_w = _u32(data, blo_off - 4)
+        # 64-bit CMP Xn, #imm12 (sh=0): top bits 0xffc0001f == 0xf100001f
+        if (cmp_w & 0xffc0001f) == 0xf100001f:
+            imm = (cmp_w >> 10) & 0xfff
+            if 16 <= imm <= 128:
+                loop_candidates.append((blo_off - 4, imm))
+    matched_loops = []
+    for loop_off, fcb_count in loop_candidates:
+        loop_va = base + loop_off
+        matched = []
+        for off in err_offs:
+            if _decode_branch(base + off - 0x28, _u32(data, off - 0x28), link=True) != loop_va - 0x50:
+                continue
+            probe_va = base + off - 0x48
+            d_idx = _decode_branch(probe_va, _u32(data, off - 0x48), link=True)
+            d_stat = _decode_branch(probe_va + 16, _u32(data, off - 0x38), link=True)
+            if d_idx is not None and d_stat is not None and d_idx != d_stat:
+                matched.append((base + off, probe_va, d_idx, d_stat))
+        if matched and len({(m[2], m[3]) for m in matched}) == 1:
+            matched_loops.append((loop_va, fcb_count, matched[0]))
+    if len(matched_loops) != 1:
+        raise ValueError(f'expected unique FCB allocation loop (16..128 streams), found {len(matched_loops)}')
+    loop_va, fcb_count, (err_va, probe_va, drive_index, drive_status) = matched_loops[0]
     return dict(
         fcb_loop=loop_va,
+        fcb_count=fcb_count,
         fcb_error=err_va,
         drive_probe=probe_va,
         drive_index=drive_index,
@@ -509,18 +516,23 @@ def locate_ui_dispatch_and_fonts(data: bytes, base: int = BASE) -> dict:
                 key = (wait_fn, ev_grp, ev_wait)
                 ui_candidates.setdefault(key, []).append((wait_va, base + p_off, poll_fn))
                 break
+    # Range-based UI dispatch cluster matching (SL-33: >= 3 loops instead of rigid == 5).
     ui_groups = [
         (key, rows) for key, rows in ui_candidates.items()
-        if len(rows) == 5 and len({r[2] for r in rows}) == 1
+        if 3 <= len(rows) <= 16 and len({r[2] for r in rows}) == 1
     ]
+    if len(ui_groups) > 1:
+        ui_groups.sort(key=lambda item: len(item[1]), reverse=True)
+        if len(ui_groups[0][1]) > len(ui_groups[1][1]):
+            ui_groups = [ui_groups[0]]
     if len(ui_groups) != 1:
-        raise ValueError(f'expected unique 5-loop UI dispatch cluster, found {len(ui_groups)}')
+        raise ValueError(f'expected unique UI dispatch cluster (3..16 loops), found {len(ui_groups)}')
     (wait_fn, ev_grp, ev_wait), rows = ui_groups[0]
     poll_fn = rows[0][2]
     loops = [(w, p) for w, p, _ in rows]
 
-    # 2. Paired font mutex requests for IDs 0x420d0032..0x420d003a:
-    #    preceding movz/movk w8 builds 0x420d0032..0x420d003a, then
+    # 2. Paired font mutex requests (SL-33: range 6..32 sites instead of rigid == 9):
+    #    preceding movz/movk w8 builds 0x42xx0032..0x42xx003a, then
     #    bl lock; orr w0, wzr, #2; ...; orr w0, wzr, #2 at +20; bl unlock at +28
     orr_bit2 = bytes.fromhex('e0031f32')
     font_clusters: dict[tuple[int, int], list[int]] = {}
@@ -531,7 +543,9 @@ def locate_ui_dispatch_and_fonts(data: bytes, base: int = BASE) -> dict:
         if _u32(data, enter_off + 20) != 0x321f03e0:
             continue
         prev = struct.unpack_from('<12I', data, enter_off - 48)
-        if 0x72a841a8 not in prev and 0x72a84028 not in prev:  # movk w8, #0x420d / #0x4201, lsl #16
+        # Accept known 0x420d/0x4201 high halves as well as future EXPEED 7 0x42xx classes.
+        has_hi = any((w & 0xffffe01f) == 0x72a84008 for w in prev)
+        if not has_hi:
             continue
         low_reqs = [(w >> 5) & 0xffff for w in prev if (w & 0xffe0001f) == 0x52800008]
         if not low_reqs or not (0x32 <= low_reqs[-1] <= 0x3a):
@@ -541,9 +555,13 @@ def locate_ui_dispatch_and_fonts(data: bytes, base: int = BASE) -> dict:
         unlock_fn = _decode_branch(enter_va + 28, _u32(data, enter_off + 28), link=True)
         if lock_fn is not None and unlock_fn is not None and lock_fn != unlock_fn:
             font_clusters.setdefault((lock_fn, unlock_fn), []).append(enter_va)
-    matched_fonts = [(pair, sites) for pair, sites in font_clusters.items() if len(sites) == 9]
+    matched_fonts = [(pair, sites) for pair, sites in font_clusters.items() if 6 <= len(sites) <= 32]
+    if len(matched_fonts) > 1:
+        matched_fonts.sort(key=lambda item: len(item[1]), reverse=True)
+        if len(matched_fonts[0][1]) > len(matched_fonts[1][1]):
+            matched_fonts = [matched_fonts[0]]
     if len(matched_fonts) != 1:
-        raise ValueError(f'expected unique 9-site font mutex cluster, found {len(matched_fonts)}')
+        raise ValueError(f'expected unique font mutex cluster (6..32 sites), found {len(matched_fonts)}')
     (font_lock, font_unlock), font_enters = matched_fonts[0]
 
     return dict(

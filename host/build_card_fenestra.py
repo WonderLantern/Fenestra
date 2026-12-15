@@ -12,7 +12,7 @@ import zlib
 from build_card_loader import LOADER, RESERVATION_END, branch, native_inputs
 from card_payload import ADDRESS, PIE_MAX_BYTES, pack_pie, parse_header
 from card_port_inputs import LINK_ROOT, SYMBOL
-from file_io import sha
+from file_io import prepare_output_dir, sha
 from platform_profiles import (
     BASE,
     PROFILES as TARGETS,
@@ -50,7 +50,7 @@ SHARED = tuple('src/' + name for name in '''
     native_ptp.c native_resources.c native_rtos.c native_rtos_monitor.c native_scene.c
     native_tasks.c native_text.c native_title.c native_ui.c native_ui_callbacks.c
     native_ui_dispatch.c native_ui_editor.c native_ui_pager.c native_ui_reader.c
-    native_ui_routes.c native_vg_call.S native_visibility.c nvm_virtual.c overlay.c
+    native_ui_routes.c native_vg_call.S native_visibility.c nvm_virtual.c observation.c overlay.c
     overlay_bulk.c overlay_file.c overlay_ranges.c overlay_service.c nor.c native_nor.c
     nor_redirect.c native_nor_redirect.c nor_cpu.c native_nor_cpu.c platform.c ptp.c
     ptp_device_info.c records.c resident.c resident_native.c runtime.c scene.c services.c sha256.c slot_pool.c
@@ -81,19 +81,15 @@ def symbol_hash64(name: str) -> int:
     return int.from_bytes(hashlib.sha256(b'FXSYM:' + name.encode('ascii')).digest()[:8], 'little')
 
 
-def new_output(path):
-    out = path.resolve()
-    if not out.is_relative_to(ROOT / 'build') or out == ROOT / 'build':
-        raise ValueError('choose a new output directory beneath build/')
-    out.mkdir(parents=True)
-    return out
+def new_output(path, *, overwrite=False):
+    return prepare_output_dir(path, root=ROOT, overwrite=overwrite, create=True)
 
 
-def run(command, *args):
+def run(command, *args, timeout=180):
     executable = shutil.which(str(command))
     if not executable:
         raise RuntimeError(f'{command} is required')
-    return subprocess.check_output([executable, *map(str, args)], cwd=ROOT, text=True, timeout=180)
+    return subprocess.check_output([executable, *map(str, args)], cwd=ROOT, text=True, timeout=timeout)
 
 
 def symbols(path):
@@ -226,7 +222,7 @@ def extract_pie_image(elf_path: Path, table: dict) -> dict:
     )
 
 
-def compile_pie_sources(out, name, sources, *, defines=()):
+def compile_pie_sources(out, name, sources, *, defines=(), timeout=180):
     inputs = []
     for i, source in enumerate(sources):
         obj = out / f'{name}-{i}.o'
@@ -244,12 +240,12 @@ def compile_pie_sources(out, name, sources, *, defines=()):
         else:
             args = []
         run('clang', '--target=aarch64-none-elf', *args, *['-D' + value for value in defines],
-            '-I', ROOT / 'include', '-I', ROOT / 'src', '-I', out, '-c', path, '-o', obj)
+            '-I', ROOT / 'include', '-I', ROOT / 'src', '-I', out, '-c', path, '-o', obj, timeout=timeout)
         inputs.append(obj)
     return inputs
 
 
-def link_pie(out, name, objects, entry, *, flags=(), tail_rx=''):
+def link_pie(out, name, objects, entry, *, flags=(), tail_rx='', timeout=180):
     script = out / f'{name}.ld'
     script.write_text(f'''ENTRY({entry})
 SECTIONS {{
@@ -280,7 +276,7 @@ SECTIONS {{
                '-z', 'nocopyreloc', '-z', 'norelro', '-T', script, *flags, *objects, '-o', elf)
     response.write_text('\n'.join('"' + (a.as_posix() if isinstance(a, Path) else a) + '"' for a in options),
                         encoding='utf-8')
-    run('ld.lld', '@' + str(response))
+    run('ld.lld', '@' + str(response), timeout=timeout)
     table = symbols(elf)
     pie = extract_pie_image(elf, table)
     if not 0 <= table[entry][0] < pie['rx_bytes']:
@@ -288,10 +284,10 @@ SECTIONS {{
     return elf, pie, table
 
 
-def build_core(destination):
-    out = new_output(destination)
+def build_core(destination, *, overwrite=False, timeout=180):
+    out = new_output(destination, overwrite=overwrite)
     core_sources = (*SHARED, 'src/core_port.c', 'src/core_port_imports.S', 'src/card_payload.c')
-    objs = compile_pie_sources(out, 'main', core_sources, defines=(*FEATURES, 'FX_UNIVERSAL_CORE=1'))
+    objs = compile_pie_sources(out, 'main', core_sources, defines=(*FEATURES, 'FX_UNIVERSAL_CORE=1'), timeout=timeout)
 
     # Collect all Core exported functions and build sorted (hash64, addr) table (SL-33).
     export_names = defined_object_functions(objs)
@@ -314,9 +310,9 @@ def build_core(destination):
     ]
     export_src = out / 'core_exports_table.S'
     export_src.write_text('\n'.join(lines) + '\n', encoding='ascii')
-    export_obj = compile_pie_sources(out, 'exports', (export_src,), defines=(*FEATURES, 'FX_UNIVERSAL_CORE=1'))
+    export_obj = compile_pie_sources(out, 'exports', (export_src,), defines=(*FEATURES, 'FX_UNIVERSAL_CORE=1'), timeout=timeout)
 
-    elf, pie, table = link_pie(out, 'main', (*objs, *export_obj), 'fx_universal_core_start')
+    elf, pie, table = link_pie(out, 'main', (*objs, *export_obj), 'fx_universal_core_start', timeout=timeout)
     entry = table['fx_universal_core_start'][0]
 
     # Compute canonical semantic Core<->Port ABI SHA-256 directly from Core's compiled descriptor (SL-33).
@@ -381,7 +377,7 @@ def read_core(out):
     return core, payload
 
 
-def native_link(target, firmware, out, *, native_capture=True, sensor_trace=False, event_trace=False):
+def native_link(target, firmware, out, *, native_capture=True, sensor_trace=False, event_trace=False, timeout=180):
     desc = target_build_descriptor(target)
     features = []
     if desc['supports_native_capture'] and native_capture:
@@ -392,7 +388,7 @@ def native_link(target, firmware, out, *, native_capture=True, sensor_trace=Fals
         if event_trace:
             features.append('--event-trace')
     run(sys.executable, '-B', ROOT / 'host' / desc['builder'], '--firmware', firmware, '--output-dir', out,
-        '--card-port-inputs', *features)
+        '--card-port-inputs', '--timeout', str(timeout), *features, timeout=max(180, timeout * 4))
     return json.loads((out / 'port-inputs.json').read_bytes())
 
 
@@ -918,16 +914,16 @@ def build_port_iat_source(out, core_exports: dict, port_objects):
     return iat_src, needed
 
 
-def build_port(target, firmware, core_dir, destination, *, native_capture=True, sensor_trace=False, event_trace=False):
+def build_port(target, firmware, core_dir, destination, *, native_capture=True, sensor_trace=False, event_trace=False, overwrite=False, timeout=180):
     firmware = firmware.resolve(strict=True)
     profile, original = load(target, firmware)
     core, payload = read_core(core_dir.resolve(strict=True))
-    out = new_output(destination)
+    out = new_output(destination, overwrite=overwrite)
     # Use the loader's exact original dispatch preimage and verified native ABI.
     site, _ = native_inputs(target, profile, original, out)
     native = out / 'native'
     plan = native_link(target, firmware, native, native_capture=native_capture,
-                       sensor_trace=sensor_trace, event_trace=event_trace)
+                       sensor_trace=sensor_trace, event_trace=event_trace, timeout=timeout)
     if (plan['target'] != target or plan['application_sha256'] != profile['sha256']
         or not 0 < len(plan['routes']) <= 256):
         raise ValueError('native link receipt differs from the requested target')
@@ -941,16 +937,18 @@ def build_port(target, firmware, core_dir, destination, *, native_capture=True, 
         (source, 'src/card_boot_native.c', 'src/card_port_install.c',
          'src/card_safe_format.c', safe_fmt_port, 'src/nvm_guard.c', nvm_guard_port),
         defines=(f'FX_CARD_PORT_ATTACH={desc["card_port_attach"]}', 'FX_CARD_PORT_INPUTS=1'),
+        timeout=timeout,
     )
     all_port_objs = [*port_c_objs, *objects]
     iat_src, imported_core_syms = build_port_iat_source(out, core['exports'], all_port_objs)
-    iat_obj = compile_pie_sources(out, 'iat', (iat_src,))
+    iat_obj = compile_pie_sources(out, 'iat', (iat_src,), timeout=timeout)
 
     # Pass --undefined on IAT symbols and keep Port routes/entries alive.
     elf, pie, table = link_pie(
         out, 'port', (*all_port_objs, *iat_obj), 'fx_card_port_install',
         flags=(*plan['roots'], '--undefined=fx_core_import_hashes', '--undefined=fx_core_iat'),
         tail_rx='__fx_core_code_begin = 0; __fx_core_code_end = .; __fx_c110_code_end = .;',
+        timeout=timeout,
     )
 
     hashes_off = table['fx_core_import_hashes'][0] if imported_core_syms else 0

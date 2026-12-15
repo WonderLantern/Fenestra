@@ -6,7 +6,7 @@ import subprocess
 
 from card_payload import ADDRESS, CAPACITY
 from displaced import SITES
-from file_io import sha
+from file_io import prepare_output_dir, sha
 from platform_profiles import BASE, FENESTRA_VERSION, PROFILES, ROOT, boot_filename, load, port_target_tag
 from zplugin import build_target_zplugin
 
@@ -111,12 +111,12 @@ def native_inputs(target, profile, original, out):
     return site, trampoline
 
 
-def run(*command):
-    return subprocess.run(command, cwd=ROOT, check=True, timeout=120, text=True,
+def run(*command, timeout=120):
+    return subprocess.run(command, cwd=ROOT, check=True, timeout=timeout, text=True,
                           stdout=subprocess.PIPE).stdout
 
 
-def link_loader(out, trampoline, continuation):
+def link_loader(out, trampoline, continuation, *, timeout=120):
     cc, ld, objcopy, nm = (shutil.which(name) for name in ('clang','ld.lld','llvm-objcopy','llvm-nm'))
     if not all((cc,ld,objcopy,nm)):
         raise RuntimeError('clang, ld.lld, llvm-objcopy and llvm-nm are required')
@@ -128,7 +128,7 @@ def link_loader(out, trampoline, continuation):
                  '-DFX_FREESTANDING=1','-DFX_RAM_TINY=1','-ffreestanding','-fno-builtin','-mgeneral-regs-only',
                  '-mstrict-align','-fno-stack-protector','-fno-asynchronous-unwind-tables',
                  '-ffunction-sections','-fdata-sections'] if source.suffix == '.c' else []
-        run(cc,'--target=aarch64-none-elf',*flags,'-I',ROOT/'include','-I',out,'-c',source,'-o',obj)
+        run(cc,'--target=aarch64-none-elf',*flags,'-I',ROOT/'include','-I',out,'-c',source,'-o',obj,timeout=timeout)
         objects.append(obj)
     script = out/'bootstrap.ld'
     script.write_text(f'''ENTRY(fx_card_boot_entry)
@@ -145,9 +145,9 @@ SECTIONS {{
 ''', encoding='ascii')
     elf, binary = out/'bootstrap.elf', out/'bootstrap.bin'
     run(ld,'-m','aarch64elf','-T',script,'--no-undefined','--gc-sections',
-        f'--defsym=fx_card_boot_continue={continuation:#x}',*objects,'-o',elf)
-    run(objcopy,'-O','binary',elf,binary)
-    [entry] = [int(line.split()[0],16) for line in run(nm,'--defined-only',elf).splitlines()
+        f'--defsym=fx_card_boot_continue={continuation:#x}',*objects,'-o',elf,timeout=timeout)
+    run(objcopy,'-O','binary',elf,binary,timeout=timeout)
+    [entry] = [int(line.split()[0],16) for line in run(nm,'--defined-only',elf,timeout=timeout).splitlines()
                if line.endswith(' fx_card_boot_entry')]
     image = binary.read_bytes()
     if entry != LOADER or not 0 < len(image) <= CONTROL-LOADER:
@@ -155,14 +155,11 @@ SECTIONS {{
     return image
 
 
-def build(target, firmware, output, *, emit_main=False):
+def build(target, firmware, output, *, emit_main=False, overwrite=False, timeout=120):
     profile, original = load(target, firmware)
-    out = output.resolve()
-    if not out.is_relative_to(ROOT/'build') or out == ROOT/'build':
-        raise ValueError('choose a new output directory beneath build/')
-    out.mkdir(parents=True)
+    out = prepare_output_dir(output, root=ROOT, overwrite=overwrite, create=True)
     site, trampoline = native_inputs(target, profile, original, out)
-    loader = link_loader(out, trampoline, site+4)
+    loader = link_loader(out, trampoline, site+4, timeout=timeout)
     offset, start = site-BASE, LOADER-BASE
     instruction = branch(site, LOADER)
     candidate = bytearray(original)

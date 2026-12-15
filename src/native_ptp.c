@@ -13,10 +13,12 @@ static uint32_t error_code(uint32_t r) {
 }
 static uint32_t buffer(const FxNativePtpDescriptor *d,const uint8_t *q,uint8_t **out,uint32_t *bytes) {
     (void)d;(void)q;
+    FxPtp *p=fx_native_ptp_profile.state();
+    uint32_t frame=FX_PTP_HEADER+(p?fx_ptp_payload_limit(p):FX_PTP_PAYLOAD);
     *out=fx_native_ptp_profile.payload();
     uint32_t capacity=fx_native_ptp_profile.capacity();
-    *bytes=capacity<FX_PTP_FRAME?capacity:FX_PTP_FRAME;
-    return *out && *bytes==FX_PTP_FRAME?1u:0u;
+    *bytes=capacity<frame?capacity:frame;
+    return *out && *bytes>=FX_PTP_FRAME?1u:0u;
 }
 static uint32_t preflight(const FxNativePtpDescriptor *d,const uint8_t *q) {
     uint32_t mode=d->direction==1u?2u:0u;
@@ -33,13 +35,15 @@ static uint32_t execute(const FxNativePtpDescriptor *d,const uint8_t *q) {
     if(!p)return response(q,0x2005u,d->direction==1u?2u:0u);
     uint8_t *payload=fx_native_ptp_profile.payload();
     uint32_t capacity=fx_native_ptp_profile.capacity();
+    uint32_t frame=FX_PTP_HEADER+fx_ptp_payload_limit(p);
+    uint32_t limit=capacity<frame?capacity:frame;
     if(!payload || capacity<FX_PTP_FRAME) return response(q,0x2002u,d->direction==1u?2u:0u);
     uint32_t r,n=0;
     if(d->opcode==FX_PTP_SUBMIT) {
         const uint8_t *incoming=fx_native_ptp_profile.incoming();
         if(!incoming) return response(q,0x2007u,0u);
         uint32_t total=fx_ptp_get32(incoming);
-        if(total<12u || total>12u+FX_PTP_FRAME || u16(incoming+4)!=2u ||
+        if(total<12u || total>12u+limit || u16(incoming+4)!=2u ||
            u16(incoming+6)!=d->opcode || fx_ptp_get32(incoming+8)!=fx_ptp_get32(q+8))
             return response(q,0x201du,0u);
         r=fx_ptp_submit(p,payload,total-12u);
@@ -51,6 +55,7 @@ static uint32_t execute(const FxNativePtpDescriptor *d,const uint8_t *q) {
         n=FX_PTP_CONTROL_BYTES;
     } else {
         uint32_t maximum=fx_ptp_get32(q+28);
+        if(maximum>limit)maximum=limit;
         r=fx_ptp_fetch(p,fx_ptp_get64(q+12),fx_ptp_get32(q+20),fx_ptp_get32(q+24),
             payload,maximum,&n);
     }

@@ -38,6 +38,7 @@ extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
 #include "ptp.h"
 #include "fenestra_native_rtos.h"
 #include "fenestra_native_linux.h"
+#include "fenestra_observation.h"
 #include "fenestra_native_display.h"
 #include "platform_port_profile.h"
 #include "fenestra_port_card_shim.h"
@@ -86,6 +87,8 @@ typedef struct {
     FxPtp ptp;
     FxRtos rtos;
     FxLinuxBridge linux;
+    _Atomic(FxObservation *) observation;
+    _Atomic uint64_t observation_boot,observation_disconnect;
     FxNativeFont font_scope;
     FxTextRegions text_regions;FxTextRegion state_text_region,image_text_region,core_text_region;
     FxSharedAccounts accounting;
@@ -145,6 +148,33 @@ static void *allocate(uint32_t n) { return FN(FX_PORT_HEAP_ALLOCATE, void *(*)(u
 FxPtp *fx_z9_menu_ptp(void) {State *s=state();return s?&s->ptp:0;}
 FxRtos *fx_z9_menu_rtos(void) {State *s=state();return s?&s->rtos:0;}
 FxLinuxBridge *fx_z9_menu_linux(void) {State *s=state();return s?&s->linux:0;}
+FxObservation *fx_z9_menu_observation(int create) {
+    State *s=state();if(!s)return 0;
+    FxObservation *obs=atomic_load_explicit(&s->observation,memory_order_acquire);
+    if(obs || !create)return obs;
+    FxObservation *fresh=allocate((uint32_t)sizeof(*fresh));
+    if(!fresh)return 0;
+    fx_observation_init(fresh);
+    FxObservation *expected=0;
+    if(!atomic_compare_exchange_strong_explicit(&s->observation,&expected,fresh,memory_order_acq_rel,memory_order_acquire)) {
+        FN(FX_PORT_HEAP_RELEASE,void (*)(void *))(fresh);
+        return expected;
+    }
+    uint64_t t=1u;
+    __asm__ volatile("mrs %0,cntpct_el0":"=r"(t));
+    atomic_store_explicit(&s->observation_boot,t?t:1u,memory_order_release);
+    return fresh;
+}
+uint64_t fx_z9_menu_observation_boot(void) {
+    State *s=state();if(!s)return 1u;
+    uint64_t b=atomic_load_explicit(&s->observation_boot,memory_order_acquire);
+    return b?b:1u;
+}
+uint64_t fx_z9_menu_observation_disconnect_epoch(int bump) {
+    State *s=state();if(!s)return 0u;
+    if(bump)return atomic_fetch_add_explicit(&s->observation_disconnect,1u,memory_order_acq_rel)+1u;
+    return atomic_load_explicit(&s->observation_disconnect,memory_order_acquire);
+}
 int fx_z9_menu_ptp_active(void) {
     State *s=state();return s &&
         !atomic_load(&s->shutdown) && !atomic_load(&s->startup.shutdown);

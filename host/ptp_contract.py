@@ -36,7 +36,7 @@ def nikon_interface(path):
     return bool(re.search(r'VID_04B0&PID_[0-9A-F]{4}(?:[&#\\]|$)', path.upper()))
 
 
-MAX_PAYLOAD_UPPER = 65536
+MAX_PAYLOAD_UPPER = 262144
 MAX_FRAME = MAX_PAYLOAD_UPPER + 32
 
 

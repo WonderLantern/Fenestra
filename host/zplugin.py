@@ -22,7 +22,7 @@ MAGIC = b'ZPLUGIN\x00'
 HOST_SUFFIX = '.zplugin'
 VERSION_V6 = 6
 VERSION_V7 = 7
-MAX_MEMBERS = 3
+MAX_MEMBERS = 64
 VENDOR_BYTES = 32
 MODEL_BYTES = 32
 DEFAULT_VENDOR = 'Nikon'
@@ -50,12 +50,12 @@ def encode_id_string(value: str, size: int, label: str) -> bytes:
     if not isinstance(value, str) or not value:
         raise ValueError(f'{label} must be a non-empty string')
     try:
-        raw = value.encode('ascii')
+        raw = value.encode('utf-8')
     except UnicodeEncodeError as exc:
-        raise ValueError(f'{label} must be printable ASCII') from exc
+        raise ValueError(f'{label} must be valid UTF-8') from exc
     if len(raw) >= size:
-        raise ValueError(f'{label} exceeds {size - 1} ASCII bytes')
-    if any(b < 0x20 or b > 0x7E or b == ord('"') for b in raw):
+        raise ValueError(f'{label} exceeds {size - 1} UTF-8 bytes')
+    if any(b < 0x20 or b == 0x7F or b == ord('"') for b in raw):
         raise ValueError(f'{label} contains invalid characters')
     return raw + bytes(size - len(raw))
 
@@ -65,13 +65,16 @@ def decode_id_string(raw: bytes, label: str) -> str:
     if nul <= 0 or any(raw[nul:]):
         raise ValueError(f'invalid {label} string in ZPLUGIN header')
     text = raw[:nul]
-    if any(b < 0x20 or b > 0x7E or b == ord('"') for b in text):
+    if any(b < 0x20 or b == 0x7F or b == ord('"') for b in text):
         raise ValueError(f'invalid {label} characters in ZPLUGIN header')
-    return text.decode('ascii')
+    try:
+        return text.decode('utf-8')
+    except UnicodeDecodeError as exc:
+        raise ValueError(f'invalid UTF-8 {label} string in ZPLUGIN header') from exc
 
 
-def parse_firmware_version(version_str: str | int) -> int:
-    """Encode 'C 1.10' -> 0x0001000a ((major << 16) | minor_decimal)."""
+def parse_firmware_version(version_str: str | int, *, strict_minor: bool = True) -> int:
+    """Encode 'C 1.10' -> 0x0001000a, 'C 1.10.2' -> 3-part u32; rejects ambiguous 1-digit minor by default."""
     if type(version_str) is int:
         if not 0 < version_str <= 0xFFFFFFFF:
             raise ValueError('firmware version out of uint32 range')
@@ -84,17 +87,29 @@ def parse_firmware_version(version_str: str | int) -> int:
         if not 0 < val <= 0xFFFFFFFF:
             raise ValueError('firmware version out of uint32 range')
         return val
-    m = re.fullmatch(r'(?:[cC]\s*)?(\d+)\.(\d{2})', text)
+    minor_pat = r'(\d{2})' if strict_minor else r'(\d{1,2})'
+    m = re.fullmatch(rf'(?:[cC]\s*)?(\d+)\.{minor_pat}(?:\.(\d{{1,2}}))?', text)
     if not m:
-        raise ValueError(f'unrecognized firmware version {version_str!r} (expected two-digit minor like "C 1.10")')
+        raise ValueError(f'unrecognized firmware version {version_str!r} (expected two-digit minor like "C 1.10" or "C 1.10.1")')
     major, minor = int(m.group(1)), int(m.group(2))
+    patch = int(m.group(3)) if m.group(3) is not None else None
     if not (0 < major <= 0xFFFF and 0 <= minor <= 99):
         raise ValueError(f'firmware version components out of range: {version_str!r}')
+    if patch is not None:
+        if not (0 <= patch <= 99):
+            raise ValueError(f'firmware patch component out of range: {version_str!r}')
+        return (major << 16) | 0x8000 | (minor << 7) | patch
     return (major << 16) | minor
 
 
 def format_firmware_version(fw_u32: int) -> str:
-    return f'C {fw_u32 >> 16}.{fw_u32 & 0xFFFF:02d}'
+    major = fw_u32 >> 16
+    low = fw_u32 & 0xFFFF
+    if low & 0x8000:
+        minor = (low >> 7) & 0xFF
+        patch = low & 0x7F
+        return f'C {major}.{minor:02d}.{patch}'
+    return f'C {major}.{low:02d}'
 
 
 def changed_runs(old: bytes | bytearray | memoryview, new: bytes | bytearray | memoryview):
@@ -140,9 +155,14 @@ def serialize_v6(
     vendor_raw = encode_id_string(vendor, VENDOR_BYTES, 'vendor')
     model_raw = encode_id_string(model, MODEL_BYTES, 'model')
     fw_u32 = parse_firmware_version(firmware)
-    region_id = REGION_IDS[region] if isinstance(region, str) else int(region)
-    if region_id not in REGION_NAMES:
-        raise ValueError(f'unsupported SAPLUGIN region {region!r}')
+    if isinstance(region, str):
+        if region not in REGION_IDS:
+            raise ValueError(f'unsupported SAPLUGIN region {region!r}')
+        region_id = REGION_IDS[region]
+    else:
+        region_id = int(region)
+        if not 1 <= region_id <= 0xFFFF:
+            raise ValueError(f'unsupported SAPLUGIN region {region!r}')
     pkg_bytes = bytes(32) if package_sha256 is None else bytes(package_sha256)
     if len(pkg_bytes) != 32:
         raise ValueError('package_sha256 must be 32 bytes')
@@ -235,7 +255,7 @@ def inspect_zplugin(
             raise ValueError('non-zero SAPLUGIN v6 flags')
         vendor = decode_id_string(vendor_raw, 'vendor')
         model = decode_id_string(model_raw, 'model')
-        if region_id not in REGION_NAMES:
+        if not 1 <= region_id <= 0xFFFF:
             raise ValueError(f'unknown SAPLUGIN region ID {region_id}')
         if region_bytes == 0:
             raise ValueError('zero SAPLUGIN region_bytes')
@@ -307,7 +327,7 @@ def inspect_zplugin(
             model=model,
             firmware_u32=f'{fw_u32:#010x}',
             firmware_label=format_firmware_version(fw_u32),
-            region=REGION_NAMES[region_id],
+            region=REGION_NAMES.get(region_id, f'region-{region_id}'),
             region_id=region_id,
             region_bytes=region_bytes,
             records=count,
@@ -479,7 +499,7 @@ def build_target_zplugin(
 
 
 def build_zplugin_bundle(member_paths: list[Path | str], out_path: Path | str) -> dict:
-    """Combine 1..3 standalone v6 .zplugin files for the same camera/firmware into a v7 bundle."""
+    """Combine 1..64 standalone v6 .zplugin files for the same camera/firmware into a v7 bundle."""
     if not 1 <= len(member_paths) <= MAX_MEMBERS:
         raise ValueError(f'bundle requires 1..{MAX_MEMBERS} v6 member files')
     members_by_region: dict[int, bytes] = {}

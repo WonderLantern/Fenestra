@@ -8,6 +8,7 @@ import struct
 import subprocess,sys
 from platform_profiles import generate,load,verify_page_namespace,ROOT,BASE,native_optimization
 from compiler_dependencies import dependencies,identity_configuration,finalize_identity
+from file_io import prepare_output_dir,resolve_source_path
 
 CODE=0x401a0000
 LIMIT=0x40200000
@@ -19,10 +20,10 @@ from native_ui_dispatch_sites import call as ui_call,sites as ui_sites,verify_or
 from native_font_sites import sites as font_sites,verify_original as verify_font
 HOOKS.update(ui_sites('z9-c532'));HOOKS.update(font_sites('z9-c532'))
 
-def build(firmware,output,*,card_port_inputs=False):
-    profile,original=load('z9-c532',firmware);out=Path(output).resolve()
+def build(firmware,output,*,card_port_inputs=False,overwrite=False,timeout=60):
+    profile,original=load('z9-c532',firmware)
     verify_ui('z9-c532',original);verify_font('z9-c532',original)
-    if not out.is_relative_to(ROOT/'build') or out.exists():raise ValueError('new owned evidence output required')
+    out=prepare_output_dir(output,root=ROOT,overwrite=overwrite,create=False)
     if any(original[CODE-BASE:LIMIT-BASE]):raise ValueError('original RX padding not empty')
     # Independent startup evidence is a real C532 event table, not a ZR enum.
     table=0x433ad2f0-BASE
@@ -34,8 +35,11 @@ def build(firmware,output,*,card_port_inputs=False):
         ident,pointer=struct.unpack_from('<I4xQ',original,table+event*88)
         if ident!=event or original[pointer-BASE:pointer-BASE+len(name)+1]!=name+b'\0':raise ValueError('C532 system event differs')
     out.mkdir(parents=True);generate('z9-c532',firmware,out/'bindings')
-    generated_headers=[(out/'bindings/platform_bindings.h').relative_to(ROOT).as_posix(),
-                       (out/'bindings/platform_port_profile.h').relative_to(ROOT).as_posix()]
+    def canon(p):
+        p=Path(p).resolve()
+        return p.relative_to(ROOT).as_posix() if p.is_relative_to(ROOT) else 'generated/'+p.relative_to(out).as_posix()
+    generated_headers=[canon(out/'bindings/platform_bindings.h'),
+                       canon(out/'bindings/platform_port_profile.h')]
     from displaced import prepare
     displaced_inputs=prepare('z9-c532',original,out)
     tools=[shutil.which(n) for n in ('clang','ld.lld','llvm-objcopy','llvm-nm')]
@@ -49,11 +53,11 @@ def build(firmware,output,*,card_port_inputs=False):
         'address_space.c','exec_context.c','module_session.c','module_worker.c','private_call.S','user_call.S','startup_trampoline.S')]
     names+=['src/ui_dispatch.c','src/native_ui_dispatch.c','src/platform/z9_c532/ui_dispatch_profile.c','src/tasks.c','src/native_tasks.c',
             'src/startup.c','src/startup_files.c','src/startup_service.c','src/platform/z9_c532/startup_files.c']
-    names+=['src/ptp.c','src/ptp_device_info.c','src/native_ptp.c',
+    names+=['src/ptp.c','src/ptp_device_info.c','src/native_ptp.c','src/observation.c',
             'src/platform/z9_c532/ptp.c','src/platform/z9_c532/ptp_trampoline.S',
             'src/native_rtos.c','src/native_rtos_monitor.c','src/platform/z9_c532/rtos.c','src/platform/z9_c532/rtos_printf.S',
             'src/native_linux.c','src/transfers.c','src/platform/z9_c532/usb_debug.c']
-    identity_inputs=sorted(set([p.relative_to(ROOT).as_posix() for p in displaced_inputs]+generated_headers+['host/displaced.py']+names+['host/build_z9_core.py','host/platform_profiles.py',
+    identity_inputs=sorted(set([canon(p) for p in displaced_inputs]+generated_headers+['host/displaced.py']+names+['host/build_z9_core.py','host/platform_profiles.py',
         'host/compiler_dependencies.py','host/inspect_nor_layout.py','host/inspect_nor_access.py','host/inspect_nor_resource.py','host/inspect_nor_cpu.py','src/native_rtos_printf.inc','src/native_translation_impl.h','emulation/z9_core.ld','emulation/native_ui_dispatch_sites.py','emulation/native_font_sites.py']+
         [p.relative_to(ROOT).as_posix() for p in (ROOT/'include').rglob('*.h')]+
         [p.relative_to(ROOT).as_posix() for p in (ROOT/'src/platform/z9_c532').glob('*.h')]))
@@ -70,10 +74,10 @@ def build(firmware,output,*,card_port_inputs=False):
             'static const unsigned char fx_z9_debug_module[32]={'+array(bytes.fromhex(profile['module_identity']))+'};\n')
         return identity
     debug_identity=write_debug_identity(identity_inputs)
-    identity_header=(out/'z9_debug_identity.h').relative_to(ROOT).as_posix()
+    identity_header=canon(out/'z9_debug_identity.h')
     objects=[];commands=[];dependency_graph={};compilations={}
     def run(cmd):
-        subprocess.run(cmd,cwd=ROOT,check=True,timeout=45);commands.append(cmd)
+        subprocess.run(cmd,cwd=ROOT,check=True,timeout=timeout);commands.append(cmd)
     for i,name in enumerate(names):
         obj=out/f'{i:02}.o';objects.append(str(obj))
         # Cold copied-message/UI code trades inlining for size inside the
@@ -88,7 +92,7 @@ def build(firmware,output,*,card_port_inputs=False):
         dep=obj.with_suffix('.d')
         command=[cc,*flags,'-MMD','-MF',str(dep),'-MT','fx_core','-c',name,'-o',str(obj)]
         run(command);compilations[name]=command
-        dependency_graph[name]=dependencies(dep,ROOT)
+        dependency_graph[name]=dependencies(dep,ROOT,out)
     debug_identity,complete_identity_inputs,identity_rebuilt=finalize_identity(
         identity_inputs,dependency_graph,identity_header,debug_identity,write_debug_identity,
         lambda source:run(compilations[source]))
@@ -142,7 +146,7 @@ def build(firmware,output,*,card_port_inputs=False):
         activated=False,qemu_qualified=False,flashable=False,
         native_namespace=verify_page_namespace(profile,original),navigation_hook_version=1,
         ui_dispatch_hook_version=1,font_scope_hook_version=2,
-        ptp_hook_version=1,rtos_hook_version=1,ptp_capabilities=355,debug_build_identity=debug_identity.hex(),
+        ptp_hook_version=1,rtos_hook_version=1,ptp_capabilities=483,debug_build_identity=debug_identity.hex(),
         debug_identity_scheme=2,debug_identity_configuration=debug_configuration,
         debug_identity_header=identity_header,debug_identity_rebuilt=identity_rebuilt,
         module_load_buffer_layout=list(struct.unpack_from('<15I',extension,symbols['fx_native_load_buffer_metadata']-CODE)),
@@ -153,7 +157,7 @@ def build(firmware,output,*,card_port_inputs=False):
         native_ui_topology_layout=list(struct.unpack_from('<10I',extension,symbols['fx_native_ui_topology_metadata']-CODE)),
         ui_controls_layout=list(struct.unpack_from('<15I',extension,symbols['fx_ui_controls_metadata']-CODE)),
         native_ui_pager_layout=list(struct.unpack_from('<19I',extension,symbols['fx_native_ui_pager_metadata']-CODE)),
-        source_sha256={name:hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in sorted(set(source_names+complete_identity_inputs))},
+        source_sha256={name:hashlib.sha256(resolve_source_path(name,ROOT,out).read_bytes()).hexdigest() for name in sorted(set(source_names+complete_identity_inputs))},
         compiler_dependencies=dependency_graph,commands=commands)
     (out/'build.json').write_text(json.dumps(result,indent=2)+'\n')
     return result
@@ -161,8 +165,11 @@ def build(firmware,output,*,card_port_inputs=False):
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--firmware',required=True);p.add_argument('--output-dir',required=True)
     p.add_argument('--card-port-inputs',action='store_true',help='compile native inputs for a card Port')
+    p.add_argument('--overwrite',action='store_true',help='replace an existing --output-dir')
+    p.add_argument('--timeout',type=int,default=60,help='per-invocation compiler/linker timeout in seconds (default: 60)')
     a=p.parse_args()
-    r=build(a.firmware,a.output_dir,card_port_inputs=a.card_port_inputs)
+    if a.timeout<1:p.error('--timeout must be a positive integer')
+    r=build(a.firmware,a.output_dir,card_port_inputs=a.card_port_inputs,overwrite=a.overwrite,timeout=a.timeout)
     if not a.card_port_inputs:
         print(json.dumps({k:r[k] for k in ('target','code_bytes','candidate_sha256','boot_prefix_unchanged','flashable')}))
 

@@ -21,7 +21,7 @@ This document records behaviors of Fenestra v1.0 that are **deliberate design ch
 
 ## 4. No general hot-unloading of loaded modules or retained native assets
 
-- **Behavior:** Disabling a module in `Modules` or flipping `Enable` to `Next Off` takes effect only after a reboot. Likewise, published dynamic text banks, hooks, UI storage, and uncertain native resources owned by a stopped or faulted module remain allocated/retained until reboot (no `free()` of memory still potentially reachable from stock firmware tasks).
+- **Behavior:** Disabling a module in `Modules` or flipping `Enable` to `Next Off` takes effect only after a reboot (there is no mid-session hot-unload / Deactivate). During shutdown, Core delivers `FX_EVENT_STOP` ahead of `fx_service_stop()` so managed modules can cleanly quiesce and persist state, while published dynamic text banks, hooks, UI storage, and uncertain native resources owned by a stopped or faulted module remain allocated/retained until reboot (no `free()` of memory still potentially reachable from stock firmware tasks).
 - **Why:** Stock Nikon RTOS tasks read published menu descriptors, text tables, and hook dispatch slots without external reference counting. Retaining published storage until reboot trades bounded heap memory for freedom from EL1 use-after-free crashes.
 
 ## 5. Per-module fault isolation and Non-Secure EL1 ceiling
@@ -44,13 +44,13 @@ This document records behaviors of Fenestra v1.0 that are **deliberate design ch
 - **Why:** Prevents the `FEN-CASE-0001` boot-loop class where a `.wlm` stores extension-only or volatile-table-backed `DataService` settings that would otherwise poison internal Flash on stock/cardless reboots, **while still preserving user camera settings across Fenestra-enabled reboots** inside isolated per-firmware A/B card files. Removing the card, switching `Enable` to `Next Off`, or running `Clear virtual NVM` immediately returns the camera to its untouched stock internal-Flash baseline.
 - **Explicit boundary:** Privileged EL1 code (a native `v4` module or a `USB Debug` probe) that drives the SPI NOR controller directly beneath the stock NVM API sits outside this boundary. To update permanent stock internal-Flash settings (visible when booting without Fenestra), switch `Enable` to `Next Off`, reboot, save settings on a clean stock boot, then switch `Enable` back to `Next On`.
 
-## 8. Programmable `USB Debug` binary loader (`op = 9`) lifecycle and trust model
+## 8. Programmable `USB Debug` binary loader (`op = 9`) and extended RTOS monitor lifecycle
 
 - **Behavior:**
-  - Hardcoded `zr-c110` `--sensor-trace` and `--event-trace` hooks are disabled by default in `fenestra.py dist` (opt-in on custom builds); ad-hoc probes use PTP RTOS monitor `op = 9`.
-  - Uploaded executable slots (`FX_RTOS_BIN_SLOTS = 4`, up to `1 MiB` each) are intentionally **not** automatically freed on PTP disconnect, host timeout, or `fx_rtos_revoke()`.
+  - Hardcoded `zr-c110` `--sensor-trace` and `--event-trace` hooks are disabled by default in `fenestra.py dist` (opt-in on custom builds); ad-hoc probes use PTP RTOS monitor `op = 9` (plus `op = 10` `FX_RTOS_OP_RECOVER` for post-timeout recovery once the worker clears `worker_busy`, and `op = 11` `FX_RTOS_OP_CALL_EXT` for extended AAPCS64 calls with up to 16 args, SIMD/FP vectors, and 128-bit returns).
+  - Uploaded executable slots (`FX_RTOS_BIN_SLOTS = 16`, up to `16 MiB` each; `64 KiB` output buffer; `2048 B` command line) are intentionally **not** automatically freed on PTP disconnect, host timeout, or `fx_rtos_revoke()`.
   - If `mmu_protect()` fails partway through `PREPARE` or fails to restore `orig_attr` during `FREE`, the slot transitions to `FX_RTOS_BIN_DIRTY` (`3`), invalidates TLBs, and refuses heap release (intentionally leaking that allocation until reboot).
-  - Uploaded binaries execute unsigned at privileged EL1 (matching existing `op = 3` write + `op = 5 kind = 1` native call).
+  - Uploaded binaries execute unsigned at privileged EL1 (matching existing `op = 3` write + `op = 5 kind = 1` / `op = 11` native call).
 - **Why:** Auto-freeing on disconnect could reclaim pages still executing on a revoked worker task or referenced by a `--keep` resident hook/callback; freeing read-only or executable pages back to the stock RTOS heap would corrupt or fault subsequent stock allocations; `USB Debug` itself is an explicit local opt-in privileged diagnostic interface, not an untrusted sandbox.
 
 ## 9. In-camera `Safe format` is media cleanup, not filesystem repair
@@ -95,5 +95,5 @@ Unlike Sections 1–13 above, the following items are **known gaps or deferred r
 | EL2 (Hypervisor / Stage-2) native module privilege | **Deferred** | Documented as post-v1.0 roadmap in [native-extensions.md](native-extensions.md); rootless card-boot runs at Non-Secure EL1. |
 | Separate raw NVMe / SPI Flash paths outside hooked firmware APIs | **Boundary** | Safe Format guards `PrFILE2` `cmd 0x18`/`0x1e`, and the NVM guard covers stock `DataService` NVM primitives (`write_schema`, `write_block`, `erase_block`); PC formatting or direct EL1 hardware controller writes sit outside those hooks. |
 | Standalone embedded builds (`*-fenestra-*.zplugin`) NVM guard / Safe Format | **Scope note** | Both the `PrFILE2` Safe Format gates and the latched `DataService` NVM persistence guard are wired in the recommended card-boot Port builder (`host/build_card_fenestra.py`), and `manifest.json` explicitly publishes `safe_format_protection: false` / `nvm_persistence_guard: false` for embedded builds. |
-| `FX_EVENT_STOP` delivery ahead of `fx_service_stop()` (`ARCH-14`) | **Deferred (v1.1)** | Shutdown currently invokes `fx_service_stop()` directly without queueing a prior `FX_EVENT_STOP`; the latched `DataService` NVM guard already prevents stock NVM poisoning even without a graceful module stop callback. |
-| macOS host CI qualification (`QA-05`) | **Open / Scope note** | Automated GitHub Actions CI covers Linux (`ubuntu-latest`) and Windows (`windows-latest`); macOS host builds/tooling are not CI-gated in v1.0. |
+| Z9 OpenGate / 29-hook native video C Port | **Out of scope** | Core generalizes `camera.video.configuration` (7 codecs, 64 modes, UTF-8 labels), while Z9 intentionally omits a 29-hook native video pipeline C Port in v1.0 (camera-specific video extensions belong in external `.wlm` / `.nor` modules). |
+| macOS host CI qualification (`QA-05`) | **Open / Scope note** | Host USB/PTP transport supports macOS (`darwin` via PyUSB/libusb); automated GitHub Actions CI covers Linux (`ubuntu-latest`) and Windows (`windows-latest`), while macOS host builds/tooling are not CI-gated in v1.0. |

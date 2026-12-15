@@ -81,10 +81,12 @@ ticket immediately without sleeping). These are cooperative worker timers, not
 hard IRQ deadlines.
 
 `core.logs` offers per-owner structured records with sequence, time, severity,
-owner/generation and up to 160 text bytes. Storage is allocated lazily, with 32
-records per used client. QUERY reports oldest/next/dropped; READ below oldest
-returns STALE so losses are visible. This is separate from the legacy 128-byte
-last-log field and does not add a USB log-reader command or stack unwinder.
+owner/generation and up to 256 UTF-8 text bytes (`FX_LOG_TEXT`). Storage is
+allocated lazily, defaulting to 256 records per used client (`FX_LOG_DEFAULT_CAPACITY`,
+configurable via `FX_LOG_CONFIGURE` between `16` and `4096` records). QUERY reports
+oldest/next/dropped; READ below oldest returns STALE so losses are visible. This is
+separate from the legacy 128-byte last-log field and does not add a USB log-reader
+command or stack unwinder.
 
 `FxSdkBatch` in `fenestra_async.h` is a module-owned continuation: it submits
 one request at a time and copies each result before reusing the exchange.
@@ -124,11 +126,7 @@ blindly repeated. These adapters do not add stat, delete, fsync or internal
 volume access; native extensions can provide additional protocols themselves.
 
 UI remains the native PAGE/ACTION/CHOICE/SWITCH/DIALOG and document/edit system
-with owner/revision/focus routing. Classic CHOICE holds eight options. The
-`fenestra_ui_list_sdk.h` helper represents larger selections using paged native
-ACTION rows with module-owned values, stable IDs and revision/serial fences.
-Labels retain the existing 48-byte field and truncate at a UTF-8 boundary;
-attach a document for long content. No raw touch/joystick device ABI is added.
+with owner/revision/focus routing (`1 MiB` control and event budgets). Classic `FxUiControl` (v1, `384 B`) holds 48-byte labels and 8 inline options; `FxUiControlV2` (`672 B`, advertised by `FX_UI_CAP_V2_UTF8`) widens labels/text to 128 UTF-8 bytes (`FX_UI_TEXT_V2`) and inline options to 48 bytes, while `FX_UI_SET_OPTION` supports up to 32 128-byte UTF-8 options (`FX_UI_MAX_OPTIONS`). The `fenestra_ui_list_sdk.h` helper represents even larger selections using paged native ACTION rows with module-owned values, stable IDs and revision/serial fences. Documents (`core.ui.document/v1`) grow dynamically up to `4 MiB` with bulk buffer streaming; attach a document for long content. No raw touch/joystick device ABI is added.
 
 ## Audio providers
 
@@ -166,11 +164,11 @@ capture/playback path.
 **module-side** zero-copy multi-consumer frame lease library (`FX_FRAME_BROKER_ABI = 1`,
 zero Core arena cost) complementing SPSC `FxStream` (`ROAD-02`). One producer
 publishes descriptors (`FxFrameDescriptor`, 56 B, valid sequences `1 .. UINT64_MAX - 1`,
-with `UINT64_MAX` reserved as the terminal consumer cursor sentinel) into up to 16 slots
-after completing DMA and cache maintenance; up to 8 subscribers concurrently lease
-published frames under either `FX_FRAME_POLICY_LATEST` (HUD/analyzer skips to
-newest) or `FX_FRAME_POLICY_ORDERED` (recorder/encoder consumes sequentially
-with per-consumer drop counters). Each slot packs `[generation (30b) | state (2b) | active_lease_mask (32b)]`
+with `UINT64_MAX` reserved as the terminal consumer cursor sentinel) into up to 64 slots
+(`FX_FRAME_BROKER_MAX_SLOTS`) after completing DMA and cache maintenance; up to 16 subscribers
+(`FX_FRAME_BROKER_CONSUMERS`) concurrently lease published frames under either
+`FX_FRAME_POLICY_LATEST` (HUD/analyzer skips to newest) or `FX_FRAME_POLICY_ORDERED`
+(recorder/encoder consumes sequentially with per-consumer drop counters). Each slot packs `[generation (30b) | state (2b) | active_lease_mask (32b)]`
 into a single `_Atomic uint64_t` paired with a monotonic `issued_word` so every
 acquired lease carries a unique one-shot `lease_token` within `(epoch, slot, generation)`:
 the producer never overwrites an actively leased slot (returning `FX_BUSY` and
@@ -186,11 +184,13 @@ pointer) on zero active leases, zero active publishes, and zero in-flight `activ
 
 `include/fenestra_hud.h` and `src/hud.c` provide an optional **module-side**
 shooting HUD layout and input library (`FX_HUD_ABI = 1`, zero Core arena cost,
-`ROAD-03`). Modules compose up to 64 typed widgets (`RECT`, `LABEL`, `BAR` with
-horizontal/vertical fill and peak markers, `HISTOGRAM`, `IMAGE`, and `BUTTON`)
-across 4 explicit z-layers (`UNDERLAY`, `METERS`, `WIDGETS`, `ALERT`).
-`fx_hud_compile()` emits clipped, z-ordered `FxSceneCommand[]` records onto the
-existing `camera.display.scene` ABI (failing closed with `FX_BOUNDS` if caller
+`ROAD-03`). Modules compose up to 128 typed widgets (`FX_HUD_MAX_WIDGETS`: `RECT`,
+`LABEL` up to 96 UTF-8 bytes, `BAR` with horizontal/vertical fill and peak markers,
+`HISTOGRAM` up to 256 bins, `IMAGE`, and `BUTTON`) across 8 explicit z-layers
+(`FX_HUD_MAX_LAYERS`, starting with `UNDERLAY`, `METERS`, `WIDGETS`, `ALERT`).
+`fx_hud_compile()` emits clipped, z-ordered `FxSceneCommand[]` records (including
+`FX_SCENE_TEXT_UTF8` on canvases up to `8192×8192`) onto the existing
+`camera.display.scene` ABI (failing closed with `FX_BOUNDS` if caller
 command capacity is exceeded), while `fx_hud_handle_input()` performs reverse-z
 topmost viewport-clipped touch hit-testing, opaque occlusion filtering for both
 touch and keyboard/dial focus (`KEY_NEXT`/`KEY_PREV`/`DIAL_STEP`/`KEY_ACTIVATE`),

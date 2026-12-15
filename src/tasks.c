@@ -323,7 +323,7 @@ FxResult fx_tasks_resource(FxTaskSession *s,uint32_t op,FxPlatformOwner *owner,u
             memcpy(a->data,&status,sizeof(status));a->bytes=sizeof(status);
         } else if(q->arg[2]==FX_TASK_FETCH) {
             if(atomic_load_explicit(&j->state,memory_order_acquire)!=FX_TASK_DONE)r=FX_BUSY;
-            else {a->value[0]=j->ticket;a->value[1]=j->result;a->value[2]=j->values[0];a->value[3]=j->values[1];
+            else {a->value[0]=j->ticket;a->value[1]=(uint32_t)j->result;a->value[2]=j->values[0];a->value[3]=j->values[1];
                 if(j->binding.abi==FX_CALL_AAPCS64){memcpy(a->data,&j->call,sizeof(j->call));a->bytes=sizeof(j->call);}
                 j->ticket=0u;atomic_store_explicit(&j->state,FX_TASK_IDLE,memory_order_release);}
         } else if(q->arg[2]==FX_TASK_CANCEL) {

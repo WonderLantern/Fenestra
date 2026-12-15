@@ -16,20 +16,22 @@ This specification accompanies `include/fenestra_module.h`, `host/module_header.
 | 88 | 4 | Total package bytes (format/parser ceiling: 64 MiB) |
 | 92 | 4 | Total loaded-image bytes (format/parser ceiling: 64 MiB EL0, 128 MiB EL1 v4) |
 | 96 | 4 | Entry offset within the loaded image, aligned to 4 bytes |
-| 100 | 4 | Segment count: 1–32 (`FX_MODULE_SEGMENTS`) |
-| 104 | 4 | Relocation count: 0–65,536 (`FX_MODULE_RELOCATIONS` / `FX_RESIDENT_RELOCATIONS`) |
-| 108 | 8 | Required capability bitmap (64-bit wire field; `1.x` assigns capability bits within `0..31` and rejects unsupported bits — including `32..63` — via `required & ~caps`, so `fx_modules_discover()` honors the caller's 32-bit capability mask losslessly) |
+| 100 | 4 | Segment count: 1–64 (`FX_MODULE_SEGMENTS`) |
+| 104 | 4 | Relocation count: 0–262,144 (`FX_MODULE_RELOCATIONS` / `FX_RESIDENT_RELOCATIONS`; packer decodes both `SHT_RELA` and `SHT_RELR` and promotes `PT_GNU_RELRO` segments) |
+| 108 | 8 | Required capability bitmap (64-bit wire field; `1.x` assigns capability bits within `0..31` including `FX_SDK_ACCELERATOR` bit 23 and `FX_SDK_SUBSTITUTION` bit 24, and rejects unsupported bits — including `32..63` — via `required & ~caps`, so `fx_modules_discover()` honors the caller's 32-bit capability mask losslessly) |
 | 116 | 4 | v2/v3/v4 entry ABI: 1 (copied EL0 services) or 2 (v4 native resident EL1 `fenestra_native_entry`); reserved zero in v1 |
 | 120 | 4 | v3 native task stack bytes (32 KiB–8 MiB, 4 KiB-aligned); **must be zero in v1, v2, and v4** |
 | 124 | 4 | v3 user stack bytes (4 KiB–8 MiB, 4 KiB-aligned); **must be zero in v1, v2, and v4** |
 | 128 | 8 | *(Optional, when `header_bytes >= 144`)* Lossless 64-bit advisory `optional_capabilities` bitmap (preserved without truncation in `FxDiscoveredModule`; unknown bits are ignored by `1.x`) |
-| 136 | 4 | *(Optional, when `header_bytes >= 144`)* `header_flags`: bits `0..15` mandatory (unknown bits fail closed with `FX_CAPABILITY`); bits `16..31` advisory metadata flags ignored by v1.0 |
+| 136 | 4 | *(Optional, when `header_bytes >= 144`)* `header_flags`: bits `0..15` mandatory (bit `1` = `FX_MODULE_HEADER_FLAG_INIT_ARRAY`; unknown mandatory bits fail closed with `FX_CAPABILITY`); bits `16..31` advisory (bit `17` = `FX_MODULE_HEADER_FLAG_SCHEDULE`) |
 | 140 | 4 | *(Optional, when `header_bytes >= 144`)* Reserved zero (`header_reserved`) |
-| 144..`header_bytes` | — | *(Optional)* Future extension metadata bytes (covered by body SHA-256) |
+| 144 | 8 | *(Optional, when `header_bytes >= 152` and `FX_MODULE_HEADER_FLAG_SCHEDULE`)* `period_ms` (`8..5000`, default `33`) and `budget_ms` (`10..2000`, default `100`) |
+| 152 | 8 | *(Optional, when `header_bytes >= 160` and `FX_MODULE_HEADER_FLAG_INIT_ARRAY`)* `init_array_offset` and `init_array_count` (`<= 1024` constructors invoked by `fx_module_run_init_array()`) |
+| 160..`header_bytes` | — | *(Optional)* Future extension metadata bytes (covered by body SHA-256) |
 
-Legacy v1 service-entry inference uses capability bits for compatibility. New packers should explicitly emit v2, v3, or v4: bytes 116–127 are not all reserved in those formats. Target-pinned v2/v3/v4 packages (including standalone `.nor`-carrier packages built by `fenestra.py nor-module` with `FX_SDK_QUERY = 0x10000`) may include an `FX_READ` `FND1` external `.nor` declaration segment to auto-activate card `.nor` overlays when the module binds.
+Legacy v1 service-entry inference uses capability bits for compatibility. New packers should explicitly emit v2, v3, or v4: bytes 116–127 are not all reserved in those formats. Target-pinned v2/v3/v4 packages (including standalone `.nor`-carrier packages built by `fenestra.py nor-module` with `FX_SDK_QUERY = 0x10000`) — as well as `--portable` packages paired with multi-target FNOR v2 `.nor` files — may include an `FX_READ | FX_SEG_NOR_DECL` `FND1` external `.nor` declaration segment to auto-activate card `.nor` overlays when the module binds.
 
-Each target profile defines a fixed 32-byte `module_identity` constant in `host/platform_profiles.py`: `z9-c532` and new v1.0 ports use `application_sha256`, while `zr-c110` retains its historical pinned C1.10 constant (`43bf4f5f1278fa6b0a551ceb6fa4ee749dc74bbc8a5ef4fba19b30062184e546`) to preserve `.wlm` binary compatibility (no update-package file is ever needed or read). Pure EL0 SDK modules (`entry_abi = 1`, without `FX_SDK_NATIVE` or embedded target-offset `FND1` `.nor` segments) may use `PORTABLE_MODULE_IDENTITY` (`291935340688d84ad805ade415ed1e13c18f760129bf3d2f228a91183d4281c7`) so one `.wlm` runs across all supported cameras. Read the identity from the matching profile rather than applying one convention to both targets.
+Each target profile defines a fixed 32-byte `module_identity` constant in `host/platform_profiles.py`: `z9-c532` and new v1.0 ports use `application_sha256`, while `zr-c110` retains its historical pinned C1.10 constant (`43bf4f5f1278fa6b0a551ceb6fa4ee749dc74bbc8a5ef4fba19b30062184e546`) to preserve `.wlm` binary compatibility (no update-package file is ever needed or read). Pure EL0 SDK modules (`entry_abi = 1`, without `FX_SDK_NATIVE`) may use `PORTABLE_MODULE_IDENTITY` (`291935340688d84ad805ade415ed1e13c18f760129bf3d2f228a91183d4281c7`) so one `.wlm` runs across all supported cameras (when pairing `--portable` with `--nor`, the referenced `.nor` must be a multi-target FNOR v2 file). Read the identity from the matching profile rather than applying one convention to both targets.
 
 ## Segment table
 
@@ -52,7 +54,7 @@ The relocation table immediately follows the segment table. Each 16-byte entry h
 
 Both v3 stack fields must satisfy their individual ranges and be aligned to 4096 bytes. Native stacks range from `32,768` bytes (32 KiB) to `8,388,608` bytes (8 MiB, `FX_MODULE_STACK_MAX`); user stacks range from `4,096` bytes (4 KiB) to `8,388,608` bytes (8 MiB). v1/v2 default to `65,536` bytes (64 KiB) each; v4 native resident modules must set both stack fields to `0`. Unsupported required capabilities cause rejection. `--simd` adds the SIMD capability requirement; clearing that bit does not make SIMD code compatible with a core that lacks context preservation.
 
-Declared format/parser ceilings (`include/fenestra_module.h` and `host/module_header.py`) are up to `32` segments, `65,536` relocations, `64 MiB` (`67,108,864` B) packages, `64 MiB` EL0 loaded images (`FX_NATIVE_MODULE_IMAGE_LIMIT`), and `128 MiB` (`134,217,728` B) EL1 v4 resident images (`FX_RESIDENT_IMAGE_LIMIT`). Allocations use actual preflight sizes rather than reserving the ceiling; **these are parser maxima, not a guarantee that free camera RAM at runtime can host a maximum-size module alongside stock camera tasks.** Changing these limits requires coordinated loader, worker preflight, memory-budget, documentation and boundary-test changes.
+Declared format/parser ceilings (`include/fenestra_module.h` and `host/module_header.py`) are up to `64` segments, `262,144` relocations, `64 MiB` (`67,108,864` B) packages, `64 MiB` EL0 loaded images (`FX_NATIVE_MODULE_IMAGE_LIMIT`), and `128 MiB` (`134,217,728` B) EL1 v4 resident images (`FX_RESIDENT_IMAGE_LIMIT`). Allocations use actual preflight sizes rather than reserving the ceiling; **these are parser maxima, not a guarantee that free camera RAM at runtime can host a maximum-size module alongside stock camera tasks.** Changing these limits requires coordinated loader, worker preflight, memory-budget, documentation and boundary-test changes.
 
 ## Implementing a packer or validator
 

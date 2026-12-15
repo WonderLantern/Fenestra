@@ -7,18 +7,18 @@ This index follows the SDK headers and profiles in this distribution. Refer to t
 | Service | Entry points | Contract |
 | --- | --- | --- |
 | Version metadata | `fenestra_version.h` | Compile-time `FX_VERSION_MAJOR/MINOR/PATCH`, `FX_VERSION_STRING`, and `FX_RELEASE_TAG`. |
-| Messages, bindings, and continuations | `fenestra_sdk.h`, `fenestra_async.h` | One in-flight request per client; retrieve the reply for the matching sequence (`FxSdkBatch` chains sequential requests). |
-| Generic extensions | `fenestra_extensions_sdk.h`, [Module services](module-services.md) | `core.providers`, `core.streams`, `core.time`, `core.logs`, and `core.self`. |
-| Shared streams and audio | `fenestra_stream.h`, `fenestra_audio.h` | SPSC lock-free ring (`fx_stream_*_bounded` with single-fetch `volatile` geometry) and optional module-side PCM provider library. |
-| Native resident extensions (`v4`) | `fenestra_native_sdk.h`, `fenestra_native_hook.h`, [Native extensions](native-extensions.md) | EL1 `fenestra_native_entry`, synchronous service adapter, and atomic pointer hooks. |
-| UI and input | `fenestra_sdk.h`, `fenestra_document_sdk.h`, `fenestra_ui_list_sdk.h` | Owner, control ID, revision, focus epoch, and paged `ACTION` lists. |
-| Drawing | `fenestra_scene_sdk.h` | Submission acknowledgment does not confirm physical display scanout. |
-| Card streams | `fenestra_file_sdk.h` | Module file handles (sharing the 30-FCB `"camera.card.streams.a"` quota) and their owner lifetime. |
-| Resource substitution | `fenestra_nor_sdk.h`, `fenestra_nor_file.h`, `fenestra_nor_redirect.h`, [Resource substitution](file-substitution.md) | Linux RAM bind mounts, versioned NOR ranges, native reader/API tables, retained snapshots, RAM images, 3-site pointer + `copy_submit` DMA overrides, and executable `SOLID` XIP. See [NOR Port integration](nor-porting.md). |
-| Mapping and MMU | `fenestra_mapping_sdk.h`, `fenestra_mmu_sdk.h` | Address spaces, permissions, caches, invalidation, and reclamation. |
-| Tasks, locks, and events | `fenestra_tasks_sdk.h`, `fenestra_mutex_sdk.h`, `fenestra_events_sdk.h` | Context and blocking rules depend on the operation. |
-| Video configuration | `fenestra_video_sdk.h` | General record/configuration services do not add sensor capabilities by themselves. |
-| Resources and communication | `fenestra_accounting_sdk.h`, `fenestra_bus_sdk.h` | Owner/generation, shared budgets, drops, and congestion handling. |
+| Messages, bindings, and continuations | `fenestra_sdk.h`, `fenestra_async.h` | One in-flight request per client; retrieve the reply for the matching sequence (`FxSdkBatch` chains sequential requests); `FX_EVENT_STOP` delivered ahead of `fx_service_stop()`; up to `4096` platform bindings. |
+| Generic extensions | `fenestra_extensions_sdk.h`, [Module services](module-services.md) | `core.providers`, `core.streams`, `core.time`, `core.logs` (`256 B` UTF-8, `16..4096` configurable ring), and `core.self`. |
+| Shared streams, frame broker, and audio | `fenestra_stream.h`, `fenestra_frame_broker.h`, `fenestra_audio.h` | SPSC lock-free ring (`fx_stream_*_bounded`), multi-consumer `FxFrameBroker` (`64` slots / `16` consumers), and optional module-side PCM provider library. |
+| Native resident extensions (`v4`) | `fenestra_native_sdk.h`, `fenestra_native_hook.h`, `fenestra_native_call.h`, [Native extensions](native-extensions.md) | EL1 `fenestra_native_entry`, synchronous service adapter, atomic pointer hooks, and `fx_native_aapcs64_ext()` (`<= 4 KiB` stack args + SIMD/FP). |
+| UI, documents, and input | `fenestra_sdk.h`, `fenestra_document_sdk.h`, `fenestra_ui_list_sdk.h` | Owner, control ID, revision, focus epoch, `FxUiControlV2` (`128 B` UTF-8 + `32` options via `FX_UI_SET_OPTION`), `4 MiB` growable documents, and paged `ACTION` lists. |
+| Drawing and shooting HUD | `fenestra_scene_sdk.h`, `fenestra_hud.h` | Up to `4096` commands / `8192×8192` / `4 MiB` data / `8` Z-order layers (`FX_SCENE_SET_ZORDER`, `FX_SCENE_TEXT_UTF8`), OpenVG LRU cache, and `FxHudDocument` (`128` widgets / `8` layers / `256` bins). Submission acknowledgment does not confirm physical display scanout. |
+| Card streams and exFAT | `fenestra_file_sdk.h`, `fenestra_exfat.h` | Module file handles (sharing the 30-FCB `"camera.card.streams.a"` quota), UTF-8 subdirs, and read-only exFAT (`256 KiB` I/O / `64 KiB` dir). |
+| Resource substitution | `fenestra_nor_sdk.h`, `fenestra_nor_file.h`, `fenestra_nor_redirect.h`, [Resource substitution](file-substitution.md) | Linux RAM bind mounts (`--ranges` live replace + execute-bit preservation), versioned `FNOR` v1/v2 multi-target & `FNR1`/`FNR2` 64-bit ranges, native reader/API tables, retained snapshots, RAM images, 3-site pointer + `copy_submit` DMA overrides, live DDR `.data` & `SOLID` in-place patching. See [NOR Port integration](nor-porting.md). |
+| Mapping and MMU | `fenestra_mapping_sdk.h`, `fenestra_mmu_sdk.h` | Unified AArch64 MMU engine (`31..48`-bit VA, `FxNativeL3Pool`, BBM, multi-root sync), address spaces, permissions, caches, invalidation, and reclamation. |
+| Tasks, hooks, locks, and events | `fenestra_tasks_sdk.h`, `fenestra_hooks.h`, `fenestra_mutex_sdk.h`, `fenestra_events_sdk.h` | Multi-context `core.tasks` (`8` named contexts, `4 MiB` budget), `core.hooks` (`128` VM steps with loops & `FX_INTERCEPT_CODE_PATCH`, `8 MiB` budget), mutexes, semaphores, and events. |
+| Video configuration | `fenestra_video_sdk.h`, `fenestra_capture.h` | Generalized `camera.video.configuration` supporting 7 codecs (`R3D`, `N-RAW`, `ProRes RAW`, `ProRes`, `H.265 10b`, `H.265 8b`, `H.264`), up to 64 modes, and UTF-8 labels. General services do not add sensor capabilities by themselves. |
+| Resources and communication | `fenestra_accounting_sdk.h`, `fenestra_bus_sdk.h` | Owner/generation, shared budgets, bulk bus messages, drops, and congestion handling. |
 
 ## Before calling a service
 

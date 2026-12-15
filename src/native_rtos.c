@@ -17,6 +17,7 @@ void fx_rtos_worker_step(FxRtos *s) {
                   memory_order_acq_rel,memory_order_acquire)) {
         /* Debug jobs have no session or deadline admission policy. */
         if(atomic_load_explicit(&s->phase,memory_order_acquire)!=FX_RTOS_RUNNING)return;
+        atomic_store_explicit(&s->worker_busy,1u,memory_order_release);
         if(s->kind==0u) {
             char *parameters=s->command;
             while(*parameters && *parameters!=' ' && *parameters!='\t')++parameters;
@@ -24,13 +25,25 @@ void fx_rtos_worker_step(FxRtos *s) {
             while(*parameters==' ' || *parameters=='\t')++parameters;
             fx_native_rtos_profile.command(s->command,parameters);
             s->result=0; /* parser has no command exit-code contract */
+        } else if(s->kind==2u) {
+#if defined(__aarch64__)
+            fx_native_aapcs64(&s->ext_call,(uintptr_t)s->address);
+            s->result=s->ext_call.result[0];
+#else
+            s->result=((uint64_t (*)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t))
+                (uintptr_t)s->address)(s->ext_call.integer[0],s->ext_call.integer[1],s->ext_call.integer[2],
+                                     s->ext_call.integer[3],s->ext_call.integer[4],s->ext_call.integer[5],
+                                     s->ext_call.integer[6],s->ext_call.integer[7]);
+            s->ext_call.result[0]=s->result;
+#endif
         } else {
             s->result=((uint64_t (*)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t))
                 (uintptr_t)s->address)(s->args[0],s->args[1],s->args[2],s->args[3],
                                      s->args[4],s->args[5],s->args[6],s->args[7]);
         }
-        /* Completion cannot erase explicit cancellation. Closed jobs
-         * stay non-reusable until reboot, even if native code returns. */
+        atomic_store_explicit(&s->worker_busy,0u,memory_order_release);
+        /* Completion cannot erase explicit cancellation. Closed jobs stay
+         * paused until explicit op=10 recovery verifies worker_busy == 0. */
         expected=FX_RTOS_RUNNING;
         (void)atomic_compare_exchange_strong_explicit(&s->phase,&expected,FX_RTOS_DONE,
             memory_order_release,memory_order_relaxed);
@@ -229,7 +242,9 @@ uint32_t fx_rtos_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t 
         if(bytes!=12u || fx_ptp_get32(in)!=s->job || !s->job)return FX_PTP_ARGUMENT;
         uint32_t at=fx_ptp_get32(in+4),count=fx_ptp_get32(in+8);
         uint32_t used=atomic_load_explicit(&s->output_bytes,memory_order_acquire);
-        if(!count || count>FX_PTP_PAYLOAD || at>used || count>used-at)return FX_PTP_ARGUMENT;
+        FxPtp *ptp_cur=fx_native_rtos_profile.ptp?fx_native_rtos_profile.ptp():0;
+        uint32_t max_out=ptp_cur?fx_ptp_payload_limit(ptp_cur):FX_PTP_PAYLOAD;
+        if(!count || count>max_out || at>used || count>used-at)return FX_PTP_ARGUMENT;
         memcpy(out,s->output+at,count);*n=count;return FX_PTP_OK;
     }
     if(op==7u) {
@@ -242,6 +257,44 @@ uint32_t fx_rtos_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t 
         fx_rtos_revoke();*n=0;return FX_PTP_OK;
     }
     if(op==9u)return bin_request(s,phase,in,bytes,out,n);
+    if(op==FX_RTOS_OP_RECOVER) {
+        if(bytes)return FX_PTP_ARGUMENT;
+        /* Recover closed/revoked state ONLY when the worker task is not inside native code (SL-23). */
+        if(atomic_load_explicit(&s->worker_busy,memory_order_acquire) ||
+           phase==FX_RTOS_QUEUED || phase==FX_RTOS_RUNNING)
+            return FX_PTP_BUSY;
+        atomic_store_explicit(&s->closed,0u,memory_order_release);
+        atomic_store_explicit(&s->phase,FX_RTOS_IDLE,memory_order_release);
+        *n=0u;return FX_PTP_OK;
+    }
+    if(op==FX_RTOS_OP_CALL_EXT) {
+        if(bytes!=12u+(uint32_t)sizeof(FxNativeCallFrame))return FX_PTP_ARGUMENT;
+        if(phase!=FX_RTOS_IDLE || atomic_load(&s->closed))return FX_PTP_BUSY;
+        uint64_t address=fx_ptp_get64(in);
+        uint32_t timeout=fx_ptp_get32(in+8u);
+        FxNativeCallFrame frame;
+        memcpy(&frame,in+12u,sizeof(frame));
+        if(frame.abi!=1u || frame.bytes!=sizeof(frame) || (frame.flags&~1u) || frame.reserved ||
+           frame.stack_bytes>FX_NATIVE_STACK_BYTES || (frame.stack_bytes&15u))
+            return FX_PTP_ARGUMENT;
+        FxPtp *p=fx_native_rtos_profile.ptp();
+        if(!p || !atomic_load_explicit(&p->enabled,memory_order_acquire))return FX_PTP_CLOSED;
+        s->address=address;s->ext_call=frame;
+        s->session=atomic_load_explicit(&p->backend_session,memory_order_acquire);
+        s->generation=atomic_load_explicit(&p->generation,memory_order_acquire);
+        if(!s->task) {
+            FxRtosNativeTask task={0,0,(uintptr_t)s,(uintptr_t)worker,28,0,sizeof(s->stack),(uintptr_t)s->stack,1,UINT32_MAX};
+            s->task=fx_native_rtos_profile.create(&task);
+            if(s->task<=0 || fx_native_rtos_profile.resume(s->task)!=0) {
+                atomic_store(&s->closed,1u);return FX_PTP_UNSUPPORTED;
+            }
+        }
+        s->kind=2u;s->timeout_ms=timeout;s->result=0;s->deadline=0;
+        atomic_store(&s->output_bytes,0u);atomic_store(&s->dropped,0u);
+        if(++s->job==0u)++s->job;
+        atomic_store_explicit(&s->phase,FX_RTOS_QUEUED,memory_order_release);
+        fx_ptp_put32(out,s->job);*n=4u;return FX_PTP_OK;
+    }
     if(op!=5u)return FX_PTP_UNSUPPORTED;
     if(bytes<8u)return FX_PTP_ARGUMENT;
     uint32_t kind=fx_ptp_get32(in),timeout=fx_ptp_get32(in+4);in+=8u;bytes-=8u;

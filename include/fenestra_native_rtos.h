@@ -1,10 +1,14 @@
 #ifndef FENESTRA_NATIVE_RTOS_H
 #define FENESTRA_NATIVE_RTOS_H
 #include "fenestra_ptp.h"
+#include "fenestra_native_call.h"
 #include <stddef.h>
-#define FX_RTOS_OUTPUT 8192u
-#define FX_RTOS_BIN_SLOTS 4u
-#define FX_RTOS_BIN_MAX_BYTES (1024u * 1024u)
+#define FX_RTOS_OUTPUT 65536u
+#define FX_RTOS_BIN_SLOTS 16u
+#define FX_RTOS_BIN_MAX_BYTES (16u * 1024u * 1024u)
+#define FX_RTOS_COMMAND_BYTES 2048u
+#define FX_RTOS_OP_RECOVER 10u
+#define FX_RTOS_OP_CALL_EXT 11u
 enum { FX_RTOS_IDLE,FX_RTOS_QUEUED,FX_RTOS_RUNNING,FX_RTOS_DONE,
        FX_RTOS_EXPIRED,FX_RTOS_REVOKED };
 enum { FX_RTOS_BIN_EMPTY=0u,FX_RTOS_BIN_RW=1u,FX_RTOS_BIN_RX=2u,FX_RTOS_BIN_DIRTY=3u };
@@ -15,11 +19,12 @@ typedef struct {
     uint32_t span,bytes,orig_attr,state;
 } FxRtosBinary;
 typedef struct {
-    _Atomic uint32_t phase,closed,output_lock,output_bytes,dropped;
+    _Atomic uint32_t phase,closed,output_lock,output_bytes,dropped,worker_busy;
     uint32_t job,generation,timeout_ms,kind;
     int32_t task;
     uint64_t session,deadline,result,address,args[8];
-    char command[512];
+    FxNativeCallFrame ext_call;
+    char command[FX_RTOS_COMMAND_BYTES];
     uint8_t output[FX_RTOS_OUTPUT];
     FxRtosBinary binaries[FX_RTOS_BIN_SLOTS];
     uint8_t stack[32768] __attribute__((aligned(16)));

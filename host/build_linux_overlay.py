@@ -5,23 +5,21 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+from file_io import prepare_output_dir
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def build(compiler, output):
+def build(compiler, output, *, overwrite=False, timeout=120):
     compiler = shutil.which(compiler)
     if not compiler:
         raise ValueError('AArch64 Linux compiler unavailable; specify --cc')
-    output = output.resolve()
-    if not output.is_relative_to(ROOT / 'build') or output.exists():
-        raise ValueError('choose a new output directory below build/')
-    output.mkdir(parents=True)
+    output = prepare_output_dir(output, root=ROOT, overwrite=overwrite, create=True)
     binary = output / 'fenestra-file-overlay'
     inputs = ['linux/fenestra_file_overlay.c', 'src/overlay_ranges.c', 'src/sha256.c', 'src/memory.c']
     subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
                     '-I', str(ROOT / 'include'), *(str(ROOT / p) for p in inputs),
-                    '-o', str(binary)], check=True)
+                    '-o', str(binary)], check=True, timeout=timeout)
     data = binary.read_bytes()
     if data[:6] != b'\x7fELF\x02\x01' or data[18:20] != b'\xb7\0':
         raise ValueError('compiler output must be AArch64 little-endian ELF64')
@@ -36,8 +34,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cc', default='aarch64-linux-gnu-gcc')
     parser.add_argument('--output-dir', type=Path, required=True)
+    parser.add_argument('--overwrite', action='store_true', help='replace an existing --output-dir')
+    parser.add_argument('--timeout', type=int, default=120, help='compiler timeout in seconds (default: 120)')
     args = parser.parse_args()
-    print(json.dumps(build(args.cc, args.output_dir), indent=2))
+    if args.timeout < 1:
+        parser.error('--timeout must be a positive integer')
+    print(json.dumps(build(args.cc, args.output_dir, overwrite=args.overwrite, timeout=args.timeout), indent=2))
 
 
 if __name__ == '__main__':

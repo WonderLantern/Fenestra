@@ -4,6 +4,7 @@ import errno
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 
@@ -98,3 +99,43 @@ def atomic_new(path: Path | str, data: bytes | bytearray | memoryview) -> None:
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+def prepare_output_dir(
+    path: Path | str,
+    *,
+    root: Path | str,
+    overwrite: bool = False,
+    create: bool = True,
+) -> Path:
+    """Validate an in-tree or out-of-tree output directory, refusing root/repo clobbering."""
+    out = Path(path).resolve()
+    repo = Path(root).resolve()
+    if out == repo or out == out.parent or repo.is_relative_to(out) or out == repo / 'build':
+        raise ValueError(f'refusing unsafe output directory: {out}')
+    if out.exists() or out.is_symlink():
+        if not overwrite:
+            raise FileExistsError(f'output directory already exists: {out}')
+        if out.is_symlink() or out.is_file():
+            out.unlink()
+        else:
+            shutil.rmtree(out)
+    if create:
+        out.mkdir(parents=True, exist_ok=False)
+    return out
+
+
+def resolve_source_path(name: str, root: Path | str, build: Path | str | None = None) -> Path:
+    """Resolve a canonical source or build-generated path (supports out-of-tree build dirs)."""
+    repo = Path(root).resolve(strict=True)
+    bdir = Path(build).resolve(strict=True) if build is not None else None
+    if bdir is not None and name.startswith('generated/'):
+        candidate = (bdir / name[len('generated/'):]).resolve(strict=True)
+        if not candidate.is_relative_to(bdir):
+            raise ValueError(f'generated input escapes build directory: {name}')
+        return candidate
+    raw = Path(name)
+    candidate = raw.resolve(strict=True) if raw.is_absolute() else (repo / name).resolve(strict=True)
+    if candidate.is_relative_to(repo) or (bdir is not None and candidate.is_relative_to(bdir)):
+        return candidate
+    raise ValueError(f'input outside project and build directory: {name}')

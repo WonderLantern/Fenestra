@@ -68,7 +68,7 @@ void fx_debug_log(FxDebug *d, uint32_t level, uint64_t now, const char *message)
     slot = (d->log_head + d->log_count) % FX_DEBUG_LOG_COUNT;
     p = d->logs[slot]; memset(p, 0, FX_DEBUG_LOG_BYTES);
     put64(p, now); put32(p + 8, ++d->log_sequence); put32(p + 12, level);
-    for (i = 0; i < 47u && message[i] != 0; ++i) p[16u + i] = (uint8_t)message[i];
+    for (i = 0; i < (FX_DEBUG_LOG_BYTES - 17u) && message[i] != 0; ++i) p[16u + i] = (uint8_t)message[i];
     ++d->log_count;
 }
 static void status(FxDebug *d, uint8_t *p) {
@@ -102,11 +102,12 @@ static FxResult dispatch(FxDebug *d) {
             put32(d->tx + 40, FX_ABI); put32(d->tx + 44, 15u); /* four read-only commands */
             static const char project[] = "Fenestra / WonderLantern";
             memcpy(d->tx + 48, project, sizeof(project));
-            memcpy(d->tx + 80, "ZR unbound", 10u);
+            memcpy(d->tx + 80, "unbound", 7u);
         }
     } else if (opcode == FX_DBG_STATUS) { bytes = 72; status(d, d->tx + 32); }
     else if (opcode == FX_DBG_LOGS) {
-        count = d->log_count > 3u ? 3u : d->log_count;
+        uint32_t max_batch = (FX_DEBUG_PAYLOAD - 8u) / FX_DEBUG_LOG_BYTES;
+        count = d->log_count > max_batch ? max_batch : d->log_count;
         put32(d->tx + 32, count); put32(d->tx + 36, d->dropped_logs); bytes = 8u + count * FX_DEBUG_LOG_BYTES;
         for (i = 0; i < count; ++i) {
             memcpy(d->tx + 40u + i * FX_DEBUG_LOG_BYTES, d->logs[d->log_head], FX_DEBUG_LOG_BYTES);

@@ -3,8 +3,10 @@
 #include "fenestra_observation.h"
 #include "fenestra.h"
 /* A saved native input copy is distinct from a sensor integration ID. */
-#define FX_FS_BYTES 16384u
+#define FX_FS_BYTES 131072u
 #define FX_FS_HEADER 256u
+#define FX_FS_MAX_ROI 256u
+#define FX_FS_MAX_PACKET 65536u
 #define FX_FS_SLOTS 128u
 #define FX_FS_PACKET 1u
 #define FX_FS_NATIVE_ROWS 2u
@@ -87,7 +89,7 @@ typedef struct {
     _Atomic uint32_t lock,accepting,stop,callbacks,lost,writers,write_epoch,native_bank_claim,rec_started;
     _Atomic uint32_t phase;
     uint32_t reason,error,generation,jobs,duration_ms,flags,source,used;
-    uint32_t x,y,width,height,offset,count,bank_known[2],slot_count,selected;
+    uint32_t x,y,width,height,offset,count,bits_per_pixel,bank_known[2],slot_count,selected;
     uint64_t id,boot,activation,connection,frequency,start,end,deadline;
     uint64_t bank[2][4],serial;
     uint64_t bank_sp,bank_lr,bank_cpu,bank_entry[4];

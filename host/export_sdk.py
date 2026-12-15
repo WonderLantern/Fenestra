@@ -85,9 +85,11 @@ PUBLIC_SDK_HEADERS=(
     'include/fenestra_video_sdk.h',
 )
 
-def export(output):
+def export(output,*,overwrite=False):
     output=Path(output).resolve()
-    if output.exists() or output.is_symlink():raise ValueError('SDK output must be a new directory')
+    if output==ROOT or output==output.parent or ROOT.is_relative_to(output):
+        raise ValueError('refusing unsafe SDK output directory')
+    if not overwrite and (output.exists() or output.is_symlink()):raise ValueError('SDK output must be a new directory')
     names=set(FILES) | set(PUBLIC_SDK_HEADERS)
     contents={name:(ROOT/name).read_bytes() for name in sorted(names)}
     contents['build_module.py']=b'import sys\nfrom pathlib import Path\nsys.path.insert(0,str(Path(__file__).resolve().parent/"host"))\nfrom build_sdk_module import main\nif __name__=="__main__":main()\n'
@@ -116,7 +118,10 @@ def export(output):
             path=stage/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
         manifest={'schema':'fenestra.sdk/v1','version':FENESTRA_VERSION,'files':[{'path':name,'bytes':len(data),'sha256':hashlib.sha256(data).hexdigest()} for name,data in sorted(contents.items())]}
         (stage/'SDK-INVENTORY.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8')
-        if output.exists() or output.is_symlink():raise ValueError('SDK output must be a new directory')
+        if output.exists() or output.is_symlink():
+            if not overwrite:raise ValueError('SDK output must be a new directory')
+            if output.is_symlink() or output.is_file():output.unlink()
+            else:shutil.rmtree(output)
         stage.rename(output)
     except BaseException:
         shutil.rmtree(stage,ignore_errors=True)
@@ -125,6 +130,7 @@ def export(output):
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--output',type=Path,required=True)
-    args=parser.parse_args(argv);result=export(args.output);print(json.dumps({'files':len(result['files'])}))
+    parser.add_argument('--overwrite',action='store_true',help='replace an existing --output directory atomically')
+    args=parser.parse_args(argv);result=export(args.output,overwrite=args.overwrite);print(json.dumps({'files':len(result['files'])}))
 
 if __name__=='__main__':main()

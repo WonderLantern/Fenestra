@@ -28,8 +28,10 @@ static int read_normal(void *context,uint64_t address,uint32_t bytes,uint8_t *ou
 }
 static FxObservationIO io(FxC110Observation *s) {
     uint64_t frequency;__asm__ volatile("mrs %0,cntfrq_el0":"=r"(frequency));
+    FxPtp *p=fx_c110_menu_ptp();
+    uint32_t max_r=(p?fx_ptp_payload_limit(p):FX_PTP_PAYLOAD)-16u;
     FxObservationIO result={s,clock,read_normal,frequency,s->boot,fx_c110_observation_activation(),
-        atomic_load_explicit(&s->disconnect_epoch,memory_order_acquire),{0}};
+        atomic_load_explicit(&s->disconnect_epoch,memory_order_acquire),{0},0,0u,0u,max_r,0u,0};
     memcpy(result.build,fx_c110_debug_identity,32u);return result;
 }
 static int admitted(void) {
@@ -108,7 +110,7 @@ uint32_t fx_c110_observation_request(const uint8_t *in,uint32_t bytes,uint8_t *o
 #ifdef FX_C110_EVENT_TRACE
         fx_ptp_put32(out+12,63u); /* fixed metadata and original accepted REC callbacks; no frame/lease/ROI claim */
 #endif
-        fx_ptp_put32(out+16,1008u);fx_ptp_put32(out+20,FX_OBS_BYTES);fx_ptp_put32(out+24,30000u);
+        fx_ptp_put32(out+16,current.max_read_bytes?current.max_read_bytes:1008u);fx_ptp_put32(out+20,FX_OBS_BYTES);fx_ptp_put32(out+24,FX_OBS_MAX_DURATION_MS);
         fx_ptp_put32(out+28,10u);fx_ptp_put32(out+32,FX_OBS_RECORDS);fx_ptp_put32(out+36,FX_OBS_JOBS);
         fx_ptp_put32(out+40,1u);fx_ptp_put32(out+44,FX_OBS_RECORD_BYTES);
         fx_ptp_put64(out+48,current.boot);fx_ptp_put64(out+56,current.activation);
