@@ -62,7 +62,7 @@ static FxResult update_menu_text_locked(void *page,uint32_t row_id,uint32_t text
     }
     void *list=(uint8_t *)row+0x130u;
     uint32_t count=FN(UINT64_C(0x40e7aaa4),uint32_t (*)(void *))(list);
-    if(count>32u) { return FX_BOUNDS; }
+    if(count>128u) { return FX_BOUNDS; }
     void *cursor=FN(UINT64_C(0x40e7ae54),void *(*)(void *))(list);
     uint32_t found=0u;
     FxNativeUi *ui=fx_native_ui_find_page(((FxNativePage *)page)->identity>>16);
@@ -129,10 +129,10 @@ FxResult fx_c110_display_refresh_page(void *context,FxResult (*prepare)(void *,v
         const uint8_t *descriptor=*(const uint8_t **)((uint8_t *)page+80u);
         const uint32_t *rows=*(const uint32_t *const *)(descriptor+16u);
         uint32_t count=*(const uint16_t *)(descriptor+32u);
-        if(count>18u)result=FX_BOUNDS;
+        if(count>64u)result=FX_BOUNDS;
         else {
             for(uint32_t i=0;i<count;++i) {
-                if(!(changed&(1u<<i)))continue;
+                if(!(changed&FX_NATIVE_UI_STRUCTURE) && (i>=32u || !(changed&(1u<<i))))continue;
                 FxResult row=update_menu_text_locked(page,rows[i*11u+6u],rows[i*11u],0);
                 if(row!=FX_OK)result=row;
             }

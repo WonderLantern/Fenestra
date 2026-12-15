@@ -257,7 +257,7 @@ int main(void) {
     svc.io = (FxStartupIO){ NULL, io_read, io_create, io_remove };
     svc.journal.desired = FX_STARTUP_DEMO | FX_STARTUP_AUTO;
     g_io_read_err = FX_IO;
-    for (uint32_t i = 0u; i < 105u; ++i)
+    for (uint32_t i = 0u; i < FX_STARTUP_MAX_ATTEMPTS + 5u; ++i)
         fx_startup_service_tick(&svc);
     assert(svc.automatic_attempted == 1u && g_activate_calls == 0);
     g_io_read_err = FX_OK;

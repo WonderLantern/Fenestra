@@ -27,12 +27,24 @@ void fx_startup_service_tick(FxStartupService *s) {
             }
         }
     } else {
+        uint32_t limit=s->max_attempts?s->max_attempts:FX_STARTUP_MAX_ATTEMPTS;
         uint32_t command=atomic_load_explicit(&s->command,memory_order_acquire);
         uint32_t inspect=atomic_exchange_explicit(&s->inspect_requested,0u,memory_order_acquire);
         if((s->journal.phase==FX_STARTUP_UNCHECKED || s->journal.phase==FX_STARTUP_IO_ERROR) &&
-           (s->inspect_attempts<100u || inspect)) {
+           (s->inspect_attempts<limit || inspect)) {
+            uint32_t prev_err=(uint32_t)s->journal.error;
             ++s->inspect_attempts;
             (void)fx_startup_inspect(&s->journal,&s->io);
+            uint32_t cur_err=(uint32_t)s->journal.error;
+            /* Progress-lease renewal (SL-37): if card readiness state changes
+             * while mounting a slow CFexpress card, grant up to 2 lease extensions
+             * so boot auto-activation does not time out prematurely. */
+            if(s->inspect_attempts>1u && cur_err!=prev_err && s->progress_renewals<2u &&
+               (s->journal.phase==FX_STARTUP_UNCHECKED || s->journal.phase==FX_STARTUP_IO_ERROR)) {
+                ++s->progress_renewals;
+                if(s->inspect_attempts>limit/2u)s->inspect_attempts=limit/2u;
+            }
+            s->last_inspect_error=cur_err;
         }
         /* Modules activate exclusively once during early boot when enabled.
          * Once the early boot retry window expires without a healthy card,
@@ -42,7 +54,7 @@ void fx_startup_service_tick(FxStartupService *s) {
             if(s->journal.phase!=FX_STARTUP_UNCHECKED && s->journal.phase!=FX_STARTUP_IO_ERROR) {
                 s->automatic_attempted=1u;
                 if(s->journal.phase==FX_STARTUP_READY && (s->journal.desired&FX_STARTUP_AUTO))activate(s);
-            } else if(s->inspect_attempts>=100u) {
+            } else if(s->inspect_attempts>=limit) {
                 s->automatic_attempted=1u;
             }
         }

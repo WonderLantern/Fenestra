@@ -117,9 +117,21 @@ static int emit_border(const FxHudDocument *doc, FxSceneCommand *out, uint32_t c
            emit_rect_clipped(doc, out, capacity, used, x + w - b, y + b, b, h - 2u * b, rgb);
 }
 
-static int emit_label(const FxHudDocument *doc, FxSceneCommand *out, uint32_t capacity, uint32_t *used,
-                      uint32_t x, uint32_t y, uint32_t max_w, uint32_t max_h,
-                      uint32_t scale, uint32_t rgb, const char *text) {
+static int has_non_ascii(const char *text, uint32_t *len_out) {
+    uint32_t n = 0u;
+    int non_ascii = 0;
+    while (n < FX_HUD_LABEL_MAX && text[n]) {
+        if ((uint8_t)text[n] >= 0x80u) non_ascii = 1;
+        ++n;
+    }
+    if (len_out) *len_out = n;
+    return non_ascii;
+}
+
+static int emit_label_ex(const FxHudDocument *doc, FxSceneCommand *out, uint32_t capacity, uint32_t *used,
+                         uint8_t *data_buf, uint32_t data_cap, uint32_t *data_used,
+                         uint32_t x, uint32_t y, uint32_t max_w, uint32_t max_h,
+                         uint32_t scale, uint32_t rgb, const char *text) {
     if (!scale)
         scale = 1u;
     if (scale > 32u)
@@ -135,10 +147,31 @@ static int emit_label(const FxHudDocument *doc, FxSceneCommand *out, uint32_t ca
         avail_w = max_w;
     if (max_h && max_h < avail_h)
         avail_h = max_h;
+    uint32_t text_len = 0u;
+    int non_ascii = has_non_ascii(text, &text_len);
+    if (!text_len)
+        return 1;
+    /* Emit FX_SCENE_TEXT_UTF8 when a data buffer is provided and label contains
+     * non-ASCII / CJK UTF-8 so Unicode text is never silently dropped (SL-20). */
+    if (non_ascii && data_buf && data_used) {
+        if (!avail_w || !avail_h)
+            return 1;
+        uint32_t desc_off = (*data_used + 3u) & ~3u;
+        uint32_t str_off = desc_off + (uint32_t)sizeof(FxSceneText);
+        if (str_off < desc_off || str_off > data_cap || text_len > data_cap - str_off)
+            return 0;
+        FxSceneText td = { str_off, text_len, rgb & 0xffffffu, glyph_h > 512u ? 512u : glyph_h };
+        memcpy(data_buf + desc_off, &td, sizeof(td));
+        memcpy(data_buf + str_off, text, text_len);
+        *data_used = str_off + text_len;
+        FxSceneCommand cmd = { FX_SCENE_TEXT_UTF8, (uint16_t)x, (uint16_t)y,
+                               (uint16_t)(avail_w > 65535u ? 65535u : avail_w), avail_h, desc_off };
+        return emit(out, capacity, used, cmd);
+    }
     if (glyph_h > avail_h)
         return 1;
     uint32_t col = 0u;
-    for (uint32_t i = 0u; i < FX_HUD_LABEL_MAX && text[i]; ++i) {
+    for (uint32_t i = 0u; i < text_len; ++i) {
         uint8_t ch = (uint8_t)text[i];
         if (ch < 0x20u || ch > 0x7eu)
             continue;
@@ -270,10 +303,16 @@ FxResult fx_hud_set_focus(FxHudDocument *doc, uint32_t id) {
     return FX_OK;
 }
 
-FxResult fx_hud_compile(const FxHudDocument *doc, FxSceneCommand *out, uint32_t capacity, uint32_t *count_out) {
+FxResult fx_hud_compile_ex(const FxHudDocument *doc, FxSceneCommand *out, uint32_t capacity, uint32_t *count_out,
+                           uint8_t *data_buf, uint32_t data_capacity, uint32_t *data_bytes_out) {
     if (!doc || doc->abi != FX_HUD_ABI || !out || !count_out)
         return FX_ARGUMENT;
+    if (data_buf && !data_bytes_out)
+        return FX_ARGUMENT;
     uint32_t used = 0u;
+    uint32_t data_used = data_bytes_out ? *data_bytes_out : 0u;
+    if (data_buf && data_used > data_capacity)
+        return FX_BOUNDS;
     {
         FxSceneCommand clr = doc->clear_enabled
                                  ? (FxSceneCommand){FX_SCENE_CLEAR, 0u, 0u, 0u, 0u, doc->clear_rgb & 0xffffffu}
@@ -299,7 +338,8 @@ FxResult fx_hud_compile(const FxHudDocument *doc, FxSceneCommand *out, uint32_t 
                 if ((w->flags & FX_HUD_FLAG_FILLED) &&
                     !emit_rect_clipped(doc, out, capacity, &used, w->x, w->y, w->w, w->h, w->bg_rgb))
                     return FX_BOUNDS;
-                if (!emit_label(doc, out, capacity, &used, w->x, w->y, w->w, w->h, w->scale, w->fg_rgb, w->label))
+                if (!emit_label_ex(doc, out, capacity, &used, data_buf, data_capacity, &data_used,
+                                   w->x, w->y, w->w, w->h, w->scale, w->fg_rgb, w->label))
                     return FX_BOUNDS;
             } else if (w->kind == FX_HUD_BAR) {
                 if (!emit_rect_clipped(doc, out, capacity, &used, w->x, w->y, w->w, w->h, w->bg_rgb))
@@ -380,15 +420,22 @@ FxResult fx_hud_compile(const FxHudDocument *doc, FxSceneCommand *out, uint32_t 
                     return FX_BOUNDS;
                 uint32_t inset = bpx + 2u;
                 if (w->w > inset + bpx && w->h > inset + bpx) {
-                    if (!emit_label(doc, out, capacity, &used, (uint32_t)w->x + inset, (uint32_t)w->y + inset,
-                                    w->w - inset - bpx, w->h - inset - bpx, w->scale, w->fg_rgb, w->label))
+                    if (!emit_label_ex(doc, out, capacity, &used, data_buf, data_capacity, &data_used,
+                                       (uint32_t)w->x + inset, (uint32_t)w->y + inset,
+                                       w->w - inset - bpx, w->h - inset - bpx, w->scale, w->fg_rgb, w->label))
                         return FX_BOUNDS;
                 }
             }
         }
     }
     *count_out = used;
+    if (data_bytes_out)
+        *data_bytes_out = data_used;
     return FX_OK;
+}
+
+FxResult fx_hud_compile(const FxHudDocument *doc, FxSceneCommand *out, uint32_t capacity, uint32_t *count_out) {
+    return fx_hud_compile_ex(doc, out, capacity, count_out, 0, 0u, 0);
 }
 
 static uint32_t hit_test_topmost(const FxHudDocument *doc, uint16_t x, uint16_t y) {

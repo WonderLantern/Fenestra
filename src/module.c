@@ -75,6 +75,78 @@ FxResult fx_module_preflight_header(const uint8_t header[FX_MODULE_HEADER], uint
     return FX_OK;
 }
 
+FxResult fx_module_preflight_metadata(const uint8_t *header, uint32_t header_avail, uint64_t package_size,
+                                      const uint8_t firmware[32], uint64_t caps,
+                                      FxModule *out, int *foreign_out) {
+    if (foreign_out) *foreign_out = 0;
+    if (!header || !firmware || !out) return FX_ARGUMENT;
+    memset(out, 0, sizeof(*out));
+    if (header_avail < FX_MODULE_HEADER) return FX_BOUNDS;
+    uint32_t entry_abi = UINT32_MAX;
+    FxResult r = fx_module_preflight_header(header, package_size, firmware, caps, &entry_abi, foreign_out);
+    if (r != FX_OK) return r;
+    uint32_t version = u32(header + 8u);
+    uint32_t header_bytes = u32(header + 12u);
+    if (header_avail < header_bytes) return FX_BOUNDS;
+    FxModule candidate;
+    memset(&candidate, 0, sizeof(candidate));
+    candidate.header_bytes = header_bytes;
+    candidate.period_ms = FX_MODULE_PERIOD_DEFAULT;
+    candidate.budget_ms = FX_MODULE_BUDGET_DEFAULT;
+    if (header_bytes > FX_MODULE_HEADER) {
+        candidate.optional_capabilities = u64(header + 128u);
+        candidate.header_flags = u32(header + 136u);
+        if (u32(header + 140u) != 0u) return FX_BOUNDS;
+        if ((candidate.header_flags & (FX_MODULE_HEADER_FLAG_MANDATORY_MASK & ~FX_MODULE_HEADER_FLAG_KNOWN_MANDATORY)) != 0u)
+            return FX_CAPABILITY;
+        if (candidate.header_flags & FX_MODULE_HEADER_FLAG_SCHEDULE) {
+            if (header_bytes < FX_MODULE_HEADER_EXT_SCHED) return FX_BOUNDS;
+            uint32_t pms = u32(header + 144u), bms = u32(header + 148u);
+            if (pms) {
+                if (pms < FX_MODULE_PERIOD_MIN || pms > FX_MODULE_PERIOD_MAX) return FX_BOUNDS;
+                candidate.period_ms = pms;
+            }
+            if (bms) {
+                if (bms < FX_MODULE_BUDGET_MIN || bms > FX_MODULE_BUDGET_MAX) return FX_BOUNDS;
+                candidate.budget_ms = bms;
+            }
+        }
+        if (candidate.header_flags & FX_MODULE_HEADER_FLAG_INIT_ARRAY) {
+            if (header_bytes < FX_MODULE_HEADER_EXT_INIT) return FX_BOUNDS;
+            candidate.init_array_offset = u32(header + 152u);
+            candidate.init_array_count = u32(header + 156u);
+            if (!candidate.init_array_count || candidate.init_array_count > FX_MODULE_INIT_ARRAY_MAX ||
+                (candidate.init_array_offset & 7u) != 0u)
+                return FX_BOUNDS;
+        }
+    }
+    candidate.stacks = entry_abi == FX_MODULE_ENTRY_NATIVE
+        ? (FxModuleStacks){0u, 0u}
+        : (FxModuleStacks){FX_MODULE_STACK_DEFAULT, FX_MODULE_STACK_DEFAULT};
+    if (version == 3u) {
+        candidate.stacks = (FxModuleStacks){u32(header + 120u), u32(header + 124u)};
+        if (!fx_module_stacks_valid(candidate.stacks)) return FX_BOUNDS;
+    }
+    candidate.abi = u32(header + 16u);
+    candidate.entry_abi = entry_abi;
+    candidate.isa = u32(header + 20u);
+    candidate.bytes = u32(header + 92u);
+    candidate.entry_offset = u32(header + 96u);
+    candidate.segment_count = u32(header + 100u);
+    candidate.relocation_count = u32(header + 104u);
+    candidate.required_capabilities = u64(header + 108u);
+    uint32_t image_limit = entry_abi == FX_MODULE_ENTRY_NATIVE ? FX_RESIDENT_IMAGE_LIMIT : FX_MODULE_MEMORY_LIMIT;
+    if (candidate.bytes == 0u || candidate.bytes > image_limit ||
+        candidate.segment_count == 0u || candidate.segment_count > FX_MODULE_SEGMENTS ||
+        candidate.relocation_count > FX_MODULE_RELOCATIONS)
+        return FX_BOUNDS;
+    uint64_t tables_end = (uint64_t)header_bytes + (uint64_t)candidate.segment_count * 24u +
+                          (uint64_t)candidate.relocation_count * 16u;
+    if (tables_end > package_size) return FX_BOUNDS;
+    *out = candidate;
+    return FX_OK;
+}
+
 static FxResult inspect_core(const uint8_t *package, uint32_t size, const uint8_t firmware[32],
                              uint64_t caps, uint32_t capacity, const uint8_t *precomputed_body_sha,
                              uint8_t *whole_digest_out, FxModule *out) {
@@ -115,11 +187,34 @@ static FxResult inspect_core(const uint8_t *package, uint32_t size, const uint8_
     }
     memset(&candidate, 0, sizeof(candidate));
     candidate.header_bytes = header_bytes;
+    candidate.period_ms = FX_MODULE_PERIOD_DEFAULT;
+    candidate.budget_ms = FX_MODULE_BUDGET_DEFAULT;
     if (header_bytes > FX_MODULE_HEADER) {
         candidate.optional_capabilities = u64(package + 128u);
         candidate.header_flags = u32(package + 136u);
         if (u32(package + 140u) != 0u) return FX_BOUNDS;
-        if ((candidate.header_flags & FX_MODULE_HEADER_FLAG_MANDATORY_MASK) != 0u) return FX_CAPABILITY;
+        if ((candidate.header_flags & (FX_MODULE_HEADER_FLAG_MANDATORY_MASK & ~FX_MODULE_HEADER_FLAG_KNOWN_MANDATORY)) != 0u)
+            return FX_CAPABILITY;
+        if (candidate.header_flags & FX_MODULE_HEADER_FLAG_SCHEDULE) {
+            if (header_bytes < FX_MODULE_HEADER_EXT_SCHED) return FX_BOUNDS;
+            uint32_t pms = u32(package + 144u), bms = u32(package + 148u);
+            if (pms) {
+                if (pms < FX_MODULE_PERIOD_MIN || pms > FX_MODULE_PERIOD_MAX) return FX_BOUNDS;
+                candidate.period_ms = pms;
+            }
+            if (bms) {
+                if (bms < FX_MODULE_BUDGET_MIN || bms > FX_MODULE_BUDGET_MAX) return FX_BOUNDS;
+                candidate.budget_ms = bms;
+            }
+        }
+        if (candidate.header_flags & FX_MODULE_HEADER_FLAG_INIT_ARRAY) {
+            if (header_bytes < FX_MODULE_HEADER_EXT_INIT) return FX_BOUNDS;
+            candidate.init_array_offset = u32(package + 152u);
+            candidate.init_array_count = u32(package + 156u);
+            if (!candidate.init_array_count || candidate.init_array_count > FX_MODULE_INIT_ARRAY_MAX ||
+                (candidate.init_array_offset & 7u) != 0u)
+                return FX_BOUNDS;
+        }
     }
     candidate.stacks = entry_abi == FX_MODULE_ENTRY_NATIVE
         ? (FxModuleStacks){0u, 0u}
@@ -162,13 +257,13 @@ static FxResult inspect_core(const uint8_t *package, uint32_t size, const uint8_
             (s->alignment & (s->alignment - 1u)) != 0u ||
             (s->image_offset & (s->alignment - 1u)) != 0u)
             return FX_BOUNDS;
-        /* Explicit FX_SEG_NOR_DECL replaces .rodata magic sniffing (P0-05). */
+        /* Explicit FX_SEG_NOR_DECL replaces .rodata magic sniffing (P0-05).
+         * Portable modules may declare multi-target FNOR v2 .nor files (SL-30);
+         * runtime target_sha256 binding enforces exact firmware matching. */
         if (s->flags & FX_SEG_NOR_DECL) {
             if ((s->flags & FX_SEG_PERM_MASK) != FX_READ ||
                 s->file_bytes != s->memory_bytes || s->memory_bytes < 16u)
                 return FX_BOUNDS;
-            if (portable)
-                return FX_CAPABILITY;
         }
         for (j = 0u; j < i; ++j) {
             const FxSegment *other = &candidate.segments[j];
@@ -186,14 +281,30 @@ static FxResult inspect_core(const uint8_t *package, uint32_t size, const uint8_
     }
     if ((candidate.entry_offset & 3u) != 0u ||
         !in_segment(&candidate, candidate.entry_offset, 4u, FX_EXECUTE, 1)) return FX_BOUNDS;
-    /* Strictly-ascending O(N) relocation validation for all .wlm packages. */
+    if (candidate.init_array_count) {
+        uint64_t arr_bytes = (uint64_t)candidate.init_array_count * 8u;
+        if (arr_bytes > UINT32_MAX ||
+            !in_segment(&candidate, candidate.init_array_offset, (uint32_t)arr_bytes, FX_READ, 1))
+            return FX_BOUNDS;
+    }
+    /* Strictly-ascending O(N) relocation validation for all .wlm packages.
+     * Relocations are applied to private RAM before page sealing, so RELRO
+     * (read-only non-executable) segments are supported alongside RW data (SL-15). */
     uint32_t prev_offset = 0u;
     for (i = 0u; i < candidate.relocation_count; ++i) {
         const uint8_t *p = package + relocations_start + i * 16u;
         uint32_t offset = u32(p), kind = u32(p + 4u);
         uint64_t value = u64(p + 8u);
-        if (kind != 1u || (offset & 7u) != 0u ||
-            !in_segment(&candidate, offset, 8u, FX_WRITE, 0) ||
+        int target_ok = 0;
+        for (j = 0u; j < candidate.segment_count; ++j) {
+            const FxSegment *s = &candidate.segments[j];
+            if (offset >= s->image_offset && span(offset - s->image_offset, 8u, s->memory_bytes) &&
+                (s->flags & FX_READ) != 0u && (s->flags & FX_EXECUTE) == 0u) {
+                target_ok = 1;
+                break;
+            }
+        }
+        if (kind != 1u || (offset & 7u) != 0u || !target_ok ||
             value > UINT32_MAX || !in_segment(&candidate, (uint32_t)value, 1u, FX_READ, 0))
             return FX_BOUNDS;
         if (i && offset <= prev_offset) return FX_BOUNDS;
@@ -291,4 +402,32 @@ FxResult fx_module_prepare(const uint8_t *package, uint32_t size,
     FxResult result = inspect_core(package, size, firmware, caps, capacity, body_hash, NULL, &candidate);
     if (result != FX_OK) return result;
     return load_inspected_body(package, size, &candidate, image, capacity, out);
+}
+
+FxResult fx_module_run_init_array(const FxModule *module, const uint8_t *image) {
+    if (!module || !image) return FX_ARGUMENT;
+    if (!module->init_array_count) return FX_OK;
+    if (!module->prepared || module->init_array_count > FX_MODULE_INIT_ARRAY_MAX)
+        return FX_STATE;
+    uint64_t arr_bytes = (uint64_t)module->init_array_count * 8u;
+    if (arr_bytes > UINT32_MAX ||
+        !in_segment(module, module->init_array_offset, (uint32_t)arr_bytes, FX_READ, 1))
+        return FX_BOUNDS;
+    uintptr_t base = (uintptr_t)image;
+    /* Validate every constructor address before calling any constructor. */
+    for (uint32_t i = 0u; i < module->init_array_count; ++i) {
+        uint64_t fn = u64(image + module->init_array_offset + i * 8u);
+        if (!fn || fn == UINT64_MAX) continue;
+        if (fn < (uint64_t)base) return FX_BOUNDS;
+        uint64_t rel = fn - (uint64_t)base;
+        if (rel > UINT32_MAX || (rel & 3u) != 0u ||
+            !in_segment(module, (uint32_t)rel, 4u, FX_EXECUTE, 1))
+            return FX_BOUNDS;
+    }
+    for (uint32_t i = 0u; i < module->init_array_count; ++i) {
+        uint64_t fn = u64(image + module->init_array_offset + i * 8u);
+        if (!fn || fn == UINT64_MAX) continue;
+        ((void (*)(void))(uintptr_t)fn)();
+    }
+    return FX_OK;
 }

@@ -484,11 +484,39 @@ static FxResult streams(Client *c, const FxServiceRequest *q, FxServiceReply *a)
     return r;
 }
 static FxResult logs(Client *c, const FxServiceRequest *q, FxServiceReply *a) {
-    if (!c->logs) {
-        FxLogRecord *buf = allocate_unlocked(c->domain, 32u * (uint32_t)sizeof(FxLogRecord));
+    if (q->arg[2] == FX_LOG_CONFIGURE) {
+        if (q->bytes || q->arg[3] < FX_LOG_MIN_CAPACITY || q->arg[3] > FX_LOG_MAX_CAPACITY)
+            return FX_ARGUMENT;
+        uint32_t want = (uint32_t)q->arg[3];
+        if (c->logs && want == c->log_capacity) {
+            a->value[0] = c->log_capacity;
+            return FX_OK;
+        }
+        uint32_t new_bytes = want * (uint32_t)sizeof(FxLogRecord);
+        FxLogRecord *buf = allocate_unlocked(c->domain, new_bytes);
         if (!buf)
             return FX_BUDGET;
-        c->log_capacity = 32u;
+        if (c->logs) {
+            uint64_t oldest_cur = c->next_log > c->log_capacity ? c->next_log - c->log_capacity : 1u;
+            uint64_t keep_from = c->next_log > want ? c->next_log - want : 1u;
+            if (keep_from < oldest_cur)
+                keep_from = oldest_cur;
+            if (keep_from > oldest_cur)
+                c->dropped += (keep_from - oldest_cur);
+            for (uint64_t seq = keep_from; seq < c->next_log; ++seq)
+                buf[(seq - 1u) % want] = c->logs[(seq - 1u) % c->log_capacity];
+            release_unlocked(c->domain, c->logs, c->log_capacity * (uint32_t)sizeof(FxLogRecord));
+        }
+        c->logs = buf;
+        c->log_capacity = want;
+        a->value[0] = want;
+        return FX_OK;
+    }
+    if (!c->logs) {
+        FxLogRecord *buf = allocate_unlocked(c->domain, FX_LOG_DEFAULT_CAPACITY * (uint32_t)sizeof(FxLogRecord));
+        if (!buf)
+            return FX_BUDGET;
+        c->log_capacity = FX_LOG_DEFAULT_CAPACITY;
         c->logs = buf;
     }
     uint64_t oldest = c->next_log > c->log_capacity ? c->next_log - c->log_capacity : 1u;

@@ -113,8 +113,9 @@ int main(int argc, char **argv) {
     FxModuleInventory inv_zr = {0};
     assert(fx_modules_discover(&io_zr, zr_id, FX_SDK_CAPS, scratch, sizeof(scratch), &inv_zr, mem) == FX_OK);
     assert(inv_zr.count == 2u);
-    assert(strcmp(inv_zr.entries[0].id, "zr_mod") == 0);
-    assert(strcmp(inv_zr.entries[1].id, "shared_app") == 0);
+    /* Deterministic lexicographic ordering (SL-11): "shared_app" < "zr_mod". */
+    assert(strcmp(inv_zr.entries[0].id, "shared_app") == 0);
+    assert(strcmp(inv_zr.entries[1].id, "zr_mod") == 0);
     fx_modules_destroy(&inv_zr);
 
     /* 2. Z9 camera discovering THE SAME shared card sees ONLY z9_mod + shared_app (skips zr_mod cleanly). */
@@ -123,8 +124,8 @@ int main(int argc, char **argv) {
     FxModuleInventory inv_z9 = {0};
     assert(fx_modules_discover(&io_z9, z9_id, FX_SDK_CAPS, scratch, sizeof(scratch), &inv_z9, mem) == FX_OK);
     assert(inv_z9.count == 2u);
-    assert(strcmp(inv_z9.entries[0].id, "z9_mod") == 0);
-    assert(strcmp(inv_z9.entries[1].id, "shared_app") == 0);
+    assert(strcmp(inv_z9.entries[0].id, "shared_app") == 0);
+    assert(strcmp(inv_z9.entries[1].id, "z9_mod") == 0);
     fx_modules_destroy(&inv_z9);
 
     /* 3. A forged portable module requesting FX_SDK_NATIVE MUST be isolated and NOT admitted (R4-03 / FS-05). */

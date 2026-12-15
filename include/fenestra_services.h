@@ -53,11 +53,12 @@ typedef struct {
     uint32_t event,event_value;
 } FxServiceModule;
 typedef struct {
-    char id[16],file[32];uint8_t digest[32];
+    char id[FX_MODULE_ID_BYTES],file[FX_MODULE_FILE_BYTES];uint8_t digest[32];
     uint64_t optional;
     uint32_t bytes,required,enabled,period_ms,budget_ms,dependencies,image_bytes;
     FxModuleStacks stacks;
     uint32_t entry_abi;
+    uint32_t preflight_only; /* 1: header-only preflight; full body SHA-256 checked on load (SL-11). */
 } FxDiscoveredModule;
 /* Discovery owns this movable, transient RAM vector. No native callback may
  * retain an entry pointer. Runtime owners copy descriptors into stable state.
@@ -70,7 +71,7 @@ void fx_modules_destroy(FxModuleInventory *);
 
 /* Transient discovery results, never a file/allowlist. Module identity is its
  * filename; target/capabilities/body digest are read from the .wlm itself. */
-typedef struct { char name[32];uint64_t bytes;uint32_t attributes; } FxModuleDirectoryEntry;
+typedef struct { char name[FX_MODULE_FILE_BYTES];uint64_t bytes;uint32_t attributes; } FxModuleDirectoryEntry;
 typedef struct {
     void *context;
     FxResult (*open)(void *);
@@ -78,6 +79,7 @@ typedef struct {
     FxResult (*close)(void *);
     FxResult (*read)(void *,const char *,uint8_t *,uint32_t,uint32_t *);
 } FxModuleDirectory;
+#define FX_DISCOVER_PREFLIGHT 1u /* Header-only discovery (<=256 B/file), single-pass SHA on load. */
 /* Normal-task synchronous read: returning releases all buffer references,
  * including on close error. Temporary package RAM is freed on every path.
  * Only enabled packages need this; the returned module remains unprepared. */
@@ -85,6 +87,8 @@ FxResult fx_module_directory_inspect(const FxModuleDirectory *,const char *,uint
     const uint8_t firmware[32],uint64_t capabilities,FxIndexMemory,uint8_t *scratch,uint32_t capacity,
     FxModule *,uint8_t digest[32]);
 FxResult fx_modules_discover(const FxModuleDirectory *,const uint8_t firmware[32],
+    uint32_t capabilities,uint8_t *scratch,uint32_t capacity,FxModuleInventory *,FxIndexMemory);
+FxResult fx_modules_discover_preflight(const FxModuleDirectory *,const uint8_t firmware[32],
     uint32_t capabilities,uint8_t *scratch,uint32_t capacity,FxModuleInventory *,FxIndexMemory);
 /* Trusted cold allocation observation; original wrappers above remain valid.
  * Index and extra package allocations are disjoint from borrowed scratch. */
@@ -94,6 +98,11 @@ FxResult fx_module_directory_inspect_accounted(const FxModuleDirectory *,const c
 FxResult fx_modules_discover_accounted(const FxModuleDirectory *,const uint8_t firmware[32],
     uint32_t capabilities,uint8_t *scratch,uint32_t capacity,FxModuleInventory *,FxIndexMemory,
     FxAllocationObserver indexes,FxAllocationObserver packages);
+FxResult fx_modules_discover_accounted_ex(const FxModuleDirectory *,const uint8_t firmware[32],
+    uint32_t capabilities,uint8_t *scratch,uint32_t capacity,FxModuleInventory *,FxIndexMemory,
+    FxAllocationObserver indexes,FxAllocationObserver packages,uint32_t flags);
+/* Apply deterministic LOADORD.TXT priority order + lexicographic tie-break. */
+void fx_modules_apply_load_order(FxModuleInventory *,const uint8_t *loadord_data,uint32_t loadord_bytes);
 typedef struct {
     uint8_t *data;uint32_t bytes,flags,id;char name[32];
 } FxServiceRegion;

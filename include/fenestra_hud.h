@@ -9,10 +9,10 @@
  * decoupled from Nikon's ordinary Setup menu widget model. Optional SDK
  * library; zero Core arena cost. */
 #define FX_HUD_ABI          1u
-#define FX_HUD_MAX_LAYERS   4u
-#define FX_HUD_MAX_WIDGETS  64u
-#define FX_HUD_LABEL_MAX    32u
-#define FX_HUD_BINS_MAX     64u
+#define FX_HUD_MAX_LAYERS   8u
+#define FX_HUD_MAX_WIDGETS  128u
+#define FX_HUD_LABEL_MAX    96u
+#define FX_HUD_BINS_MAX     256u
 
 enum {
     FX_HUD_LAYER_UNDERLAY = 0u, /* Framing guides, crop masks, safe areas */
@@ -117,6 +117,10 @@ FxResult fx_hud_remove(FxHudDocument *doc, uint32_t id);
 FxResult fx_hud_set_visible(FxHudDocument *doc, uint32_t id, int visible);
 FxResult fx_hud_set_focus(FxHudDocument *doc, uint32_t id);
 FxResult fx_hud_compile(const FxHudDocument *doc, FxSceneCommand *out, uint32_t capacity, uint32_t *count_out);
+/* Extended compiler (SL-20): emits FX_SCENE_TEXT_UTF8 records into data_buf for
+ * any non-ASCII/CJK/Unicode label instead of dropping non-ASCII characters. */
+FxResult fx_hud_compile_ex(const FxHudDocument *doc, FxSceneCommand *out, uint32_t capacity, uint32_t *count_out,
+                           uint8_t *data_buf, uint32_t data_capacity, uint32_t *data_bytes_out);
 FxResult fx_hud_handle_input(FxHudDocument *doc, const FxHudInput *input, FxHudAction *action_out);
 
 #endif

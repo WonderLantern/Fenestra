@@ -229,7 +229,7 @@ static char *ui_event_text(FxPlatformOwner *s,uint32_t index) {
 }
 FxResult fx_platform_init(FxPlatformOwner *s, const FxPlatform *p, uint32_t owner, uint32_t generation,
                           uint32_t caps) {
-    if (!s || !p || p->abi != FX_PLATFORM_ABI || !p->bindings || !p->count || p->count > 256u || !owner ||
+    if (!s || !p || p->abi != FX_PLATFORM_ABI || !p->bindings || !p->count || p->count > FX_PLATFORM_MAX_BINDINGS || !owner ||
         owner > 65535u || !generation)
         return FX_ARGUMENT;
     if (s->platform)
@@ -472,35 +472,93 @@ static FxResult binding(FxPlatformOwner *s, const FxServiceRequest *q, FxService
     if(result==FX_OK && snapshot.abi==FX_CALL_AAPCS64){memcpy(a->data,&frame,sizeof(frame));a->bytes=sizeof(frame);}
     return result;
 }
+static void utf8_copy_safe(char *dst, uint32_t dst_cap, const char *src, uint32_t src_cap) {
+    if (!dst || !dst_cap) return;
+    uint32_t n = 0u;
+    while (n < src_cap && src[n]) ++n;
+    uint32_t lim = dst_cap - 1u;
+    if (n > lim) {
+        n = lim;
+        /* Back up to a valid UTF-8 codepoint boundary so we never truncate mid-sequence. */
+        while (n > 0u && (((uint8_t)src[n] & 0xc0u) == 0x80u)) --n;
+    }
+    if (n) memcpy(dst, src, n);
+    memset(dst + n, 0, dst_cap - n);
+}
+static uint32_t str_len_bounded(const char *s, uint32_t cap) {
+    uint32_t n = 0u;
+    while (n < cap && s[n]) ++n;
+    return n;
+}
 static void ui_revision_next(FxPlatformOwner *s) {
     if(++s->revision==0u)++s->revision; /* Zero remains the legacy event stamp. */
 }
 static FxResult put(FxPlatformOwner *s, const FxServiceRequest *q) {
-    if (q->bytes < FX_UI_CONTROL_V1_BYTES || q->bytes > sizeof(FxUiControl))
+    int is_v2 = (q->bytes == sizeof(FxUiControlV2));
+    if (!is_v2 && (q->bytes < FX_UI_CONTROL_V1_BYTES || q->bytes > sizeof(FxUiControl)))
         return FX_ARGUMENT;
     FxUiControl c;
+    FxUiControlV2 c2;
     memset(&c, 0, sizeof(c));
-    memcpy(&c, q->data, q->bytes);
-    if (c.abi != FX_PLATFORM_ABI || c.bytes != q->bytes || !c.id || c.kind < FX_UI_PAGE ||
-        c.kind > FX_UI_DOCUMENT || c.flags & ~7u || !text(c.label, sizeof(c.label), 0) ||
-        !text(c.text, sizeof(c.text), 1) || c.option_count > FX_UI_OPTIONS ||
+    memset(&c2, 0, sizeof(c2));
+    const char *src_label = c.label;
+    const char *src_text = c.text;
+    uint32_t src_label_cap = sizeof(c.label);
+    uint32_t src_text_cap = sizeof(c.text);
+    uint32_t max_opts = FX_UI_OPTIONS;
+    if (is_v2) {
+        memcpy(&c2, q->data, sizeof(c2));
+        if (c2.abi != 2u || c2.bytes != sizeof(c2))
+            return FX_ARGUMENT;
+        c.abi = FX_PLATFORM_ABI;
+        c.bytes = (uint32_t)sizeof(c);
+        c.id = c2.id;
+        c.parent = c2.parent;
+        c.kind = c2.kind;
+        c.flags = c2.flags;
+        c.value = c2.value;
+        c.option_count = c2.option_count;
+        src_label = c2.label;
+        src_text = c2.text;
+        src_label_cap = sizeof(c2.label);
+        src_text_cap = sizeof(c2.text);
+        max_opts = FX_UI_MAX_OPTIONS;
+    } else {
+        memcpy(&c, q->data, q->bytes);
+        if (c.abi != FX_PLATFORM_ABI || c.bytes != q->bytes)
+            return FX_ARGUMENT;
+        c.bytes = (uint32_t)sizeof(c);
+    }
+    if (!c.id || c.kind < FX_UI_PAGE || c.kind > FX_UI_DOCUMENT || (c.flags & ~7u) ||
+        !text(src_label, src_label_cap, 0) || !text(src_text, src_text_cap, 1) ||
+        c.option_count > max_opts ||
         (c.kind == FX_UI_CHOICE && (!c.option_count || c.value >= c.option_count)) ||
         ((c.kind == FX_UI_SWITCH || c.kind == FX_UI_DIALOG) && c.value > 1u))
         return FX_ARGUMENT;
-    c.bytes = (uint32_t)sizeof(c);
     if(c.kind==FX_UI_DOCUMENT && (c.value || c.option_count))return FX_ARGUMENT;
     if(c.kind==FX_UI_EDIT) {
         uint32_t maximum=c.value?c.value:36u;
-        if((maximum!=36u && maximum!=54u) || c.option_count)return FX_ARGUMENT;
-        uint32_t n=0;while(c.text[n]) {
-            if((uint8_t)c.text[n]<32u || (uint8_t)c.text[n]>126u)return FX_ARGUMENT;
+        if(maximum<1u || maximum>=FX_UI_INPUT_TEXT || c.option_count)return FX_ARGUMENT;
+        uint32_t n=0;while(src_text[n]) {
+            if((uint8_t)src_text[n]<32u || (uint8_t)src_text[n]==127u)return FX_ARGUMENT;
             ++n;
         }
         if(n>maximum)return FX_ARGUMENT;
     }
-    for (uint32_t i = 0; i < c.option_count; ++i)
-        if (!text(c.options[i], 32u, 0))
-            return FX_ARGUMENT;
+    uint32_t inline_opts = c.option_count < FX_UI_OPTIONS ? c.option_count : FX_UI_OPTIONS;
+    if (is_v2) {
+        for (uint32_t i = 0u; i < inline_opts; ++i)
+            if (!text(c2.options[i], FX_UI_OPTION_TEXT_V2, 0))
+                return FX_ARGUMENT;
+        utf8_copy_safe(c.label, sizeof(c.label), c2.label, sizeof(c2.label));
+        utf8_copy_safe(c.text, sizeof(c.text), c2.text, sizeof(c2.text));
+        for (uint32_t i = 0u; i < inline_opts; ++i)
+            utf8_copy_safe(c.options[i], 32u, c2.options[i], FX_UI_OPTION_TEXT_V2);
+    } else {
+        for (uint32_t i = 0; i < c.option_count; ++i)
+            if (!text(c.options[i], 32u, 0))
+                return FX_ARGUMENT;
+    }
     FxUiControl *existing = control_any(s, c.id);
     if(existing && (existing->flags&FX_UI_RETIRED))return FX_STALE;
     if (c.parent) {
@@ -516,26 +574,105 @@ static FxResult put(FxPlatformOwner *s, const FxServiceRequest *q) {
      * top-level controls or change a cached native page's slot identity. */
     if((c.flags&FX_UI_ROOT) && s->ui_live_top_level>(existing?1u:0u))return FX_STATE;
     if(!(c.flags&FX_UI_ROOT) && !c.parent && s->ui_root_index)return FX_STATE;
+    int need_ext = 0;
+    if (is_v2) {
+        if (str_len_bounded(c2.label, sizeof(c2.label)) >= FX_UI_TEXT ||
+            str_len_bounded(c2.text, sizeof(c2.text)) >= FX_UI_TEXT ||
+            c.option_count > FX_UI_OPTIONS)
+            need_ext = 1;
+        for (uint32_t i = 0u; !need_ext && i < inline_opts; ++i)
+            if (str_len_bounded(c2.options[i], FX_UI_OPTION_TEXT_V2) >= 32u)
+                need_ext = 1;
+    }
+    /* Pre-check ext allocation before mutating control_count so OOM leaves state untouched. */
+    if (need_ext && (!existing || !(*ui_control_ext_slot(s, ui_control_index(s, existing->id))))) {
+        if (!s->ui_control_memory.allocate || !s->ui_control_memory.release)
+            return FX_BUDGET;
+        uint32_t cur_used = s->ui_controls ? s->ui_controls->used : 0u;
+        if (cur_used > s->ui_control_budget || sizeof(FxUiControlExt) > s->ui_control_budget - cur_used)
+            return FX_BUDGET;
+    }
     uint32_t slot=0u;
     if (!existing) {
         FxResult r=ui_controls_grow(s);if(r!=FX_OK)return r;
         slot=s->control_count;
+        FxUiControlExt *ext = 0;
+        if (need_ext) {
+            ext = ui_control_ext_ensure(s, slot);
+            if (!ext) return FX_BUDGET;
+        }
         ui_control_set_order(s,slot,slot);
         existing=ui_control_at(s,s->control_count++);
         *existing=c;ui_control_insert(s,slot);
         if(!c.parent)++s->ui_live_top_level;
         if(c.flags&FX_UI_ROOT)s->ui_root_index=slot+1u;
         if(c.flags&FX_UI_VISIBLE)++s->ui_visible_count;
+        if (ext) {
+            utf8_copy_safe(ext->label, sizeof(ext->label), c2.label, sizeof(c2.label));
+            utf8_copy_safe(ext->text, sizeof(ext->text), c2.text, sizeof(c2.text));
+            ext->has_label = 1u; ext->has_text = 1u;
+            for (uint32_t i = 0u; i < inline_opts; ++i) {
+                utf8_copy_safe(ext->options[i], FX_UI_TEXT_V2, c2.options[i], FX_UI_OPTION_TEXT_V2);
+                ext->option_mask |= (1u << i);
+            }
+        }
     } else {
         slot=ui_control_index(s,existing->id);
+        FxUiControlExt *ext = *ui_control_ext_slot(s, slot);
+        if (need_ext && !ext) {
+            ext = ui_control_ext_ensure(s, slot);
+            if (!ext) return FX_BUDGET;
+        }
         uint32_t was_vis=(existing->flags&FX_UI_VISIBLE)!=0u;
         uint32_t now_vis=(c.flags&FX_UI_VISIBLE)!=0u;
         if(!was_vis && now_vis)++s->ui_visible_count;
         else if(was_vis && !now_vis)--s->ui_visible_count;
         *existing = c;
+        if (ext) {
+            if (is_v2) {
+                utf8_copy_safe(ext->label, sizeof(ext->label), c2.label, sizeof(c2.label));
+                utf8_copy_safe(ext->text, sizeof(ext->text), c2.text, sizeof(c2.text));
+                ext->has_label = 1u; ext->has_text = 1u;
+                for (uint32_t i = 0u; i < inline_opts; ++i) {
+                    utf8_copy_safe(ext->options[i], FX_UI_TEXT_V2, c2.options[i], FX_UI_OPTION_TEXT_V2);
+                    ext->option_mask |= (1u << i);
+                }
+                for (uint32_t i = c.option_count; i < FX_UI_MAX_OPTIONS; ++i) {
+                    ext->options[i][0] = '\0';
+                    ext->option_mask &= ~(1u << i);
+                }
+            } else {
+                ext->has_label = 0u; ext->has_text = 0u;
+                ext->option_mask = 0u;
+            }
+        }
     }
     ui_revision_next(s);
     *ui_control_revision(s,slot)=s->revision;
+    return FX_OK;
+}
+static FxResult set_option_text(FxPlatformOwner *s, const FxServiceRequest *q, FxServiceReply *a) {
+    if (q->bytes != sizeof(FxUiOptionRequest) || q->arg[1] || q->arg[2] || q->arg[3])
+        return FX_ARGUMENT;
+    FxUiOptionRequest req;
+    memcpy(&req, q->data, sizeof(req));
+    if (!req.control || req.flags || req.reserved || req.index >= FX_UI_MAX_OPTIONS ||
+        !text(req.text, FX_UI_TEXT_V2, 0))
+        return FX_ARGUMENT;
+    FxUiControl *c = control(s, req.control);
+    if (!c) return absent_control(s, req.control);
+    if (c->kind != FX_UI_CHOICE || req.index >= c->option_count)
+        return FX_ARGUMENT;
+    uint32_t slot = ui_control_index(s, c->id);
+    FxUiControlExt *ext = ui_control_ext_ensure(s, slot);
+    if (!ext) return FX_BUDGET;
+    utf8_copy_safe(ext->options[req.index], FX_UI_TEXT_V2, req.text, FX_UI_TEXT_V2);
+    ext->option_mask |= (1u << req.index);
+    if (req.index < FX_UI_OPTIONS)
+        utf8_copy_safe(c->options[req.index], 32u, req.text, FX_UI_TEXT_V2);
+    ui_revision_next(s);
+    *ui_control_revision(s, slot) = s->revision;
+    a->value[0] = s->revision;
     return FX_OK;
 }
 static uint32_t retired_id(FxPlatformOwner *s,uint32_t id) {
@@ -697,8 +834,9 @@ static FxResult input(FxPlatformOwner *s, uint32_t id, uint32_t event, uint32_t 
     }
     ++s->event_count;fx_platform_wake(s);
     if (event == FX_INPUT_CHANGE && (c->kind == FX_UI_SWITCH || c->kind == FX_UI_CHOICE)) {
+        uint32_t cmp_opts = c->option_count < FX_UI_OPTIONS ? c->option_count : FX_UI_OPTIONS;
         int same=c->kind!=FX_UI_CHOICE || (c->option_count==view->option_count &&
-            !memcmp(c->options,view->options,c->option_count*sizeof(c->options[0])));
+            !memcmp(c->options,view->options,cmp_opts*sizeof(c->options[0])));
         if(same) {
             c->value = value;
             ui_revision_next(s);
@@ -852,6 +990,84 @@ FxResult fx_ui_snapshot_layout(FxPlatformOwner *s,FxUiControl *out,uint32_t capa
     *revision = s->revision;
     unlock(s);
     return FX_OK;
+}
+FxResult fx_ui_snapshot_layout_u16(FxPlatformOwner *s,FxUiControl *out,uint32_t capacity,uint32_t *count,
+                                   uint32_t *revision,uint32_t *control_revisions,uint16_t *order) {
+    if(!s || !out || !count || !revision)return FX_ARGUMENT;
+    if(!lock(s))return FX_BUSY;
+    if(capacity<s->control_count){unlock(s);return FX_BOUNDS;}
+    if(order && s->control_count>65535u){unlock(s);return FX_BOUNDS;}
+    for(uint32_t i=0u;i<s->control_count;++i) {
+        out[i]=*ui_control_at(s,i);
+        if(control_revisions)control_revisions[i]=*ui_control_revision(s,i);
+        if(order)order[i]=(uint16_t)ui_control_order(s,i);
+    }
+    *count=s->control_count;*revision=s->revision;
+    unlock(s);return FX_OK;
+}
+static void fill_control_v2(const FxPlatformOwner *s, uint32_t slot, FxUiControlV2 *out) {
+    const FxUiControl *c = ui_control_at(s, slot);
+    const FxUiControlExt *ext = ui_control_ext_const(s, slot);
+    memset(out, 0, sizeof(*out));
+    out->abi = 2u; out->bytes = (uint32_t)sizeof(*out);
+    out->id = c->id; out->parent = c->parent; out->kind = c->kind;
+    out->flags = c->flags; out->value = c->value; out->option_count = c->option_count;
+    if (ext && ext->has_label)
+        utf8_copy_safe(out->label, sizeof(out->label), ext->label, sizeof(ext->label));
+    else
+        utf8_copy_safe(out->label, sizeof(out->label), c->label, sizeof(c->label));
+    if (ext && ext->has_text)
+        utf8_copy_safe(out->text, sizeof(out->text), ext->text, sizeof(ext->text));
+    else
+        utf8_copy_safe(out->text, sizeof(out->text), c->text, sizeof(c->text));
+    uint32_t n = c->option_count < FX_UI_OPTIONS ? c->option_count : FX_UI_OPTIONS;
+    for (uint32_t i = 0u; i < n; ++i) {
+        if (ext && (ext->option_mask & (1u << i)))
+            utf8_copy_safe(out->options[i], FX_UI_OPTION_TEXT_V2, ext->options[i], FX_UI_TEXT_V2);
+        else
+            utf8_copy_safe(out->options[i], FX_UI_OPTION_TEXT_V2, c->options[i], 32u);
+    }
+}
+FxResult fx_ui_get_label_text(FxPlatformOwner *s,uint32_t id,char label[FX_UI_TEXT_V2],char text_out[FX_UI_TEXT_V2]) {
+    if(!s || !id || (!label && !text_out))return FX_ARGUMENT;
+    if(!lock(s))return FX_BUSY;
+    uint32_t idx=ui_control_index(s,id);
+    if(idx==UINT32_MAX){unlock(s);return FX_EMPTY;}
+    const FxUiControl *c=ui_control_at(s,idx);
+    const FxUiControlExt *ext=ui_control_ext_const(s,idx);
+    if(label) {
+        if(ext && ext->has_label)utf8_copy_safe(label,FX_UI_TEXT_V2,ext->label,FX_UI_TEXT_V2);
+        else utf8_copy_safe(label,FX_UI_TEXT_V2,c->label,sizeof(c->label));
+    }
+    if(text_out) {
+        if(ext && ext->has_text)utf8_copy_safe(text_out,FX_UI_TEXT_V2,ext->text,FX_UI_TEXT_V2);
+        else utf8_copy_safe(text_out,FX_UI_TEXT_V2,c->text,sizeof(c->text));
+    }
+    unlock(s);return FX_OK;
+}
+FxResult fx_ui_get_option_text(FxPlatformOwner *s,uint32_t id,uint32_t index,char out[FX_UI_TEXT_V2]) {
+    if(!s || !id || !out || index>=FX_UI_MAX_OPTIONS)return FX_ARGUMENT;
+    if(!lock(s))return FX_BUSY;
+    uint32_t idx=ui_control_index(s,id);
+    if(idx==UINT32_MAX){unlock(s);return FX_EMPTY;}
+    const FxUiControl *c=ui_control_at(s,idx);
+    if(c->kind!=FX_UI_CHOICE || index>=c->option_count){unlock(s);return FX_BOUNDS;}
+    const FxUiControlExt *ext=ui_control_ext_const(s,idx);
+    if(ext && (ext->option_mask&(1u<<index)))
+        utf8_copy_safe(out,FX_UI_TEXT_V2,ext->options[index],FX_UI_TEXT_V2);
+    else if(index<FX_UI_OPTIONS)
+        utf8_copy_safe(out,FX_UI_TEXT_V2,c->options[index],32u);
+    else
+        out[0]='\0';
+    unlock(s);return FX_OK;
+}
+FxResult fx_ui_get_control_v2(FxPlatformOwner *s,uint32_t id,FxUiControlV2 *out) {
+    if(!s || !id || !out)return FX_ARGUMENT;
+    if(!lock(s))return FX_BUSY;
+    uint32_t idx=ui_control_index(s,id);
+    if(idx==UINT32_MAX){unlock(s);return FX_EMPTY;}
+    fill_control_v2(s,idx,out);
+    unlock(s);return FX_OK;
 }
 static FxResult reference(FxPlatformOwner *s,_Atomic uint32_t *counter,int retain) {
     if (!s)
@@ -1022,8 +1238,8 @@ static FxResult ui(FxPlatformOwner *s, const FxServiceRequest *q, FxServiceReply
             unlock(s);memcpy(a->data,&status,sizeof(status));a->bytes=sizeof(status);return FX_OK;
         }
         FxUiInfo info={1u,sizeof(info),FX_UI_CAP_ROOT|FX_UI_CAP_FOCUS|FX_UI_CAP_LIVE_ROWS|FX_UI_CAP_LIVE_TITLES|
-            FX_UI_CAP_EVENT_REVISION|FX_UI_CAP_LIVE_PICKER|FX_UI_CAP_REMOVE|FX_UI_CAP_REORDER|FX_UI_CAP_SUBMISSION|FX_UI_CAP_MODAL|FX_UI_CAP_TEXT_EVENTS|FX_UI_CAP_EDIT|FX_UI_CAP_DOCUMENT|FX_UI_CAP_QUEUE|FX_UI_CAP_CONTROL_CAPACITY|FX_UI_CAP_MOVE,FX_UI_CONTROLS,
-            ui_event_capacity(s),FX_UI_OPTIONS,FX_UI_TEXT,0u};
+            FX_UI_CAP_EVENT_REVISION|FX_UI_CAP_LIVE_PICKER|FX_UI_CAP_REMOVE|FX_UI_CAP_REORDER|FX_UI_CAP_SUBMISSION|FX_UI_CAP_MODAL|FX_UI_CAP_TEXT_EVENTS|FX_UI_CAP_EDIT|FX_UI_CAP_DOCUMENT|FX_UI_CAP_QUEUE|FX_UI_CAP_CONTROL_CAPACITY|FX_UI_CAP_MOVE|FX_UI_CAP_V2_UTF8,FX_UI_CONTROLS,
+            ui_event_capacity(s),FX_UI_MAX_OPTIONS,FX_UI_TEXT_V2,0u};
         memcpy(a->data,&info,sizeof(info));a->bytes=sizeof(info);return FX_OK;
     }
     if (!lock(s))
@@ -1058,19 +1274,29 @@ static FxResult ui(FxPlatformOwner *s, const FxServiceRequest *q, FxServiceReply
                 r = absent_control(s,(uint32_t)q->arg[1]);
         }
     } else if (op == FX_UI_GET) {
-        if (q->bytes || !q->arg[1] || q->arg[1] > UINT32_MAX || q->arg[2] || q->arg[3])
+        if (q->bytes || !q->arg[1] || q->arg[1] > UINT32_MAX || (q->arg[2] != 0u && q->arg[2] != 2u) || q->arg[3])
             r = FX_ARGUMENT;
         else {
             FxUiControl *c = control(s, (uint32_t)q->arg[1]);
             if (c) {
-                memcpy(a->data, c, sizeof(*c));
-                a->bytes = sizeof(*c);
-                a->value[0]=(*ui_control_revision(s,ui_control_index(s,c->id)));
+                uint32_t slot = ui_control_index(s, c->id);
+                if (q->arg[2] == 2u) {
+                    FxUiControlV2 v2;
+                    fill_control_v2(s, slot, &v2);
+                    memcpy(a->data, &v2, sizeof(v2));
+                    a->bytes = sizeof(v2);
+                } else {
+                    memcpy(a->data, c, sizeof(*c));
+                    a->bytes = sizeof(*c);
+                }
+                a->value[0]=(*ui_control_revision(s,slot));
                 a->value[1]=s->revision;a->value[2]=s->event_serial;
                 r = FX_OK;
             } else
                 r = absent_control(s,(uint32_t)q->arg[1]);
         }
+    } else if(op==FX_UI_SET_OPTION) {
+        r=set_option_text(s,q,a);
     } else if(op==FX_UI_REMOVE) {
         if(!q->bytes && q->arg[1] && q->arg[1]<=UINT32_MAX && !q->arg[2] && !q->arg[3])
             r=remove_controls(s,(uint32_t)q->arg[1],a);
@@ -1107,11 +1333,43 @@ FxResult fx_platform_dispatch(FxPlatformOwner *s, const FxServiceRequest *q, FxS
         }
         if (s->phase != FX_OWNER_RUNNING)
             return FX_STATE;
-        if (op == FX_LIFE_CONFIGURE && !q->bytes && !q->arg[2] && !q->arg[3] &&
-            !s->configured && !s->binding_count && !s->control_count &&
-            q->arg[1] >= FX_MODULE_APP && q->arg[1] <= FX_MODULE_SERVICE) {
-            s->kind = (uint32_t)q->arg[1];
-            s->configured = 1u;
+        if (op == FX_LIFE_SCHEDULE) {
+            if (q->bytes || q->arg[3])
+                return FX_ARGUMENT;
+            if (q->arg[1] && (q->arg[1] < FX_MODULE_PERIOD_MIN || q->arg[1] > FX_MODULE_PERIOD_MAX))
+                return FX_ARGUMENT;
+            if (q->arg[2] && (q->arg[2] < FX_MODULE_BUDGET_MIN || q->arg[2] > FX_MODULE_BUDGET_MAX))
+                return FX_ARGUMENT;
+            if (q->arg[1])
+                atomic_store_explicit(&s->period_ms, (uint32_t)q->arg[1], memory_order_release);
+            if (q->arg[2])
+                atomic_store_explicit(&s->budget_ms, (uint32_t)q->arg[2], memory_order_release);
+            uint32_t pms = atomic_load_explicit(&s->period_ms, memory_order_acquire);
+            uint32_t bms = atomic_load_explicit(&s->budget_ms, memory_order_acquire);
+            a->value[0] = pms ? pms : FX_MODULE_PERIOD_DEFAULT;
+            a->value[1] = bms ? bms : FX_MODULE_BUDGET_DEFAULT;
+            return FX_OK;
+        }
+        if (op == FX_LIFE_CONFIGURE) {
+            if (q->bytes)
+                return FX_ARGUMENT;
+            if (q->arg[2] && (q->arg[2] < FX_MODULE_PERIOD_MIN || q->arg[2] > FX_MODULE_PERIOD_MAX))
+                return FX_ARGUMENT;
+            if (q->arg[3] && (q->arg[3] < FX_MODULE_BUDGET_MIN || q->arg[3] > FX_MODULE_BUDGET_MAX))
+                return FX_ARGUMENT;
+            if (q->arg[1]) {
+                if (s->configured || s->binding_count || s->control_count ||
+                    q->arg[1] < FX_MODULE_APP || q->arg[1] > FX_MODULE_SERVICE)
+                    return FX_STATE;
+                s->kind = (uint32_t)q->arg[1];
+                s->configured = 1u;
+            } else if (!q->arg[2] && !q->arg[3]) {
+                return FX_STATE;
+            }
+            if (q->arg[2])
+                atomic_store_explicit(&s->period_ms, (uint32_t)q->arg[2], memory_order_release);
+            if (q->arg[3])
+                atomic_store_explicit(&s->budget_ms, (uint32_t)q->arg[3], memory_order_release);
             return FX_OK;
         }
         if (op == FX_LIFE_FINISH && !q->bytes && !q->arg[1] && !q->arg[2] && !q->arg[3] &&

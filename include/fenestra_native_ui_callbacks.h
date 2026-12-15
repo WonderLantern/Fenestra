@@ -5,7 +5,7 @@
  * under its GUI exclusion. No EL0 callback runs on the GUI task. */
 void fx_native_ui_refresh_owner(FxPlatformOwner *);
 /* Core-registered retained pages; no compiled owner-index lookup table. */
-extern const uintptr_t fx_native_ui_actions[16],fx_native_ui_options[8];
+extern const uintptr_t fx_native_ui_actions[FX_UI_CONTROLS],fx_native_ui_options[FX_UI_MAX_OPTIONS];
 const uintptr_t *fx_native_ui_actions_table(void);
 const uintptr_t *fx_native_ui_options_table(void);
 uint32_t fx_native_ui_condition_gate(void);

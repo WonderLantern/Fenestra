@@ -134,14 +134,15 @@ int main(void) {
     assert(fx_provider_call(domain, &b, token, 0u, 0, 0u, &out) == FX_STALE);
     assert(fx_provider_remove(domain, &a, token) == FX_OK);
     assert(fx_provider_publish(domain, &a, &declaration, &token) == FX_OK);
-    for (uint32_t i = 0u; i < 40u; ++i) {
+    for (uint32_t i = 0u; i < FX_LOG_DEFAULT_CAPACITY + 8u; ++i) {
         FxLogWrite log = {.level = FX_LOG_INFO, .bytes = 1u, .text = {(char)('a' + i % 26u)}};
         assert(service(&b, "core.logs", FX_LOG_WRITE, 0u, &log, sizeof(log), &out) == FX_OK);
     }
     assert(service(&b, "core.logs", FX_LOG_QUERY, 0u, 0, 0u, &out) == FX_OK);
     FxLogInfo loginfo;
     memcpy(&loginfo, out.data, sizeof(loginfo));
-    assert(loginfo.oldest == 9u && loginfo.next == 41u && loginfo.dropped == 8u);
+    assert(loginfo.capacity == FX_LOG_DEFAULT_CAPACITY && loginfo.oldest == 9u &&
+           loginfo.next == (uint64_t)FX_LOG_DEFAULT_CAPACITY + 9u && loginfo.dropped == 8u);
     assert(service(&b, "core.logs", FX_LOG_READ, 1u, 0, 0u, &out) == FX_STALE);
     assert(service(&b, "core.time", FX_TIME_CREATE, 0u, 0, 0u, &out) == FX_OK);
     uint64_t timer = out.value[0];

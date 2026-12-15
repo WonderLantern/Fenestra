@@ -9,7 +9,7 @@ static int32_t module_open_read(uintptr_t op,const char *p) {
     if(fd<0) {
         uint32_t err=(uint32_t)fd;
         if(err==UINT32_C(0x80001001) || err==UINT32_C(0x80000010)) {
-            char alt[64];
+            char alt[96];
             if(fx_port_disabled_to_off(p,alt,sizeof(alt))) {
                 int32_t fd2=((int32_t (*)(const char *,uint32_t,uint32_t))op)(alt,0u,0u);
                 if(fd2>=0 || err==UINT32_C(0x80001001))return fd2;
@@ -21,7 +21,7 @@ static int32_t module_open_read(uintptr_t op,const char *p) {
 static uint32_t module_rename_raw(uintptr_t rn,const char *a,const char *b) {
     uint32_t r=((uint32_t (*)(const char *,const char *))rn)(a,b);
     if(!r)return 0u;
-    char aalt[64],balt[64];
+    char aalt[96],balt[96];
     int ao=fx_port_disabled_to_off(a,aalt,sizeof(aalt));
     int bo=fx_port_disabled_to_off(b,balt,sizeof(balt));
     if((ao || bo) && (r==UINT32_C(0x80001001) || (r==UINT32_C(0x80000010) && ao)))
@@ -37,10 +37,10 @@ static uintptr_t function(const FxNativeModules *m,const char *name) {
     }
     return 0;
 }
-static int path(char out[64],const char *file) {
-    if(!fx_service_name(file,32u,1))return 0;
-    memset(out,0,64u);memcpy(out,"A:\\FENESTRA\\",12u);out[0]=fx_port_active_drive();uint32_t n=0;
-    while(n<32u && file[n])++n;
+static int path(char out[96],const char *file) {
+    if(!fx_service_name(file,FX_MODULE_FILE_BYTES,1))return 0;
+    memset(out,0,96u);memcpy(out,"A:\\FENESTRA\\",12u);out[0]=fx_port_active_drive();uint32_t n=0;
+    while(n<FX_MODULE_FILE_BYTES && file[n])++n;
     memcpy(out+12u,file,n+1u);return 1;
 }
 static FxResult open_directory(void *ctx) {
@@ -62,20 +62,48 @@ static FxResult next_directory(void *ctx,FxModuleDirectoryEntry *out) {
      * the module catalog enumeration (A:\FENESTRA), leaving public card.files raw. */
     fx_port_translate_module_dirent(data);
     memset(out,0,sizeof(*out));out->attributes=data[0x20e];out->bytes=(uint64_t)u32(data+0x218)|(uint64_t)u32(data+0x21c)<<32;
+    /* Decode UTF-16LE directory entry to UTF-8 up to FX_MODULE_FILE_BYTES-1
+     * bytes (63 B; SL-32), never silently truncating into a colliding name. */
+    uint32_t out_n=0u;
     for(uint32_t i=0;i<256u;++i) {
         uint32_t ch=(uint32_t)data[14u+2u*i]|(uint32_t)data[15u+2u*i]<<8;
         if(!ch) {
             if(!i)for(uint32_t j=0;j<13u && data[j];++j) {
                 if(data[j]>127u){out->name[0]=0;break;}
-                out->name[j]=(char)data[j];
+                out->name[j]=(char)(data[j]>='A' && data[j]<='Z'?data[j]+32:data[j]);
             }
             return FX_OK;
         }
-        /* Unrelated long/non-ASCII names are ignored, never truncated into
-         * a valid module name. Complete native enumeration still advances. */
-        if(ch>127u || i>=31u){out->name[0]=0;return FX_OK;}
-        if(ch>='A' && ch<='Z')ch+=32u;
-        out->name[i]=(char)ch;
+        uint32_t cp=ch;
+        if(ch>=0xd800u && ch<=0xdbffu) {
+            if(i+1u>=256u){out->name[0]=0;return FX_OK;}
+            uint32_t lo=(uint32_t)data[14u+2u*(i+1u)]|(uint32_t)data[15u+2u*(i+1u)]<<8;
+            if(lo<0xdc00u || lo>0xdfffu){out->name[0]=0;return FX_OK;}
+            cp=0x10000u+(((ch-0xd800u)<<10)|(lo-0xdc00u));
+            ++i;
+        } else if(ch>=0xdc00u && ch<=0xdfffu) {
+            out->name[0]=0;return FX_OK;
+        }
+        if(cp<0x80u) {
+            if(out_n+1u>=FX_MODULE_FILE_BYTES){out->name[0]=0;return FX_OK;}
+            if(cp>='A' && cp<='Z')cp+=32u;
+            out->name[out_n++]=(char)cp;
+        } else if(cp<0x800u) {
+            if(out_n+2u>=FX_MODULE_FILE_BYTES){out->name[0]=0;return FX_OK;}
+            out->name[out_n++]=(char)(0xc0u|(cp>>6));
+            out->name[out_n++]=(char)(0x80u|(cp&0x3fu));
+        } else if(cp<0x10000u) {
+            if(out_n+3u>=FX_MODULE_FILE_BYTES){out->name[0]=0;return FX_OK;}
+            out->name[out_n++]=(char)(0xe0u|(cp>>12));
+            out->name[out_n++]=(char)(0x80u|((cp>>6)&0x3fu));
+            out->name[out_n++]=(char)(0x80u|(cp&0x3fu));
+        } else {
+            if(out_n+4u>=FX_MODULE_FILE_BYTES){out->name[0]=0;return FX_OK;}
+            out->name[out_n++]=(char)(0xf0u|(cp>>18));
+            out->name[out_n++]=(char)(0x80u|((cp>>12)&0x3fu));
+            out->name[out_n++]=(char)(0x80u|((cp>>6)&0x3fu));
+            out->name[out_n++]=(char)(0x80u|(cp&0x3fu));
+        }
     }
     out->name[0]=0;return FX_OK;
 }
@@ -86,7 +114,7 @@ static FxResult close_directory(void *ctx) {
     return r?FX_CLOSE:FX_OK;
 }
 static FxResult read_module(void *ctx,const char *file,uint8_t *out,uint32_t capacity,uint32_t *bytes) {
-    FxNativeModules *m=ctx;char name[64];*bytes=0;
+    FxNativeModules *m=ctx;char name[96];*bytes=0;
     if(m->poisoned)return FX_CLOSE;
     if(!path(name,file) || !capacity || capacity>FX_NATIVE_MODULE_PACKAGE_LIMIT+1u)return FX_ARGUMENT;
     uintptr_t op=function(m,"camera.card.open"),rd=function(m,"camera.card.read"),cl=function(m,"camera.card.close");
@@ -106,7 +134,7 @@ static FxResult read_module(void *ctx,const char *file,uint8_t *out,uint32_t cap
     return closed?FX_CLOSE:error?FX_IO:FX_OK;
 }
 static FxResult rename_module(void *ctx,const char *from,const char *to) {
-    FxNativeModules *m=ctx;char a[64],b[64];
+    FxNativeModules *m=ctx;char a[96],b[96];
     if(m->poisoned)return FX_CLOSE;
     if(!path(a,from) || !path(b,to))return FX_ARGUMENT;
     uintptr_t op=function(m,"camera.card.open"),cl=function(m,"camera.card.close"),rn=function(m,"camera.card.rename");

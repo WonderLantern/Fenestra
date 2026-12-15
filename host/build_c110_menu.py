@@ -247,6 +247,7 @@ def main():
          *(['--undefined=fx_c110_capture_menu_metadata'] if capture else []),
          *(['--undefined=fx_c110_file_test_metadata'] if args.native_file_test_backend else []),
          *(['--undefined=fx_c110_card_port_attach',
+            '--defsym=__fx_code_limit=0x405a0000',
             '--defsym=fx_card_nor_cpu_profile=0',
             '--defsym=fx_core_image_bounds=0',
             '--defsym=fx_card_port_wait_boot=0',

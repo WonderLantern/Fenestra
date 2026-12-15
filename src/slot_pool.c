@@ -12,8 +12,14 @@ static void release(FxSlotPool *p,void *memory,uint32_t bytes,uint32_t published
     p->memory.release(p->memory.context,memory);p->budget->used-=bytes;
     fx_allocation_observe(p->observer,bytes,published?FX_ALLOC_FREE_PUBLISHED:FX_ALLOC_FREE_PENDING);
 }
+static uint32_t pool_chunk(const FxSlotPool *p) {
+    if(p->stride<=4096u)return FX_SLOT_POOL_CHUNK;
+    uint32_t c=65536u/p->stride;
+    return c?(c<FX_SLOT_POOL_CHUNK?c:FX_SLOT_POOL_CHUNK):1u;
+}
 static Slot *slot(const FxSlotPool *p,uint32_t index) {
-    return (Slot *)((uint8_t *)p->chunks[index/FX_SLOT_POOL_CHUNK]+(index%FX_SLOT_POOL_CHUNK)*p->stride);
+    uint32_t chunk=pool_chunk(p);
+    return (Slot *)((uint8_t *)p->chunks[index/chunk]+(index%chunk)*p->stride);
 }
 static Slot *lookup(const FxSlotPool *p,uint64_t token) {
     uint32_t id=(uint32_t)token,generation=(uint32_t)(token>>32);
@@ -21,14 +27,15 @@ static Slot *lookup(const FxSlotPool *p,uint64_t token) {
     Slot *s=slot(p,id-1u);return s->used && s->generation==generation?s:0;
 }
 FxResult fx_slot_pool_init(FxSlotPool *p,FxIndexMemory memory,FxSlotBudget *budget,uint32_t bytes) {
-    if(!p || !memory.allocate || !memory.release || !budget || !budget->limit || !bytes || bytes>65536u)return FX_ARGUMENT;
+    if(!p || !memory.allocate || !memory.release || !budget || !budget->limit || !bytes || bytes>FX_SLOT_POOL_MAX_ITEM)return FX_ARGUMENT;
     if(p->stride || p->chunks)return FX_BUSY;
     *p=(FxSlotPool){.memory=memory,.budget=budget,.stride=(uint32_t)((sizeof(Slot)+bytes+7u)&~(size_t)7u),.item_bytes=bytes};
     return FX_OK;
 }
 static FxResult grow(FxSlotPool *p) {
     if(p->capacity==FX_SLOT_POOL_LIMIT)return FX_BUDGET;
-    uint32_t count=FX_SLOT_POOL_LIMIT-p->capacity;if(count>FX_SLOT_POOL_CHUNK)count=FX_SLOT_POOL_CHUNK;
+    uint32_t chunk_slots=pool_chunk(p);
+    uint32_t count=FX_SLOT_POOL_LIMIT-p->capacity;if(count>chunk_slots)count=chunk_slots;
     uint32_t index_capacity=p->index_capacity;
     void **index=p->chunks;
     if(p->chunk_count==index_capacity) {
@@ -82,14 +89,16 @@ FxResult fx_slot_pool_release(FxSlotPool *p,uint64_t token) {
 }
 uint32_t fx_slot_pool_limit(const FxSlotPool *p) {
     if(!p || !p->stride)return 0u;
-    uint32_t count=(p->budget->limit/(FX_SLOT_POOL_CHUNK*p->stride+(uint32_t)sizeof(void *)))*FX_SLOT_POOL_CHUNK;
+    uint32_t chunk_slots=pool_chunk(p);
+    uint32_t count=(p->budget->limit/(chunk_slots*p->stride+(uint32_t)sizeof(void *)))*chunk_slots;
     return count>FX_SLOT_POOL_LIMIT?FX_SLOT_POOL_LIMIT:count;
 }
 FxResult fx_slot_pool_destroy(FxSlotPool *p) {
     if(!p || !p->stride)return FX_ARGUMENT;
     if(p->used)return FX_BUSY;
+    uint32_t chunk_slots=pool_chunk(p);
     for(uint32_t i=0u;i<p->chunk_count;++i) {
-        uint32_t n=FX_SLOT_POOL_LIMIT-i*FX_SLOT_POOL_CHUNK;if(n>FX_SLOT_POOL_CHUNK)n=FX_SLOT_POOL_CHUNK;
+        uint32_t n=FX_SLOT_POOL_LIMIT-i*chunk_slots;if(n>chunk_slots)n=chunk_slots;
         release(p,p->chunks[i],n*p->stride,1u);
     }
     if(p->chunks)release(p,p->chunks,p->index_capacity*(uint32_t)sizeof(void *),1u);

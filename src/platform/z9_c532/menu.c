@@ -302,7 +302,7 @@ FxResult fx_native_ui_flush_owner(FxPlatformOwner *owner) {
         uint32_t repaint_rows=fx_native_ui_repaint_rows(ui,page,changed);
         for(uint32_t i=0;i<d->count && repaint;++i) {
             uint32_t row_id=rows[i].word[6];int enabled=1;
-            if(!(repaint_rows&(1u<<i)))continue;
+            if(!(changed&FX_NATIVE_UI_STRUCTURE) && (i>=32u || !(repaint_rows&(1u<<i))))continue;
             uint32_t value_id=fx_native_ui_value(ui,row_id,&enabled);
             if(fx_native_ui_trace(ui,8u,row_id,fx_native_text_prepare(&ui_text_profile,page,row_id,rows[i].word[0],value_id,enabled,ui))!=FX_OK) {
                 repaint=0;continue;
@@ -328,12 +328,17 @@ FxResult fx_native_ui_flush_owner(FxPlatformOwner *owner) {
     FN(FX_PORT_GUI_UNLOCK_FN,void (*)(void *))(mutex);
     return repaint?FX_OK:refreshed==FX_OK?FX_BUSY:refreshed;
 }
+static int z9_id_equal(const char *a,const char *b) {
+    if(!a || !b)return 0;
+    for(uint32_t i=0u;i<FX_MODULE_ID_BYTES;++i){if(a[i]!=b[i])return 0;if(!a[i])return 1;}
+    return 1;
+}
 uint32_t fx_native_module_loaded(const char *id) {
     State *s=state();if(!s || atomic_load(&s->phase)!=2u)return 0u;
     uint32_t count=atomic_load_explicit(&s->modules,memory_order_acquire);
-    for(uint32_t i=0;i<count;++i)if(s->residents[i] && !memcmp(fx_resident_identity(s->residents[i]),id,16u))
+    for(uint32_t i=0;i<count;++i)if(s->residents[i] && z9_id_equal(fx_resident_identity(s->residents[i]),id))
         return fx_resident_phase(s->residents[i])==FX_RESIDENT_RUNNING?1u:0u;
-    for(uint32_t i=0;i<count;++i)if(s->workers[i] && !memcmp(fx_z9_worker_identity(s->workers[i]),id,16u)) {
+    for(uint32_t i=0;i<count;++i)if(s->workers[i] && z9_id_equal(fx_z9_worker_identity(s->workers[i]),id)) {
         uint32_t phase=fx_z9_worker_phase(s->workers[i]);
         return phase==FX_Z9_WORKER_ACTIVE || phase==FX_Z9_WORKER_FINISHED?1u:0u;
     }
@@ -576,7 +581,7 @@ static FxResult dir_next(void *context, FxModuleDirectoryEntry *out) {
         uint32_t ch = (uint32_t)data[14u + i * 2u] | (uint32_t)data[15u + i * 2u] << 8;
         if (!ch)
             break;
-        if (i >= 31u || ch > 127u) {
+        if (i >= FX_MODULE_FILE_BYTES - 1u || ch > 127u) {
             out->name[0] = 0;
             return FX_OK;
         }
@@ -597,12 +602,12 @@ static FxResult module_read(void *context, const char *file, uint8_t *out, uint3
                             uint32_t *bytes) {
     Directory *directory=context;
     *bytes = 0;
-    if (!fx_service_name(file, 32u, 1) || !capacity || capacity > FX_NATIVE_MODULE_PACKAGE_LIMIT+1u)
+    if (!fx_service_name(file, FX_MODULE_FILE_BYTES, 1) || !capacity || capacity > FX_NATIVE_MODULE_PACKAGE_LIMIT+1u)
         return FX_ARGUMENT;
-    char path[64] = "A:\\FENESTRA\\";
+    char path[96] = "A:\\FENESTRA\\";
     path[0] = fx_port_active_drive();
     uint32_t n = 0;
-    while (n < 32u && file[n])
+    while (n < FX_MODULE_FILE_BYTES && file[n])
         ++n;
     memcpy(path + 12u, file, n + 1u);
     int32_t fd = fx_port_card_open(path, 0, 0);
@@ -672,8 +677,8 @@ static void load_once(State *s) {
     Directory directory = {.fd=-1,.observer=fx_capacity_file_observer(&s->capacity_registry)};
     FxModuleDirectory io = {&directory, dir_open, dir_next, dir_close, module_read};
     const FxPlatform *platform = fx_platform_target();
-    FxResult r = fx_modules_discover_accounted(&io, platform->module_identity, FX_SDK_CAPS, s->scratch, sizeof(s->scratch),
-        &inventory,(FxIndexMemory){0,index_allocate,index_release},fx_account_observer(&s->accounting.indexes),fx_account_observer(&s->accounting.inspect));
+    FxResult r = fx_modules_discover_accounted_ex(&io, platform->module_identity, FX_SDK_CAPS, s->scratch, sizeof(s->scratch),
+        &inventory,(FxIndexMemory){0,index_allocate,index_release},fx_account_observer(&s->accounting.indexes),fx_account_observer(&s->accounting.inspect),FX_DISCOVER_PREFLIGHT);
     if(r==FX_OK && inventory.count>FX_MODULE_OWNER_LIMIT)r=FX_BUDGET;
     if(r==FX_OK && inventory.count) {
         uint32_t bytes=inventory.count*4u*(uint32_t)sizeof(uintptr_t);

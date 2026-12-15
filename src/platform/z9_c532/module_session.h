@@ -31,7 +31,7 @@ FxResult fx_z9_session_init(void *allocation,uint32_t bytes,uint32_t package_byt
 FxResult fx_z9_session_init_stacks(void *allocation,uint32_t bytes,uint32_t package_bytes,uint32_t image_bytes,
                              FxModuleStacks,FxZ9ModuleSession **,FxZ9SessionBuffers *);
 FxResult fx_z9_session_load(FxZ9ModuleSession *,const char *native_path,const char *logical_path,
-                           uint32_t module_bytes,const uint8_t digest[32],uint64_t capabilities);
+                           uint32_t module_bytes,const uint8_t *digest,uint64_t capabilities);
 /* Caller writes the fixed read-only API page only before a NEW invocation.
  * Pointers inside it may address the fixed exchange page; other user pointers
  * fault. INTERRUPTED means retain API/exchange and yield on ORIGINAL tables,

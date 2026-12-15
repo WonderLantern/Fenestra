@@ -58,7 +58,16 @@ def native_optimization(source):
         'src/platform/zr_c110/observation.c','src/platform/zr_c110/startup.c',
         'src/debug.c','src/observation.c','src/settings.c',
         'src/platform/zr_c110/rtos_shell.c','src/platform/zr_c110/rtos_debug.c',
-        'src/platform/zr_c110/ptp.c','src/platform/zr_c110/usb_debug.c')
+        'src/platform/zr_c110/ptp.c','src/platform/zr_c110/usb_debug.c',
+        'src/native_nor_redirect.c','src/native_nor.c','src/native_nor_cpu.c',
+        'src/native_rtos.c','src/native_linux.c','src/native_rtos_monitor.c',
+        'src/hooks.c','src/module.c','src/services.c','src/module_bus.c',
+        'src/ui_document.c','src/video_configuration.c','src/capture_profile.c',
+        'src/overlay.c','src/overlay_bulk.c','src/overlay_file.c',
+        'src/native_scene.c','src/native_display.c','src/native_font.c',
+        'src/native_menu.c','src/native_ui_reader.c','src/native_editor.c',
+        'src/extensions.c','src/ptp.c','src/resident.c','src/mmu_engine.c',
+        'src/virtual_nvm.c','src/safe_format.c')
     return '-Oz' if source in cold else '-O2'
 
 PROFILES={
@@ -307,6 +316,15 @@ def verify_ui_condition_abi(target,data):
                 condition_call=hex(address+0xa4),return_address=hex(address+0xa8),
                 evidence='docs/porting.md')
 
+def compute_namespace_base(stop_selector):
+    """Dynamic collision-free Fenestra page namespace base (SL-32).
+
+    Preserves 0x7000 for cameras whose stock stop < 0x7000, and shifts upward
+    on 0x100 alignment for future cameras with larger stock page tables.
+    """
+    aligned=(int(stop_selector)+0x1ff)&~0xff
+    return aligned if aligned>0x7000 else 0x7000
+
 def verify_page_namespace(profile,data):
     """Check the full fixed native array, including gaps, dialogs and live view.
 
@@ -314,16 +332,18 @@ def verify_page_namespace(profile,data):
     NOT the first gap or the end of the consecutive kind-2 menu prefix.
     """
     layout=profile['native_pages'];counts={};gaps=[]
-    if not 0<layout['stop']<0x7000:raise ValueError('native page range overlaps extensions')
+    base=int(profile.get('namespace_base') or compute_namespace_base(layout['stop']))
+    if not 0<layout['stop']<base or base+0x2500>0xffff:raise ValueError('native page range overlaps extensions')
     for page in range(1,layout['stop']):
         identity=struct.unpack_from('<I',data,layout['first']+(page-1)*96)[0]
         kind=identity&65535;counts[kind]=counts.get(kind,0)+1
         if not identity:gaps.append(page)
         elif identity>>16!=page or kind not in (2,3,5):raise ValueError('native page array differs')
     if counts!=layout['kinds']:raise ValueError('native page kinds/counts differ')
+    delta=base-0x7000
     return dict(first_file=layout['first'],native_slots=layout['stop']-1,kinds=counts,gaps=gaps,
-                fenestra=0x7000,wonderlantern=0x7001,module_base=0x7100,module_limit=0x9500,
-                manager_base=0x704a,startup_auto=0x705c,extension_limit=0x9500,collision_free=True)
+                fenestra=base,wonderlantern=base+1,module_base=0x7100+delta,module_limit=0x9500+delta,
+                manager_base=0x704a+delta,startup_auto=0x705c+delta,extension_limit=0x9500+delta,collision_free=True)
 
 def verify_card_capacity(target,data):
     """Independent original call chain and FCB bound, not a runtime free count."""

@@ -19,7 +19,7 @@ FxResult fx_native_backdrop_open(FxNativePage *page) {
     lock();FN(gui_bind_target,void (*)(void *))((void *)page->surface);
     uint32_t size=FN(gui_target_dimensions,uint32_t (*)(void *))((void *)page->surface);
     uint32_t width=size&65535u,height=size>>16;
-    if(!width || !height || width>4096u || height>4096u){unlock();return FX_BOUNDS;}
+    if(!width || !height || width>FX_SCENE_EXTENT || height>FX_SCENE_EXTENT){unlock();return FX_BOUNDS;}
     FN(native_graphics_acquire,void (*)(void))();
     b->image=FN(vgCreateImage,uint32_t (*)(uint32_t,int32_t,int32_t,uint32_t))(193u,(int32_t)width,(int32_t)height,1u);
     b->error=FN(vgGetError,uint32_t (*)(void))();
@@ -77,7 +77,7 @@ FxNativeView fx_native_current_view(void) {
     return (FxNativeView){(uintptr_t)view,id,state};
 }
 uint32_t fx_native_display_capabilities(void) {
-    return FX_SCENE_CAP_PAGE | FX_SCENE_CAP_ALPHA |
+    return FX_SCENE_CAP_PAGE | FX_SCENE_CAP_ALPHA | FX_SCENE_CAP_TEXT_UTF8 | FX_SCENE_CAP_MULTI_LAYER |
         (fx_native_display_profile.vgCreateImage && fx_native_display_profile.vgDestroyImage &&
          fx_native_display_profile.vgImageSubData && fx_native_display_profile.vgDrawImage &&
          fx_native_display_profile.vgLoadMatrix && fx_native_display_profile.vgGetMatrix?FX_SCENE_CAP_IMAGE:0u) |
@@ -212,6 +212,75 @@ static uint32_t ratio(uint32_t n,uint32_t denominator) {
     if(q==(UINT64_C(1)<<24)){q>>=1;++e;}
     return (uint32_t)(e+127)<<23 | ((uint32_t)q&0x7fffffu);
 }
+/* OpenVG texture handle LRU cache (SL-21): eliminates per-frame vgCreateImage +
+ * vgImageSubData + vgDestroyImage churn for repeated HUD icons / textures. */
+uint64_t fx_vg_image_hash(const void *pixels,uint32_t width,uint32_t height,uint32_t stride,uint32_t format) {
+    uint64_t h=UINT64_C(0xcbf29ce484222325);
+    const uint64_t prime=UINT64_C(0x100000001b3);
+    uint32_t meta[4]={width,height,stride,format};
+    const uint8_t *mp=(const uint8_t *)meta;
+    for(uint32_t i=0u;i<sizeof(meta);++i){h^=mp[i];h*=prime;}
+    if(!pixels || !width || !height)return h;
+    const uint8_t *base=(const uint8_t *)pixels;
+    uint32_t row_bytes=width*4u;
+    for(uint32_t y=0u;y<height;++y) {
+        const uint8_t *row=base+(uint64_t)y*stride;
+        for(uint32_t x=0u;x<row_bytes;++x){h^=row[x];h*=prime;}
+    }
+    return h;
+}
+uint32_t fx_vg_cache_lookup(FxVgImageCache *cache,uint64_t hash,uint32_t width,uint32_t height,uint32_t stride,uint32_t format) {
+    if(!cache)return 0u;
+    for(uint32_t i=0u;i<FX_VG_IMAGE_CACHE_SLOTS;++i) {
+        FxVgImageCacheEntry *e=&cache->entries[i];
+        if(e->valid && e->hash==hash && e->width==width && e->height==height &&
+           e->stride==stride && e->format==format) {
+            e->last_used=++cache->clock;
+            ++cache->hits;
+            return e->handle;
+        }
+    }
+    ++cache->misses;
+    return 0u;
+}
+uint32_t fx_vg_cache_insert(FxVgImageCache *cache,uint64_t hash,uint32_t width,uint32_t height,uint32_t stride,uint32_t format,uint32_t handle) {
+    if(!cache || !handle)return 0u;
+    uint32_t slot=FX_VG_IMAGE_CACHE_SLOTS;
+    for(uint32_t i=0u;i<FX_VG_IMAGE_CACHE_SLOTS;++i) {
+        if(!cache->entries[i].valid){slot=i;break;}
+    }
+    uint32_t evicted=0u;
+    if(slot==FX_VG_IMAGE_CACHE_SLOTS) {
+        slot=0u;
+        uint32_t oldest=cache->entries[0].last_used;
+        for(uint32_t i=1u;i<FX_VG_IMAGE_CACHE_SLOTS;++i) {
+            if(cache->entries[i].last_used<oldest){oldest=cache->entries[i].last_used;slot=i;}
+        }
+        evicted=cache->entries[slot].handle;
+        ++cache->evictions;
+    }
+    cache->entries[slot]=(FxVgImageCacheEntry){
+        .hash=hash,.handle=handle,.width=width,.height=height,
+        .stride=stride,.format=format,.last_used=++cache->clock,.valid=1u
+    };
+    return evicted;
+}
+uint32_t fx_vg_cache_clear(FxVgImageCache *cache,void (*destroy_fn)(uint32_t)) {
+    if(!cache)return 0u;
+    uint32_t destroyed=0u;
+    for(uint32_t i=0u;i<FX_VG_IMAGE_CACHE_SLOTS;++i) {
+        if(cache->entries[i].valid && cache->entries[i].handle) {
+            if(destroy_fn)destroy_fn(cache->entries[i].handle);
+            ++destroyed;
+        }
+        memset(&cache->entries[i],0,sizeof(cache->entries[i]));
+    }
+    return destroyed;
+}
+static void vg_destroy_wrapper(uint32_t handle) {
+    if(handle && fx_native_display_profile.vgDestroyImage)
+        FN(vgDestroyImage,void (*)(uint32_t))(handle);
+}
 static uint32_t image(FxNativeDisplay *d,const FxSceneCommand *c) {
     FxSceneImage source;memcpy(&source,d->scene->data+c->rgb,sizeof(source));
     uint32_t vw=d->viewport[2]-d->viewport[0],vh=d->viewport[3]-d->viewport[1];
@@ -220,28 +289,87 @@ static uint32_t image(FxNativeDisplay *d,const FxSceneCommand *c) {
     uint32_t top=d->height-d->viewport[1]-c->y*vh/d->scene->height;
     uint32_t bottom=d->height-d->viewport[1]-(c->y+c->scale)*vh/d->scene->height;
     if(left==right || top==bottom)return 0u;
-    uint32_t handle=FN(vgCreateImage,uint32_t (*)(uint32_t,int32_t,int32_t,uint32_t))
-        (193u,(int32_t)source.width,(int32_t)source.height,1u); /* sABGR8888: RGBA bytes on LE */
-    if(!handle){uint32_t error=FN(vgGetError,uint32_t (*)(void))();return error?error:0x1002u;}
-    /* A negative source stride converts top-down module pixels to OpenVG's
-     * bottom-up image coordinates without rewriting the retained snapshot. */
-    FN(vgImageSubData,void (*)(uint32_t,const void *,int32_t,uint32_t,int32_t,int32_t,int32_t,int32_t))
-        (handle,d->scene->data+source.pixels+(source.height-1u)*source.stride,-(int32_t)source.stride,
-         193u,0,0,(int32_t)source.width,(int32_t)source.height);
-    uint32_t error=FN(vgGetError,uint32_t (*)(void))();
-    if(!error) {
-        uint32_t previous[9],matrix[9]={ratio(right-left,source.width),0u,0u,0u,
-            ratio(top-bottom,source.height),0u,coordinate(left),coordinate(bottom),0x3f800000u};
-        FN(vgSeti,void (*)(uint32_t,int32_t))(0x1100u,0x1401);
-        FN(vgGetMatrix,void (*)(void *))(previous);
-        FN(vgLoadMatrix,void (*)(const void *))(matrix);
-        FN(vgDrawImage,void (*)(uint32_t))(handle);
+    const uint8_t *pixels=d->scene->data+source.pixels;
+    uint64_t hash=fx_vg_image_hash(pixels,source.width,source.height,source.stride,source.format);
+    uint32_t handle=fx_vg_cache_lookup(&d->image_cache,hash,source.width,source.height,source.stride,source.format);
+    uint32_t error=0u;
+    if(!handle) {
+        handle=FN(vgCreateImage,uint32_t (*)(uint32_t,int32_t,int32_t,uint32_t))
+            (193u,(int32_t)source.width,(int32_t)source.height,1u); /* sABGR8888: RGBA bytes on LE */
+        if(!handle){error=FN(vgGetError,uint32_t (*)(void))();return error?error:0x1002u;}
+        /* A negative source stride converts top-down module pixels to OpenVG's
+         * bottom-up image coordinates without rewriting the retained snapshot. */
+        FN(vgImageSubData,void (*)(uint32_t,const void *,int32_t,uint32_t,int32_t,int32_t,int32_t,int32_t))
+            (handle,pixels+(source.height-1u)*source.stride,-(int32_t)source.stride,
+             193u,0,0,(int32_t)source.width,(int32_t)source.height);
         error=FN(vgGetError,uint32_t (*)(void))();
-        FN(vgLoadMatrix,void (*)(const void *))(previous);
-        FN(vgSeti,void (*)(uint32_t,int32_t))(0x1100u,0x1400);
+        if(error) {
+            FN(vgDestroyImage,void (*)(uint32_t))(handle);
+            (void)FN(vgGetError,uint32_t (*)(void))();
+            return error;
+        }
+        uint32_t evicted=fx_vg_cache_insert(&d->image_cache,hash,source.width,source.height,source.stride,source.format,handle);
+        if(evicted)FN(vgDestroyImage,void (*)(uint32_t))(evicted);
     }
-    FN(vgDestroyImage,void (*)(uint32_t))(handle);
+    uint32_t previous[9],matrix[9]={ratio(right-left,source.width),0u,0u,0u,
+        ratio(top-bottom,source.height),0u,coordinate(left),coordinate(bottom),0x3f800000u};
+    FN(vgSeti,void (*)(uint32_t,int32_t))(0x1100u,0x1401);
+    FN(vgGetMatrix,void (*)(void *))(previous);
+    FN(vgLoadMatrix,void (*)(const void *))(matrix);
+    FN(vgDrawImage,void (*)(uint32_t))(handle);
+    error=FN(vgGetError,uint32_t (*)(void))();
+    FN(vgLoadMatrix,void (*)(const void *))(previous);
+    FN(vgSeti,void (*)(uint32_t,int32_t))(0x1100u,0x1400);
     uint32_t cleanup=FN(vgGetError,uint32_t (*)(void))();return error?error:cleanup;
+}
+static uint32_t draw_utf8_text_cmd(FxNativeDisplay *d,uint32_t path,uint32_t paint,uint32_t previous_paint,const FxSceneCommand *c) {
+    FxSceneText td;memcpy(&td,d->scene->data+c->rgb,sizeof(td));
+    const uint8_t *utf8=d->scene->data+td.text_offset;
+    if(fx_native_display_profile.draw_utf8_text) {
+        return FN(draw_utf8_text,uint32_t (*)(void *,const FxSceneCommand *,const FxSceneText *,const uint8_t *))
+            (d,c,&td,utf8);
+    }
+    /* Portable OpenVG fallback when no platform vector-font callback is bound:
+     * render ASCII glyphs directly and draw crisp placeholder glyph frames for
+     * non-ASCII codepoints so UTF-8 text is never silently dropped (SL-20). */
+    uint32_t scale=(td.font_px+3u)/7u;
+    if(!scale)scale=1u;
+    if(scale>32u)scale=32u;
+    uint32_t rgba[4];
+    FN(native_rgba_float_conversion,void (*)(uint32_t,void *))((td.color_rgb<<8)|255u,rgba);
+    FN(vgSetParameterfv,void (*)(uint32_t,uint32_t,int32_t,const void *))(paint,0x1a01u,4,rgba);
+    FN(vgSetPaint,void (*)(uint32_t,uint32_t))(paint,2u);
+    uint32_t count=0u,col=0u,step=8u*scale,gw=5u*scale,gh=7u*scale;
+    uint32_t max_w=c->glyph,max_h=c->scale;
+    if(gh<=max_h) {
+        for(uint32_t i=0u;i<td.text_bytes;) {
+            uint8_t b=utf8[i++];
+            uint32_t off=col*step;
+            if(off>max_w || gw>max_w-off)break;
+            if(b>=0x20u && b<=0x7eu) {
+                for(uint32_t row=0u;row<7u;++row) {
+                    uint32_t bits=fx_glyph((char)b,row),cx=0u;
+                    while(cx<5u) {
+                        if(!(bits&(1u<<(4u-cx)))){++cx;continue;}
+                        uint32_t first=cx++;
+                        while(cx<5u && (bits&(1u<<(4u-cx))))++cx;
+                        append_rectangle(d,path,&count,c->x+off+first*scale,c->y+row*scale,(cx-first)*scale,scale);
+                    }
+                }
+            } else {
+                /* Skip UTF-8 continuation bytes and draw a visible 5x7 glyph box. */
+                while(i<td.text_bytes && ((utf8[i]&0xc0u)==0x80u))++i;
+                append_rectangle(d,path,&count,c->x+off,c->y,gw,scale);
+                append_rectangle(d,path,&count,c->x+off,c->y+6u*scale,gw,scale);
+                append_rectangle(d,path,&count,c->x+off,c->y+scale,scale,5u*scale);
+                append_rectangle(d,path,&count,c->x+off+4u*scale,c->y+scale,scale,5u*scale);
+            }
+            ++col;
+        }
+    }
+    flush_path(d,path,count);
+    FN(vgSetPaint,void (*)(uint32_t,uint32_t))(previous_paint,2u);
+    return FN(vgGetError,uint32_t (*)(void))();
 }
 static uint32_t draw_body(void *object,void *progress) {
     (void)progress;
@@ -295,8 +423,12 @@ static uint32_t draw_body(void *object,void *progress) {
     FN(vgLoadMatrix,void (*)(const void *))(identity);
     for(uint32_t i=0u;i<5u;++i)FN(vgSeti,void (*)(uint32_t,int32_t))(state_keys[i],(int32_t)state_defaults[i]);
     FN(vgSetfv,void (*)(uint32_t,int32_t,const void *))(0x1121u,4,clear);
-    FN(vgClear,void (*)(int32_t,int32_t,int32_t,int32_t))
-        (0,0,(int32_t)d->width,(int32_t)d->height);
+    /* Upper layers in multi-module Z-order compositing preserve lower layers'
+     * pixels when submitting a transparent clear (SL-21). */
+    if(!(transparent && d->preserve_backdrop)) {
+        FN(vgClear,void (*)(int32_t,int32_t,int32_t,int32_t))
+            (0,0,(int32_t)d->width,(int32_t)d->height);
+    }
     /* Reuse one OpenVG Path + Paint across all color runs in this frame (P2-1). */
     uint32_t shared_path=0u,shared_paint=0u,previous_paint=0u;
     if(d->exact_colors) {
@@ -313,8 +445,12 @@ static uint32_t draw_body(void *object,void *progress) {
                 if(!shared_path || !shared_paint){d->error=1u;break;}
                 FN(vgSetParameteri,void (*)(uint32_t,uint32_t,int32_t))(shared_paint,0x1a00u,0x1b00);
             }
+            if(d->scene->commands[begin].kind==FX_SCENE_TEXT_UTF8) {
+                d->error=draw_utf8_text_cmd(d,shared_path,shared_paint,previous_paint,&d->scene->commands[begin++]);continue;
+            }
             uint32_t end=begin+1u,rgb=d->scene->commands[begin].rgb;
-            while(end<d->scene->count && d->scene->commands[end].kind!=FX_SCENE_IMAGE && d->scene->commands[end].rgb==rgb)++end;
+            while(end<d->scene->count && d->scene->commands[end].kind!=FX_SCENE_IMAGE &&
+                  d->scene->commands[end].kind!=FX_SCENE_TEXT_UTF8 && d->scene->commands[end].rgb==rgb)++end;
             d->error=paths_run(d,shared_path,shared_paint,previous_paint,rgb,begin,end);begin=end;
         }
     } else if(color_count) {
@@ -441,7 +577,7 @@ FxResult fx_native_menu_restore(const FxNativePage *page) {
     FN(gui_bind_target,void (*)(void *))((void *)page->surface);
     uint32_t size=FN(gui_target_dimensions,uint32_t (*)(void *))((void *)page->surface);
     uint32_t width=size&65535u,height=size>>16;
-    if(!width || !height || width>4096u || height>4096u)return FX_BOUNDS;
+    if(!width || !height || width>FX_SCENE_EXTENT || height>FX_SCENE_EXTENT)return FX_BOUNDS;
     /* Nikon rows do not paint their spacing or the area vacated by a keyboard.
      * Clear the native menu target, then restore stock chrome and widget trees.
      * The original graphics service owns target selection, clipping and paint. */
@@ -452,7 +588,7 @@ FxResult fx_native_menu_restore(const FxNativePage *page) {
     return restore_pages((void *)(uintptr_t)page);
 }
 static void describe(FxNativeDisplay *d,void *object,uint32_t depth) {
-    if(d->original_object_count>=32u || depth>3u || !native_ram(object,0xc0u)) return;
+    if(d->original_object_count>=FX_NATIVE_DISPLAY_MAX_OBJECTS || depth>8u || !native_ram(object,0xc0u)) return;
     for(uint32_t i=0u;i<d->original_object_count;++i)
         if(d->original_objects[i][0]==(uintptr_t)object) return;
     uint64_t *row=d->original_objects[d->original_object_count++];
@@ -469,7 +605,7 @@ static void describe(FxNativeDisplay *d,void *object,uint32_t depth) {
     uint32_t count=FN(native_list_count,uint32_t (*)(void *))(list);
     if(count>256u) return;
     void *cursor=FN(native_list_begin,void *(*)(void *))(list);
-    for(uint32_t i=0u;i<count && d->original_object_count<32u;++i) {
+    for(uint32_t i=0u;i<count && d->original_object_count<FX_NATIVE_DISPLAY_MAX_OBJECTS;++i) {
         void *child=FN(native_list_next,void *(*)(void *,void **))(list,&cursor);
         if(wrapped) { if(!native_ram(child,8u)) return;child=*(void **)child; }
         describe(d,child,depth+1u);
@@ -488,7 +624,7 @@ static FxResult initialize_global(void *surface) {
     uint16_t viewport[4];
     if(!(FN(native_graphics_backing_rectangle,uint32_t (*)(uint32_t,uint32_t,uint32_t,void *))
         (device,1u,target,viewport)&1u) || viewport[0]>=viewport[2] || viewport[1]>=viewport[3] ||
-        viewport[2]>4096u || viewport[3]>4096u)return FX_CAPABILITY;
+        viewport[2]>FX_SCENE_EXTENT || viewport[3]>FX_SCENE_EXTENT)return FX_CAPABILITY;
     _Alignas(8) uint8_t descriptor[0x80]={0};
     *(uint32_t *)(void *)descriptor=0x7fdfu;
     uint16_t *bounds=(uint16_t *)(void *)(descriptor+0x10u);
@@ -529,7 +665,8 @@ FxResult fx_native_display_attach(FxNativeDisplay *d,void *page,const FxDemoScen
         *(uint32_t *)((uint8_t *)surface+0x108u)!=FN(native_graphics_current_device,uint32_t (*)(void))() ||
         *(uint32_t *)((uint8_t *)surface+0x110u)!=FN(native_global_target,uint32_t (*)(uint32_t))
             ((uint32_t)fx_native_display_profile.global_surface_index))) { unlock();return FX_CAPABILITY; }
-    if(d->gate && FN(native_menu_find_row_by_id,void *(*)(uint32_t,void *))(0x7fe0u,surface)) {
+    uint32_t obj_id=d->object_id?d->object_id:0x7fe0u;
+    if(d->gate && FN(native_menu_find_row_by_id,void *(*)(uint32_t,void *))(obj_id,surface)) {
         unlock();return FX_BUSY; /* Never insert a duplicate native object. */
     }
     d->page=page;d->surface=surface;d->scene=scene;
@@ -545,7 +682,7 @@ FxResult fx_native_display_attach(FxNativeDisplay *d,void *page,const FxDemoScen
     }
     describe(d,surface,0u);
     memset(d->object,0,sizeof(d->object));
-    *(uint32_t *)(void *)d->object=0x7fe0u; /* Separate from every native menu row. */
+    *(uint32_t *)(void *)d->object=obj_id; /* Separate from every native menu row. */
     *(uintptr_t *)(void *)(d->object+0x40u)=(uintptr_t)surface;
     FN(gui_base_initialize,void (*)(void *))(d->object);
     *(uintptr_t *)(void *)(d->object+0x48u)=(uintptr_t)draw;
@@ -553,7 +690,7 @@ FxResult fx_native_display_attach(FxNativeDisplay *d,void *page,const FxDemoScen
     bind(d);
     uint32_t size=FN(gui_target_dimensions,uint32_t (*)(void *))(d->surface);
     d->width=size&65535u;d->height=size>>16;
-    if(!d->width || !d->height || d->width>4096u || d->height>4096u) {
+    if(!d->width || !d->height || d->width>FX_SCENE_EXTENT || d->height>FX_SCENE_EXTENT) {
         d->error=1u;unlock();return FX_CAPABILITY;
     }
     d->viewport[0]=d->viewport[1]=0u;
@@ -653,8 +790,16 @@ void fx_native_display_detach(FxNativeDisplay *d) {
             FN(native_graphics_release,void (*)(void))();
         } else if(!d->global_overlay)
             FN(native_transparent_clear_rectangle,void (*)(const uint16_t *,const uint32_t *,void *))(rect,&size,0);
+        if(fx_native_display_profile.native_graphics_acquire && fx_native_display_profile.native_graphics_release) {
+            FN(native_graphics_acquire,void (*)(void))();
+            (void)fx_vg_cache_clear(&d->image_cache,vg_destroy_wrapper);
+            FN(native_graphics_release,void (*)(void))();
+        } else {
+            (void)fx_vg_cache_clear(&d->image_cache,0);
+        }
+        uint32_t obj_id=d->object_id?d->object_id:0x7fe0u;
         (void)FN(gui_object_remove,uint32_t (*)(void *,void *))(d->surface,d->object);
-        if(d->gate && FN(native_menu_find_row_by_id,void *(*)(uint32_t,void *))(0x7fe0u,d->surface)==d->object) {
+        if(d->gate && FN(native_menu_find_row_by_id,void *(*)(uint32_t,void *))(obj_id,d->surface)==d->object) {
             unlock();return; /* Keep attached/pinned until removal is observed. */
         }
         d->attached=0u;

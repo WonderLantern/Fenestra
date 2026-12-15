@@ -6,7 +6,7 @@ static FxResult text_bank(FxIndexMemory memory,const FxNativeTextBank *old,const
         uint8_t font,uint8_t attribute,FxNativeTextBank **out) {
     if(!out || *out || !memory.allocate || !memory.release || !fonts || !attributes ||
        !stock || !languages || required<stock || required>FX_NATIVE_TEXT_LIMIT)return FX_ARGUMENT;
-    uint32_t extra=required-stock,room=16u;
+    uint32_t extra=required-stock,room=64u;
     while(room<extra)room*=2u;
     uint32_t capacity=stock+(room>FX_NATIVE_TEXT_LIMIT-stock?FX_NATIVE_TEXT_LIMIT-stock:room);
     uint64_t roots=(uint64_t)((sizeof(FxNativeTextBank)+7u)&~(size_t)7u);
@@ -60,7 +60,7 @@ void fx_native_font_enter(FxNativeFont *s, const FxNativeFontProfile *p,
         }
     }
     if (!want_fallback) {
-        if (level < 32u) s->active_mask &= ~(1u << level);
+        if (level < 64u) s->active_mask &= ~(UINT64_C(1) << level);
         if (s->saved_valid && s->active) {
             s->error = ((uint32_t (*)(uintptr_t, uintptr_t, uint32_t))p->select_font)(s->engine, s->saved, 3u);
             s->active = 0u;
@@ -78,7 +78,7 @@ void fx_native_font_enter(FxNativeFont *s, const FxNativeFontProfile *p,
             engine, 0u, p->fallback_data, p->fallback_bytes);
     if (!s->face) {
         s->error = 1u;
-        if (level < 32u) s->active_mask &= ~(1u << level);
+        if (level < 64u) s->active_mask &= ~(UINT64_C(1) << level);
         return;
     }
     /* Capture original slot 3 ONLY on the outermost fallback activation so
@@ -92,13 +92,13 @@ void fx_native_font_enter(FxNativeFont *s, const FxNativeFontProfile *p,
         s->error = result;
         s->active = result == 0u;
     }
-    if (s->active && level < 32u) s->active_mask |= (1u << level);
+    if (s->active && level < 64u) s->active_mask |= (UINT64_C(1) << level);
 }
 
 void fx_native_font_leave(FxNativeFont *s, const FxNativeFontProfile *p) {
     if (s && s->depth > 0u) {
         --s->depth;
-        if (s->depth < 32u) s->active_mask &= ~(1u << s->depth);
+        if (s->depth < 64u) s->active_mask &= ~(UINT64_C(1) << s->depth);
         if (s->depth == 0u) {
             if (s->saved_valid) {
                 if (s->active)
@@ -107,7 +107,7 @@ void fx_native_font_leave(FxNativeFont *s, const FxNativeFontProfile *p) {
                 s->saved_valid = 0u;
             }
         } else if (s->saved_valid) {
-            uint32_t parent_want = (s->depth <= 32u) ? ((s->active_mask >> (s->depth - 1u)) & 1u) : 0u;
+            uint32_t parent_want = (s->depth <= 64u) ? (uint32_t)((s->active_mask >> (s->depth - 1u)) & 1u) : 0u;
             if (parent_want && !s->active && s->face) {
                 uint32_t result = ((uint32_t (*)(uintptr_t, uintptr_t, uint32_t))p->select_font)(s->engine, s->face, 3u);
                 s->error = result;

@@ -16,7 +16,7 @@ typedef struct {uint32_t abi,bytes,operations,max_buffers,max_bytes,retained_buf
 enum {FX_FILE_OPEN=1u,FX_FILE_READ,FX_FILE_WRITE,FX_FILE_CLOSE};
 enum {FX_FILE_SEEK=5u,FX_FILE_QUERY,FX_FILE_READ_MODULE,FX_FILE_WRITE_MODULE,
       FX_FILE_RENAME,FX_FILE_DIRECTORY_OPEN,FX_FILE_DIRECTORY_NEXT,FX_FILE_DIRECTORY_CLOSE,
-      FX_FILE_READ_BUFFER,FX_FILE_WRITE_BUFFER};
+      FX_FILE_READ_BUFFER,FX_FILE_WRITE_BUFFER,FX_FILE_OPEN_EXT,FX_FILE_RENAME_EXT};
 enum {FX_SEEK_SET,FX_SEEK_CURRENT,FX_SEEK_END};
 enum {FX_FILE_READ_ONLY,FX_FILE_CREATE_EXCLUSIVE,FX_FILE_ORIGINAL_FLAGS,
       FX_FILE_WRITE_TRUNCATE,FX_FILE_READ_WRITE};
@@ -33,6 +33,11 @@ typedef struct {FxFileRequest file;uint32_t flags,attributes;} FxFileOriginalOpe
 typedef struct {uint64_t handle,address;uint32_t bytes,reserved;} FxFileModuleRequest;
 typedef struct {uint64_t file_handle,buffer_handle;uint32_t offset,bytes;} FxFileBufferRequest;
 typedef struct {char from[64],to[64];} FxFileRename;
+#define FX_FILE_PATH_BYTES 256u
+typedef struct {uint64_t handle;uint32_t bytes,mode,flags,attributes;char name[FX_FILE_PATH_BYTES];} FxFilePathRequest;
+typedef struct {char from[FX_FILE_PATH_BYTES],to[FX_FILE_PATH_BYTES];} FxFileRenameExt;
+_Static_assert(sizeof(FxFilePathRequest)<=FX_SERVICE_BYTES,"extended file open ABI");
+_Static_assert(sizeof(FxFileRenameExt)<=FX_SERVICE_BYTES,"extended file rename ABI");
 typedef struct {uint64_t bytes;uint32_t attributes,reserved;uint16_t name[256];} FxFileDirectoryEntry;
 typedef struct {uint32_t abi,bytes,operations,max_chunk,max_module_bytes,path_bytes,reserved[2];} FxFileInfo;
 /* Bound native providers; no camera/module names or firmware addresses here. */

@@ -65,8 +65,11 @@ typedef struct {
 } FxStreamInfo;
 FxResult fx_extensions_stream(FxExtensionDomain *, uint64_t, FxStreamInfo *);
 
-#define FX_LOG_TEXT 160u
-enum { FX_LOG_QUERY, FX_LOG_WRITE, FX_LOG_READ };
+#define FX_LOG_TEXT 256u
+#define FX_LOG_DEFAULT_CAPACITY 256u
+#define FX_LOG_MIN_CAPACITY 16u
+#define FX_LOG_MAX_CAPACITY 4096u
+enum { FX_LOG_QUERY, FX_LOG_WRITE, FX_LOG_READ, FX_LOG_CONFIGURE };
 enum { FX_LOG_DEBUG, FX_LOG_INFO, FX_LOG_WARNING, FX_LOG_ERROR };
 typedef struct {
     uint64_t sequence, time_ms;

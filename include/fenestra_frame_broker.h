@@ -25,8 +25,8 @@
  *  - Sequence UINT64_MAX is reserved as the terminal consumer cursor sentinel
  *    (valid published sequences are 1 .. UINT64_MAX - 1). */
 #define FX_FRAME_BROKER_ABI        1u
-#define FX_FRAME_BROKER_MAX_SLOTS  16u
-#define FX_FRAME_BROKER_CONSUMERS  8u
+#define FX_FRAME_BROKER_MAX_SLOTS  64u
+#define FX_FRAME_BROKER_CONSUMERS  16u
 #define FX_FRAME_BROKER_MAX_LEASES 32u
 
 enum {

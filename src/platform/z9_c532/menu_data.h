@@ -2,7 +2,7 @@
 #define FX_Z9_C532_MENU_DATA_H
 #include "fenestra.h"
 #include "platform_port_profile.h"
-#define FX_Z9_MENU_ROWS 16u
+#define FX_Z9_MENU_ROWS 34u
 #define FX_Z9_MENU_EVENTS 18u
 /* Original ordinary menu navigation, including MENU/application return.
  * The old 42ea8928 modal table disables those contacts by condition. */

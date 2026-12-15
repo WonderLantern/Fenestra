@@ -237,7 +237,7 @@ static void load_release(void *context,void *data) {
     (void)context;FN(UINT64_C(0x40d30498),void (*)(void *))(data);
 }
 FxResult fx_z9_session_load(FxZ9ModuleSession *s,const char *native_path,const char *logical_path,
-                           uint32_t bytes,const uint8_t digest[32],uint64_t caps) {
+                           uint32_t bytes,const uint8_t *digest,uint64_t caps) {
     if(!s || s->closed || s->busy || s->phase!=EMPTY)return FX_STATE;
     if(!worker_stack(s))return fail(s,FX_CAPABILITY);
     s->busy=1u;uint64_t clock=now();
@@ -262,7 +262,7 @@ FxResult fx_z9_session_load(FxZ9ModuleSession *s,const char *native_path,const c
     s->busy=0u;return r;
 }
 FxResult fx_z9_session_invoke(FxZ9ModuleSession *s,uint32_t budget,int *result) {
-    if(!s || !result || !budget || budget>100u)return FX_ARGUMENT;
+    if(!s || !result || !budget || budget>FX_MODULE_BUDGET_MAX)return FX_ARGUMENT;
     *result=0;if(s->closed || s->busy || s->phase!=READY)return FX_STATE;
     if(!worker_stack(s))return fail(s,FX_CAPABILITY);
     const FxModuleServices *api=(const FxModuleServices *)s->api;

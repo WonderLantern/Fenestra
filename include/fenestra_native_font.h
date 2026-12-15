@@ -16,13 +16,14 @@ typedef struct {
 } FxNativeFontProfile;
 typedef struct {
     uintptr_t engine, face, saved;
-    uint32_t active, error, depth, saved_valid, active_mask;
+    uint32_t active, error, depth, saved_valid;
+    uint64_t active_mask; /* 64-level nested fallback tracking (SL-32). */
 } FxNativeFont;
 
 /* GUI-writer owned native resource maps. A published generation is retained:
  * stock widgets may still hold its roots. New IDs are published only in new
  * native widgets after the expanded roots have been installed by the profile. */
-#define FX_NATIVE_TEXT_BUDGET (8u * 1024u * 1024u)
+#define FX_NATIVE_TEXT_BUDGET (16u * 1024u * 1024u)
 #define FX_NATIVE_TEXT_LIMIT 65536u
 typedef struct FxNativeTextBank {
     const struct FxNativeTextBank *previous;

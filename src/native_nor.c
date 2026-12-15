@@ -16,13 +16,22 @@ const FxNorApi fx_native_nor_api={
 
 FxResult fx_native_nor_read_words(void *context,uint64_t mapped,uint64_t physical,uint32_t *out,uint32_t count) {
     (void)context;
-    if(!count || count>64u || ((mapped|physical)&3u))return FX_ARGUMENT;
-    /* A CPU-visible shadow is not the original source. Check every touched
-     * translation before reading: unmodified pages read directly; Fenestra
-     * XIP-shadowed pages transparently return their immutable orig_page snapshot. */
+    if(!out || !count || count>FX_NOR_READ_MAX_WORDS || ((mapped|physical)&3u))return FX_ARGUMENT;
+    /* A CPU-visible shadow is not the original source. Pre-validate every page
+     * translation before touching out so failures stay atomic without huge stack buffers. */
     FxHookRegistry *hooks=fx_native_hooks();
-    uint32_t total=4u*count,tmp[64];
-    uint8_t *dst=(uint8_t *)tmp;
+    uint32_t total=4u*count;
+    for(uint32_t done=0u;done<total;) {
+        uint64_t at=mapped+done,exp_pa=physical+done;
+        uint32_t step=(uint32_t)(4096u-(at&4095u));
+        if(step>total-done)step=total-done;
+        uint64_t par=fx_translation_probe(at,FX_TRANSLATE_EL1_READ);
+        if(par&1u)return FX_STATE;
+        uint64_t actual=(par&UINT64_C(0x0000fffffffff000))|(at&4095u);
+        if(actual!=exp_pa && !hooks)return FX_STATE;
+        done+=step;
+    }
+    uint8_t *dst=(uint8_t *)out;
     for(uint32_t done=0u;done<total;) {
         uint64_t at=mapped+done,exp_pa=physical+done;
         uint32_t step=(uint32_t)(4096u-(at&4095u));
@@ -35,13 +44,11 @@ FxResult fx_native_nor_read_words(void *context,uint64_t mapped,uint64_t physica
             uint32_t *word_dst=(uint32_t *)(dst+done);
             for(uint32_t i=0u;i<step/4u;++i)word_dst[i]=source[i];
         } else {
-            if(!hooks)return FX_STATE;
             FxResult r=fx_nor_redirect_read_original(&hooks->nor_pointers,at,exp_pa,dst+done,step);
             if(r!=FX_OK)return r;
         }
         done+=step;
     }
-    memcpy(out,tmp,total);
     return FX_OK;
 }
 

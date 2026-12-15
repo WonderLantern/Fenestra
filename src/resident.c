@@ -131,7 +131,7 @@ FxResult fx_resident_start(FxResident **out, const FxPlatform *platform, const F
         result = fx_module_inspect_digest(source, bytes, platform->module_identity, FX_SDK_CAPS,
                                           entry->image_bytes, &module, digest);
     if (result == FX_OK &&
-        (memcmp(digest, entry->digest, 32u) != 0 ||
+        ((!entry->preflight_only && memcmp(digest, entry->digest, 32u) != 0) ||
          module.entry_abi != FX_MODULE_ENTRY_NATIVE || module.bytes != entry->image_bytes ||
          (module.required_capabilities & ~(uint64_t)FX_SDK_CAPS) != 0u))
         result = FX_INTEGRITY;
@@ -188,6 +188,8 @@ FxResult fx_resident_start(FxResident **out, const FxPlatform *platform, const F
         result = host.prepare_owner(host.context, &r->owner);
     if (result == FX_OK)
         result = fx_platform_bind_module(&r->owner, &r->module, r->image, entry->image_bytes);
+    if (result == FX_OK && r->module.init_array_count)
+        result = fx_module_run_init_array(&r->module, r->image);
     if (result != FX_OK)
         return record_fault(r, result, 0u);
     r->bootstrap = (FxNativeBootstrap){.abi = FX_RESIDENT_ABI,

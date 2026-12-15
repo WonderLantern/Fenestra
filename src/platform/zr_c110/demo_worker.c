@@ -168,6 +168,8 @@ struct FxC110Demo {
     FxWorkerWait wait;uint64_t tick_due;FxWorkerPace pace;
     FxModuleLoadBuffer load_buffer;
     FxRuntimeAccounts accounting;
+    uint32_t stop_notified,stop_steps;
+    uint64_t stop_grace_deadline;
 
 #ifdef FX_NATIVE_FILE_TEST_BACKEND
     FxC110FileTestCard file_test_card;
@@ -330,6 +332,21 @@ static int user_view(FxC110Demo *d) {
 #endif
     return 1;
 }
+static uint32_t c110_period_ms(const FxC110Demo *d) {
+    FxPlatformOwner *owner=atomic_load_explicit(&d->native.platform,memory_order_acquire);
+    uint32_t live=owner?atomic_load_explicit(&owner->period_ms,memory_order_acquire):0u;
+    return live?live:(d->entry.period_ms?d->entry.period_ms:FX_MODULE_PERIOD_DEFAULT);
+}
+static uint32_t c110_budget_ms(const FxC110Demo *d) {
+    FxPlatformOwner *owner=atomic_load_explicit(&d->native.platform,memory_order_acquire);
+    uint32_t live=owner?atomic_load_explicit(&owner->budget_ms,memory_order_acquire):0u;
+    return live?live:(d->entry.budget_ms?d->entry.budget_ms:FX_MODULE_BUDGET_DEFAULT);
+}
+static int c110_id_equal(const char *a,const char *b) {
+    if(!a || !b)return 0;
+    for(uint32_t i=0u;i<FX_MODULE_ID_BYTES;++i){if(a[i]!=b[i])return 0;if(!a[i])return 1;}
+    return 1;
+}
 static FxResult start_module(FxSettings *,FxC110Demo **,void *,void *,uint32_t,const FxDiscoveredModule *,uint32_t);
 static FxResult user_invoke(FxC110Demo *d,int *returned) {
     FxLoader *loader=&d->extension.loader;
@@ -340,11 +357,12 @@ static FxResult user_invoke(FxC110Demo *d,int *returned) {
     r=fx_execution_resume(&loader->runtime,clock);
     if(r==FX_OK)r=fx_acquire(&loader->runtime,loader->runtime.generation,clock,&d->active_lease);
     if(r!=FX_OK) return r;
-    d->invocation_deadline=now()+(d->generic?d->entry.budget_ms:100u);
+    d->invocation_deadline=now()+(d->generic?c110_budget_ms(d):100u);
     if(d->generic) {
         FxServiceModule *api=(FxServiceModule *)d->user_services;
         *api=(FxServiceModule){{FX_ABI,sizeof(*api),0,0},FX_SERVICE_ABI,d->owner_id,
-            d->service.generation,d->service.capabilities,now(),d->exchange,FX_EVENT_TICK,0};
+            d->service.generation,d->service.capabilities,now(),d->exchange,
+            d->stop_notified==1u?FX_EVENT_STOP:FX_EVENT_TICK,0};
     } else {
 #ifdef FX_C110_FAULT_TEST
     *d->user_services=d->fault_services;
@@ -520,7 +538,9 @@ static FxResult load_prepare(FxC110Demo *d) {
         d->generic?d->entry.digest:fx_c110_demo_package_sha,fx_c110_demo_firmware_sha,d->package,d->image,
         d->layout.package_bytes,d->layout.image_bytes,d->generic?d->service.capabilities:0u,(uint64_t)d->layout.bytes+d->load_buffer.bytes,now(),10000u};
     d->public.reserved=3u;
-    r=fx_settings_load(d->settings,&d->extension,&a);
+    r=(d->generic && d->entry.preflight_only)
+        ? fx_settings_load_self_verified(d->settings,&d->extension,&a)
+        : fx_settings_load(d->settings,&d->extension,&a);
     if(r!=FX_OK) return r;
     if(d->generic && d->extension.loader.module.entry_abi!=FX_MODULE_ENTRY_SERVICES)return FX_CAPABILITY;
     if(d->generic && (d->extension.loader.module.stacks.native_bytes!=d->layout.native_stack_bytes ||
@@ -648,9 +668,9 @@ uint32_t fx_c110_module_loaded(FxC110Demo *d,const char *id) {
     if(!atomic_load(&d->catalog_loaded))return 0u;
     for(uint32_t i=0;i<atomic_load(&d->child_count);++i) {
         FxC110Demo *child=atomic_load(&d->children[i]);
-        if(d->residents[i] && !memcmp(fx_resident_identity(d->residents[i]),id,16u))
+        if(d->residents[i] && c110_id_equal(fx_resident_identity(d->residents[i]),id))
             return fx_resident_phase(d->residents[i])==FX_RESIDENT_RUNNING?1u:0u;
-        if(child && !memcmp(child->entry.id,id,16u)) {
+        if(child && c110_id_equal(child->entry.id,id)) {
             uint32_t phase=atomic_load(&child->public.phase);
             return phase==ACTIVE || phase==PLAYING || phase==FINISHED || phase==BACKGROUND?1u:0u;
         }
@@ -744,6 +764,41 @@ static void worker(void *argument) {
                 else if(!fx_c110_demo_shutdown(atomic_load(&d->children[i])))children_stopped=0;
             int services_stopped=!d->generic || d->service.stop_state==FX_SERVICE_STOP_DONE ||
                 (fx_c110_demo_phase(d)==PANICKED && d->service.stop_state!=FX_SERVICE_STOP_FAULT_PENDING);
+            /* SL-18: Deliver bounded FX_EVENT_STOP graceful shutdown notice on normal
+             * power-off before closing services (no hot unload / Deactivate). */
+            if(d->generic && fx_c110_demo_phase(d)==ACTIVE && !d->user_context[34] &&
+               !d->extension.loader.runtime.outstanding && !services_stopped && d->stop_notified<2u) {
+                uint64_t clock=now();
+                if(!d->stop_notified) {
+                    (void)fx_service_event(&d->service,FX_EVENT_STOP,0u);
+                    d->stop_notified=1u;d->stop_steps=0u;d->stop_grace_deadline=clock+200u;
+                }
+                if(d->stop_steps<16u && clock<d->stop_grace_deadline && !d->service.fault) {
+                    ++d->stop_steps;
+                    d->operation=1u;r=private_checked(d,private_operation);
+                    if(r==FX_OK && !d->public.faults && d->exchange->request.sequence) {
+                        FxServiceReply reply;
+                        d->service.time_ms=now();
+                        (void)fx_service_dispatch(&d->service,&d->exchange->request,&reply);
+                        fx_ram_copy(&d->exchange->reply,&reply,sizeof(reply));
+                        if((reply.result==FX_OK && d->exchange->request.operation==FX_S_LIFECYCLE &&
+                            d->exchange->request.arg[0]==FX_LIFE_FINISH) ||
+                           (d->exchange->request.operation==FX_S_EVENT && reply.result==FX_EMPTY))
+                            d->stop_notified=2u;
+                        if(d->native.close_uncertain){fx_service_fault(&d->service);fail(d,FX_CLOSE);d->stop_notified=2u;}
+                        else if(d->service.fault){fail(d,FX_INTEGRITY);d->stop_notified=2u;}
+                    } else if(r!=FX_INTERRUPTED) {
+                        if(r!=FX_OK || d->public.faults)fail(d,r);
+                        d->stop_notified=2u;
+                    }
+                    if(d->stop_notified<2u){
+                        (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(1u);
+                        continue;
+                    }
+                } else {
+                    d->stop_notified=2u;
+                }
+            }
             if(d->generic && fx_c110_demo_phase(d)!=PANICKED && !d->user_context[34] && !d->extension.loader.runtime.outstanding && !services_stopped) {
                 r=fx_service_stop(&d->service);
                 if(r!=FX_OK && r!=FX_BUSY)fail(d,r);
@@ -771,14 +826,14 @@ static void worker(void *argument) {
             FxPlatformOwner *owner=atomic_load_explicit(&d->native.platform,memory_order_acquire);
             if(phase==ACTIVE && !d->user_context[34] && d->wait.armed) {
                 uint64_t clock=now();uint32_t tick=owner?atomic_load_explicit(&owner->tick_subscriptions,memory_order_acquire):0u;
-                if(tick && clock>=d->tick_due){fx_platform_pulse(owner,clock);d->tick_due=clock+d->entry.period_ms;}
+                if(tick && clock>=d->tick_due){fx_platform_pulse(owner,clock);d->tick_due=clock+c110_period_ms(d);}
                 (void)fx_worker_wait_continue(&d->wait,tick || scene_needs_poll(owner)?10u:0u,&d->exchange->reply,&d->service);
                 continue;
             }
             if(phase==ACTIVE && (d->user_context[34] || d->wait.resumed || now()>=d->next_tick)) {
                 if(!d->user_context[34]) {
                     d->wait.resumed=0u;uint64_t clock=now();
-                    if(clock>=d->tick_due){fx_platform_pulse(owner,clock);d->tick_due=clock+d->entry.period_ms;}
+                    if(clock>=d->tick_due){fx_platform_pulse(owner,clock);d->tick_due=clock+c110_period_ms(d);}
                 }
                 d->operation=1u;r=private_checked(d,private_operation);
                 if(r!=FX_INTERRUPTED) {
@@ -808,7 +863,7 @@ static void worker(void *argument) {
                                 if(fx_service_event(&d->service,FX_EVENT_VIEW,v)==FX_OK)d->last_view=v;
                             }
                         }
-                        d->next_tick=now()+(pacing==FX_WORKER_POLL?d->entry.period_ms:0u);
+                        d->next_tick=now()+(pacing==FX_WORKER_POLL?c110_period_ms(d):0u);
                     }
                 }
             }

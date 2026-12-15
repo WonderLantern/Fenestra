@@ -234,7 +234,7 @@ static FxResult file_call(FxPlatformOwner *o,Resources *s,const FxServiceRequest
     FxFileRequest r;memcpy(&r,q->data,sizeof(r));uint64_t op=q->arg[2];
     if(op==FX_FILE_OPEN) {
         if((q->bytes!=sizeof(r) && q->bytes!=sizeof(FxFileOriginalOpen)) || r.handle || r.mode>FX_FILE_READ_WRITE)return FX_ARGUMENT;
-        char path[80];
+        char path[280];
         if(!card_path(path,r.name) || !path[3])return FX_ARGUMENT;
         /* Hardware-verified Nikon exFAT open flags (ZR C1.10 0x4090c4f8 / Z9 C5.32 0x408b95d4):
          *   0x001=WRONLY, 0x002=RDWR, 0x008=APPEND, 0x100=CREAT, 0x200=TRUNC. */
@@ -248,7 +248,7 @@ static FxResult file_call(FxPlatformOwner *o,Resources *s,const FxServiceRequest
         if(result!=FX_OK)return result;
         int32_t fd=((int32_t (*)(const char *,uint32_t,uint32_t))fn)(path,flags,attributes);
         /* Nikon shares a single global 30-FCB pool across card slots A: and B:. */
-        FxCapacityClaim claim=fx_capacity_file_open(fx_capacity_find(o->capacity,"camera.card.streams.a"),fd);
+        FxCapacityClaim claim=fx_capacity_file_open(fx_capacity_find_card_domain(o->capacity),fd);
         if(fd<0){(void)fx_slot_pool_release(&s->file,handle);a->value[3]=(uint32_t)fd;return (uint32_t)fd==UINT32_C(0x80000010)?FX_EMPTY:FX_IO;}
         *f=(File){.fd=fd,.mode=r.mode,.id=handle,.claim=claim};acquired(s->files,0u);a->value[0]=f->id;return FX_OK;
     }

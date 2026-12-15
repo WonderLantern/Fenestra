@@ -101,22 +101,25 @@ void fx_c110_capture_menu_attach(void *page) {
 }
 uint64_t fx_c110_capture_page_init(void *page) {
     /* The stock initializer visits its fixed 109-entry table. Run it first,
-     * then apply the same native visibility/check/focus APIs to our two rows. */
+     * then apply the same native visibility/check/focus APIs per-mode codec. */
     uint64_t result=FN(UINT64_C(0x4058ff98),uint64_t (*)(void *))(page);
     FxC110CaptureMenu *s=fx_c110_capture_menu();
     if(!s || !page || !s->menu_attached)return result;
-    uint32_t visible=(uint32_t)(fx_c110_menu_modules_active() &&
+    uint32_t cur_codec=PROP(0x06000f06u);
+    uint32_t base_ok=(uint32_t)(fx_c110_menu_modules_active() &&
         atomic_load_explicit(&s->ready,memory_order_acquire) &&
-        !atomic_load(&s->stopping) && !atomic_load(&s->hooks.fault) &&
-        PROP(0x06000f06u)==s->hooks.configuration->modes[0].native_codec);
+        !atomic_load(&s->stopping) && !atomic_load(&s->hooks.fault));
     for(uint32_t i=0;i<s->hooks.configuration->count;++i) {
         uint32_t id=FX_C110_CAPTURE_ROW0+i;
         uint32_t index=FN(UINT64_C(0x403bbdac),uint32_t (*)(void *,uint32_t))(page,id);
-        FN(UINT64_C(0x403be640),void (*)(void *,uint32_t,uint32_t))(page,index,!visible);
+        uint32_t row_vis=base_ok && cur_codec==s->hooks.configuration->modes[i].native_codec;
+        FN(UINT64_C(0x403be640),void (*)(void *,uint32_t,uint32_t))(page,index,!row_vis);
         FN(UINT64_C(0x403bc630),void (*)(void *,uint32_t,uint32_t))(page,id,0u);
     }
     const FxVideoConfigurationMode *m=fx_c110_capture_mode(s,atomic_load_explicit(&s->hooks.mode,memory_order_acquire));
-    if(visible && m && PROP(0x05000f6du)==m->native_family && PROP(0x05000f6eu)==m->native_rate) {
+    uint32_t fkey=0u,rkey=0u;
+    if(base_ok && m && cur_codec==m->native_codec && fx_c110_codec_props(m->native_codec,&fkey,&rkey) &&
+       PROP(fkey)==m->native_family && PROP(rkey)==m->native_rate) {
         uint32_t id=FX_C110_CAPTURE_ROW0+(uint32_t)(m-s->hooks.configuration->modes);
         FN(UINT64_C(0x403bc630),void (*)(void *,uint32_t,uint32_t))(page,m->stock_row,0u);
         FN(UINT64_C(0x403bc630),void (*)(void *,uint32_t,uint32_t))(page,id,1u);
@@ -153,11 +156,12 @@ uint64_t fx_c110_capture_resolution(void *context) {
     atomic_store_explicit(&s->hooks.mode,mode,memory_order_release);
     uint64_t result=fx_c110_original_capture_resolution(context);
     atomic_store(&s->selecting,0u);
+    uint32_t fkey=0u,rkey=0u;
     if(!result) {
         /* A rejected native property batch is not proof that it was atomic. */
         fault(s,FX_IO);s->last_result=FX_IO;
-    } else if(OWNER_STATE!=0u || (m && (PROP(0x06000f06u)!=m->native_codec ||
-          PROP(0x05000f6du)!=m->native_family || PROP(0x05000f6eu)!=m->native_rate))) {
+    } else if(OWNER_STATE!=0u || (m && (!fx_c110_codec_props(m->native_codec,&fkey,&rkey) ||
+          PROP(0x06000f06u)!=m->native_codec || PROP(fkey)!=m->native_family || PROP(rkey)!=m->native_rate))) {
         fault(s,FX_INTEGRITY);s->last_result=FX_INTEGRITY;result=0u;
     } else {
         if(previous!=mode)atomic_fetch_add(&s->revision,1u);
@@ -166,7 +170,7 @@ uint64_t fx_c110_capture_resolution(void *context) {
     release(s);return result;
 }
 static int capture_property(uint32_t key) {
-    return key==0x06000f06u || key==0x05000f6du || key==0x05000f6eu;
+    return fx_c110_is_capture_property(key);
 }
 uint64_t fx_c110_capture_property(uint32_t key,uint32_t value) {
     FxC110CaptureMenu *s=fx_c110_capture_menu();
@@ -197,9 +201,10 @@ uint64_t fx_c110_capture_properties(const uint32_t *keys,const uint32_t *values,
     if(!changes)return fx_c110_original_capture_properties(keys,values,count);
     /* The original selector's own two-property batch is already inside our
      * exclusive transaction. No unrelated batch inherits this exemption. */
+    uint32_t mfkey=0u,mrkey=0u;
     if(atomic_load(&s->selecting) && atomic_load(&s->gate)==UINT32_C(0x80000000) &&
-       count==2u && keys[0]==0x05000f6du && keys[1]==0x05000f6eu && m && values[0]==m->native_family &&
-       values[1]==m->native_rate)
+       count==2u && m && fx_c110_codec_props(m->native_codec,&mfkey,&mrkey) &&
+       keys[0]==mfkey && keys[1]==mrkey && values[0]==m->native_family && values[1]==m->native_rate)
         return fx_c110_original_capture_properties(keys,values,count);
     if(atomic_load(&s->stopping) || !acquire(s))return 0u;
     if(OWNER_STATE!=0u) {release(s);return 0u;}
@@ -221,7 +226,9 @@ static uint64_t admit(const void *argument,uint64_t (*original)(const void *)) {
      * before a new owner starts, never clear dimensions on an active pool. */
     if(mode && OWNER_STATE==0u) {
         const FxVideoConfigurationMode *m=fx_c110_capture_mode(s,mode);
-        if(!m || PROP(0x06000f06u)!=m->native_codec || PROP(0x05000f6du)!=m->native_family || PROP(0x05000f6eu)!=m->native_rate) {
+        uint32_t fk=0u,rk=0u;
+        if(!m || !fx_c110_codec_props(m->native_codec,&fk,&rk) ||
+           PROP(0x06000f06u)!=m->native_codec || PROP(fk)!=m->native_family || PROP(rk)!=m->native_rate) {
             atomic_store(&s->hooks.mode,0u);atomic_fetch_add(&s->revision,1u);
         }
     }
@@ -300,9 +307,12 @@ FxResult fx_c110_capture_resource(void *context,uint32_t op,const FxNamedBinding
     uint64_t action=q->arg[2];
     if(action==FX_VIDEO_QUERY) {
         if(q->bytes || q->arg[3])return FX_ARGUMENT;
+        uint32_t all_codecs=(1u<<FX_CAPTURE_CODEC_R3D)|(1u<<FX_CAPTURE_CODEC_NRAW)|
+            (1u<<FX_CAPTURE_CODEC_PRORES_RAW)|(1u<<FX_CAPTURE_CODEC_PRORES)|
+            (1u<<FX_CAPTURE_CODEC_H265_10)|(1u<<FX_CAPTURE_CODEC_H265_8)|(1u<<FX_CAPTURE_CODEC_H264);
         FxVideoConfigurationInfo info={1u,sizeof(info),(1u<<FX_VIDEO_LEGACY_ABI)|(1u<<FX_VIDEO_CONFIGURATION_ABI),
             sizeof(FxVideoConfigurationData),sizeof(FxVideoConfigurationMode),FX_VIDEO_MAX_MODES,
-            1u<<FX_CAPTURE_CODEC_R3D,0u};
+            all_codecs,0u};
         memcpy(a->data,&info,sizeof(info));a->bytes=sizeof(info);
         /* Keep legacy query fields: old modules can still upload ABI3 pairs. */
         a->value[0]=FX_VIDEO_LEGACY_ABI;a->value[1]=FX_CAPTURE_REQUIRED|FX_CAPTURE_NATIVE_MENU;
@@ -358,8 +368,26 @@ FxResult fx_c110_capture_resource(void *context,uint32_t op,const FxNamedBinding
         result=fx_c110_capture_hooks_prepare(&s->hooks,s->hooks.configuration,s->upload_bytes);
         if(result==FX_OK && !fx_c110_capture_quick_prepare())result=FX_INTEGRITY;
         if(result==FX_OK) {
-            for(uint32_t i=0;i<s->hooks.configuration->count;++i)
-                for(uint32_t j=0;j<48u;++j)s->labels[i][j]=(uint16_t)(uint8_t)s->hooks.configuration->modes[i].label[j];
+            for(uint32_t i=0;i<s->hooks.configuration->count;++i) {
+                const char *src=s->hooks.configuration->modes[i].label;
+                uint32_t si=0u,di=0u;
+                while(si<48u && src[si] && di<47u) {
+                    uint32_t cp=(uint8_t)src[si++],extra=0u;
+                    if(cp>=0xf0u){cp&=7u;extra=3u;}
+                    else if(cp>=0xe0u){cp&=15u;extra=2u;}
+                    else if(cp>=0xc0u){cp&=31u;extra=1u;}
+                    uint32_t trunc=0u;
+                    for(uint32_t k=0u;k<extra;++k){if(si>=48u || !src[si]){trunc=1u;break;}cp=(cp<<6u)|((uint8_t)src[si++]&63u);}
+                    if(trunc)break;
+                    if(cp>=0x10000u) {
+                        if(di+2u>47u)break;
+                        cp-=0x10000u;
+                        s->labels[i][di++]=(uint16_t)(0xd800u+(cp>>10u));
+                        s->labels[i][di++]=(uint16_t)(0xdc00u+(cp&0x3ffu));
+                    } else s->labels[i][di++]=(uint16_t)cp;
+                }
+                s->labels[i][di]=0u;
+            }
             s->hooks.handoff=fx_c110_capture_quick_handoff;s->hooks.display_mode=fx_c110_capture_quick_display_mode;
             atomic_store_explicit(&s->hooks.prepared,1u,memory_order_release);
             atomic_store_explicit(&s->ready,1u,memory_order_release);a->value[0]=1u;

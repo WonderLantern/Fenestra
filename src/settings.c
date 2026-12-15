@@ -60,21 +60,31 @@ FxResult fx_settings_take_activation(FxSettings *s) {
     if (s->stage != FX_PAGE_QUEUED || !s->consumed_activation) return FX_STATE;
     s->stage = FX_PAGE_LOADING; return FX_OK;
 }
-FxResult fx_settings_load(FxSettings *s, FxExtension *extension, const FxActivation *a) {
+static FxResult settings_load_impl(FxSettings *s, FxExtension *extension, const FxActivation *a, int pinned) {
     FxResult result;
     if (!valid(s) || extension == NULL || a == NULL) return FX_ARGUMENT;
     if (s->stage != FX_PAGE_LOADING || !s->consumed_activation || s->extension != NULL) return FX_STATE;
     s->extension = extension;
     fx_loader_init(&extension->loader, a->verified_capabilities, a->ram_budget);
     fx_debug_init(&extension->debug, &extension->loader);
-    result = fx_loader_prepare(&extension->loader, a->io, a->path, a->package_bytes,
-                               a->package_sha256, a->firmware_sha256, a->package, a->package_capacity,
-                               a->image, a->image_capacity, a->now, a->timeout);
+    result = pinned
+        ? fx_loader_prepare(&extension->loader, a->io, a->path, a->package_bytes,
+                            a->package_sha256, a->firmware_sha256, a->package, a->package_capacity,
+                            a->image, a->image_capacity, a->now, a->timeout)
+        : fx_loader_prepare_self_verified(&extension->loader, a->io, a->path, a->package_bytes,
+                                          a->firmware_sha256, a->package, a->package_capacity,
+                                          a->image, a->image_capacity, a->now, a->timeout);
     /* Bad worker arguments also consume this cold attempt without touching IO. */
     if (result != FX_OK && extension->loader.runtime.phase == FX_BYPASS) {
         (void)fx_begin(&extension->loader.runtime, 0u, 0u, a->now, 0u);
     }
     s->last_result = result; synchronize(s); return result;
+}
+FxResult fx_settings_load(FxSettings *s, FxExtension *extension, const FxActivation *a) {
+    return settings_load_impl(s, extension, a, 1);
+}
+FxResult fx_settings_load_self_verified(FxSettings *s, FxExtension *extension, const FxActivation *a) {
+    return settings_load_impl(s, extension, a, 0);
 }
 FxResult fx_settings_publish(FxSettings *s, uint64_t now) {
     FxResult result;

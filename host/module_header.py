@@ -3,8 +3,16 @@ import struct
 
 HEADER_BASE = 128
 HEADER_EXT_MIN = 144
+HEADER_EXT_SCHED = 152
+HEADER_EXT_INIT = 160
 HEADER_MAX = 256
+HEADER_FLAG_INIT_ARRAY = 1 << 1
+HEADER_FLAG_SCHEDULE = 1 << 17
+HEADER_FLAG_KNOWN_MANDATORY = HEADER_FLAG_INIT_ARRAY
 HEADER_FLAG_MANDATORY_MASK = 0x0000FFFF
+INIT_ARRAY_MAX = 1024
+PERIOD_MIN, PERIOD_MAX = 8, 5000
+BUDGET_MIN, BUDGET_MAX = 10, 2000
 SEG_NOR_DECL = 8
 SEG_PERM_MASK = 7
 SEG_FLAG_MASK = 15
@@ -34,8 +42,8 @@ def entry_abi(data):
 PACKAGE_LIMIT = 64 * 1024 * 1024
 IMAGE_LIMIT = 64 * 1024 * 1024
 RESIDENT_IMAGE_LIMIT = 128 * 1024 * 1024
-SEGMENT_LIMIT = 32
-RELOCATION_LIMIT = 65536
+SEGMENT_LIMIT = 64
+RELOCATION_LIMIT = 262144
 STACK_DEFAULT = 65536
 NATIVE_STACK_MIN = 32768
 USER_STACK_MIN = 4096
@@ -76,12 +84,32 @@ def validate_package(data, identity, *, capabilities=0x7f0000):
     if hashlib.sha256(data[128:]).digest() != data[56:88]:
         raise ValueError('module body checksum differs')
     optional_caps, header_flags = 0, 0
+    period_ms, budget_ms = 33, 100
+    init_array_offset, init_array_count = 0, 0
     if header_bytes > HEADER_BASE:
         optional_caps, header_flags, hdr_reserved = struct.unpack_from('<QII', data, HEADER_BASE)
         if hdr_reserved != 0:
             raise ValueError('reserved extended module header bytes set')
-        if header_flags & HEADER_FLAG_MANDATORY_MASK:
+        if header_flags & (HEADER_FLAG_MANDATORY_MASK & ~HEADER_FLAG_KNOWN_MANDATORY):
             raise ValueError('unsupported mandatory module header flags')
+        if header_flags & HEADER_FLAG_SCHEDULE:
+            if header_bytes < HEADER_EXT_SCHED:
+                raise ValueError('truncated schedule extended header')
+            pms, bms = struct.unpack_from('<II', data, 144)
+            if pms:
+                if not PERIOD_MIN <= pms <= PERIOD_MAX:
+                    raise ValueError('module period_ms out of range')
+                period_ms = pms
+            if bms:
+                if not BUDGET_MIN <= bms <= BUDGET_MAX:
+                    raise ValueError('module budget_ms out of range')
+                budget_ms = bms
+        if header_flags & HEADER_FLAG_INIT_ARRAY:
+            if header_bytes < HEADER_EXT_INIT:
+                raise ValueError('truncated init_array extended header')
+            init_array_offset, init_array_count = struct.unpack_from('<II', data, 152)
+            if not 1 <= init_array_count <= INIT_ARRAY_MAX or (init_array_offset & 7):
+                raise ValueError('invalid init_array header declaration')
     size, image, entry, count, relocs, required = struct.unpack_from('<5IQ', data, 88)
     if size != len(data) or not 0 < image <= (RESIDENT_IMAGE_LIMIT if native else IMAGE_LIMIT) or required & ~capabilities:
         raise ValueError('module size/image/capabilities outside native worker contract')
@@ -108,8 +136,6 @@ def validate_package(data, identity, *, capabilities=0x7f0000):
         if flags & SEG_NOR_DECL:
             if (flags & SEG_PERM_MASK) != 1 or file_bytes != memory_bytes or memory_bytes < 16:
                 raise ValueError('invalid FX_SEG_NOR_DECL segment')
-            if portable:
-                raise ValueError('portable modules cannot embed target-offset FND1 .nor declarations')
         for other, file_at, file_n, memory_n, other_flags, _ in segments[:i]:
             if overlaps(start, memory_bytes, other, memory_n) or (file_bytes and file_n and overlaps(offset, file_bytes, file_at, file_n)):
                 raise ValueError('overlapping module segments')
@@ -118,11 +144,17 @@ def validate_package(data, identity, *, capabilities=0x7f0000):
                 raise ValueError('incompatible permissions share a native page')
     if entry & 3 or not inside(entry, 4, 4, True):
         raise ValueError('module entry is not backed executable code')
+    if init_array_count and not inside(init_array_offset, init_array_count * 8, 1, True):
+        raise ValueError('init_array outside backed readable segment')
+    def inside_reloc(at, n):
+        return any(at >= start and n <= memory_bytes - (at - start)
+                   and (flags & 1) and not (flags & 4)
+                   for start, _, _, memory_bytes, flags, _ in segments)
     seen = set()
     previous = -1
     for i in range(relocs):
         at, rkind, value = struct.unpack_from('<IIQ', data, header_bytes + count * 24 + i * 16)
-        if (rkind != 1 or at & 7 or at in seen or not inside(at, 8, 2)
+        if (rkind != 1 or at & 7 or at in seen or not inside_reloc(at, 8)
                 or value > 0xffffffff or not inside(value, 1, 1)):
             raise ValueError('invalid module relocation')
         if seen and at<=previous:raise ValueError("module relocations must be strictly ascending")
@@ -131,4 +163,6 @@ def validate_package(data, identity, *, capabilities=0x7f0000):
     return dict(package_bytes=size, image_bytes=image, entry_offset=entry,
                 segments=count, relocations=relocs, required=required, optional=optional_caps,
                 header_bytes=header_bytes, header_flags=header_flags, entry_abi=kind,
-                native_stack_bytes=native_stack, user_stack_bytes=user_stack)
+                native_stack_bytes=native_stack, user_stack_bytes=user_stack,
+                period_ms=period_ms, budget_ms=budget_ms,
+                init_array_offset=init_array_offset, init_array_count=init_array_count)

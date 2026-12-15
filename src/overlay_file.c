@@ -17,21 +17,53 @@ FxResult fx_overlay_file_open(FxOverlay *store,FxOverlayActor actor,const char *
 }
 
 static FxResult card_path(const char *directory,const char *name,char *path,uint32_t capacity) {
-    if(!directory || !name || !*name || *name=='.')return FX_ARGUMENT;
+    if(!directory || !name || !*name)return FX_ARGUMENT;
     uint32_t n=0u;
     while(n<capacity && directory[n]) {
         path[n]=directory[n];
         ++n;
     }
     if(!n || n==capacity || (path[n-1u]!='/' && path[n-1u]!='\\'))return FX_ARGUMENT;
-    for(uint32_t i=0u;name[i];++i) {
-        if(i>=63u || n+1u>=capacity)return FX_BOUNDS;
-        const char c=name[i];
-        if((c<'A' || c>'Z') && (c<'a' || c>'z') && (c<'0' || c>'9') &&
-           c!='_' && c!='-' && c!='.')return FX_ARGUMENT;
-        if(c=='.' && (name[i+1u]=='.' || !name[i+1u]))return FX_ARGUMENT;
-        path[n++]=c;
+    char sep=path[n-1u];
+    uint32_t seg_start=0u,i=0u;
+    while(name[i]) {
+        if(i>=255u || n+1u>=capacity)return FX_BOUNDS;
+        uint8_t c=(uint8_t)name[i];
+        if(c<0x20u || c==0x7fu || c==':' || c=='*' || c=='?' || c=='"' ||
+           c=='<' || c=='>' || c=='|')return FX_ARGUMENT;
+        if(c=='/' || c=='\\') {
+            uint32_t slen=i-seg_start;
+            if(!slen)return FX_ARGUMENT;
+            if((slen==1u && name[seg_start]=='.') ||
+               (slen==2u && name[seg_start]=='.' && name[seg_start+1u]=='.'))
+                return FX_ARGUMENT;
+            path[n++]=sep;
+            ++i;seg_start=i;
+        } else if(c<0x80u) {
+            if(c=='.' && i==seg_start && (!name[i+1u] || name[i+1u]=='/' || name[i+1u]=='\\'))return FX_ARGUMENT;
+            if(c=='.' && name[i+1u]=='.')return FX_ARGUMENT;
+            path[n++]=(char)c;++i;
+        } else {
+            uint32_t cp=c,extra=0u,min_cp=0u;
+            if(c>=0xc2u && c<0xe0u){cp&=31u;extra=1u;min_cp=128u;}
+            else if(c>=0xe0u && c<0xf0u){cp&=15u;extra=2u;min_cp=2048u;}
+            else if(c>=0xf0u && c<0xf5u){cp&=7u;extra=3u;min_cp=65536u;}
+            else return FX_ARGUMENT;
+            if(i+1u+extra>255u || n+1u+extra>=capacity)return FX_BOUNDS;
+            path[n++]=(char)c;++i;
+            for(uint32_t j=0u;j<extra;++j) {
+                uint8_t b=(uint8_t)name[i++];
+                if((b&0xc0u)!=0x80u)return FX_ARGUMENT;
+                cp=(cp<<6)|(b&0x3fu);
+                path[n++]=(char)b;
+            }
+            if(cp<min_cp || cp>0x10ffffu || (cp>=0xd800u && cp<=0xdfffu))return FX_ARGUMENT;
+        }
     }
+    uint32_t last_len=i-seg_start;
+    if(!last_len || (last_len==1u && name[seg_start]=='.') ||
+       (last_len==2u && name[seg_start]=='.' && name[seg_start+1u]=='.') ||
+       name[i-1u]=='.')return FX_ARGUMENT;
     path[n]=0;
     return FX_OK;
 }
@@ -59,7 +91,7 @@ FxResult fx_overlay_card_begin(FxOverlayCardLoad *job,FxOverlay *store,FxOverlay
     if(store->phase!=FX_OVERLAY_ACTIVE)return FX_STATE;
     if(actor.generation!=store->generation)return FX_STALE;
 
-    char path[192];
+    char path[384];
     FxResult result=card_path(source->directory,name,path,sizeof(path));
     if(result!=FX_OK)return result;
     job->files=source->files;

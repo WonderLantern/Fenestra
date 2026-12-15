@@ -1,6 +1,28 @@
 #include "fenestra_video_configuration.h"
 #include "fenestra_memory.h"
 #include <stddef.h>
+static int valid_utf8_label(const char *s,uint32_t capacity) {
+    if(!s || !capacity || !s[0])return 0;
+    uint32_t i=0u;
+    while(i<capacity && s[i]) {
+        uint8_t b=(uint8_t)s[i++];
+        if(b<0x20u || b==0x7fu)return 0;
+        if(b<0x80u)continue;
+        uint32_t cp=0u,extra=0u,min_cp=0u;
+        if(b>=0xc2u && b<=0xdfu){cp=b&0x1fu;extra=1u;min_cp=0x80u;}
+        else if(b>=0xe0u && b<=0xefu){cp=b&0x0fu;extra=2u;min_cp=0x800u;}
+        else if(b>=0xf0u && b<=0xf4u){cp=b&0x07u;extra=3u;min_cp=0x10000u;}
+        else return 0;
+        if(extra>=capacity-i)return 0;
+        for(uint32_t k=0u;k<extra;++k) {
+            uint8_t c=(uint8_t)s[i++];
+            if((c&0xc0u)!=0x80u)return 0;
+            cp=(cp<<6u)|(c&0x3fu);
+        }
+        if(cp<min_cp || cp>0x10ffffu || (cp>=0xd800u && cp<=0xdfffu))return 0;
+    }
+    return i>0u && i<capacity;
+}
 FxResult fx_video_configuration_check(const void *data,uint32_t bytes) {
     if(!data || bytes<sizeof(FxVideoConfigurationData))return FX_ARGUMENT;
     FxVideoConfigurationData hdr;
@@ -19,12 +41,8 @@ FxResult fx_video_configuration_check(const void *data,uint32_t bytes) {
         /* Target-specific table bounds (e.g. ZR C1.10 row_template < 109 and
          * quick_template < 17) are enforced by each camera's Port adapter, not
          * in shared Core (P1-22). */
-        if(!m.label[0] || !m.native_codec || !m.native_family || !m.stock_row)return FX_ARGUMENT;
-        uint32_t n=0;while(n<sizeof(m.label) && m.label[n]) {
-            if((uint8_t)m.label[n]<32u || (uint8_t)m.label[n]>126u)return FX_ARGUMENT;
-            ++n;
-        }
-        if(n==sizeof(m.label))return FX_ARGUMENT;
+        if(!m.native_codec || !m.native_family || !m.stock_row)return FX_ARGUMENT;
+        if(!valid_utf8_label(m.label,(uint32_t)sizeof(m.label)))return FX_ARGUMENT;
         for(uint32_t j=0;j<i;++j)if(seen_ids[j]==m.profile.mode_id)return FX_ARGUMENT;
         seen_ids[i]=m.profile.mode_id;
         for(uint32_t j=0;j<FX_VIDEO_RECORDS;++j) {

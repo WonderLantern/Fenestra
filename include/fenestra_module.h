@@ -4,16 +4,28 @@
 
 #define FX_MODULE_HEADER 128u
 #define FX_MODULE_HEADER_EXT_MIN 144u
+#define FX_MODULE_HEADER_EXT_SCHED 152u
+#define FX_MODULE_HEADER_EXT_INIT 160u
 #define FX_MODULE_HEADER_MAX 256u
+#define FX_MODULE_HEADER_FLAG_INIT_ARRAY (UINT32_C(1) << 1)
+#define FX_MODULE_HEADER_FLAG_SCHEDULE (UINT32_C(1) << 17)
+#define FX_MODULE_HEADER_FLAG_KNOWN_MANDATORY FX_MODULE_HEADER_FLAG_INIT_ARRAY
 #define FX_MODULE_HEADER_FLAG_MANDATORY_MASK UINT32_C(0x0000ffff)
-#define FX_MODULE_SEGMENTS 32u
-#define FX_MODULE_RELOCATIONS 65536u
+#define FX_MODULE_INIT_ARRAY_MAX 1024u
+#define FX_MODULE_PERIOD_DEFAULT 33u
+#define FX_MODULE_PERIOD_MIN 8u
+#define FX_MODULE_PERIOD_MAX 5000u
+#define FX_MODULE_BUDGET_DEFAULT 100u
+#define FX_MODULE_BUDGET_MIN 10u
+#define FX_MODULE_BUDGET_MAX 2000u
+#define FX_MODULE_SEGMENTS 64u
+#define FX_MODULE_RELOCATIONS 262144u
 #define FX_MODULE_MEMORY_LIMIT (64u * 1024u * 1024u)
 /* Native package/image ceilings match the format; allocations use actual
  * preflight sizes, never a maximum-size buffer for every installed file. */
 #define FX_NATIVE_MODULE_PACKAGE_LIMIT (64u * 1024u * 1024u)
 #define FX_RESIDENT_IMAGE_LIMIT (128u * 1024u * 1024u)
-#define FX_RESIDENT_RELOCATIONS 65536u
+#define FX_RESIDENT_RELOCATIONS 262144u
 #define FX_NATIVE_MODULE_IMAGE_LIMIT (64u * 1024u * 1024u)
 #define FX_ISA_AARCH64 1u
 #define FX_MODULE_STACK_DEFAULT 65536u
@@ -66,11 +78,16 @@ typedef struct {
     uint64_t required_capabilities;
     uint64_t optional_capabilities;
     uint32_t header_bytes, header_flags;
+    uint32_t period_ms, budget_ms;
+    uint32_t init_array_offset, init_array_count;
     FxSegment segments[FX_MODULE_SEGMENTS];
     uint32_t prepared;
     uint32_t entry_abi;
     FxModuleStacks stacks;
 } FxModule;
+
+/* Run validated .init_array constructors in an already-relocated, sealed image. */
+FxResult fx_module_run_init_array(const FxModule *module, const uint8_t *image);
 
 /* Well-known 32-byte module identity SHA256("fenestra.portable-sdk/v1") for
  * target-independent EL0 service-ABI modules (no FX_SDK_NATIVE, no FND1 .nor). */
@@ -89,6 +106,13 @@ int fx_module_is_foreign_target(const uint8_t *package, uint32_t package_bytes, 
 FxResult fx_module_preflight_header(const uint8_t header[FX_MODULE_HEADER], uint64_t package_size,
                                     const uint8_t firmware[32], uint64_t verified_capabilities,
                                     uint32_t *entry_abi_out, int *foreign_out);
+
+/* Extended header-only preflight (up to FX_MODULE_HEADER_MAX = 256 bytes):
+ * validates header/target/capabilities/stacks/schedule without reading or
+ * hashing the full package body, populating metadata in *out (SL-11). */
+FxResult fx_module_preflight_metadata(const uint8_t *header, uint32_t header_avail, uint64_t package_size,
+                                      const uint8_t firmware[32], uint64_t verified_capabilities,
+                                      FxModule *out, int *foreign_out);
 
 /* Read-only package preflight against a page-aligned prospective image.
  * Returns the same descriptor/relocation metadata with prepared=0. Callers

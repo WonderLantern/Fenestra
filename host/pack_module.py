@@ -12,8 +12,8 @@ SEG_NOR_DECL = 8
 MEMORY_LIMIT = 64 * 1024 * 1024
 RESIDENT_MEMORY_LIMIT = 128 * 1024 * 1024
 FILE_LIMIT = 64 * 1024 * 1024
-SEGMENT_LIMIT = 32
-RELOCATION_LIMIT = 65536
+SEGMENT_LIMIT = 64
+RELOCATION_LIMIT = 262144
 STACK_LIMIT = 8 * 1024 * 1024
 # Minimal position-independent AArch64 services-entry stub for pure NOR-patch .wlm:
 # sends FX_LIFE_CONFIGURE(FX_MODULE_APP) then FX_LIFE_FINISH so the worker parks at 0% CPU
@@ -28,7 +28,18 @@ NOR_STUB_WORDS = (
 
 
 from nor_file import build_nor_decl
-from module_header import PORTABLE_IDENTITY, validate_package
+from module_header import (
+    BUDGET_MAX,
+    BUDGET_MIN,
+    HEADER_FLAG_INIT_ARRAY,
+    HEADER_FLAG_KNOWN_MANDATORY,
+    HEADER_FLAG_SCHEDULE,
+    INIT_ARRAY_MAX,
+    PERIOD_MAX,
+    PERIOD_MIN,
+    PORTABLE_IDENTITY,
+    validate_package,
+)
 
 
 def _emit_package(segments, relocations, entry: int, firmware: bytes, capabilities: int,
@@ -94,10 +105,24 @@ def pack_nor_module(firmware: bytes, nor_decls, capabilities: int = 0x10000) -> 
     return _emit_package(segments, [], 0, firmware, capabilities, entry_abi=1, explicit_stacks=False)
 
 
+def _read_u64_in_segments(segments, addr: int) -> int:
+    for start, data, memsz, perms, _ in segments:
+        if start <= addr and addr + 8 <= start + len(data):
+            return struct.unpack_from("<Q", data, addr - start)[0]
+        if start <= addr and addr + 8 <= start + memsz:
+            return 0
+    raise ValueError(f"RELR target {hex(addr)} outside module segments")
+
+
 def pack(elf: bytes, firmware: bytes, capabilities: int = 0, *, entry_abi: int = 0,
          native_stack_bytes=None, user_stack_bytes=None, nor_decls=None,
-         optional_capabilities: int = 0, header_flags: int = 0, extra_header: bytes = b""):
+         optional_capabilities: int = 0, header_flags: int = 0, extra_header: bytes = b"",
+         period_ms: int = 0, budget_ms: int = 0):
     if type(entry_abi) is not int or entry_abi not in (0,1,2):raise ValueError('unsupported module entry ABI')
+    if period_ms and not (PERIOD_MIN <= period_ms <= PERIOD_MAX):
+        raise ValueError(f"period_ms must be in {PERIOD_MIN}..{PERIOD_MAX}")
+    if budget_ms and not (BUDGET_MIN <= budget_ms <= BUDGET_MAX):
+        raise ValueError(f"budget_ms must be in {BUDGET_MIN}..{BUDGET_MAX}")
     native = entry_abi == 2
     memory_limit = RESIDENT_MEMORY_LIMIT if native else MEMORY_LIMIT
     file_limit = FILE_LIMIT
@@ -117,14 +142,20 @@ def pack(elf: bytes, firmware: bytes, capabilities: int = 0, *, entry_abi: int =
      phcount, shsize, shcount, shnames) = struct.unpack_from("<HHIQQQIHHHHHH", elf, 16)
     if kind != 3 or machine != 183 or version != 1 or ehsize != 64 or phsize != 56 or shsize != 64:
         raise ValueError("expected freestanding AArch64 ET_DYN")
-    if phcount > 32 or shcount > 256 or phoff + phcount * 56 > len(elf) or shoff + shcount * 64 > len(elf):
+    if phcount > 64 or shcount > 1024 or phoff + phcount * 56 > len(elf) or shoff + shcount * 64 > len(elf):
         raise ValueError("invalid ELF tables")
     segments = []
+    dt_init_array = 0
+    dt_init_arraysz = 0
     for i in range(phcount):
         ptype, pflags, offset, address, physical, filesz, memsz, alignment = struct.unpack_from(
             "<IIQQQQQQ", elf, phoff + i * 56)
-        if ptype in (3, 7):
-            raise ValueError("dynamic interpreter/TLS not supported")
+        if ptype == 3:
+            raise ValueError("dynamic interpreter not supported")
+        if ptype == 7:
+            if memsz != 0:
+                raise ValueError("non-empty PT_TLS is not supported in freestanding modules")
+            continue
         if ptype == 2:
             if offset + filesz > len(elf) or filesz % 16:
                 raise ValueError("invalid dynamic table")
@@ -132,8 +163,12 @@ def pack(elf: bytes, firmware: bytes, capabilities: int = 0, *, entry_abi: int =
                 tag, value = struct.unpack_from("<QQ", elf, position)
                 if tag == 1:
                     raise ValueError("shared-library dependencies not supported")
-                if tag in (12, 13, 25, 26, 32):  # DT_INIT, DT_FINI, DT_INIT_ARRAY, DT_FINI_ARRAY, DT_PREINIT_ARRAY
-                    raise ValueError("ELF init/fini constructors are not supported in freestanding modules")
+                if tag in (12, 13, 26, 32):  # DT_INIT, DT_FINI, DT_FINI_ARRAY, DT_PREINIT_ARRAY
+                    raise ValueError("unsupported ELF legacy init/fini dynamic tag")
+                if tag == 25:  # DT_INIT_ARRAY
+                    dt_init_array = value
+                elif tag == 27:  # DT_INIT_ARRAYSZ
+                    dt_init_arraysz = value
         if ptype != 1 or memsz == 0:
             continue
         if (not pflags & 4 or pflags & ~7 or pflags & 3 == 3 or filesz > memsz or
@@ -141,8 +176,6 @@ def pack(elf: bytes, firmware: bytes, capabilities: int = 0, *, entry_abi: int =
             alignment > 4096 or alignment & (alignment - 1) or (address - offset) % alignment):
             raise ValueError("invalid load segment; use a 4096-byte maximum page size")
         permissions = (1 if pflags & 4 else 0) | (2 if pflags & 2 else 0) | (4 if pflags & 1 else 0)
-        # ELF p_align constrains the load base and address/file-offset congruence.
-        # A segment itself may start partway into its page.
         field_alignment = alignment if address == 0 else min(alignment, address & -address)
         segments.append((address, elf[offset:offset + filesz], memsz, permissions, field_alignment))
     if not 1 <= len(segments) <= SEGMENT_LIMIT or min(s[0] for s in segments) != 0:
@@ -160,32 +193,88 @@ def pack(elf: bytes, firmware: bytes, capabilities: int = 0, *, entry_abi: int =
         raise ValueError("entry is not in file-backed executable text")
     relocations = []
     relocation_offsets = set()
+    init_array_offset = 0
+    init_array_count = 0
+
+    def add_reloc(target: int, addend: int):
+        if addend < 0:
+            raise ValueError("negative relocation addend not supported")
+        # Allow both RW data and read-only non-exec RELRO segments (applied before sealing).
+        if target % 8 or not any((s[3] & 1) and not (s[3] & 4) and s[0] <= target and target + 8 <= s[0] + s[2] for s in segments):
+            raise ValueError("relocation target outside readable non-executable module data")
+        if not any(s[0] <= addend < s[0] + s[2] for s in segments):
+            raise ValueError("relocation leaves module memory")
+        if target in relocation_offsets:
+            raise ValueError("duplicate relocation")
+        relocations.append((target, 1, addend))
+        relocation_offsets.add(target)
+
     for i in range(shcount):
         name, stype, sflags, address, offset, size, link, info, align, entsize = struct.unpack_from(
             "<IIQQQQIIQQ", elf, shoff + i * 64)
-        if stype in (9, 19) and (sflags & 2):  # SHT_REL, SHT_RELR
-            raise ValueError("unsupported SHT_REL/SHT_RELR relocation section; emit standard RELA")
-        if stype in (14, 15, 16) and size:  # SHT_INIT_ARRAY, SHT_FINI_ARRAY, SHT_PREINIT_ARRAY
-            raise ValueError("ELF init/fini array sections are not supported in freestanding modules")
+        if stype == 9 and (sflags & 2):  # SHT_REL
+            raise ValueError("unsupported SHT_REL relocation section; emit RELA or RELR")
+        if stype in (15, 16) and size:  # SHT_FINI_ARRAY, SHT_PREINIT_ARRAY
+            raise ValueError("ELF fini/preinit array sections are not supported in freestanding modules")
+        if stype == 14 and size:  # SHT_INIT_ARRAY
+            if (address & 7) or (size & 7) or init_array_count:
+                raise ValueError("invalid or duplicate SHT_INIT_ARRAY")
+            init_array_offset = address
+            init_array_count = size // 8
+            if init_array_count > INIT_ARRAY_MAX:
+                raise ValueError("SHT_INIT_ARRAY exceeds maximum constructors")
+            continue
+        if stype == 19 and (sflags & 2):  # SHT_RELR
+            if size % 8 or offset + size > len(elf):
+                raise ValueError("invalid RELR table")
+            where = 0
+            for position in range(offset, offset + size, 8):
+                entry_val = struct.unpack_from("<Q", elf, position)[0]
+                if (entry_val & 1) == 0:
+                    add_reloc(entry_val, _read_u64_in_segments(segments, entry_val))
+                    where = entry_val + 8
+                else:
+                    if not where:
+                        raise ValueError("RELR bitmap before base address")
+                    bits = entry_val >> 1
+                    for bit in range(63):
+                        if bits & (1 << bit):
+                            tgt = where + bit * 8
+                            add_reloc(tgt, _read_u64_in_segments(segments, tgt))
+                    where += 63 * 8
+            continue
         if stype != 4 or not sflags & 2:
             continue
         if entsize != 24 or size % 24 or offset + size > len(elf):
             raise ValueError("invalid RELA table")
         for position in range(offset, offset + size, 24):
             target, rinfo, addend = struct.unpack_from("<QQq", elf, position)
-            if rinfo != 1027 or addend < 0:  # R_AARCH64_RELATIVE, symbol index zero
+            if rinfo != 1027:  # R_AARCH64_RELATIVE, symbol index zero
                 raise ValueError("only internal R_AARCH64_RELATIVE relocations are supported")
-            if target % 8 or not any(s[3] & 2 and s[0] <= target and target + 8 <= s[0] + s[2] for s in segments):
-                raise ValueError("relocation does not belong to writable module data")
-            if not any(s[0] <= addend < s[0] + s[2] for s in segments):
-                raise ValueError("relocation leaves module memory")
-            if target in relocation_offsets:
-                raise ValueError("duplicate relocation")
-            relocations.append((target, 1, addend))
-            relocation_offsets.add(target)
+            add_reloc(target, addend)
+    if not init_array_count and dt_init_arraysz:
+        if (dt_init_array & 7) or (dt_init_arraysz & 7) or dt_init_arraysz // 8 > INIT_ARRAY_MAX:
+            raise ValueError("invalid DT_INIT_ARRAY")
+        init_array_offset = dt_init_array
+        init_array_count = dt_init_arraysz // 8
     relocations.sort()
     if len(relocations) > RELOCATION_LIMIT:
         raise ValueError("too many relocations")
+    if period_ms or budget_ms or init_array_count:
+        if extra_header:
+            raise ValueError("cannot combine extra_header with schedule/init_array structured extensions")
+        if entry_abi == 0:
+            raise ValueError("schedule/init_array extensions require entry_abi >= 1")
+        ext_extra = bytearray()
+        if init_array_count:
+            header_flags |= HEADER_FLAG_INIT_ARRAY
+            if period_ms or budget_ms:
+                header_flags |= HEADER_FLAG_SCHEDULE
+            ext_extra += struct.pack("<IIII", period_ms, budget_ms, init_array_offset, init_array_count)
+        else:
+            header_flags |= HEADER_FLAG_SCHEDULE
+            ext_extra += struct.pack("<II", period_ms, budget_ms)
+        extra_header = bytes(ext_extra)
     if nor_decls:
         decl_blob = build_nor_decl(nor_decls)
         if len(segments) >= SEGMENT_LIMIT:
@@ -199,7 +288,7 @@ def pack(elf: bytes, firmware: bytes, capabilities: int = 0, *, entry_abi: int =
                            native_stack_bytes=native_stack_bytes, user_stack_bytes=user_stack_bytes,
                            optional_capabilities=optional_capabilities, header_flags=header_flags,
                            extra_header=extra_header, file_limit=file_limit)
-    if not (header_flags & 0x0000FFFF):
+    if not (header_flags & (0x0000FFFF & ~HEADER_FLAG_KNOWN_MANDATORY)):
         validate_package(result, firmware, capabilities=capabilities | 0x7f0000)
     return result
 

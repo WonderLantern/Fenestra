@@ -105,7 +105,7 @@ static FxResult call(FxModuleBus *b,FxPlatformOwner *o,const FxServiceRequest *q
             memcpy(a->data,&c,sizeof(c));a->bytes=sizeof(c);return FX_OK;
         }
         if(op==FX_BUS_QUERY) {
-            FxModuleBusInfo info={1u,sizeof(info),0x3feu,fx_slot_pool_limit(&b->endpoints),
+            FxModuleBusInfo info={1u,sizeof(info),0xffeu,fx_slot_pool_limit(&b->endpoints),
                 b->budget.limit/(uint32_t)sizeof(FxModuleMessage),FX_BUS_BYTES,b->endpoints.used};
             memcpy(a->data,&info,sizeof(info));a->bytes=sizeof(info);a->value[0]=info.abi;return FX_OK;
         }
@@ -147,6 +147,36 @@ static FxResult call(FxModuleBus *b,FxPlatformOwner *o,const FxServiceRequest *q
         FxResult result=resize(b,e,r.capacity);
         if(result==FX_OK){e->limit=r.capacity;a->value[0]=e->limit;a->value[1]=e->capacity;a->value[2]=e->count;}return result;
     }
+    if(op==FX_BUS_SEND_BULK || op==FX_BUS_POLL_BULK) {
+        if(q->bytes!=sizeof(FxBusBulkMessage))return FX_ARGUMENT;
+        FxBusBulkMessage bulk;memcpy(&bulk,q->data,sizeof(bulk));
+        FxModuleEndpoint *e=fx_slot_pool_get(&b->endpoints,bulk.endpoint);
+        if(!running(e))return FX_STALE;
+        if(op==FX_BUS_SEND_BULK) {
+            if(!bulk.buffer_handle || !bulk.bytes || bulk.reserved)return FX_ARGUMENT;
+            if(e->count==e->limit)return FX_BUSY;
+            if(e->count==e->capacity) {
+                uint32_t capacity=e->capacity?e->capacity*2u:4u;if(capacity>e->limit)capacity=e->limit;
+                FxResult result=resize(b,e,capacity);if(result!=FX_OK)return result;
+            }
+            bulk.sender=o->owner;bulk.generation=o->generation;bulk.flags|=FX_BUS_MSG_BULK;bulk.reserved=0u;
+            FxModuleMessage m={0};
+            m.endpoint=bulk.endpoint;m.correlation=bulk.correlation;
+            m.sender=bulk.sender;m.generation=bulk.generation;
+            m.bytes=(uint32_t)sizeof(FxBusBulkMessage);m.reserved=FX_BUS_MSG_BULK;
+            memcpy(m.data,&bulk,sizeof(bulk));
+            e->queue[(e->head+e->count)%e->capacity]=m;++e->count;++b->queued;
+            if(e->count>e->peak)e->peak=e->count;
+            if(b->queued>b->queued_peak)b->queued_peak=b->queued;
+            *wake=e->owner;return FX_OK;
+        }
+        if(e->owner!=o)return FX_CAPABILITY;
+        if(!e->count)return FX_EMPTY;
+        if(e->queue[e->head].reserved!=FX_BUS_MSG_BULK)return FX_STATE;
+        memcpy(a->data,e->queue[e->head].data,sizeof(FxBusBulkMessage));
+        a->bytes=(uint32_t)sizeof(FxBusBulkMessage);
+        e->head=(e->head+1u)%e->capacity;--e->count;--b->queued;return FX_OK;
+    }
     if(q->bytes!=sizeof(FxModuleMessage))return FX_ARGUMENT;
     FxModuleMessage m;memcpy(&m,q->data,sizeof(m));FxModuleEndpoint *e=fx_slot_pool_get(&b->endpoints,m.endpoint);
     if(!running(e))return FX_STALE;
@@ -167,6 +197,7 @@ static FxResult call(FxModuleBus *b,FxPlatformOwner *o,const FxServiceRequest *q
     if(op==FX_BUS_REMOVE){remove_endpoint(b,e);return FX_OK;}
     if(op!=FX_BUS_POLL)return FX_ARGUMENT;
     if(!e->count)return FX_EMPTY;
+    if(e->queue[e->head].reserved==FX_BUS_MSG_BULK){a->value[0]=FX_BUS_MSG_BULK;return FX_STATE;}
     memcpy(a->data,&e->queue[e->head],sizeof(FxModuleMessage));a->bytes=sizeof(FxModuleMessage);
     e->head=(e->head+1u)%e->capacity;--e->count;--b->queued;return FX_OK;
 }

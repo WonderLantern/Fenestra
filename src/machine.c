@@ -10,7 +10,7 @@ FxResult fx_machine_resource(void *context,uint32_t op,const FxNamedBinding *b,F
     if(op!=FX_RESOURCE_CALL || !q || !a)return FX_ARGUMENT;
     if(q->arg[2]==FX_MACHINE_QUERY) {
         if(q->bytes || q->arg[3])return FX_ARGUMENT;
-        FxMachineInfo info={.abi=1u,.bytes=sizeof(info),.operations=o->platform->io.scalar?6u:0u,.max_range=64u*1024u*1024u};
+        FxMachineInfo info={.abi=1u,.bytes=sizeof(info),.operations=o->platform->io.scalar?6u:0u,.max_range=FX_MACHINE_MAX_RANGE};
         if(o->platform->io.cache) {
             FxResult r=o->platform->io.cache(o->platform->io.context,(uintptr_t)&info,sizeof(info),FX_MACHINE_QUERY);
             if(r!=FX_OK)return r;
@@ -34,6 +34,15 @@ FxResult fx_machine_resource(void *context,uint32_t op,const FxNamedBinding *b,F
     if(!o->platform->io.cache)return FX_CAPABILITY;
     if(q->arg[2]==FX_MACHINE_BARRIER) {
         if(r.address || r.bytes || r.value)return FX_ARGUMENT;
-    } else if(!r.bytes || r.bytes>64u*1024u*1024u || r.value)return FX_BOUNDS;
-    return o->platform->io.cache(o->platform->io.context,r.address,r.bytes,(uint32_t)q->arg[2]);
+        return o->platform->io.cache(o->platform->io.context,0u,0u,(uint32_t)q->arg[2]);
+    }
+    if(!r.bytes || r.bytes>FX_MACHINE_MAX_RANGE || r.value)return FX_BOUNDS;
+    uint64_t at=r.address;uint32_t rem=r.bytes;
+    while(rem) {
+        uint32_t step=rem>FX_MACHINE_CHUNK_BYTES?FX_MACHINE_CHUNK_BYTES:rem;
+        FxResult res=o->platform->io.cache(o->platform->io.context,at,step,(uint32_t)q->arg[2]);
+        if(res!=FX_OK)return res;
+        at+=step;rem-=step;
+    }
+    return FX_OK;
 }

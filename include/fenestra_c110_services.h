@@ -5,7 +5,7 @@
 #include "fenestra_runtime_accounts.h"
 #include "fenestra_file_observer.h"
 #include <stdatomic.h>
-#define FX_C110_FILE_STREAMS 2u
+#define FX_C110_FILE_STREAMS 16u
 typedef struct {
     uint64_t id,position;
     int32_t fd;
@@ -13,7 +13,7 @@ typedef struct {
     FxCapacityClaim claim;
 } FxC110FileStream;
 typedef struct {
-    char id[16];
+    char id[FX_MODULE_ID_BYTES];
     _Atomic uint32_t menu_ready,menu_value,menu_action;
     char menu_label[32];
     uint32_t native_calls,file_calls,last_native_error;

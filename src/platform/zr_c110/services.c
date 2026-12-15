@@ -79,16 +79,16 @@ static char active_drive(void) {
     return 'A';
 #endif
 }
-static int path(char out[96],const char *file) {
-    if(!fx_service_name(file,32u,1))return 0;
+static int path(char out[128],const char *file) {
+    if(!fx_service_name(file,FX_MODULE_FILE_BYTES,1))return 0;
     static const char suffix[]=":\\FENESTRA\\";
     out[0]=active_drive();
     memcpy(out+1u,suffix,sizeof(suffix)-1u);
-    uint32_t i=0;for(;i<32u && file[i];++i)out[sizeof(suffix)+i]=file[i];
+    uint32_t i=0;for(;i<FX_MODULE_FILE_BYTES && file[i];++i)out[sizeof(suffix)+i]=file[i];
     out[sizeof(suffix)+i]=0;return 1;
 }
 FxResult fx_c110_module_read(const char *file,uint8_t *data,uint32_t capacity,uint32_t *bytes) {
-    char p[96];if(!data || !bytes || !capacity || capacity>FX_NATIVE_MODULE_PACKAGE_LIMIT+1u || !path(p,file))return FX_ARGUMENT;
+    char p[128];if(!data || !bytes || !capacity || capacity>FX_NATIVE_MODULE_PACKAGE_LIMIT+1u || !path(p,file))return FX_ARGUMENT;
     *bytes=0;
 #ifdef FX_PLATFORM_PROFILE
     int32_t fd=fx_port_card_open(p,0u,0u);
@@ -142,7 +142,7 @@ static FxResult directory_next(void *context,FxModuleDirectoryEntry *out) {
     for(;length<256u;++length) {
         uint32_t ch=(uint32_t)data[14u+2u*length]|(uint32_t)data[15u+2u*length]<<8;
         if(!ch)break;
-        if(length>=31u || ch>127u){out->name[0]=0;return FX_OK;}
+        if(length>=FX_MODULE_FILE_BYTES-1u || ch>127u){out->name[0]=0;return FX_OK;}
         out->name[length]=(char)(ch>='A' && ch<='Z'?ch+('a'-'A'):ch);
     }
     if(!length)for(uint32_t i=0;i<13u && data[i];++i)out->name[i]=(char)(data[i]>='A' && data[i]<='Z'?data[i]+('a'-'A'):data[i]);
@@ -166,14 +166,14 @@ FxResult fx_c110_modules_read(FxModuleInventory *out,uint8_t *scratch,uint32_t c
 #ifdef FX_PLATFORM_PROFILE
     shared=fx_native_shared_accounts();
 #endif
-    return fx_modules_discover_accounted(&io,firmware,FX_SDK_CAPS,scratch,capacity,out,(FxIndexMemory){0,index_allocate,index_release},
-        fx_account_observer(fx_shared_account_row(shared,"module.indexes")),fx_account_observer(fx_shared_account_row(shared,"module.inspect")));
+    return fx_modules_discover_accounted_ex(&io,firmware,FX_SDK_CAPS,scratch,capacity,out,(FxIndexMemory){0,index_allocate,index_release},
+        fx_account_observer(fx_shared_account_row(shared,"module.indexes")),fx_account_observer(fx_shared_account_row(shared,"module.inspect")),FX_DISCOVER_PREFLIGHT);
 }
-static int file_name(const FxC110Services *s,const uint8_t *data,char file[32]) {
-    memcpy(file,data,32u);
+static int file_name(const FxC110Services *s,const uint8_t *data,char file[FX_MODULE_FILE_BYTES]) {
+    memset(file,0,FX_MODULE_FILE_BYTES);memcpy(file,data,32u);
     if(!fx_service_name(file,32u,1))return 0;
-    uint32_t n=0;while(n<16u && s->id[n])++n;
-    return n && n<16u && !memcmp(file,s->id,n) && file[n]=='-';
+    uint32_t n=0;while(n<FX_MODULE_ID_BYTES && s->id[n])++n;
+    return n && n<FX_MODULE_ID_BYTES && n<31u && !memcmp(file,s->id,n) && file[n]=='-';
 }
 FxResult fx_c110_service_stop(void *context,uint32_t panic) {
     FxC110Services *s=context;if(!s)return FX_ARGUMENT;s->io_revoked=1u;
@@ -200,7 +200,7 @@ FxResult fx_c110_service_stop(void *context,uint32_t panic) {
 }
 static FxResult stream_call(FxC110Services *s,const FxServiceRequest *q,FxServiceReply *a) {
     if(q->operation==FX_S_FILE_OPEN) {
-        char file[32],p[96];
+        char file[FX_MODULE_FILE_BYTES],p[128];
         if(q->bytes!=32u || q->arg[0] || q->arg[1] || q->arg[2] || q->arg[3] ||
            !file_name(s,q->data,file) || !path(p,file))return FX_ARGUMENT;
         if(s->next_stream==UINT64_MAX)return FX_BUDGET;

@@ -41,6 +41,7 @@ void fx_settings_view(const FxSettings *, FxSettingsView *);
 FxResult fx_settings_choose(FxSettings *, FxUiAction, uint64_t now, uint64_t stop_timeout);
 FxResult fx_settings_take_activation(FxSettings *);
 FxResult fx_settings_load(FxSettings *, FxExtension *, const FxActivation *);
+FxResult fx_settings_load_self_verified(FxSettings *, FxExtension *, const FxActivation *);
 FxResult fx_settings_publish(FxSettings *, uint64_t now);
 FxResult fx_settings_publish_mapped(FxSettings *, FxExecArena *, uint64_t now);
 FxResult fx_settings_storage_failed(FxSettings *, FxResult, int cleanup_confirmed);
