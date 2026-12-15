@@ -641,7 +641,10 @@ static MemFile *find_file(const char *path, int create) {
     for (uint32_t i = 0u; i < MAX_FILES; ++i) {
         if (!g_files[i].exists) {
             memset(&g_files[i], 0, sizeof(g_files[i]));
-            strncpy(g_files[i].path, path, sizeof(g_files[i].path) - 1u);
+            size_t plen = strlen(path);
+            if (plen >= sizeof(g_files[i].path)) plen = sizeof(g_files[i].path) - 1u;
+            memcpy(g_files[i].path, path, plen);
+            g_files[i].path[plen] = '\0';
             g_files[i].exists = 1;
             return &g_files[i];
         }

@@ -4316,8 +4316,8 @@
     },
     {
       "path": "tests/test_batch_a_mmu_nor_nvm.py",
-      "bytes": 56410,
-      "sha256": "a93b68c484ee65e91b50c714fe6a52aa55463b21686bb3356a1e77c6eb7f3116",
+      "bytes": 56553,
+      "sha256": "85a789374ede7ca25c17a3627a71aec32b46e2ed8aa35ea08a2e9232b5bd806f",
       "origin": "authored-for-public-distribution",
       "snapshot_sha256": null,
       "transformed": false,
