@@ -13,17 +13,19 @@ Running `python fenestra.py dist` produces two AnyZCam installation modes under 
 - **NOR plugin** (`plugins/<model>-fenestra-<ver>-loader.zplugin`):
   - `zr-fenestra-c110-loader.zplugin` (`Nikon ZR`, `C 1.10`)
   - `z9-fenestra-c532-loader.zplugin` (`Nikon Z9`, `C 5.32`)
+  - `z6iii-fenestra-c201-loader.zplugin` (`Nikon Z6III`, `C 2.01`)
 - **Card runtime directory** (`card/FENESTRA/`):
-  - `FENESTRA/BOOT.BIN` — single shared byte-identical `FNB3+FPI1` PIE DDR Core payload (`<= 16 MiB`, extensible 24–256 B header + IEEE CRC-32) used by both targets
+  - `FENESTRA/BOOT.BIN` — single shared byte-identical `FNB3+FPI1` PIE DDR Core payload (`<= 16 MiB`, extensible 24–256 B header + IEEE CRC-32) used by all three targets
   - `FENESTRA/PORTS/P_606D61.BIN` (`zr-c110`)
   - `FENESTRA/PORTS/P_6380DE.BIN` (`z9-c532`)
+  - `FENESTRA/PORTS/P_D78E4D.BIN` (`z63-c201`)
   - Optional `.wlm` modules (target-pinned or `--portable` EL0 modules; keep stems `<= 8` chars for FAT32) and `.nor` overlays
 
 Why card-boot mode is recommended:
 
-1. **Minimal NOR footprint**: touches only **2 × 128 KiB SPI NOR erase units** inside `MAIN` (`0x401fd000..0x401ff000` `<= 8 KiB` `loader_abi = 3` reservation — currently `7,648` bytes with `544` bytes headroom and `0` SIMD/FP instructions on ZR C1.10 and Z9 C5.32, followed by the `0x401ff000..0x40200000` control page — plus one 4-byte branch at `system_dispatch`), with **zero modifications** to Nikon's `LOADER` partition (`[0x40000000, 0x40160000)`).
+1. **Minimal NOR footprint**: touches only **2 × 128 KiB SPI NOR erase units** inside `MAIN` (`0x401fd000..0x401ff000` `<= 8 KiB` `loader_abi = 3` reservation — currently `7,748` bytes with `444` bytes headroom and `0` SIMD/FP instructions on ZR C1.10, Z9 C5.32, and Z6III C2.01, followed by the `0x401ff000..0x40200000` control page — plus one 4-byte branch at `system_dispatch`), with **zero modifications** to Nikon's `LOADER` partition (`[0x40000000, 0x40160000)`).
 2. **Card-only upgrades & Core/Port decoupling**: updating Fenestra Core, camera Ports, `.wlm` modules, or `.nor` overlays only requires copying files to `FENESTRA/` on the slot 0 (`"A:"`) memory card—no re-flashing required. Under `FxCorePort` v2 semantic ABI decoupling, Core bugfixes and additive exports in `BOOT.BIN` require **zero Port rebuilds** as long as `core_abi` and required exports match.
-3. **Single-card multi-camera coexistence (exFAT & FAT32, slot 0 `"A:"` exclusive)**: one shared `BOOT.BIN` paired with strict `8.3` per-firmware `<TAG6>` Port and journal filenames (`<TAG6>` = first 6 uppercase hex digits of `application_sha256`) lets one card move between ZR C1.10 and Z9 C5.32 without duplicate Core files or collisions. In dual-card bodies, Fenestra boots exclusively from physical slot 0 (`"A:"`) so slot 1 (`"B:"`) never introduces a competing installation (ordinary dual-card shooting and explicit `"B:"` I/O stay enabled).
+3. **Single-card multi-camera coexistence (exFAT & FAT32, slot 0 `"A:"` exclusive)**: one shared `BOOT.BIN` paired with strict `8.3` per-firmware `<TAG6>` Port and journal filenames (`<TAG6>` = first 6 uppercase hex digits of `application_sha256`) lets one card move between ZR C1.10, Z9 C5.32, and Z6III C2.01 without duplicate Core files or collisions. In dual-card bodies, Fenestra boots exclusively from physical slot 0 (`"A:"`) so slot 1 (`"B:"`) never introduces a competing installation (ordinary dual-card shooting and explicit `"B:"` I/O stay enabled).
 4. **In-camera Safe Format protection (media-cleanup mode)**: on slot 0 (`"A:"`), when `Safe format` is `On` (default, toggleable in the Fenestra menu) and `A:\FENESTRA\` exists (probe errors fail closed rather than falling through), in-camera format (`PrFILE2` `cmd 0x18` and `cmd 0x1e`) wipes only media directories (`A:\DCIM`, `A:\CLIPDATA` on ZR, `A:\MISC`, including read-only locked photos/videos) and verifies/recreates empty `A:\DCIM`, preserving `A:\FENESTRA\` and `A:\SAPPLED.BIN`. It does not rebuild filesystem metadata or partitions; switch `Safe format` to `Off` for true stock formatting. Slot 1 (`"B:"`) and cards confirmed without `A:\FENESTRA\` pass straight through to stock format.
 5. **Latched `DataService` NVM guard + Card-Backed Virtual NVM**: in card-boot mode, as soon as any enabled `.wlm` begins loading during early boot, writes and erases targeting Nikon's persistent `DataService` internal-NVM blocks are suppressed from touching internal Flash for the rest of that boot including shutdown (`FEN-CASE-0001`). Changes are persisted asynchronously (and synchronously on shutdown) to atomic A/B CRC-32 files under `A:\FENESTRA\NVM\<TAG6>\` and replayed at early boot, so settings survive Fenestra-enabled reboots without ever risking a stock/cardless boot loop. The read-only `Settings` menu row displays `Virtual` (or `Volatile` if card storage degrades, `Normal` on clean stock boots), and `Clear virtual NVM` resets the card store cleanly. To persist ordinary stock camera settings permanently into internal Flash, switch `Enable` to `Next Off` and reboot first.
 6. **Fail-safe stock fallback**: booting without a card in slot 0 (or without valid `FENESTRA/BOOT.BIN` and matching `PORTS/P_<TAG6>.BIN`) bypasses the loader barrier cleanly and runs stock firmware without probing slot 1.
@@ -33,6 +35,7 @@ Why card-boot mode is recommended:
 - **NOR plugin** (`plugins/<model>-fenestra-<ver>.zplugin`):
   - `zr-fenestra-c110.zplugin` (`Nikon ZR`, `C 1.10`)
   - `z9-fenestra-c532.zplugin` (`Nikon Z9`, `C 5.32`)
+  - `z6iii-fenestra-c201.zplugin` (`Nikon Z6III`, `C 2.01`)
 
 Embeds the compiled Fenestra core directly into the stock `MAIN` RX reservation (`0x401a0000`) and patches the declared native hook sites. `.wlm` modules, `.nor` overlays, and startup settings (`B_<TAG6>.FLG`, `S_<TAG6>.0/1`) still reside in `FENESTRA/` on the memory card.
 
@@ -40,7 +43,7 @@ Embeds the compiled Fenestra core directly into the stock `MAIN` RX reservation 
 
 | Feature | Card-boot (`*-loader.zplugin` + `FENESTRA/`) | Standalone Embedded (`*.zplugin`) |
 | --- | --- | --- |
-| NOR erase units touched (`128 KiB`) | **2** | 14 (`z9-c532`) / 25 (`zr-c110`) |
+| NOR erase units touched (`128 KiB`) | **2** | 14 (`z9-c532` / `z63-c201`) / 25 (`zr-c110`) |
 | Card-only Core/Port upgrades | **Yes** | No (re-flash `.zplugin`) |
 | In-camera `Safe format` protection (`safe_format_protection`) | **Yes** (default `On`) | **No** (`false` in `manifest.json`) |
 | Latched `DataService` NVM guard + Virtual NVM (`nvm_persistence_guard`) | **Yes** (`Settings: Virtual / Volatile / Normal` + `Clear virtual NVM`) | **No** (`false` in `manifest.json`) |
@@ -90,7 +93,7 @@ Before erasing or programming any SPI NOR sector, `ZFlashCore` verifies every pr
 
 All build commands—as well as `locate-profile` and `zplugin-inspect --target <target> --original <path>`—accept any of three unencrypted stock application inputs:
 
-1. Raw `MAIN` / `EG` application image (`88,157,349` bytes for `zr-c110`, `81,823,629` bytes for `z9-c532`)
+1. Raw `MAIN` / `EG` application image (`88,157,349` bytes for `zr-c110`, `81,823,629` bytes for `z9-c532`, `88,830,367` bytes for `z63-c201`)
 2. Full `128 MiB` (`134,217,728` bytes) `P0` SPI NOR dump (automatically slices `PATCH_EG` at `0x00160000`, e.g. from `ZFlashCli dump P0`)
 3. `EG + 2-byte` big-endian CCITT CRC-16 member
 
@@ -100,6 +103,7 @@ All build commands—as well as `locate-profile` and `zplugin-inspect --target <
 python fenestra.py dist \
   --firmware zr-c110=inputs/zr-c110-main.bin \
   --firmware z9-c532=inputs/z9-c532-main.bin \
+  --firmware z63-c201=inputs/eg2010_0201i0.bi \
   --output build/dist
 ```
 

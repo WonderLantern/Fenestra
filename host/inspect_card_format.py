@@ -38,6 +38,22 @@ SPECS = {
         setattr_before='f553bea9f37b01a9158582d2555da0f2',
         media_dirs=('DCIM', 'MISC'),
     ),
+    'z63-c201': dict(
+        format_site=0x402e6b8c,
+        format_before='fe0f1df8',
+        format_sig='fe0f1df8f65701a9f44f02a913108cd2',
+        format_mbr_site=0x402eb784,
+        format_mbr_before='ff8302d1',
+        format_mbr_sig='ff8302d1fd7b04a9fc6f05a9fa6706a9',
+        drive_resolve=0x4090c970,
+        mkdir=0x402e68cc,
+        mkdir_before='fe0f1ef8f44f01a914108cd2f30300aa',
+        rmdir=0x402e6914,
+        rmdir_before='fe0f1ef8f44f01a914108cd2f30300aa',
+        setattr=0x402e687c,
+        setattr_before='fe57bea9f44f01a915108cd2f40300aa',
+        media_dirs=('DCIM', 'MISC'),
+    ),
 }
 
 

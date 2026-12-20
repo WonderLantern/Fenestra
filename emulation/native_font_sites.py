@@ -20,6 +20,12 @@ PROFILES = {
         line_probe=0x402ed94c,measure=0x4088f2a0,set_layout=0x4088ea2c,
         enter=[0x402ecc3c, 0x402ecf88, 0x402ed0a0, 0x402edf50, 0x402ee098,
                0x402ee1f4, 0x402ee3ac, 0x402ee5f8, 0x402ee6b4]),
+    'z63-c201': dict(
+        sha256='d78e4d0358f550d9f3a3a9da3a8beee314a3b90de8bcc13117e029f7821cf252',
+        prefix='fx_z63_font_', lock=0x402ee264, unlock=0x402ee278,
+        line_probe=0x402f7648,measure=0x408dbcc8,set_layout=0x408db454,
+        enter=[0x402f6970, 0x402f6cd0, 0x402f6de8, 0x402f7c10, 0x402f7d54,
+               0x402f7eac, 0x402f805c, 0x402f8278, 0x402f8330]),
 }
 
 
@@ -42,8 +48,9 @@ def verify_original(target, data):
         if data[leave - BASE:leave - BASE + 4] != call(leave, p['unlock']):
             raise ValueError('native font request unlock differs')
         # The request waits for event bit 2 before releasing the same mutex.
-        if data[at - BASE + 4:at - BASE + 8] != bytes.fromhex('e0031f32') or \
-                data[at - BASE + 20:at - BASE + 24] != bytes.fromhex('e0031f32'):
+        ev2 = (bytes.fromhex('e0031f32'), bytes.fromhex('40008052'))
+        if data[at - BASE + 4:at - BASE + 8] not in ev2 or \
+                data[at - BASE + 20:at - BASE + 24] not in ev2:
             raise ValueError('native font request completion event differs')
     at=p['line_probe']
     if data[at-BASE:at-BASE+4]!=call(at,p['measure']) or data[at-BASE-16:at-BASE-12]!=call(at-16,p['set_layout']):

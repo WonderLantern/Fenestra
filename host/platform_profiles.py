@@ -47,11 +47,11 @@ def native_optimization(source):
         'src/native_ui_routes.c','src/native_ui_pager.c','src/native_ui_editor.c','src/tasks.c',
         'src/native_resources.c','src/worker_wait.c','src/capacity.c','src/slot_pool.c',
         'src/module_manager.c','src/native_modules.c','src/platform/z9_c532/menu.c',
-        'src/platform/zr_c110/menu.c','src/startup.c','src/startup_files.c','src/startup_service.c',
+        'src/platform/zr_c110/menu.c','src/platform/z63_c201/menu.c','src/startup.c','src/startup_files.c','src/startup_service.c',
         'src/platform/zr_c110/demo_worker.c','src/platform/zr_c110/capture_menu.c',
         'src/platform/zr_c110/capture_hooks.c','src/platform/zr_c110/capture_quick.c',
         'src/platform/zr_c110/services.c','src/platform/zr_c110/text.c',
-        'src/platform/zr_c110/startup_files.c','src/platform/z9_c532/startup_files.c',
+        'src/platform/zr_c110/startup_files.c','src/platform/z9_c532/startup_files.c','src/platform/z63_c201/startup_files.c',
         'src/platform/zr_c110/event_trace.c','src/platform/zr_c110/event_trace_native.c',
         'src/platform/zr_c110/sensor_trace.c','src/platform/zr_c110/sensor_trace_native.c',
         'src/platform/zr_c110/frame_debug.c','src/platform/zr_c110/display.c',
@@ -59,6 +59,7 @@ def native_optimization(source):
         'src/debug.c','src/observation.c','src/settings.c',
         'src/platform/zr_c110/rtos_shell.c','src/platform/zr_c110/rtos_debug.c',
         'src/platform/zr_c110/ptp.c','src/platform/zr_c110/usb_debug.c',
+        'src/platform/z63_c201/ptp.c','src/platform/z63_c201/usb_debug.c','src/platform/z63_c201/services.c',
         'src/native_nor_redirect.c','src/native_nor.c','src/native_nor_cpu.c',
         'src/native_rtos.c','src/native_linux.c','src/native_rtos_monitor.c',
         'src/hooks.c','src/module.c','src/services.c','src/module_bus.c',
@@ -256,6 +257,101 @@ PROFILES={
     rtos=(0x40c05714,'fx_z9_rtos_printf','fx_z9_rtos_original_printf')),
    native_namespace=dict(root=0xa032d5de8,navigate=0x403afa44,apply=0x403adbac,prefix='fx_z9',
     image='z9-core.main',code='core.bin')),
+  abi_evidence=['docs/porting.md','host/verify_platform_build.py','host/verify_native_namespace.py']),
+ 'z63-c201':dict(model='Nikon Z6III',version='C 2.01',bytes=88830367,
+  nor_layout_offset=0x5464268,
+  ddr_range=(0xa00000000,0xa40000000),
+  sha256='d78e4d0358f550d9f3a3a9da3a8beee314a3b90de8bcc13117e029f7821cf252',
+  module_identity='d78e4d0358f550d9f3a3a9da3a8beee314a3b90de8bcc13117e029f7821cf252',
+  functions={'rtos.memory.allocate':0x40d32d00,'rtos.task.create':0x4018afb8,'rtos.task.resume':0x4018b53c,'rtos.task.delay':0x4018ddc8,
+   'camera.card.open':0x402e61e0,'camera.card.read':0x402e63b0,'camera.card.close':0x402e6240,
+   'camera.card.seek64':0x402e65d8,
+   'camera.menu.page.get':0x403edb18,'camera.menu.text.get':0x40339f30,
+   'camera.ui.editor.init':0x4063cc9c,'camera.ui.editor.read':0x4063f0b8,
+   'camera.ui.editor.insert-byte':0x40640a1c,'camera.ui.editor.delete-byte':0x4063f230,'camera.ui.editor.hit':0x40640c68,
+   'camera.ui.text.measure':0x4032a814,'camera.ui.text.align':0x404056b0,
+   'camera.ui.bounds.get':0x4032a6fc,'camera.ui.bounds.set':0x4032a6a0,
+   'camera.card.directory.open':0x402e695c,'camera.card.directory.next':0x402e6a0c,
+   'camera.card.directory.close':0x402e6a5c,'camera.card.rename':0x402e66ec,'camera.card.write':0x402e6474,
+   'rtos.memory.release':0x40d32d40,
+   'rtos.mmu.map':0x40170194,'rtos.mmu.unmap':0x401701c8,'rtos.mmu.protect':0x40170138,
+   'rtos.mmu.context.map':0x40174ccc,'rtos.mmu.context.unmap':0x401744c0,
+   'rtos.mmu.context.protect':0x401752f4,'rtos.mmu.context.walk':0x40174744,
+   'rtos.mmu.context.translate':0x401751dc,'rtos.mmu.context.attributes':0x40175248,
+   'rtos.mmu.translate':0x40170498,'rtos.mmu.attributes':0x401706ac,'rtos.mmu.mapped':0x40170678,'rtos.mmu.invalidate':0x4017077c,
+   'rtos.mmu.invalidate-all':0x401707c8,
+   'rtos.irq.register':0x4016d97c,'rtos.irq.register-affinity':0x4016d99c,'rtos.irq.unregister':0x4016d9bc,
+   'rtos.irq.disable':0x4016da34,'rtos.irq.enable':0x4016da4c,'rtos.irq.status':0x4016da64,
+   'rtos.irq.priority-levels':0x4016dad4,'rtos.irq.limit':0x4016db04,
+   'rtos.irq.priority.get':0x4016db1c,'rtos.irq.priority.set':0x4016db98,
+   'rtos.irq.trigger.get':0x4016dbb8,'rtos.irq.trigger.set':0x4016dc20,
+   'rtos.irq.pending.set':0x4016dcbc,'rtos.irq.pending.clear':0x4016dc70,'rtos.irq.pending.is-set':0x4016dd08,
+   'rtos.irq.affinity.set':0x4016de38,'rtos.irq.affinity.get':0x4016de90,
+   'rtos.mutex.create':0x40185064,'rtos.mutex.delete':0x40185250,
+   'rtos.mutex.lock':0x401854ac,'rtos.mutex.try-lock':0x40185788,
+   'rtos.mutex.lock-timeout':0x40185974,'rtos.mutex.unlock':0x40185d18,
+   'rtos.spinlock.init':0x40176b50,'rtos.spinlock.try-lock':0x40176c18,'rtos.spinlock.unlock':0x40176cc0,
+   'rtos.semaphore.create':0x40186594,'rtos.semaphore.delete':0x40186768,
+   'rtos.semaphore.signal':0x40186924,'rtos.semaphore.signal-irq':0x40186b18,
+   'rtos.semaphore.wait':0x40186cf8,'rtos.semaphore.poll':0x40186e8c,
+   'rtos.semaphore.wait-timeout':0x40186fac,
+   'rtos.context.is-irq':0x40189440,'rtos.event.create':0x4017fc44,'rtos.event.delete':0x4017fe08,
+   'rtos.event.set':0x4017ffc4,'rtos.event.set-irq':0x40180184,
+   'rtos.event.clear-keep':0x40180344,'rtos.event.clear-keep-irq':0x4018045c,'rtos.event.wait':0x401809e8},
+  tables={'camera.ui.editor.template':(0xa029140d0,96),'rtos.irq.controller':(0xa04ed3b38,0x2338),'rtos.mmu.context':(0xa04edb048,0x58),'camera.menu.page-roots':(0xa03420d50,56),'camera.locale.font-root':(0xa0305f980,8),'camera.sensor.table-pointer':(0xa04ce57f0,8)},
+  native_pages=dict(first=85523376,stop=0x712,kinds={2:1480,0:3,3:144,5:182}),
+  port=dict(
+   HEAP_ALLOCATE=0x40d32d00,HEAP_RELEASE=0x40d32d40,
+   TASK_CREATE=0x4018afb8,TASK_RESUME=0x4018b53c,TASK_DELAY=0x4018ddc8,
+   CARD_OPEN=0x402e61e0,CARD_READ=0x402e63b0,CARD_WRITE=0x402e6474,
+   CARD_CLOSE=0x402e6240,CARD_UNLINK=0x402e673c,
+   CARD_DIR_OPEN=0x402e695c,CARD_DIR_NEXT=0x402e6a0c,CARD_DIR_CLOSE=0x402e6a5c,
+   EVT_CREATE_2ND=1,EVT_INIT_2ND=6,EVT_SHUTDOWN=8,EVT_SHUTDOWN_CANCEL=9,
+   EVT_ALL_APP_READY=18,EVT_APP_READY_SYNC=19,EVT_APP_READY=20,EVT_CARD_MOUNT=25,
+   SETUP_PAGE_ID=690,SETUP_DESCRIPTOR=0xa028d5590,SETUP_HEADER=0x43e2a5e0,
+   SETUP_ROWS=0x43e2a6f0,SETUP_EVENTS=0x43e2af88,
+   SETUP_STOCK_ROW_COUNT=50,SETUP_TEMPLATE_ROW_INDEX=47,
+   SETUP_FIRST_TEXT_ID=651,SETUP_TEMPLATE_TEXT_ID=912,
+   STOCK_TEXT_COUNT=3285,STOCK_LANGUAGE_COUNT=29,
+   PAGE_ROOTS=0xa03420d50,TEXT_COUNT_ADDR=0xa02822854,LOCALE_INDEX_ADDR=0,
+   TEXT_POOL_ROOT=0xa0305f978,FONT_MAP_ROOT=0xa0305f980,
+   TEXT_OFFSETS_ROOT=0xa0305f988,TEXT_ATTR_ROOT=0xa0305f990,
+   MENU_NAV_TABLE=0x43e5c558,MENU_STAY_SELECTOR=0x712,MENU_BACK_SELECTOR=0x713,
+   MENU_BACK_CALLBACK=0,MENU_NAVIGATE_GROUP=0x403be714,
+   GUI_MUTEX=0xa03427f40,GUI_LOCK_FN=0x40d328b8,GUI_UNLOCK_FN=0x40d32864,
+   GUI_CURRENT_PAGE=0x403ee214,GUI_FIND_ROW=0x40331b28,GUI_ROW_CHILD=0x4032b8bc,
+   GUI_MARK_DIRTY=0x40405478,GUI_COMPOSITOR_SUBMIT=0x40403ad0,GUI_COMPOSITOR_CTX=0x40403a6c,
+   GUI_VALUE_CHILD_ID=0x4dc0,GUI_ARROW_CHILD_ID=0x4dc1,GUI_TITLE_CHILD_ID=0x4dc6,
+   GUI_ROW_STRIDE=0x1c0,GUI_VALUE_STRIDE=0x118,
+   FONT_LOCK_FN=0x402ee264,FONT_UNLOCK_FN=0x402ee278,FONT_ENGINE_PTR=0xa02fc0d68,
+   FONT_SELECT_FN=0x408d0f30,FONT_PREPARE_FN=0x408d0460,
+   FONT_FALLBACK_DATA=0x42e40d06,FONT_FALLBACK_BYTES=170765,
+   FONT_MEASURE_FN=0x408dbcc8,FONT_SET_LAYOUT_FN=0x408db454),
+  zplugin=dict(vendor='Nikon',model='Z6III',firmware=(2<<16)|1,region='nor-eg',region_id=1,
+   base=0x160000,unit_bytes=0x20000,name='z6iii-fenestra-c201.zplugin',loader_name='z6iii-fenestra-c201-loader.zplugin'),
+  ptp_identity=(('Z 6_3','Z6_3','Z6III'),('2.01','V2.01')),
+  card_boot_hooks=(0x40908e94,0x4090cbb4,0x4090cb54),
+  card_capacity=dict(
+   chain=[(0x402e6ae8,0x40908df8),(0x40908e1c,0x40908e7c),(0x40908eb4,0x40909220)],
+   loop=0x40909270,error=0x40908edc),
+  capture_provider=None,
+  build=dict(
+   builder='build_z63_core.py',candidate_file='z63-core.main',candidate_sha_key='candidate_sha256',
+   elf_file='core.elf',bin_file='core.bin',
+   debug_identity_header='z63_debug_identity.h',debug_identity_symbol='fx_z63_debug_build',
+   supports_native_capture=False,supports_trace_hooks=False,
+   capture_trampolines_module=None,card_port_attach='fx_z63_card_port_attach',
+   record_identity=630201,
+   verify_mode='standard-core',
+   core_hooks=dict(
+    base={0x403edb18:'fx_z63_menu_page',0x40339f30:'fx_z63_menu_text',
+          0x40d66ef0:'fx_z63_system_dispatch',0x403c0464:'fx_z63_menu_navigate'},
+    ptp={0x40830ce4:('fx_z63_ptp_lookup','fx_z63_ptp_original_lookup'),
+         0x4082f8dc:('fx_z63_ptp_session','fx_z63_ptp_original_session'),
+         0x40363bb4:('fx_z63_ptp_operations','fx_z63_ptp_original_operations')},
+    rtos=(0x40c05344,'fx_z63_rtos_printf','fx_z63_rtos_original_printf')),
+   native_namespace=dict(root=0xa03420d50,navigate=0x403c0464,apply=0x403be714,prefix='fx_z63',
+    image='z63-core.main',code='core.bin')),
   abi_evidence=['docs/porting.md','host/verify_platform_build.py','host/verify_native_namespace.py'])}
 
 REQUIRED_BUILD_DESCRIPTOR_KEYS=(
@@ -305,7 +401,7 @@ def validate_target_descriptors(profiles=None)->dict:
 # Independently observed original dispatcher ABI. These are mid-function
 # instruction windows, never exported as callable named bindings. The source
 # page is x20; selected 32-byte event is x22; x0 is NOT a page argument.
-UI_CONDITION_ABI = {'zr-c110': (1079156136, 168, 'd268b51081f7f0a1103a87522470a16cc7601cdcdda0dbbcd35dfcfa5792f4bc'), 'z9-c532': (1078993640, 168, '8731d7c78c916f02977eaaf3f9327f3f1484df5f58adc81465938dccc4f7a3c8')}
+UI_CONDITION_ABI = {'zr-c110': (1079156136, 168, 'd268b51081f7f0a1103a87522470a16cc7601cdcdda0dbbcd35dfcfa5792f4bc'), 'z9-c532': (1078993640, 168, '8731d7c78c916f02977eaaf3f9327f3f1484df5f58adc81465938dccc4f7a3c8'), 'z63-c201': (0x4052ad38, 168, '89d45641034ffe76d420df6ca4f0dc28ca33d4c5da77f8dcacc4a21fb774b3d8')}
 
 def verify_ui_condition_abi(target,data):
     if target not in UI_CONDITION_ABI:raise ValueError('unknown native condition ABI')
@@ -356,8 +452,8 @@ def verify_card_capacity(target,data):
         if displacement&(1<<25):displacement-=1<<26
         if word>>26!=0x25 or address+4*displacement!=destination:
             raise ValueError('original file allocation chain differs')
-    # CMP X21,#30 / B.LO loop; MOV W21,#0x901 / MOVK W21,#0x8000,LSL#16.
-    if struct.unpack_from('<II',data,loop-BASE)!=(0xf1007abf,0x54ffff43):raise ValueError('original FCB limit differs')
+    # CMP X21,#30 / B.LO (or B.NE) loop; MOV W21,#0x901 / MOVK W21,#0x8000,LSL#16.
+    if struct.unpack_from('<II',data,loop-BASE) not in ((0xf1007abf,0x54ffff43),(0xf1007abf,0x54ffff41)):raise ValueError('original FCB limit differs')
     if struct.unpack_from('<II',data,error-BASE)!=(0x52812035,0x72b00015):raise ValueError('original FCB exhaustion code differs')
     return dict(name='camera.card.streams.a',limit=30,exhausted='0x80000901',
         call_chain=[dict(call=hex(a),target=hex(b)) for a,b in chain],loop=hex(loop),error=hex(error),

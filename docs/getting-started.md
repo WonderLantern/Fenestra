@@ -4,7 +4,7 @@
 
 - **Install a release on camera**: use **[AnyZCam](https://github.com/AnyZcam)** (**ZFlashKit** GUI or **ZFlashCli** CLI) to install the target's `.zplugin` file (`*-loader.zplugin` recommended, or standalone embedded `*.zplugin`) and copy `FENESTRA/` to your memory card. Neither Python, LLVM, nor keys are required to install prebuilt `.zplugin` deliverables. If upgrading from any pre-v1.0 `FNB1` or pre-release draft `FNB2`/`loader_abi = 2` loader, flash the finalized v1.0 `FNB3+FPI1` (`loader_abi = 3`) `*-loader.zplugin` together with the updated `BOOT.BIN` and `PORTS/P_<TAG6>.BIN` — card-only updates apply across builds sharing the finalized v1.0 `FNB3+FPI1` contract (whose extensible `24..256 B` header, `16 MiB` PIE DDR loading, and semantic `FxCorePort` v2 ABI decoupling allow future `1.x` Core updates without NOR re-flashing or Port rebuilds). Note also that v1.0 uses strict `8.3` per-firmware startup journals (`B_<TAG6>.FLG`, `S_<TAG6>.0/1`) rather than pre-v1.0 `BOOT.FLAG`/`STARTUP.0/1`, so upgrading from legacy `main` starts clean with `Enable: Off` (legacy files may be deleted). See [AnyZCam installation and `.zplugin` deliverables](anyzcam.md).
 - **Build AnyZCam deliverables from source**: install Python 3.11+, LLVM (`clang`, `ld.lld`, `llvm-objcopy`, `llvm-nm`), and `requirements.txt`, and supply the unencrypted stock `MAIN`/`EG` application image or a `128 MiB` `P0` SPI NOR dump (for example from `ZFlashCli dump P0`). **No firmware repacking and no secret keys are required.**
-- **Develop `.wlm` modules**: install Python 3.11+ and LLVM. Original firmware images and keys are not required. Build target-pinned modules with `--target zr-c110` / `--target z9-c532`, or cross-camera portable EL0 modules with `--portable`.
+- **Develop `.wlm` modules**: install Python 3.11+ and LLVM. Original firmware images and keys are not required. Build target-pinned modules with `--target zr-c110` / `--target z9-c532` / `--target z63-c201`, or cross-camera portable EL0 modules with `--portable`.
 
 ## 2. Prepare a workspace
 
@@ -34,14 +34,15 @@ Build all `.zplugin` installers and the shared multi-camera `card/FENESTRA/` dir
 python fenestra.py dist \
   --firmware zr-c110=inputs/zr-c110-main.bin \
   --firmware z9-c532=inputs/z9-c532-main.bin \
+  --firmware z63-c201=inputs/eg2010_0201i0.bi \
   --output build/dist
 ```
 
 `build/dist` must not already exist. The packager builds inside a sibling temporary staging directory and publishes atomically only after every target and `manifest.json` succeed (deleting the staging directory on any failure so no partial bundle is left behind). It verifies each stock input's complete SHA-256, checks 24-bit `<TAG6>` uniqueness across profiles, compiles and verifies the card-boot loaders, the single shared `FNB3` `BOOT.BIN` Core, per-camera `PORTS/P_<TAG6>.BIN` Ports, and standalone embedded cores, replay-verifies every `.zplugin` against the stock image, and writes:
 
-- `build/dist/plugins/zr-fenestra-c110-loader.zplugin` and `z9-fenestra-c532-loader.zplugin` (recommended card-boot hooks)
-- `build/dist/plugins/zr-fenestra-c110.zplugin` and `z9-fenestra-c532.zplugin` (standalone embedded builds; omit with `--no-embedded`)
-- `build/dist/card/FENESTRA/` (single shared `BOOT.BIN`, plus `PORTS/P_606D61.BIN` and `PORTS/P_6380DE.BIN`)
+- `build/dist/plugins/zr-fenestra-c110-loader.zplugin`, `z9-fenestra-c532-loader.zplugin`, and `z6iii-fenestra-c201-loader.zplugin` (recommended card-boot hooks)
+- `build/dist/plugins/zr-fenestra-c110.zplugin`, `z9-fenestra-c532.zplugin`, and `z6iii-fenestra-c201.zplugin` (standalone embedded builds; omit with `--no-embedded`)
+- `build/dist/card/FENESTRA/` (single shared `BOOT.BIN`, plus `PORTS/P_606D61.BIN`, `PORTS/P_6380DE.BIN`, and `PORTS/P_D78E4D.BIN`)
 - `build/dist/manifest.json` (records `requires_card_files`, full `fenestra_install_files`, and per-target `arena_budget` sizes & headroom)
 
 ## 4. Build individual targets
@@ -100,7 +101,7 @@ Place `.wlm` modules (keep stems `<= 8` chars for FAT32 cards; FAT32 SFN-mangled
 
 | Failure | Action |
 | --- | --- |
-| Wrong original firmware length or identity | Supply an unencrypted stock `MAIN`/`EG` image (`88,157,349` B for `zr-c110`, `81,823,629` B for `z9-c532`) or a `128 MiB` `P0` SPI NOR dump matching the exact target firmware version. |
+| Wrong original firmware length or identity | Supply an unencrypted stock `MAIN`/`EG` image (`88,157,349` B for `zr-c110`, `81,823,629` B for `z9-c532`, `88,830,367` B for `z63-c201`) or a `128 MiB` `P0` SPI NOR dump matching the exact target firmware version. |
 | AnyZCam `SAPPLED.BIN` does not boot | Confirm the card uses an MBR partition table (`<= 2 TB`, FAT32/exFAT), is in Slot 1, and (on Z9/Z8/Z6III/ZR) is CFexpress 2.0 (PCIe 3.0) rather than CFexpress 4.0 or 4 TB. |
 | LLVM tool not found | Put `clang`, `ld.lld`, `llvm-objcopy`, and `llvm-nm` from the same LLVM installation on `PATH`. |
 | Output directory already exists | Choose a new subdirectory beneath `build/`. |

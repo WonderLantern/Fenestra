@@ -86,6 +86,50 @@ PROFILES = {
             (0x4118b754, 0x4118b7b0),
         ),
     ),
+    'z63-c201': dict(
+        mmu_unmap=0x401744c0,
+        mmu_map=0x40174ccc,
+        mmu_protect=0x401752f4,
+        mmu_translate=0x401751dc,
+        mmu_attributes=0x40175248,
+        mmu_attributes_err_off=0x8c,
+        mmu_invalidate=0x401707c8,
+        spin_init=0x40176b50,
+        spin_try=0x40176c18,
+        spin_try_offs=(0x50, 0x64, 0x84, 0xa4),
+        spin_unlock=0x40176cc0,
+        spin_unlock_offs=(0x08, 0x0c, 0x20, 0x34, 0x50),
+        spin_unlock_alt=True,
+        mutex=0xa03054d58,
+        callback=0xa03054d50,
+        event=0xa03054d44,
+        mutex_lock=0x401854ac,
+        mutex_try_lock=0x40185788,
+        mutex_unlock=0x40185d18,
+        event_wait=0x40180574,
+        event_set=0x4017ffc4,
+        event_set_irq=0x40180184,
+        event_clear=0x40180344,
+        event_clear_irq=0x4018045c,
+        is_irq=0x40189440,
+        post=0x40ca831c,
+        clear=0x40ca835c,
+        callback_wrapper=0x40ca8660,
+        worker=0x40ca86fc,
+        worker_callback_branch=0x40ca89f0,
+        worker_cache_fn=0x40d32254,
+        irq_disable=0x40c0a0dc,
+        irq_enable=0x40c0a108,
+        peer_park_end=0x40ca8c00,
+        alloc=0x40d32d00,
+        free=0x40d32d40,
+        cw_layout='z63',
+        extra_protected=(
+            (0x416691a0, 0x416692b0),
+            (0x41188a64, 0x41188ab0),
+            (0x40c001ec, 0x40c00204),
+        ),
+    ),
 }
 
 
@@ -144,7 +188,7 @@ def verify_nor_cpu(target, data):
     insn(p['mmu_translate'], 'sub', 'sp, sp, #0x30')
     insn(p['mmu_translate'] + 0x58, 'mov', 'w0, #-0x1a')
     insn(p['mmu_attributes'], 'sub', 'sp, sp, #0x20')
-    insn(p['mmu_attributes'] + 0x9c, 'mov', 'w0, #-0x1a')
+    insn(p['mmu_attributes'] + p.get('mmu_attributes_err_off', 0x9c), 'mov', 'w0, #-0x1a')
     for off, (m, o) in ((0, ('dsb', 'sy')), (4, ('tlbi', 'vmalle1is')), (8, ('dsb', 'sy')),
                         (12, ('isb', '')), (16, ('ret', ''))):
         insn(p['mmu_invalidate'] + off, m, o)
@@ -155,40 +199,67 @@ def verify_nor_cpu(target, data):
     insn(p['spin_init'] + 0xc, 'str', 'd0, [x0]')
     insn(p['spin_init'] + 0x24, 'ret', '')
 
+    ldxr_o, stxr_o, err_o, ret_o = p.get('spin_try_offs', (0x4c, 0x60, 0x80, 0xa0))
     insn(p['spin_try'] + 0x4, 'mrs', 'x9, daif')
     insn(p['spin_try'] + 0x8, 'msr', 'daifset, #2')
     insn(p['spin_try'] + 0xc, 'mrs', 'x8, mpidr_el1')
     insn(p['spin_try'] + 0x10, 'ldr', 'w10, [x0]')
     insn(p['spin_try'] + 0x24, 'add', 'w8, w8, #1')
-    insn(p['spin_try'] + 0x4c, 'ldxr', 'w1, [x0]')
-    insn(p['spin_try'] + 0x60, 'stxr', 'w3, w8, [x0]')
-    insn(p['spin_try'] + 0x80, 'mov', 'w8, #-0x3f1')
-    insn(p['spin_try'] + 0xa0, 'ret', '')
+    insn(p['spin_try'] + ldxr_o, 'ldxr', 'w1, [x0]')
+    insn(p['spin_try'] + stxr_o, 'stxr', 'w3, w8, [x0]')
+    insn(p['spin_try'] + err_o, 'mov', 'w8, #-0x3f1')
+    insn(p['spin_try'] + ret_o, 'ret', '')
 
-    insn(p['spin_unlock'] + 0x8, 'mrs', 'x9, mpidr_el1')
-    insn(p['spin_unlock'] + 0xc, 'ldr', 'w10, [x8]')
-    insn(p['spin_unlock'] + 0x20, 'subs', 'w9, w9, #1')
-    insn(p['spin_unlock'] + 0x34, 'mov', 'w0, #0xff')
-    insn(p['spin_unlock'] + 0x50, 'ret', '')
+    u_mpidr, u_ldr, u_subs, u_free, u_ret = p.get('spin_unlock_offs', (0x08, 0x0c, 0x20, 0x34, 0x50))
+    if p.get('spin_unlock_alt'):
+        insn(p['spin_unlock'] + 0x04, 'mrs', 'x9, mpidr_el1')
+        insn(p['spin_unlock'] + 0x08, 'ldr', 'w10, [x0]')
+        insn(p['spin_unlock'] + 0x20, 'subs', 'w9, w9, #1')
+        insn(p['spin_unlock'] + 0x34, 'mov', 'w0, #0xff')
+        insn(p['spin_unlock'] + 0x50, 'ret', '')
+    else:
+        insn(p['spin_unlock'] + u_mpidr, 'mrs', 'x9, mpidr_el1')
+        insn(p['spin_unlock'] + u_ldr, 'ldr', 'w10, [x8]')
+        insn(p['spin_unlock'] + u_subs, 'subs', 'w9, w9, #1')
+        insn(p['spin_unlock'] + u_free, 'mov', 'w0, #0xff')
+        insn(p['spin_unlock'] + u_ret, 'ret', '')
 
     # 3. Verify NOR callback wrapper (and its stock store-before-lock race).
     cw = p['callback_wrapper']
-    insn(cw, 'str', 'x20, [sp, #-0x20]!')
-    insn(cw + 4, 'stp', 'x19, x30, [sp, #0x10]')
-    mov64((cw + 0x08, cw + 0x10, cw + 0x14, cw + 0x18), p['mutex'], 19)
-    mov64((cw + 0x1c, cw + 0x20, cw + 0x24, cw + 0x2c), p['callback'], 9)
-    insn(cw + 0x30, 'str', 'x0, [x9]')  # Stock store BEFORE mutex_lock!
-    branch(cw + 0x38, p['mutex_lock'], True)
-    mov64((cw + 0x3c, cw + 0x40, cw + 0x44, cw + 0x48), p['event'], 20)
-    insn(cw + 0x4c, 'mov', 'w1, #0x4000')
-    branch(cw + 0x54, p['post'], True)
-    insn(cw + 0x5c, 'mov', 'w1, #0x8000')
-    insn(cw + 0x60, 'mov', 'w2, #1')
-    branch(cw + 0x68, p['event_wait'], True)
-    insn(cw + 0x70, 'mov', 'w1, #0x8000')
-    branch(cw + 0x74, p['clear'], True)
-    branch(cw + 0x7c, p['mutex_unlock'], True)
-    insn(cw + 0x88, 'ret', '')
+    if p.get('cw_layout') == 'z63':
+        insn(cw, 'str', 'x30, [sp, #-0x20]!')
+        insn(cw + 4, 'stp', 'x20, x19, [sp, #0x10]')
+        mov64((cw + 0x08, cw + 0x10, cw + 0x18, cw + 0x20), p['mutex'], 19)
+        mov64((cw + 0x0c, cw + 0x14, cw + 0x1c, cw + 0x24), p['callback'], 9)
+        insn(cw + 0x30, 'str', 'x0, [x9]')  # Stock store BEFORE mutex_lock!
+        branch(cw + 0x38, p['mutex_lock'], True)
+        mov64((cw + 0x3c, cw + 0x44, cw + 0x48, cw + 0x4c), p['event'], 20)
+        insn(cw + 0x40, 'mov', 'w1, #0x4000')
+        branch(cw + 0x54, p['post'], True)
+        insn(cw + 0x60, 'mov', 'w1, #0x8000')
+        insn(cw + 0x64, 'mov', 'w2, #1')
+        branch(cw + 0x68, p['event_wait'], True)
+        insn(cw + 0x70, 'mov', 'w1, #0x8000')
+        branch(cw + 0x74, p['clear'], True)
+        branch(cw + 0x7c, p['mutex_unlock'], True)
+        insn(cw + 0x88, 'ret', '')
+    else:
+        insn(cw, 'str', 'x20, [sp, #-0x20]!')
+        insn(cw + 4, 'stp', 'x19, x30, [sp, #0x10]')
+        mov64((cw + 0x08, cw + 0x10, cw + 0x14, cw + 0x18), p['mutex'], 19)
+        mov64((cw + 0x1c, cw + 0x20, cw + 0x24, cw + 0x2c), p['callback'], 9)
+        insn(cw + 0x30, 'str', 'x0, [x9]')  # Stock store BEFORE mutex_lock!
+        branch(cw + 0x38, p['mutex_lock'], True)
+        mov64((cw + 0x3c, cw + 0x40, cw + 0x44, cw + 0x48), p['event'], 20)
+        insn(cw + 0x4c, 'mov', 'w1, #0x4000')
+        branch(cw + 0x54, p['post'], True)
+        insn(cw + 0x5c, 'mov', 'w1, #0x8000')
+        insn(cw + 0x60, 'mov', 'w2, #1')
+        branch(cw + 0x68, p['event_wait'], True)
+        insn(cw + 0x70, 'mov', 'w1, #0x8000')
+        branch(cw + 0x74, p['clear'], True)
+        branch(cw + 0x7c, p['mutex_unlock'], True)
+        insn(cw + 0x88, 'ret', '')
 
     # 4. Verify post/clear helpers tail-call RTOS event primitives.
     branch(p['post'] + 0x10, p['is_irq'], True)
@@ -207,7 +278,7 @@ def verify_nor_cpu(target, data):
     insn(cb + 0x14, 'ldr', 'x8, [x8]')
     insn(cb + 0x1c, 'blr', 'x8')
     branch(cb + 0x20, p['irq_enable'], True)
-    insn(p['irq_disable'] + 0x4, 'msr', 'daifset, #2')
+    insn(p['irq_disable'] + (0x8 if p.get('cw_layout') == 'z63' else 0x4), 'msr', 'daifset, #2')
     insn(p['irq_enable'] + 0x0, 'msr', 'daifclr, #2')
 
     # 6. Collect all coordinator/worker/allocator ranges that XIP must never overwrite.
@@ -217,7 +288,7 @@ def verify_nor_cpu(target, data):
         (p['irq_disable'], p['irq_enable'] + 0x10),
         (p['worker_cache_fn'], p['worker_cache_fn'] + 0x80),
         (p['alloc'], p['free'] + 0x100),
-        (p['thunk_cache_1'], p['thunk_cache_2'] + 0x20),
+        *([(p['thunk_cache_1'], p['thunk_cache_2'] + 0x20)] if 'thunk_cache_1' in p else []),
         *p.get('extra_protected', ()),
     ]
     protected = merge_ranges(raw_ranges)

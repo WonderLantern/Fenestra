@@ -47,6 +47,26 @@ SPECS = {
         erase_block_sig='ff0301d1f41300f9f37b03a9f303002a',
         block_ids=(0x07, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x4b, 0x4f, 0x53),
     ),
+    'z63-c201': dict(
+        block_table=0x440be158,
+        block_table_count=0x85,
+        write_schema_site=0x40d72e14,
+        write_schema_before='ff8302d1',
+        write_schema_sig='ff8302d1fe3b00f9f65708a9f44f09a9',
+        read_schema_site=0x40d72d30,
+        read_schema_before='ff4302d1',
+        read_schema_sig='ff4302d1fe3300f9f65707a9f44f08a9',
+        write_block_site=0x40d7294c,
+        write_block_before='ff4302d1',
+        write_block_sig='ff4302d1fe3300f9f65707a9f44f08a9',
+        read_block_site=0x40d72b00,
+        read_block_before='fe0f1cf8',
+        read_block_sig='fe0f1cf8f85f01a9f65702a9f44f03a9',
+        erase_block_site=0x40d72ee4,
+        erase_block_before='ff0301d1',
+        erase_block_sig='ff0301d1fe1300f9f44f03a908040051',
+        block_ids=(0x07, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x4c, 0x4f, 0x54, 0x56, 0x58),
+    ),
 }
 
 

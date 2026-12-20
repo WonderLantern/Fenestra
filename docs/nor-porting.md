@@ -82,8 +82,8 @@ independently checked against the complete pinned application image:
    tail-call original `copy_submit` with zero allocation; intersecting linear
    transfers run a two-phase preflight (verifying descriptor alignment,
    `d[14..17] == 0`, physical destination contiguity via `copy_xlate`, and
-   1 GiB physical DDR destination windows — cached `[0xa00000000, 0xa40000000)`
-   and uncached `[0x880000000, 0x8c0000000)`) before issuing chunk 0, split
+   physical DDR destination windows — cached 1 GiB `[0xa00000000, 0xa40000000)`
+   and uncached 2 GiB `[0x840000000, 0x8c0000000)`) before issuing chunk 0, split
    across original NOR spans and PoC-cleaned DDR RAM chunks with automatic
    beat-width downgrade on unaligned sub-chunks, and pin `active_copiers` so
    retired `FxNorSpanTable` / replaced `active_raw` buffers are freed only

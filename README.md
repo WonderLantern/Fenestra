@@ -18,6 +18,7 @@ USB Debugging is designed to provide authorized entities with full access to the
 | --- | --- | --- | --- |
 | `zr-c110` | Nikon ZR C1.10 | Core, card-boot loader/Port, SDK, `.nor` overlays, Safe Format, `DataService` NVM guard, native menus, and decoupled PTP debugging | `zr-fenestra-c110-loader.zplugin` + shared `FENESTRA/BOOT.BIN` + `PORTS/P_606D61.BIN`, `zr-fenestra-c110.zplugin` |
 | `z9-c532` | Nikon Z9 C5.32 | Core, card-boot loader/Port, SDK, `.nor` overlays, Safe Format, `DataService` NVM guard, native menus, and decoupled PTP debugging | `z9-fenestra-c532-loader.zplugin` + shared `FENESTRA/BOOT.BIN` + `PORTS/P_6380DE.BIN`, `z9-fenestra-c532.zplugin` |
+| `z63-c201` | Nikon Z6III C2.01 | Core, card-boot loader/Port, SDK, `.nor` overlays, Safe Format, `DataService` NVM guard, native menus, and decoupled PTP debugging | `z6iii-fenestra-c201-loader.zplugin` + shared `FENESTRA/BOOT.BIN` + `PORTS/P_D78E4D.BIN`, `z6iii-fenestra-c201.zplugin` |
 
 Other firmware versions require their own validated profiles. Full physical-device hardware qualification is ongoing across camera subsystems. Fenestra `Enable` (boot-time module activation) defaults to `Off`; existing card settings remain effective, `Settings` (`Virtual` / `Volatile` / `Clearing` / `Cleared` / `Normal` in card-boot mode) reports live Card-Backed Virtual NVM status alongside `Clear virtual NVM`, and `USB Debug` can be toggled independently while modules are inactive or in `Safe mode`. See [AnyZCam installation and `.zplugin` deliverables](docs/anyzcam.md) for the Card-boot vs. Standalone Embedded feature comparison (`Safe format` and `DataService` NVM guard are Card-boot features).
 
@@ -25,8 +26,8 @@ Other firmware versions require their own validated profiles. Full physical-devi
 
 Fenestra installs via **[AnyZCam](https://github.com/AnyZcam)** ([ZFlashKit](https://github.com/AnyZcam/ZFlashKit) GUI or [ZFlashCli](https://github.com/AnyZcam/ZFlashCli) CLI), which flashes verified SAPLUGIN `.zplugin` diffs directly to the application NOR partition (`PATCH_EG`) and maintains an automatic NAND rollback journal (`Revert`).
 
-1. Install `zr-fenestra-c110-loader.zplugin` or `z9-fenestra-c532-loader.zplugin` onto the camera with **ZFlashKit** or **ZFlashCli** (or install the standalone embedded `*-fenestra-*.zplugin`).
-2. Copy the `FENESTRA/` folder (single shared `BOOT.BIN`, per-firmware `PORTS/P_<TAG6>.BIN`, and any `.wlm` / `.nor` modules) to the root of your **slot 0 (`"A:"`, primary slot)** memory card (exFAT or FAT32). One shared memory card supports both ZR C1.10 and Z9 C5.32 simultaneously; Fenestra boots exclusively from slot 0 (`"A:"`) without scanning slot 1 (`"B:"`), while ordinary dual-card shooting and explicit `"B:"` I/O remain unaffected.
+1. Install `zr-fenestra-c110-loader.zplugin`, `z9-fenestra-c532-loader.zplugin`, or `z6iii-fenestra-c201-loader.zplugin` onto the camera with **ZFlashKit** or **ZFlashCli** (or install the standalone embedded `*-fenestra-*.zplugin`).
+2. Copy the `FENESTRA/` folder (single shared `BOOT.BIN`, per-firmware `PORTS/P_<TAG6>.BIN`, and any `.wlm` / `.nor` modules) to the root of your **slot 0 (`"A:"`, primary slot)** memory card (exFAT or FAT32). One shared memory card supports ZR C1.10, Z9 C5.32, and Z6III C2.01 simultaneously; Fenestra boots exclusively from slot 0 (`"A:"`) without scanning slot 1 (`"B:"`), while ordinary dual-card shooting and explicit `"B:"` I/O remain unaffected.
 
 To build the complete AnyZCam deliverable bundle locally from unencrypted stock `MAIN`/`EG` images or `128 MiB` `P0` NOR dumps (for example from `ZFlashCli dump P0`) with **zero keys**:
 
@@ -34,6 +35,7 @@ To build the complete AnyZCam deliverable bundle locally from unencrypted stock 
 python fenestra.py dist \
   --firmware zr-c110=inputs/zr-c110-main.bin \
   --firmware z9-c532=inputs/z9-c532-main.bin \
+  --firmware z63-c201=inputs/eg2010_0201i0.bi \
   --output build/dist
 ```
 

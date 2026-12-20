@@ -58,10 +58,13 @@ int main(void) {
 
     const uint32_t zr_ids[] = { 0x03u, 0x08u, 0x0eu, 0x0fu, 0x10u, 0x11u, 0x12u, 0x4eu, 0x51u, 0x57u, 0x59u };
     const uint32_t z9_ids[] = { 0x07u, 0x0du, 0x0eu, 0x0fu, 0x10u, 0x11u, 0x4bu, 0x4fu, 0x53u };
+    const uint32_t z63_ids[] = { 0x07u, 0x0du, 0x0eu, 0x0fu, 0x10u, 0x11u, 0x4cu, 0x4fu, 0x54u, 0x56u, 0x58u };
     const uint64_t zr_masks[2] = { UINT64_C(0x000000000007c108), UINT64_C(0x0000000002824000) };
     const uint64_t z9_masks[2] = { UINT64_C(0x000000000003e080), UINT64_C(0x0000000000088800) };
+    const uint64_t z63_masks[2] = { UINT64_C(0x000000000003e080), UINT64_C(0x0000000001509000) };
     check_target(zr_masks, 2u, zr_ids, 11u);
     check_target(z9_masks, 2u, z9_ids, 9u);
+    check_target(z63_masks, 2u, z63_ids, 11u);
 
     /* Multi-word (>128) block IDs work without ABI change. */
     const uint32_t wide_ids[] = { 1u, 130u, 257u };
@@ -124,6 +127,8 @@ class NvmGuardTests(unittest.TestCase):
                          (0x000000000007c108, 0x0000000002824000))
         self.assertEqual(nvm_mod.block_id_masks(nvm_mod.SPECS['z9-c532']['block_ids']),
                          (0x000000000003e080, 0x0000000000088800))
+        self.assertEqual(nvm_mod.block_id_masks(nvm_mod.SPECS['z63-c201']['block_ids']),
+                         (0x000000000003e080, 0x0000000001509000))
         with self.assertRaises(ValueError):
             nvm_mod.block_id_masks((0,))
         self.assertEqual(nvm_mod.block_id_masks((128,)), (0, 0, 1))
@@ -133,7 +138,7 @@ class NvmGuardTests(unittest.TestCase):
             nvm_mod.inspect_nvm_guard('unknown-target', b'')
 
     def test_inspector_preimage_and_table_mismatch_rejected(self) -> None:
-        for target in ('zr-c110', 'z9-c532'):
+        for target in ('zr-c110', 'z9-c532', 'z63-c201'):
             spec = nvm_mod.SPECS[target]
             img = make_synthetic_image(target)
             res = nvm_mod.inspect_nvm_guard(target, bytes(img))
@@ -170,16 +175,20 @@ class NvmGuardTests(unittest.TestCase):
         zr_cap_menu = (ROOT / 'src/platform/zr_c110/capture_menu.c').read_text(encoding='utf-8')
         zr_cap_quick = (ROOT / 'src/platform/zr_c110/capture_quick.c').read_text(encoding='utf-8')
         z9_menu = (ROOT / 'src/platform/z9_c532/menu.c').read_text(encoding='utf-8')
+        z63_menu = (ROOT / 'src/platform/z63_c201/menu.c').read_text(encoding='utf-8')
         self.assertNotIn('fx_c110_ptp_poll(', zr_worker)
         self.assertIn('fx_c110_ptp_poll(', zr_startup)
         self.assertIn('fx_port_nvm_guard_latch();', zr_worker)
         self.assertIn('fx_port_nvm_guard_latch();', z9_menu)
+        self.assertIn('fx_port_nvm_guard_latch();', z63_menu)
         self.assertNotIn('fx_c110_menu_ptp_active', zr_cap_menu)
         self.assertNotIn('fx_c110_menu_ptp_active', zr_cap_quick)
         self.assertIn('fx_c110_menu_modules_active', zr_cap_menu)
         self.assertIn('fx_c110_menu_modules_active', zr_cap_quick)
         z9_ptp_fn = z9_menu.split('int fx_z9_menu_ptp_active(void) {', 1)[1].split('}', 1)[0]
         self.assertNotIn('s->activation', z9_ptp_fn)
+        z63_ptp_fn = z63_menu.split('int fx_z63_menu_ptp_active(void) {', 1)[1].split('}', 1)[0]
+        self.assertNotIn('s->activation', z63_ptp_fn)
         zr_menu = (ROOT / 'src/platform/zr_c110/menu.c').read_text(encoding='utf-8')
         zr_ptp_fn = zr_menu.split('int fx_c110_menu_ptp_active(void) {', 1)[1].split('}', 1)[0]
         self.assertNotIn('s->demo', zr_ptp_fn)
