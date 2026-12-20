@@ -12,7 +12,13 @@ PROFILES={
   event_set=0x403d69d4,event_set_native=0x40d2fcdc,wake_reference=0x403d7c50,wake_mask=0x200000,
   argument_setups={0x403fc7b4:0x403fc794,0x405009b4:0x40500998},
   loops=[(0x403f97ec,0x403f9844),(0x403fc768,0x403fc7b4),(0x40500970,0x405009b4),
-         (0x406120e0,0x406121a4),(0x406143cc,0x40614428)])}
+         (0x406120e0,0x406121a4),(0x406143cc,0x40614428)]),
+ 'z63-c201':dict(sha256='d78e4d0358f550d9f3a3a9da3a8beee314a3b90de8bcc13117e029f7821cf252',
+  poll=0x403e9510,wait=0x403e9688,event_wait=0x403ededc,event_group=0x403eddf0,current_task=0x4018c5d8,
+  event_set=0x403edebc,event_set_native=0x40d325a0,wake_reference=0x403ef148,wake_mask=0x200000,
+  argument_setups={0x40416650:0x40416630,0x4052919c:0x40529180},
+  loops=[(0x404134c8,0x40413524),(0x40416600,0x40416650),(0x40529154,0x4052919c),
+         (0x40644a48,0x40644ae0),(0x40646df0,0x40646e50)])}
 def call(address,target):
  delta=target-address
  if delta%4 or not -(1<<27)<=delta<(1<<27):raise ValueError('UI call out of range')
@@ -33,11 +39,11 @@ def verify_original(target,data):
   # zero stores to SP with no writeback/call/register mutation in that gap.
   for at in range(start+4,poll,4):
    word=struct.unpack('<I',block(at,4))[0]
-   if word&0xffc003ff not in (0x390003ff,0x790003ff,0xf90003ff) and word&0xffc07fff!=0xa9007fff:
+   if word&0xffc003ff not in (0x390003ff,0x790003ff,0xb90003ff,0xf90003ff,0x3d8003e0) and word&0xffc07fff not in (0xa9007fff,0xad0003e0):
     raise ValueError('original flags pointer clobbered before pump')
  if hashlib.sha256(block(p['current_task'],8)).hexdigest()!='42810809c1288bee7e5f0b8743a134e2486a4b93ea7041006c6c220d13d02298':raise ValueError('original TPIDR task ABI differs')
  a=p['wake_reference'];setter=p['event_set']
- if block(a,12)!=call(a,p['event_group'])+bytes.fromhex('e1030b32')+call(a+8,setter):
+ if block(a,4)!=call(a,p['event_group']) or block(a+4,4) not in (bytes.fromhex('e1030b32'),bytes.fromhex('0104a052')) or block(a+8,4)!=call(a+8,setter):
   raise ValueError('original UI coalescing wake producer differs')
  branch=struct.pack('<I',0x14000000|(((p['event_set_native']-(setter+8))//4)&0x3ffffff))
  if hashlib.sha256(block(setter,8)).hexdigest()!='22755fbc7b9ff15cbf25d362629d4fac4657bb7440248e22574b914627c4506d' or block(setter+8,4)!=branch or struct.unpack('<I',block(setter+12,4))[0]!=0xd65f03c0:

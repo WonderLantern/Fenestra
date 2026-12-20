@@ -34,13 +34,13 @@
     },
     {
       "path": "README.md",
-      "bytes": 9748,
-      "sha256": "6fd56ee24a4ae4d09ed01b611808b99325f895248f917b2e312a0dafe247560f"
+      "bytes": 10133,
+      "sha256": "5fb759433a621bcd3e700a461297f87b3de4c335140b47e017e1aef1ad96a762"
     },
     {
       "path": "docs/anyzcam.md",
-      "bytes": 11371,
-      "sha256": "ddd3c8b4e5511c51604a987c23680d25212d2f2a5b5af0c6ff23d6757030d278"
+      "bytes": 11672,
+      "sha256": "96e45dce80e6d87d1c4ef5b059208d8c5c8e7cb4e26286b3809d959273648a67"
     },
     {
       "path": "docs/api-reference.md",
@@ -69,8 +69,8 @@
     },
     {
       "path": "docs/design-decisions.md",
-      "bytes": 20625,
-      "sha256": "3e001fbc3ab93ffedb7855e13423184e90f1c55d910a37dd4c90b8319090bb57"
+      "bytes": 20939,
+      "sha256": "f147fa35ecbc676134abe74e3eed98b8c633773ae1fbd96ae70740799ea57a83"
     },
     {
       "path": "docs/file-substitution.md",
@@ -109,8 +109,8 @@
     },
     {
       "path": "docs/porting.md",
-      "bytes": 13709,
-      "sha256": "d4de6bfdb29e94cbd251927d963370a9d634824413e6b3b0f31db8fe0962279b"
+      "bytes": 13980,
+      "sha256": "5b570ca989e5bb2ac543bdb750ebeca143d88622f1d45827e8d4c81357ff64b2"
     },
     {
       "path": "docs/publication.md",
@@ -134,13 +134,18 @@
     },
     {
       "path": "emulation/native_font_sites.py",
-      "bytes": 2472,
-      "sha256": "7d28591f0a30cf9a6cc59e21776526d5690e8b2e493ec87e128bc63311af52b3"
+      "bytes": 2953,
+      "sha256": "2e969da173c64bfda96b01084ea01d6a75dfadd666a3b083f17726fe3154b9d8"
     },
     {
       "path": "emulation/native_ui_dispatch_sites.py",
-      "bytes": 3590,
-      "sha256": "b4932075f507332506828d64fda853cdcb8c5b762537e49cf191447feb679743"
+      "bytes": 4204,
+      "sha256": "f98e8b99216dd2ce39c82c2a820eb3cec710ab93763dd2f8c848afc3fdc72a45"
+    },
+    {
+      "path": "emulation/z63_core.ld",
+      "bytes": 567,
+      "sha256": "63993b4551ca802e01e39b1aff7d24cb8e0dade00b53d3ae9615a7f568b14c33"
     },
     {
       "path": "emulation/z9_core.ld",
@@ -169,8 +174,8 @@
     },
     {
       "path": "host/build_c110_menu.py",
-      "bytes": 37997,
-      "sha256": "a485f26ba8e24347397746156aebf492266f5ab8338179202d45fcdeef854aff"
+      "bytes": 38049,
+      "sha256": "393dbf7241e5adbb1437ffddabb9b45e4533f922a658648e474ecac96f4b9358"
     },
     {
       "path": "host/build_card_fenestra.py",
@@ -203,9 +208,14 @@
       "sha256": "9f8bcbda3ec3e3d44254a0939bae1c013f0ac91ddb858617635e2d79a67158a2"
     },
     {
+      "path": "host/build_z63_core.py",
+      "bytes": 15225,
+      "sha256": "4d4f01ebdfa9776c17e3d94aee664d77fa53f961a6a82ed1a741fd7f1bbde022"
+    },
+    {
       "path": "host/build_z9_core.py",
-      "bytes": 15398,
-      "sha256": "47f3f67d9d75c7abec883c4fb7b6b635ef8a553c587dcdeb032039e6b0d45b03"
+      "bytes": 15461,
+      "sha256": "4cb10d44c3a2bfafb4caa3a2038a85c1f3c41eb59e758263c98aeff4a93fa1b6"
     },
     {
       "path": "host/c110_capture_trampolines.py",
@@ -239,8 +249,8 @@
     },
     {
       "path": "host/displaced.py",
-      "bytes": 1103,
-      "sha256": "b81880637d5eed3ca4a7326dd3358e12d4dc4b5a171e21724806991d1d39e679"
+      "bytes": 1369,
+      "sha256": "8019eff6cf9b7bc915b3e70da7673b41a88a8388187ad815cd4a02df9773601a"
     },
     {
       "path": "host/export_sdk.py",
@@ -264,18 +274,18 @@
     },
     {
       "path": "host/inspect_card_format.py",
-      "bytes": 1955,
-      "sha256": "ef606b938d91a8d98f67f519eb8021feb9a01e34fb7168cb039bd046510ccf79"
+      "bytes": 2414,
+      "sha256": "3941805d96336991c53fa3a2cef39e2cf57cd4ad9d7aee4981da79ad3825ec08"
     },
     {
       "path": "host/inspect_nor_access.py",
-      "bytes": 3341,
-      "sha256": "0b698ab4c0abf2afd2e4715e9d53fdaa8adf2f68bf80bc0297c89bf5aa805909"
+      "bytes": 4417,
+      "sha256": "e92784730791349f3f57ad3b142f912c1074ff9f69bef799a1668c36e089d32f"
     },
     {
       "path": "host/inspect_nor_cpu.py",
-      "bytes": 9554,
-      "sha256": "d1310b997795560c05e715bd542653ee2b42d4f2f13e8fbe59208db1213d06ef"
+      "bytes": 14877,
+      "sha256": "05b003c67c4db99d0fa30a1d054ef379bae627b022fc7e502ee9bfcf91bfcd63"
     },
     {
       "path": "host/inspect_nor_layout.py",
@@ -284,13 +294,13 @@
     },
     {
       "path": "host/inspect_nor_resource.py",
-      "bytes": 10826,
-      "sha256": "8b98ffb1e62dedb5ecaf81daeaec792960318339e6baa2f8187390cc38d1eca7"
+      "bytes": 17597,
+      "sha256": "c4aa84dec2517fc3c11f0499525f802a4cbc8f9c73be06788f383ce2b9d00c1c"
     },
     {
       "path": "host/inspect_nvm_guard.py",
-      "bytes": 4795,
-      "sha256": "9fbc6ec1a83d26a037853d60b005bcc24d19dca103a14e8eee999878b32ca374"
+      "bytes": 5654,
+      "sha256": "d29bf6300ffef70d05c12edc1931d8553946bd8c002d8fd1d0d4084246a8d180"
     },
     {
       "path": "host/linux_debug.py",
@@ -304,8 +314,8 @@
     },
     {
       "path": "host/locate_profile.py",
-      "bytes": 34178,
-      "sha256": "af9178f13770026e42d120c40df8bcbbb66bdc18af7134fa96c5a788d4731b6a"
+      "bytes": 39916,
+      "sha256": "321148b7cffd5a1b201a16f4003380d1e988564306aee73295b1ff9da6c8058c"
     },
     {
       "path": "host/module_header.py",
@@ -339,8 +349,8 @@
     },
     {
       "path": "host/platform_profiles.py",
-      "bytes": 43430,
-      "sha256": "385eaa6e447a662009c64118c9c569d084f87bce0899647e4afcc74fe32fd58e"
+      "bytes": 50663,
+      "sha256": "d03b780ef2d2148f76a5d3d39896f809c7693e0a91bfb9570f37fe3cb49d073a"
     },
     {
       "path": "host/ptp_client.py",
@@ -554,8 +564,8 @@
     },
     {
       "path": "include/fenestra_c110_startup.h",
-      "bytes": 1243,
-      "sha256": "a46a564aa636a874b37429d6720ccb8686a3dd22cc526d1566ae11fc2479c59b"
+      "bytes": 1284,
+      "sha256": "d7bb7e6cea8f87da1ada34a77d38f3af93776f3d901e77ffc2785c9efbc53f47"
     },
     {
       "path": "include/fenestra_c110_usb.h",
@@ -1264,28 +1274,28 @@
     },
     {
       "path": "src/card_boot_entry.c",
-      "bytes": 17830,
-      "sha256": "f1ceaca29afa84782f5a5bb22b031501547fe4693e41f17b1287484945ac953e"
+      "bytes": 18032,
+      "sha256": "52f757ad8c40c54c352d5d076cba15249fbd02d6545f273157eef2e670570478"
     },
     {
       "path": "src/card_boot_native.c",
-      "bytes": 16521,
-      "sha256": "9ee9d7df18cfef1ec250cf311860c728ca1f47d704806ef5575d9048f82e8eed"
+      "bytes": 16848,
+      "sha256": "b9e503997b8024bb21fb37f6dedf723b12346404a3b0cfd66f37acd858fefd8f"
     },
     {
       "path": "src/card_boot_native.h",
-      "bytes": 5235,
-      "sha256": "8cdc0dfcebcf27a8ad89823c8428f847ddcdb8f6488633865b98ffaee994ff69"
+      "bytes": 5382,
+      "sha256": "8bc427dfb6a8cf487e311272f11e1aa69966735998f36438a2312ee31e7f1387"
     },
     {
       "path": "src/card_payload.c",
-      "bytes": 9690,
-      "sha256": "bc652dc59d9a14d76dd4fa2b0be5d87fefcf26993330c81fa40b2cac717869df"
+      "bytes": 9743,
+      "sha256": "2885cff7e348045b979dcc2a4225edd7c247fb796d753ace8a1edb4afc0cf9d4"
     },
     {
       "path": "src/card_port_install.c",
-      "bytes": 15631,
-      "sha256": "7f866783713fc41059a744ed1c9a6b0133031eca86a4c6601eaeef3835a7e690"
+      "bytes": 16699,
+      "sha256": "14839532d13e80965f7108c321fbe5400f24304b5d33243dd1a0f8b070659164"
     },
     {
       "path": "src/card_safe_format.c",
@@ -1628,6 +1638,156 @@
       "sha256": "79f50fb95a5423cd1314fb077c4ba89233465947df90ea51df6e21dd4cf68f44"
     },
     {
+      "path": "src/platform/z63_c201/address_space.c",
+      "bytes": 4021,
+      "sha256": "1e2b2bb31d653c03b41e04a62f497724ad19bea0199507c774a26b1f6da40280"
+    },
+    {
+      "path": "src/platform/z63_c201/address_space.h",
+      "bytes": 1211,
+      "sha256": "7fd7c2798a47b95c56c8ea136cbece46dd349e85d291b94fd447ad951799dd30"
+    },
+    {
+      "path": "src/platform/z63_c201/card.c",
+      "bytes": 2448,
+      "sha256": "61f1e3aea04abd9b1bc7f0862af4ace983052d082c937c439f188fb9f597a85e"
+    },
+    {
+      "path": "src/platform/z63_c201/card.h",
+      "bytes": 328,
+      "sha256": "988f2b5c4aec79b6d2c965064d1468936ad1b7aae970a29f0bacc150972a16af"
+    },
+    {
+      "path": "src/platform/z63_c201/display_profile.c",
+      "bytes": 3542,
+      "sha256": "cc86e5cf722a6a3314239c4698f295d9be4afd6156f12292cfd992d56a41b48a"
+    },
+    {
+      "path": "src/platform/z63_c201/exec_context.c",
+      "bytes": 2020,
+      "sha256": "b189a4aa0e7fda7b6556d87d61e414b4a8a89e9d2ac56484166c166592ecd464"
+    },
+    {
+      "path": "src/platform/z63_c201/exec_context.h",
+      "bytes": 2152,
+      "sha256": "7a746ecb0e365a9086e92e91733d80b1f9b8b5453b6d92e7d37cddc36969446f"
+    },
+    {
+      "path": "src/platform/z63_c201/menu.c",
+      "bytes": 78034,
+      "sha256": "b57e6ccf502d8abc6c7f81d493900b751d8170479641a7910999ce217cca62bf"
+    },
+    {
+      "path": "src/platform/z63_c201/menu_data.h",
+      "bytes": 1877,
+      "sha256": "e241b8ad4d48f32f433e7e60a65466b03b5cc18bf458558353765ac61a665ca5"
+    },
+    {
+      "path": "src/platform/z63_c201/module_session.c",
+      "bytes": 17363,
+      "sha256": "f4a360a70b1acd262eb3d0b5eb2e850ffb946228a814e227e0aff7a869357152"
+    },
+    {
+      "path": "src/platform/z63_c201/module_session.h",
+      "bytes": 2962,
+      "sha256": "42c41c1422b188a0492bb5636c9598028c861e6eda9ba258cd8c47ebab07d433"
+    },
+    {
+      "path": "src/platform/z63_c201/module_stage.c",
+      "bytes": 3935,
+      "sha256": "6a2725bc3f60a9a70dd41654f2e82e5574b808056c3aeda6e7709c826fa90438"
+    },
+    {
+      "path": "src/platform/z63_c201/module_stage.h",
+      "bytes": 1300,
+      "sha256": "43daaaf9acdbea9a17e9479b0dd643c31ad21a4ed8c66f36b00d13399a2d3b25"
+    },
+    {
+      "path": "src/platform/z63_c201/module_worker.c",
+      "bytes": 17254,
+      "sha256": "cc391168b673975b5994a73fb1a74b332484a2bfeeac44c5ea52b969c2bcdfd8"
+    },
+    {
+      "path": "src/platform/z63_c201/module_worker.h",
+      "bytes": 1820,
+      "sha256": "2d317b108ce24b7a7cff24ddb8f2a60b8a9aabea409a7837fac61ce57e1ac1fa"
+    },
+    {
+      "path": "src/platform/z63_c201/private_call.S",
+      "bytes": 5913,
+      "sha256": "8fd8222fed30da5836e1dcf07bf4b475ab7976e8e960e0eeecf4d86de30aecbb"
+    },
+    {
+      "path": "src/platform/z63_c201/ptp.c",
+      "bytes": 4620,
+      "sha256": "2fca8e6ebc17af4ef95c87e808a59262799ade8510822b28e2bcfc521b473924"
+    },
+    {
+      "path": "src/platform/z63_c201/ptp.h",
+      "bytes": 217,
+      "sha256": "5dec7636cca65e12a411be548b486fbeb006342084b7901ba9cdb58eb7bc1d50"
+    },
+    {
+      "path": "src/platform/z63_c201/ptp_trampoline.S",
+      "bytes": 725,
+      "sha256": "2fc723f7b5dbd4bae4fd47b509d0be03e60bc7248b296c23c29f6e61a7a3cc57"
+    },
+    {
+      "path": "src/platform/z63_c201/rtos.c",
+      "bytes": 1930,
+      "sha256": "3b2912a45251658760194c62275804fd3b24d53fc51d02a63dcb717731c0aeed"
+    },
+    {
+      "path": "src/platform/z63_c201/rtos_printf.S",
+      "bytes": 336,
+      "sha256": "7d32644af4fd78625269daed52a55041d7275f64bec9a7197894ee55795f2e68"
+    },
+    {
+      "path": "src/platform/z63_c201/services.c",
+      "bytes": 927,
+      "sha256": "0a4c34ede9ed7f828ed781f4f827b691d7b1cd49359de781e601d9058df2db25"
+    },
+    {
+      "path": "src/platform/z63_c201/services.h",
+      "bytes": 478,
+      "sha256": "e51cc5929ae7d5eea5bfa552705089f254c3b3b46eb44fe0a5b59cad9b137bfe"
+    },
+    {
+      "path": "src/platform/z63_c201/startup_files.c",
+      "bytes": 741,
+      "sha256": "1abef11686531ba2935bc7c05d05231a1aa395c2511114c68c8819331fd5241c"
+    },
+    {
+      "path": "src/platform/z63_c201/startup_trampoline.S",
+      "bytes": 398,
+      "sha256": "f756be1708b668eb3e02aa8c9de1afc0613b68923ce11613440aafaaf324d3f6"
+    },
+    {
+      "path": "src/platform/z63_c201/task.c",
+      "bytes": 2158,
+      "sha256": "367537fc757b9f40955ec04467eaeb6b8819c7b7935b2b219d6e292808a82f91"
+    },
+    {
+      "path": "src/platform/z63_c201/task.h",
+      "bytes": 1008,
+      "sha256": "b40150a4ce5626c35d3dc51204e9bc00ef6cc525a2d5fb8c85e74821839a51a8"
+    },
+    {
+      "path": "src/platform/z63_c201/ui_dispatch_profile.c",
+      "bytes": 191,
+      "sha256": "fcef1eaec1d220bf0c69f42707f0252dd60efa988fbd56b34a4adfa598af6014"
+    },
+    {
+      "path": "src/platform/z63_c201/usb_debug.c",
+      "bytes": 1184,
+      "sha256": "8a562283720e7f0164829b5819cafc9eaf4fad35291e391ddfde734cfdc66489"
+    },
+    {
+      "path": "src/platform/z63_c201/user_call.S",
+      "bytes": 2793,
+      "sha256": "d4c3a6f05104cef3c7023cacfd56ca42600931810bb16aa907d7668b224cc8ff"
+    },
+    {
       "path": "src/platform/z9_c532/address_space.c",
       "bytes": 3998,
       "sha256": "60518dee8cfb24353c913d17839598d7e073a5f528f0d7dfa9d264ae52a1e7f4"
@@ -1664,8 +1824,8 @@
     },
     {
       "path": "src/platform/z9_c532/menu.c",
-      "bytes": 76491,
-      "sha256": "ff4cd5046c659c5872e0a8a913143f863699d4faed5fd520b621632b0ce40619"
+      "bytes": 77743,
+      "sha256": "7fdeba3b2558d9ff3cbb0d1d03c03da74b39d83a5ab3c2f636aa6dcb0de2ee22"
     },
     {
       "path": "src/platform/z9_c532/menu_data.h",
@@ -1849,8 +2009,8 @@
     },
     {
       "path": "src/platform/zr_c110/menu.c",
-      "bytes": 77702,
-      "sha256": "30bfff9048bfd3f92442fcec8252a9c4b4ddd34b0b8a8752ccf1a0dfbef556bc"
+      "bytes": 78048,
+      "sha256": "fb83518e6dde154fc934d07f64bac6af1e257b12e36574b652282f75df2540c7"
     },
     {
       "path": "src/platform/zr_c110/observation.c",
@@ -1934,8 +2094,8 @@
     },
     {
       "path": "src/platform/zr_c110/startup.c",
-      "bytes": 9947,
-      "sha256": "a00fd5cac191e2324f21bd7015d440f6dbfb0f55d544003bc9a4a04072ee3fb9"
+      "bytes": 10856,
+      "sha256": "5c37326cb81666ff410cb61eb4c38e75861f8730d055cbb03f0dececdaeae01a"
     },
     {
       "path": "src/platform/zr_c110/startup_files.c",
@@ -2184,8 +2344,8 @@
     },
     {
       "path": "tests/test_card_payload.py",
-      "bytes": 26460,
-      "sha256": "4ae4bcd0e8b190d1cf5b8246ad4f0159e986b71eb8bfd5c7abc580c4ee7864e9"
+      "bytes": 28954,
+      "sha256": "2bbf01e22e9fdef9b3b33cabeb895a09e365c0958606b249fa12b90465231181"
     },
     {
       "path": "tests/test_core_port.c",
@@ -2208,14 +2368,19 @@
       "sha256": "9b210144e9c8565f1dcbde5eaa3030ad76c18c0ec255665120958ac4150d1a56"
     },
     {
+      "path": "tests/test_loader_lifecycle_z63.py",
+      "bytes": 33309,
+      "sha256": "d1f0b0b2e1731e4e3f34920df96cb43bcb88f3d0a8e55e9a07fc0a1843ec1e6d"
+    },
+    {
       "path": "tests/test_locate_profile.py",
       "bytes": 11861,
       "sha256": "2850a01f8458227904fe1b1e5c0367b44c5b6bc0543865fdfee349d0f7d66507"
     },
     {
       "path": "tests/test_multi_camera_card.py",
-      "bytes": 17473,
-      "sha256": "e381fcbfdd6a8fcb89af03b6b49542e43f071bc67714c5dc6ff01d8cb341d8a7"
+      "bytes": 17785,
+      "sha256": "5954393d11bb9622043cf7a0d5ca6dd4429dfb2d4e88fe49248a701519e34856"
     },
     {
       "path": "tests/test_native_extensions.py",
@@ -2329,8 +2494,8 @@
     },
     {
       "path": "tests/test_wave1_soft_limits.py",
-      "bytes": 60375,
-      "sha256": "bed82d3088d4d878ead563186feacb73bbe0350b52af30e4521846e0037a256b"
+      "bytes": 60481,
+      "sha256": "5f9a220458c37a8782b5a6395d4213df0a85515d24e263545d2bb74e094bb858"
     },
     {
       "path": "tests/test_zplugin.py",

@@ -28,7 +28,8 @@ def build(firmware,output,*,card_port_inputs=False,overwrite=False,timeout=60):
     # Independent startup evidence is a real C532 event table, not a ZR enum.
     table=0x433ad2f0-BASE
     for event,name in ((0,b'eSyscCommandId_Create2nd'),(5,b'eSyscCommandId_Initialize2nd'),
-                       (7,b'eSyscCommandId_BSShutdown'),(17,b'eSyscCommandId_AllAppReadySyncHook'),
+                       (7,b'eSyscCommandId_BSShutdown'),(8,b'eSyscCommandId_BSShutdownCancel'),
+                       (17,b'eSyscCommandId_AllAppReadySyncHook'),
                        (18,b'eSyscCommandId_AppFirstStartCompleteSyncHook'),
                        (19,b'eSyscCommandId_AppFirstStartComplete'),
                        (24,b'eSyscCommandId_CardMountComplete')):

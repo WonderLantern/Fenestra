@@ -77,6 +77,41 @@ PROFILES = {
         thunk_cache_1=0x40c015c0,
         thunk_cache_2=0x40c015d8,
     ),
+    'z63-c201': dict(
+        variant='z63',
+        mmu_unmap=0x401744c0,
+        mmu_map=0x40174ccc,
+        mmu_protect=0x401752f4,
+        mmu_translate=0x401751dc,
+        mmu_attributes=0x40175248,
+        mmu_invalidate=0x401707c8,
+        spin_init=0x40176b50,
+        spin_try=0x40176c18,
+        spin_unlock=0x40176cc0,
+        mutex=0xa03054d58,
+        callback=0xa03054d50,
+        event=0xa03054d44,
+        mutex_lock=0x401854ac,
+        mutex_try_lock=0x40185788,
+        mutex_unlock=0x40185d18,
+        event_wait=0x40180574,
+        event_set=0x4017ffc4,
+        event_set_irq=0x40180184,
+        event_clear=0x40180344,
+        event_clear_irq=0x4018045c,
+        is_irq=0x40189440,
+        post=0x40ca831c,
+        clear=0x40ca835c,
+        callback_wrapper=0x40ca8660,
+        worker=0x40ca8a0c,
+        worker_callback_branch=0x40ca89f0,
+        worker_cache_fn=0x40d32254,
+        irq_disable=0x40c0a004,
+        irq_enable=0x40c0a108,
+        peer_park_end=0x40ca8c00,
+        alloc=0x40d32d00,
+        free=0x40d32d40,
+    ),
 }
 
 
@@ -135,10 +170,87 @@ def verify_nor_cpu(target, data):
     insn(p['mmu_translate'], 'sub', 'sp, sp, #0x30')
     insn(p['mmu_translate'] + 0x58, 'mov', 'w0, #-0x1a')
     insn(p['mmu_attributes'], 'sub', 'sp, sp, #0x20')
-    insn(p['mmu_attributes'] + 0x9c, 'mov', 'w0, #-0x1a')
+    insn(p['mmu_attributes'] + (0x8c if p.get('variant') == 'z63' else 0x9c), 'mov', 'w0, #-0x1a')
     for off, (m, o) in ((0, ('dsb', 'sy')), (4, ('tlbi', 'vmalle1is')), (8, ('dsb', 'sy')),
                         (12, ('isb', '')), (16, ('ret', ''))):
         insn(p['mmu_invalidate'] + off, m, o)
+
+    # 2. Verify native spinlock init/try-lock/unlock ABI (16-byte lock, -1009 contention).
+    if p.get('variant') == 'z63':
+        insn(p['spin_init'] + 0x0, 'cbz', f"x0, #{p['spin_init'] + 0x1c:#x}")
+        insn(p['spin_init'] + 0x4, 'movi', 'd0, #0x000000000000ff')
+        insn(p['spin_init'] + 0xc, 'str', 'd0, [x0]')
+        insn(p['spin_init'] + 0x24, 'ret', '')
+        insn(p['spin_try'] + 0x4, 'mrs', 'x9, daif')
+        insn(p['spin_try'] + 0x8, 'msr', 'daifset, #2')
+        insn(p['spin_try'] + 0xc, 'mrs', 'x8, mpidr_el1')
+        insn(p['spin_try'] + 0x10, 'ldr', 'w10, [x0]')
+        insn(p['spin_try'] + 0x24, 'add', 'w8, w8, #1')
+        insn(p['spin_unlock'] + 0x4, 'mrs', 'x9, mpidr_el1')
+        insn(p['spin_unlock'] + 0x8, 'ldr', 'w10, [x0]')
+        insn(p['spin_unlock'] + 0x20, 'subs', 'w9, w9, #1')
+        cw = p['callback_wrapper']
+        insn(cw, 'str', 'x30, [sp, #-0x20]!')
+        insn(cw + 4, 'stp', 'x20, x19, [sp, #0x10]')
+        mov64((cw + 0x08, cw + 0x10, cw + 0x18, cw + 0x20), p['mutex'], 19)
+        mov64((cw + 0x0c, cw + 0x14, cw + 0x1c, cw + 0x24), p['callback'], 9)
+        insn(cw + 0x30, 'str', 'x0, [x9]')  # Stock store BEFORE mutex_lock!
+        branch(cw + 0x38, p['mutex_lock'], True)
+        mov64((cw + 0x3c, cw + 0x44, cw + 0x48, cw + 0x4c), p['event'], 20)
+        insn(cw + 0x40, 'mov', 'w1, #0x4000')
+        branch(cw + 0x54, p['post'], True)
+        insn(cw + 0x60, 'mov', 'w1, #0x8000')
+        insn(cw + 0x64, 'mov', 'w2, #1')
+        branch(cw + 0x68, p['event_wait'], True)
+        insn(cw + 0x70, 'mov', 'w1, #0x8000')
+        branch(cw + 0x74, p['clear'], True)
+        branch(cw + 0x7c, p['mutex_unlock'], True)
+        insn(cw + 0x88, 'ret', '')
+        branch(p['post'] + 0x10, p['is_irq'], True)
+        branch(p['post'] + 0x28, p['event_set_irq'], False)
+        branch(p['post'] + 0x3c, p['event_set'], False)
+        branch(p['clear'] + 0x10, p['is_irq'], True)
+        branch(p['clear'] + 0x28, p['event_clear_irq'], False)
+        branch(p['clear'] + 0x38, p['event_clear'], False)
+        cb = p['worker_callback_branch']
+        insn(cb + 0x04, 'mov', 'w0, #0x40000000')
+        insn(cb + 0x08, 'mov', 'w1, #0x8000000')
+        branch(cb + 0x0c, p['worker_cache_fn'], True)
+        insn(cb + 0x10, 'ldr', 'x8, [sp, #0x28]')
+        insn(cb + 0x14, 'ldr', 'x8, [x8]')
+        insn(cb + 0x1c, 'blr', 'x8')
+        branch(cb + 0x20, p['irq_enable'], True)
+        insn(p['irq_disable'] + 8, 'msr', 'daifset, #2')
+        insn(p['irq_enable'], 'msr', 'daifclr, #2')
+        raw_ranges = [
+            (BASE, 0x40200000),
+            (p['post'], p['peer_park_end']),
+            (p['irq_disable'], p['irq_enable'] + 0x10),
+            (p['worker_cache_fn'], p['worker_cache_fn'] + 0x80),
+            (p['alloc'], p['free'] + 0x100),
+        ]
+        protected = merge_ranges(raw_ranges)
+        from platform_profiles import PROFILES as PLATFORM_PROFILES
+        ddr_min, ddr_max = PLATFORM_PROFILES[target]['ddr_range']
+        return dict(
+            schema='fenestra.nor-cpu/v1',
+            mmu_unmap=p['mmu_unmap'], mmu_map=p['mmu_map'], mmu_protect=p['mmu_protect'],
+            mmu_translate=p['mmu_translate'], mmu_attributes=p['mmu_attributes'],
+            mmu_invalidate=p['mmu_invalidate'],
+            mmu_unmap_before=data[p['mmu_unmap'] - BASE:p['mmu_unmap'] - BASE + 4].hex(),
+            mmu_map_before=data[p['mmu_map'] - BASE:p['mmu_map'] - BASE + 4].hex(),
+            mmu_protect_before=data[p['mmu_protect'] - BASE:p['mmu_protect'] - BASE + 4].hex(),
+            spin_init=p['spin_init'], spin_try=p['spin_try'], spin_unlock=p['spin_unlock'],
+            mutex=p['mutex'], callback=p['callback'], event=p['event'],
+            mutex_lock=p['mutex_lock'], mutex_try_lock=p['mutex_try_lock'], mutex_unlock=p['mutex_unlock'],
+            event_wait=p['event_wait'], post=p['post'], clear=p['clear'],
+            callback_wrapper=cw,
+            callback_wrapper_before=data[cw - BASE:cw - BASE + 4].hex(),
+            ram_range=[ddr_min, ddr_max],
+            code_begin=0x40200000,
+            protected_ranges=protected,
+            callback_wrapper_sha256=hashlib.sha256(data[cw - BASE:cw - BASE + 0x8c]).hexdigest(),
+        )
 
     # 2. Verify native spinlock init/try-lock/unlock ABI (16-byte lock, -1009 contention).
     insn(p['spin_init'] + 0x0, 'cbz', f"x0, #{p['spin_init'] + 0x1c:#x}")

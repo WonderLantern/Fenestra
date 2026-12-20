@@ -23,6 +23,7 @@ SYSC_EVENT_NAMES = {
     'eSyscCommandId_Create2nd': 'EVT_CREATE_2ND',
     'eSyscCommandId_Initialize2nd': 'EVT_INIT_2ND',
     'eSyscCommandId_BSShutdown': 'EVT_BS_SHUTDOWN',
+    'eSyscCommandId_BSShutdownCancel': 'EVT_SHUTDOWN_CANCEL',
     'eSyscCommandId_BSShutdownSyncHook': 'EVT_BS_SHUTDOWN_SYNC',
     'eSyscCommandId_AllAppReadySyncHook': 'EVT_ALL_APP_READY',
     'eSyscCommandId_AppFirstStartCompleteSyncHook': 'EVT_APP_READY_SYNC',
@@ -284,20 +285,20 @@ def locate_native_pages(data: bytes) -> dict:
 
 
 def locate_card_filesystem(data: bytes, base: int = BASE) -> dict:
-    # Range-based FCB allocation loop tail (SL-33): cmp x<n>, #imm (16..128); b.lo -0x18.
-    blo_sig = struct.pack('<I', 0x54ffff43)
+    # Range-based FCB allocation loop tail (SL-33): cmp x<n>, #imm (16..128); b.lo/b.ne -0x18.
     err_sig = struct.pack('<2I', 0x52812035, 0x72b00015)  # mov w21, #0x80000901
     err_offs = [off for off in _find_4aligned(data, err_sig) if off >= 0x48]
     loop_candidates: list[tuple[int, int]] = []
-    for blo_off in _find_4aligned(data, blo_sig):
-        if blo_off < 4:
-            continue
-        cmp_w = _u32(data, blo_off - 4)
-        # 64-bit CMP Xn, #imm12 (sh=0): top bits 0xffc0001f == 0xf100001f
-        if (cmp_w & 0xffc0001f) == 0xf100001f:
-            imm = (cmp_w >> 10) & 0xfff
-            if 16 <= imm <= 128:
-                loop_candidates.append((blo_off - 4, imm))
+    for branch_word in (0x54ffff43, 0x54ffff41):  # b.lo -0x18, b.ne -0x18
+        for br_off in _find_4aligned(data, struct.pack('<I', branch_word)):
+            if br_off < 4:
+                continue
+            cmp_w = _u32(data, br_off - 4)
+            # 64-bit CMP Xn, #imm12 (sh=0): top bits 0xffc0001f == 0xf100001f
+            if (cmp_w & 0xffc0001f) == 0xf100001f:
+                imm = (cmp_w >> 10) & 0xfff
+                if 16 <= imm <= 128:
+                    loop_candidates.append((br_off - 4, imm))
     matched_loops = []
     for loop_off, fcb_count in loop_candidates:
         loop_va = base + loop_off
@@ -326,22 +327,37 @@ def locate_card_filesystem(data: bytes, base: int = BASE) -> dict:
 
 
 def locate_nor_resource(data: bytes, base: int = BASE) -> dict:
-    # 1. Resource describe tail: ldp w9, w10, [x19, #0x14]? (0x2902aa69, 0xf9000268) at describe + 96
+    # 1. Resource describe tail: ldp w9, w10, [x19, #0x14]; str x8, [x19]
     desc_tail = struct.pack('<4I', 0xf9000668, 0xf94003e8, 0x2902aa69, 0xf9000268)
     hits = _find_4aligned(data, desc_tail)
     if len(hits) != 1 or hits[0] < 88:
         raise ValueError(f'expected unique NOR resource describe function, found {len(hits)}')
-    describe_off = hits[0] - 88
+    # Layout A (ZR/Z9): tail at +0x58, cmp w20 at +0x14, desc_fn at +0x20, desc_inner at +0x38.
+    # Layout B (Z6III): tail at +0x54, cmp w0  at +0x0c, desc_fn at +0x1c, desc_inner at +0x34.
+    describe_off = None
+    limit = None
+    descriptor_fn = None
+    describe_inner = None
+    for tail_rel, cmp_rel, desc_rel, inner_rel, cmp_mask in (
+        (0x58, 0x14, 0x20, 0x38, 0x7100029f),
+        (0x54, 0x0c, 0x1c, 0x34, 0x7100001f),
+    ):
+        cand_off = hits[0] - tail_rel
+        cmp_w = _u32(data, cand_off + cmp_rel)
+        if (cmp_w & 0xffc003ff) != cmp_mask:
+            continue
+        d_fn = _decode_branch(base + cand_off + desc_rel, _u32(data, cand_off + desc_rel), link=True)
+        d_in = _decode_branch(base + cand_off + inner_rel, _u32(data, cand_off + inner_rel), link=True)
+        if d_fn is not None and d_in is not None:
+            describe_off = cand_off
+            limit = (cmp_w >> 10) & 0xfff
+            descriptor_fn = d_fn
+            describe_inner = d_in
+            break
+    if describe_off is None or limit is None or descriptor_fn is None or describe_inner is None:
+        raise ValueError('NOR resource describe limit check or helper branches differ')
     describe_va = base + describe_off
-    cmp_w = _u32(data, describe_off + 20)
-    if (cmp_w & 0xffc003ff) != 0x7100029f:
-        raise ValueError('NOR resource describe limit check differs')
-    limit = (cmp_w >> 10) & 0xfff
-    descriptor_fn = _decode_branch(describe_va + 32, _u32(data, describe_off + 32), link=True)
-    describe_inner = _decode_branch(describe_va + 56, _u32(data, describe_off + 56), link=True)
-    if descriptor_fn is None or describe_inner is None:
-        raise ValueError('NOR resource describe helper branches differ')
-    desc_words = list(struct.unpack_from('<7I', data, descriptor_fn - base))
+    desc_words = list(struct.unpack_from('<8I', data, descriptor_fn - base))
     table_va = _decode_mov64(desc_words[2:], 8)
     # 2. Resource getter right after describe: cmp w0, #limit; b.ls +12; mov x0, xzr; ret; b inner
     getter_sig = struct.pack('<4I', 0x7100001f | (limit << 10), 0x54000069, 0xaa1f03e0, 0xd65f03c0)
@@ -355,24 +371,59 @@ def locate_nor_resource(data: bytes, base: int = BASE) -> dict:
     getter_va = base + getter_off
     inner_va = _decode_branch(getter_va + 16, _u32(data, getter_off + 16), link=False)
     getter2_va = getter_va + 20
-    # 3. Common synchronous DMA copier body at copy + 0x14
+    # 3. Common synchronous DMA copier body (ZR/Z9 exact prologue signature, or
+    #    Z6III/newer compiler variant via xlate+submit+wait structural pattern).
     copy_sig = bytes.fromhex(
         'f303022af40301aaf50300aa02098052e0430091e1031f2a'
         '1600a8921700a8d2f6fedff25801c0d21701c0f2'
     )
     c_hits = _find_4aligned(data, copy_sig)
-    if len(c_hits) != 1 or c_hits[0] < 0x14:
-        raise ValueError(f'expected unique NOR DMA copy function, found {len(c_hits)}')
-    copy_off = c_hits[0] - 0x14
-    copy_va = base + copy_off
-    copy_submit = _decode_branch(copy_va + 0x254, _u32(data, copy_off + 0x254), link=True)
-    if copy_submit is None:
-        raise ValueError('NOR DMA copy_submit branch differs')
-    sub_off = copy_submit - base
-    copy_xlate = _decode_branch(copy_submit + 0x38, _u32(data, sub_off + 0x38), link=True)
-    copy_wait = _decode_branch(copy_submit + 0xd4, _u32(data, sub_off + 0xd4), link=True)
-    if copy_xlate is None or copy_wait is None:
-        raise ValueError('NOR DMA copy_xlate/copy_wait branches differ')
+    if len(c_hits) == 1 and c_hits[0] >= 0x14:
+        copy_off = c_hits[0] - 0x14
+        copy_va = base + copy_off
+        copy_submit = _decode_branch(copy_va + 0x254, _u32(data, copy_off + 0x254), link=True)
+        if copy_submit is None:
+            raise ValueError('NOR DMA copy_submit branch differs')
+        sub_off = copy_submit - base
+        copy_xlate = _decode_branch(copy_submit + 0x38, _u32(data, sub_off + 0x38), link=True)
+        copy_wait = _decode_branch(copy_submit + 0xd4, _u32(data, sub_off + 0xd4), link=True)
+        if copy_xlate is None or copy_wait is None:
+            raise ValueError('NOR DMA copy_xlate/copy_wait branches differ')
+    else:
+        # Alternate compiler layout (e.g. Z6III C2.01): locate copy_xlate via
+        # `tst x2, #0xf00000000; str wzr, [sp, #0xc]`, then its unique caller
+        # copy_submit (4x bl copy_xlate + bl copy_wait), and copy entry above it.
+        xlate_pat = struct.pack('<2I', 0xf2600c5f, 0xb9000fff)
+        x_matches = []
+        for xoff in _find_4aligned(data, xlate_pat):
+            if xoff < 8:
+                continue
+            if _u32(data, xoff - 4) == 0xf81f0ffe:  # str x30, [sp, #-0x10]!
+                x_matches.append(base + xoff - 4)
+        sub_cands = []
+        for xva in x_matches:
+            for soff in range(max(0, xva - base - 0x1000), xva - base, 4):
+                if _decode_branch(base + soff, _u32(data, soff), link=True) == xva:
+                    # Check 4 calls within +0x44 window (0x38, +0x4c, +0x64, +0x78)
+                    if (_decode_branch(base + soff + 0x14, _u32(data, soff + 0x14), link=True) == xva and
+                        _decode_branch(base + soff + 0x2c, _u32(data, soff + 0x2c), link=True) == xva and
+                        _decode_branch(base + soff + 0x40, _u32(data, soff + 0x40), link=True) == xva):
+                        sub_va = base + soff - 0x38
+                        wait_va = _decode_branch(sub_va + 0xd4, _u32(data, sub_va - base + 0xd4), link=True)
+                        if wait_va is not None:
+                            sub_cands.append((sub_va, xva, wait_va))
+        if len(sub_cands) != 1:
+            raise ValueError(f'expected unique NOR DMA copy function, found {len(c_hits)} exact / {len(sub_cands)} structural')
+        copy_submit, copy_xlate, copy_wait = sub_cands[0]
+        # Scan backward before copy_submit for `sub sp, sp, #0x90` whose +0x254 calls copy_submit.
+        copy_va = None
+        for coff in range(max(0, copy_submit - base - 0x800), copy_submit - base, 4):
+            if (_u32(data, coff) == 0xd10243ff and
+                _decode_branch(base + coff + 0x254, _u32(data, coff + 0x254), link=True) == copy_submit):
+                copy_va = base + coff
+                break
+        if copy_va is None:
+            raise ValueError('NOR DMA copy entry calling copy_submit not found before copy_submit')
     return dict(
         limit=limit,
         table=table_va,
@@ -390,25 +441,38 @@ def locate_nor_resource(data: bytes, base: int = BASE) -> dict:
 
 
 def locate_rtos_and_menu_globals(data: bytes, base: int = BASE) -> dict:
-    # 1. rtos.mmu.map body (+0x0c..+0x20)
-    mmu_sig = struct.pack('<5I', 0xaa0203e8, 0xaa0103e9, 0xf2e0000a, 0x531e7865, 0x12017464)
-    m_hits = [off - 0x0c for off in _find_4aligned(data, mmu_sig) if off >= 0x0c]
-    # Distinguish mmu.map from mmu.protect/remap by checking context.map branch and uniqueness.
-    mmu_matches: list[tuple[int, int, int]] = []
-    for off in m_hits:
+    # 1. rtos.mmu.map body:
+    #    Layout A (ZR/Z9): ctx in x10, B context.map at +0x34, unmap +0x38, protect -0x5c.
+    #    Layout B (Z6III): ctx in x9,  B context.map at +0x30, unmap +0x34, protect -0x5c.
+    mmu_matches: list[tuple[int, int, int, int, int]] = []
+    mmu_sig_a = struct.pack('<5I', 0xaa0203e8, 0xaa0103e9, 0xf2e0000a, 0x531e7865, 0x12017464)
+    for off in (o - 0x0c for o in _find_4aligned(data, mmu_sig_a) if o >= 0x0c):
         words = list(struct.unpack_from('<8I', data, off))
         ctx = _decode_mov64(words, 10)
-        # mmu.map ends with unconditional B to rtos.mmu.context.map at +0x34
         target = _decode_branch(base + off + 0x34, _u32(data, off + 0x34), link=False)
         if ctx is not None and target is not None:
-            mmu_matches.append((off, ctx, target))
+            mmu_matches.append((off, ctx, target, 0x38, -0x5c))
+    if not mmu_matches:
+        mmu_sig_b = struct.pack('<2I', 0x12017464, 0x531e7865)
+        for off in (o - 0x1c for o in _find_4aligned(data, mmu_sig_b) if o >= 0x1c):
+            words = list(struct.unpack_from('<8I', data, off))
+            ctx = _decode_mov64(words, 9)
+            target = _decode_branch(base + off + 0x30, _u32(data, off + 0x30), link=False)
+            if ctx is not None and target is not None:
+                mmu_matches.append((off, ctx, target, 0x34, -0x5c))
     if len(mmu_matches) != 1:
         raise ValueError(f'expected unique rtos.mmu.map and rtos.mmu.context, found {len(mmu_matches)}')
-    mmu_map_off, mmu_ctx_va, mmu_context_map = mmu_matches[0]
+    mmu_map_off, mmu_ctx_va, mmu_context_map, unmap_delta, protect_delta = mmu_matches[0]
 
-    # 2. rtos.memory.allocate (+0x10..+0x24)
-    alloc_sig = struct.pack('<6I', 0x2a0103e9, 0xf2e00008, 0xd37be929, 0x2a0003e1, 0xf8696908, 0xaa0803e0)
-    a_hits = [off - 0x10 for off in _find_4aligned(data, alloc_sig) if off >= 0x10 and _u32(data, off - 0x10) == 0xa9bf7bf3]
+    # 2. rtos.memory.allocate (Layout A ZR/Z9, Layout B Z6III with stp x30,x19 & x8/x9 swapped)
+    alloc_sig_a = struct.pack('<6I', 0x2a0103e9, 0xf2e00008, 0xd37be929, 0x2a0003e1, 0xf8696908, 0xaa0803e0)
+    a_hits = [off - 0x10 for off in _find_4aligned(data, alloc_sig_a) if off >= 0x10 and _u32(data, off - 0x10) == 0xa9bf7bf3]
+    if not a_hits:
+        alloc_sig_b = struct.pack('<5I', 0x2a0003e1, 0xf2e00008, 0xf8696908, 0xaa0803e0, 0x00000000)[:-4]
+        a_hits = [
+            off - 0x18 for off in _find_4aligned(data, alloc_sig_b)
+            if off >= 0x18 and _u32(data, off - 0x18) == 0xa9bf4ffe and _u32(data, off - 0x08) == 0xd37be929
+        ]
     if len(a_hits) != 1:
         raise ValueError(f'expected unique rtos.memory.allocate, found {len(a_hits)}')
     alloc_va = base + a_hits[0]
@@ -416,8 +480,12 @@ def locate_rtos_and_menu_globals(data: bytes, base: int = BASE) -> dict:
     is_irq_va = _decode_branch(alloc_va + 0x30, _u32(data, a_hits[0] + 0x30), link=True)
 
     # 3. rtos.task.delay & current_task
-    delay_sig = bytes.fromhex('f75bbda9f55301a9f37b02a928423bd5f303002a087d4092090179b2')
-    d_hits = _find_4aligned(data, delay_sig)
+    delay_sig_a = bytes.fromhex('f75bbda9f55301a9f37b02a928423bd5f303002a087d4092090179b2')
+    delay_sig_b = bytes.fromhex('fe5fbda9f65701a9f44f02a928423bd5087d4092090179b229421bd589d038d5295140b928421bd5')
+    d_hits = _find_4aligned(data, delay_sig_a) or [
+        off for off in _find_4aligned(data, delay_sig_b)
+        if off + 56 <= len(data) and _u32(data, off + 52) == 0x12801015
+    ]
     if len(d_hits) != 1:
         raise ValueError(f'expected unique rtos.task.delay, found {len(d_hits)}')
     task_delay_va = base + d_hits[0]
@@ -429,37 +497,61 @@ def locate_rtos_and_menu_globals(data: bytes, base: int = BASE) -> dict:
     current_task_va = base + ct_hits[0]
 
     # 4. camera.menu.page.get
-    page_tail = struct.pack('<5I', 0x12003c29, 0x321b07ea, 0xf8605908, 0x9baa2120, 0xd65f03c0)
+    page_tail_a = struct.pack('<5I', 0x12003c29, 0x321b07ea, 0xf8605908, 0x9baa2120, 0xd65f03c0)
     p_hits = [
-        off - 0x18 for off in _find_4aligned(data, page_tail)
+        off - 0x18 for off in _find_4aligned(data, page_tail_a)
         if off >= 0x18 and struct.unpack_from('<2I', data, off - 0x18) == (0x7100181f, 0x54000148)
     ]
+    if not p_hits:
+        page_tail_b = struct.pack('<3I', 0xf8605908, 0x9b0a2120, 0xd65f03c0)
+        p_hits = [
+            off - 0x20 for off in _find_4aligned(data, page_tail_b)
+            if off >= 0x20 and struct.unpack_from('<2I', data, off - 0x20) == (0x7100181f, 0x54000148)
+            and _u32(data, off - 0x14) == 0x92403c29 and _u32(data, off - 0x0c) == 0x52800c0a
+        ]
     if len(p_hits) != 1:
         raise ValueError(f'expected unique camera.menu.page.get, found {len(p_hits)}')
     page_get_va = base + p_hits[0]
-    page_roots_va = _decode_mov64(list(struct.unpack_from('<4I', data, p_hits[0] + 8)), 8)
+    page_roots_va = _decode_mov64(list(struct.unpack_from('<7I', data, p_hits[0] + 8)), 8)
 
     # 5. camera.menu.text.get
-    text_mid = struct.pack('<4I', 0xf2c00149, 0xf2c00148, 0xf2e00009, 0xf2e00008)
+    text_mid_a = struct.pack('<4I', 0xf2c00149, 0xf2c00148, 0xf2e00009, 0xf2e00008)
     t_hits = [
-        off - 0x10 for off in _find_4aligned(data, text_mid)
+        off - 0x10 for off in _find_4aligned(data, text_mid_a)
         if off >= 0x10 and off + 0x28 <= len(data)
         and _u32(data, off + 0x14) == 0xf9400129 and _u32(data, off + 0x1c) == 0xb9400108
     ]
+    text_layout_b = False
+    if not t_hits:
+        text_mid_b = struct.pack('<4I', 0xf2c00148, 0xf2c00149, 0xf2e00008, 0xf2e00009)
+        t_hits = [
+            off - 0x10 for off in _find_4aligned(data, text_mid_b)
+            if off >= 0x10 and off + 0x38 <= len(data)
+            and _u32(data, off + 0x18) == 0xf9400108 and _u32(data, off + 0x20) == 0xb9400129
+            and (lambda w: (o := _decode_mov64(w, 8)) is not None and (p := _decode_mov64(w, 10)) is not None and o - p == 0x10)(
+                list(struct.unpack_from('<14I', data, off - 0x10))
+            )
+        ]
+        text_layout_b = bool(t_hits)
     if len(t_hits) != 1:
         raise ValueError(f'expected unique camera.menu.text.get, found {len(t_hits)}')
     t_words = list(struct.unpack_from('<14I', data, t_hits[0]))
     text_get_va = base + t_hits[0]
-    text_count_va = _decode_mov64(t_words, 8)
-    text_offsets_va = _decode_mov64(t_words, 9)
-    text_pool_va = _decode_mov64(t_words, 10)
+    if text_layout_b:
+        text_offsets_va = _decode_mov64(t_words, 8)
+        text_count_va = _decode_mov64(t_words, 9)
+        text_pool_va = _decode_mov64(t_words, 10)
+    else:
+        text_count_va = _decode_mov64(t_words, 8)
+        text_offsets_va = _decode_mov64(t_words, 9)
+        text_pool_va = _decode_mov64(t_words, 10)
     if None in (text_count_va, text_offsets_va, text_pool_va):
         raise ValueError('failed to decode camera.menu.text.get root addresses')
 
     return dict(
         mmu_map=base + mmu_map_off,
-        mmu_unmap=base + mmu_map_off + 0x38,
-        mmu_protect=base + mmu_map_off - 0x5c,
+        mmu_unmap=base + mmu_map_off + unmap_delta,
+        mmu_protect=base + mmu_map_off + protect_delta,
         mmu_context_map=mmu_context_map,
         mmu_context=mmu_ctx_va,
         heap_allocate=alloc_va,
@@ -510,7 +602,7 @@ def locate_ui_dispatch_and_fonts(data: bytes, base: int = BASE) -> dict:
                 if (sw & 0xffc003ff) == 0x910003e0:
                     ok = True
                     break
-                if (sw & 0xffc003ff) not in (0x390003ff, 0x790003ff, 0xf90003ff) and (sw & 0xffc07fff) != 0xa9007fff:
+                if (sw & 0xffc003ff) not in (0x390003ff, 0x790003ff, 0xb90003ff, 0xf90003ff, 0x3d8003e0) and (sw & 0xffc07fff) not in (0xa9007fff, 0xad0003e0):
                     break
             if ok:
                 key = (wait_fn, ev_grp, ev_wait)
@@ -532,29 +624,34 @@ def locate_ui_dispatch_and_fonts(data: bytes, base: int = BASE) -> dict:
     loops = [(w, p) for w, p, _ in rows]
 
     # 2. Paired font mutex requests (SL-33: range 6..32 sites instead of rigid == 9):
-    #    preceding movz/movk w8 builds 0x42xx0032..0x42xx003a, then
-    #    bl lock; orr w0, wzr, #2; ...; orr w0, wzr, #2 at +20; bl unlock at +28
-    orr_bit2 = bytes.fromhex('e0031f32')
+    #    preceding movz/movk w<r> builds 0x42xx0032..0x42xx003a, then
+    #    bl lock; (orr w0, wzr, #2 | movz w0, #2); ...; same at +20; bl unlock at +28
     font_clusters: dict[tuple[int, int], list[int]] = {}
-    for off in _find_4aligned(data, orr_bit2):
-        enter_off = off - 4
-        if enter_off < 48 or enter_off + 32 > len(data):
-            continue
-        if _u32(data, enter_off + 20) != 0x321f03e0:
-            continue
-        prev = struct.unpack_from('<12I', data, enter_off - 48)
-        # Accept known 0x420d/0x4201 high halves as well as future EXPEED 7 0x42xx classes.
-        has_hi = any((w & 0xffffe01f) == 0x72a84008 for w in prev)
-        if not has_hi:
-            continue
-        low_reqs = [(w >> 5) & 0xffff for w in prev if (w & 0xffe0001f) == 0x52800008]
-        if not low_reqs or not (0x32 <= low_reqs[-1] <= 0x3a):
-            continue
-        enter_va = base + enter_off
-        lock_fn = _decode_branch(enter_va, _u32(data, enter_off), link=True)
-        unlock_fn = _decode_branch(enter_va + 28, _u32(data, enter_off + 28), link=True)
-        if lock_fn is not None and unlock_fn is not None and lock_fn != unlock_fn:
-            font_clusters.setdefault((lock_fn, unlock_fn), []).append(enter_va)
+    for bit2_word in (0x321f03e0, 0x52800040):  # orr w0, wzr, #2 | movz w0, #2
+        for off in _find_4aligned(data, struct.pack('<I', bit2_word)):
+            enter_off = off - 4
+            if enter_off < 48 or enter_off + 32 > len(data):
+                continue
+            if _u32(data, enter_off + 20) != bit2_word:
+                continue
+            prev = struct.unpack_from('<12I', data, enter_off - 48)
+            # Accept known 0x420d/0x4201 high halves as well as future EXPEED 7 0x42xx classes,
+            # in any scratch register (w8 on ZR/Z9, w9 on Z6III).
+            hi_regs = {w & 0x1f for w in prev if (w & 0xffffe000) == 0x72a84000}
+            if not hi_regs:
+                continue
+            low_reqs = [
+                (w >> 5) & 0xffff
+                for w in prev
+                if (w & 0xffe00000) == 0x52800000 and (w & 0x1f) in hi_regs
+            ]
+            if not low_reqs or not (0x32 <= low_reqs[-1] <= 0x3a):
+                continue
+            enter_va = base + enter_off
+            lock_fn = _decode_branch(enter_va, _u32(data, enter_off), link=True)
+            unlock_fn = _decode_branch(enter_va + 28, _u32(data, enter_off + 28), link=True)
+            if lock_fn is not None and unlock_fn is not None and lock_fn != unlock_fn:
+                font_clusters.setdefault((lock_fn, unlock_fn), []).append(enter_va)
     matched_fonts = [(pair, sites) for pair, sites in font_clusters.items() if 6 <= len(sites) <= 32]
     if len(matched_fonts) > 1:
         matched_fonts.sort(key=lambda item: len(item[1]), reverse=True)
@@ -652,8 +749,7 @@ def compare_against_target(located: dict, target: str) -> dict:
     loc_ev = located['sysc_dispatch']['port_events']
     for k, expected in port.items():
         if k == 'EVT_SHUTDOWN':
-            valid = (loc_ev.get('EVT_BS_SHUTDOWN'), loc_ev.get('EVT_BS_SHUTDOWN_SYNC'))
-            checks.append(('port.EVT_SHUTDOWN', expected in valid, True))
+            checks.append(('port.EVT_SHUTDOWN', expected, loc_ev.get('EVT_BS_SHUTDOWN')))
         elif k.startswith('EVT_'):
             checks.append((f'port.{k}', loc_ev.get(k), expected))
     probe, d_idx, d_stat = BOOT_DRIVE[target]

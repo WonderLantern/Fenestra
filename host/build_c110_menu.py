@@ -259,6 +259,7 @@ def main():
             '--defsym=fx_card_port_wait_boot=0',
             '--defsym=fx_card_port_notify_shutdown=0',
             '--defsym=fx_card_port_boot_aborted=0',
+            '--defsym=fx_card_port_card_mounted=0',
             '--defsym=fx_card_port_state_get=0',
             '--defsym=fx_card_port_state_publish=0',
             '--defsym=fx_card_port_nvm_on_latch=0',

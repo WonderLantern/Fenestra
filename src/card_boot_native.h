@@ -52,6 +52,8 @@ uintptr_t fx_card_boot_select_alias(void);
  * (falls back to FX_BOOT_ALIAS_ADDRESS before initialization). */
 uintptr_t fx_card_boot_active_alias(void);
 
+/* Return nonzero iff alias already maps the same writable DDR page as address. */
+int fx_card_boot_alias_live(uintptr_t address,uintptr_t alias);
 /* Only borrow writable aliases for application DDR. */
 FxResult fx_card_boot_ensure_ddr(uintptr_t address,uint32_t bytes,uint32_t executable);
 /* Direct-DDR migration with initial payload write: returns FX_OK if migrated

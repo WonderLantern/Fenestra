@@ -14,6 +14,7 @@ typedef struct {
     _Atomic uint32_t started;
     uint32_t automatic_attempted;
     _Atomic uint32_t boot_inspected;
+    _Atomic uint32_t shutdown_cancelled;
     _Atomic int32_t task;
     void *context;
     FxResult (*activate)(void *,uint32_t);

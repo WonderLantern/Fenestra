@@ -6,6 +6,7 @@
 #include "platform_port_profile.h"
 #ifdef FX_CARD_PORT_INPUTS
 extern int fx_card_port_boot_aborted(void);
+extern int fx_card_port_card_mounted(void);
 #endif
 #define FN(a,t) ((t)(uintptr_t)(a))
 typedef struct {
@@ -20,7 +21,9 @@ static void publish(FxC110Startup *s) {
     atomic_store(&s->error,(uint32_t)s->journal.error);
     atomic_store(&s->abnormal_flag,s->journal.abnormal_flag);
     atomic_store_explicit(&s->phase,s->journal.phase,memory_order_release);
-    s->refresh(s->context);
+    /* Avoid acquiring GUI_MUTEX from the shutdown worker (lock inversion with GUI task). */
+    if(!atomic_load_explicit(&s->shutdown,memory_order_acquire))
+        s->refresh(s->context);
 }
 static void activate(FxC110Startup *s) {
     if(s->journal.phase==FX_STARTUP_UNCHECKED || s->journal.phase==FX_STARTUP_IO_ERROR)
@@ -80,8 +83,13 @@ static void worker(void *argument) {
                 publish(s);atomic_store_explicit(&s->shutdown_done,1u,memory_order_release);
             }
         } else if(atomic_load_explicit(&s->shutdown,memory_order_acquire)) {
-            /* Flush any late DataService shutdown writes while card stays mounted. */
-            fx_c110_menu_nvm_poll(1);
+            /* Do not spin nvm_poll(1) after shutdown completes and the card unmounts.
+             * Only resume non-forced flushes if ExMCU cancelled shutdown while mounted. */
+#ifdef FX_CARD_PORT_INPUTS
+            if(atomic_load_explicit(&s->shutdown_cancelled,memory_order_acquire) &&
+               fx_card_port_card_mounted())
+                fx_c110_menu_nvm_poll(0);
+#endif
         } else {
             uint32_t command=atomic_load_explicit(&s->command,memory_order_acquire);
             uint32_t inspect=atomic_exchange_explicit(&s->inspect_requested,0u,memory_order_acquire);
@@ -157,8 +165,16 @@ FxResult fx_c110_startup_request(FxC110Startup *s,uint32_t command) {
 }
 void fx_c110_startup_shutdown(FxC110Startup *s) {
     if(!s || !s->started || s->task<=0)return;
+    uint32_t was_cancelled=atomic_exchange_explicit(&s->shutdown_cancelled,0u,memory_order_acq_rel);
     atomic_store(&s->cleanup_window,1u);
     atomic_store_explicit(&s->shutdown,1u,memory_order_release);
+    if(was_cancelled && atomic_load_explicit(&s->shutdown_done,memory_order_acquire)) {
+#ifdef FX_CARD_PORT_INPUTS
+        if(fx_card_port_card_mounted())fx_c110_menu_nvm_poll(1);
+#endif
+        atomic_store(&s->cleanup_window,0u);
+        return;
+    }
     /* Bounded shutdown wait (SL-10): up to ~2 s so multi-module/NVM flushes finish cleanly. */
     for(uint32_t i=0;i<60u && !atomic_load_explicit(&s->shutdown_done,memory_order_acquire);++i)
         (void)FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(33u);
@@ -177,6 +193,8 @@ uint64_t fx_c110_system_dispatch(void *event,uint32_t synchronous) {
         fx_card_port_notify_shutdown();
 #endif
         fx_c110_menu_system_event(id,1);
+    } else if(id==FX_PORT_EVT_SHUTDOWN_CANCEL) {
+        fx_c110_menu_system_event(id,0);
     }
 #ifdef FX_CARD_PORT_INPUTS
     /* Block all non-card-mount-dependent Stage-4 boot events until card

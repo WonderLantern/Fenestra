@@ -94,7 +94,7 @@ typedef struct {
     FxSharedAccounts accounting;
     FxCapacityRegistry capacity_registry;FxNativeCapacityDomains capacity_domains;
     FxNativeApps apps_storage;
-    _Atomic uint32_t boot_settled, task_start_error, loader_started;
+    _Atomic uint32_t boot_settled, task_start_error, loader_started, shutdown_cancelled;
 
 } State;
 static FxNativePage *stock(uint32_t group, uint32_t id) {
@@ -790,7 +790,8 @@ static void load_once(State *s) {
         (void)atomic_compare_exchange_strong(&s->phase,&loading,2u);
     }
     /* Every started worker owns a copied descriptor and identity. */
-    fx_modules_destroy(&inventory);refresh_core(s);
+    fx_modules_destroy(&inventory);
+    if(!atomic_load_explicit(&s->shutdown,memory_order_acquire))refresh_core(s);
 }
 static FxResult start_modules(void *context) {
     State *s=context;
@@ -883,8 +884,17 @@ static void loader(void *context) {
 #ifdef FX_CARD_PORT_INPUTS
         if(atomic_exchange_explicit(&s->clear_nvm_requested,0u,memory_order_acq_rel))
             fx_card_port_nvm_clear();
-        if(atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire))
-            fx_card_port_nvm_poll(0u, (atomic_load(&s->shutdown) || atomic_load(&s->startup.shutdown)) ? 1 : 0);
+        if(atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire)) {
+            int sd=atomic_load(&s->shutdown) || atomic_load(&s->startup.shutdown);
+            if(!sd)
+                fx_card_port_nvm_poll(0u, 0);
+            else if(atomic_load(&s->startup.cleanup_window) &&
+                    !atomic_load_explicit(&s->startup.shutdown_done,memory_order_acquire))
+                fx_card_port_nvm_poll(0u, 1);
+            else if(atomic_load_explicit(&s->shutdown_cancelled,memory_order_acquire) &&
+                    fx_card_port_card_mounted())
+                fx_card_port_nvm_poll(0u, 0);
+        }
 #endif
         if (!atomic_load_explicit(&s->boot_settled, memory_order_relaxed)) {
             uint32_t cur_phase = atomic_load_explicit(&s->startup.phase, memory_order_acquire);
@@ -1383,14 +1393,27 @@ uint64_t fx_z9_system_dispatch(void *message, uint32_t sync) {
 #endif
         State *s = state();
         if (s) {
+            uint32_t was_cancelled = atomic_exchange_explicit(&s->shutdown_cancelled, 0u, memory_order_acq_rel);
             /* Original event is forwarded exactly once, even if a module/native
              * call hangs. Never remove the flag after the card cleanup window. */
             atomic_store(&s->startup.cleanup_window,1u);
             atomic_store_explicit(&s->startup.shutdown,1u,memory_order_release);
-            for(uint32_t i=0;i<60u && !atomic_load_explicit(&s->startup.shutdown_done,memory_order_acquire);++i)
-                (void)fx_z9_task_delay_ticks(33u);
+            if (was_cancelled && atomic_load_explicit(&s->startup.shutdown_done, memory_order_acquire)) {
+#ifdef FX_CARD_PORT_INPUTS
+                if (atomic_load_explicit(&s->nvm_guard_latched, memory_order_acquire) &&
+                    fx_card_port_card_mounted())
+                    fx_card_port_nvm_poll(0u, 1);
+#endif
+            } else {
+                for(uint32_t i=0;i<60u && !atomic_load_explicit(&s->startup.shutdown_done,memory_order_acquire);++i)
+                    (void)fx_z9_task_delay_ticks(33u);
+            }
             atomic_store(&s->startup.cleanup_window,0u);
         }
+    } else if (event == FX_PORT_EVT_SHUTDOWN_CANCEL) {
+        State *s = state();
+        if (s && atomic_load_explicit(&s->startup.shutdown, memory_order_acquire))
+            atomic_store_explicit(&s->shutdown_cancelled, 1u, memory_order_release);
     }
 #ifdef FX_CARD_PORT_INPUTS
     /* Block all non-card-mount-dependent Stage-4 boot events (Create2nd,

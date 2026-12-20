@@ -45,16 +45,20 @@ class MultiCameraCardTests(unittest.TestCase):
     def test_per_firmware_tag_card_naming(self):
         zr_sha = PROFILES['zr-c110']['sha256']
         z9_sha = PROFILES['z9-c532']['sha256']
+        z63_sha = PROFILES['z63-c201']['sha256']
         self.assertEqual(firmware_tag(zr_sha), '606D61')
         self.assertEqual(firmware_tag(z9_sha), '6380DE')
+        self.assertEqual(firmware_tag(z63_sha), 'D78E4D')
         # Single shared byte-identical Core on slot 0 (BOOT-03).
         self.assertEqual(boot_filename(zr_sha), 'BOOT.BIN')
         self.assertEqual(boot_filename(z9_sha), 'BOOT.BIN')
+        self.assertEqual(boot_filename(z63_sha), 'BOOT.BIN')
         self.assertEqual(port_target_tag('zr-c110', zr_sha), 'P_606D61')
         self.assertEqual(port_target_tag('z9-c532', z9_sha), 'P_6380DE')
+        self.assertEqual(port_target_tag('z63-c201', z63_sha), 'P_D78E4D')
         # Tag uniqueness validation across profiles (DIST-03).
         tags = validate_unique_firmware_tags()
-        self.assertEqual(set(tags.keys()), {'606D61', '6380DE'})
+        self.assertEqual(set(tags.keys()), {'606D61', '6380DE', 'D78E4D'})
         with self.assertRaises(ValueError):
             validate_unique_firmware_tags({
                 'cam-a': {'sha256': 'abcdef' + '0' * 58},
@@ -64,6 +68,7 @@ class MultiCameraCardTests(unittest.TestCase):
             boot_filename(zr_sha),
             port_target_tag('zr-c110', zr_sha) + '.BIN',
             port_target_tag('z9-c532', z9_sha) + '.BIN',
+            port_target_tag('z63-c201', z63_sha) + '.BIN',
         ):
             stem, ext = name.split('.')
             self.assertLessEqual(len(stem), 8, name)

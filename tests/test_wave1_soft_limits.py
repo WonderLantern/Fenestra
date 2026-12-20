@@ -1067,6 +1067,7 @@ int main(void) {
                 'static int g_mode = 0;\n'
                 'static uint32_t g_polls = 0u;\n'
                 'FxResult fx_card_boot_ensure_alias(uintptr_t a, uintptr_t b) { (void)a; (void)b; return FX_OK; }\n'
+                'int fx_card_boot_alias_live(uintptr_t a, uintptr_t b) { (void)a; (void)b; return 1; }\n'
                 'FxResult fx_card_boot_map_alias(uintptr_t a, uintptr_t b) { (void)a; (void)b; return FX_OK; }\n'
                 'FxResult fx_card_boot_unmap_alias(uintptr_t a) { (void)a; return FX_OK; }\n'
                 'void fx_card_boot_clean(uintptr_t a, uint32_t b) { (void)a; (void)b; }\n'

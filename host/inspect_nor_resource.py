@@ -32,6 +32,19 @@ PROFILES = {
                         (0x0b, 0x40f5c928, 0x40f5c930, True, 0x4116a4b8, 0x4117bbfc, 0xa04c23248),
                         (0x5d, 0x40f5c934, 0x40f5c93c, True, 0x4116a4b0, 0x4117bbcc, 0xa04c23250),
                     ]),
+    'z63-c201': dict(variant='z63',
+                     getter=0x40d71858, getter2=0x40d7186c, getter2_check=0x40d750ac,
+                     getter2_rom=0x40d72fa4, inner=0x40d72f7c, descriptor=0x40d7782c,
+                     describe=0x40d717dc, describe_inner=0x40d72868,
+                     group=0x40d77810, bank_select=0x40d76144, limit=0x63, table=0xa0292da40,
+                     copy=0x40caab5c, copy_submit=0x40caaf20, copy_xlate=0x40cab97c,
+                     copy_wait=0x40caaac8, copy_event_wait=0x40d32618,
+                     latched=[
+                         (0x1f, 0x40d7b67c, 0x40d7b684, False, None, None, 0xa0362d8a8),
+                         (0x24, 0x40d7b700, 0x40d7b708, False, None, None, 0xa0362d878),
+                         (0x23, 0x40d7b804, 0x40d7b80c, False, None, None, 0xa0362d888),
+                         (0x27, 0x40d7b884, 0x40d7b88c, False, None, None, 0xa0362d898),
+                     ]),
 }
 
 
@@ -53,10 +66,106 @@ def verify_nor_resource(target, data):
 
     cmp = 0x7100001f | p['limit'] << 10
     getter, getter2, inner, desc = (p[k] for k in ('getter', 'getter2', 'inner', 'descriptor'))
-    for start in (getter, inner):
+    for start in ((getter,) if p.get('variant') == 'z63' else (getter, inner)):
         for offset, value in enumerate((cmp, 0x54000069, 0xaa1f03e0, 0xd65f03c0)):
             exact(start + offset*4, value)
     branch(getter+16, inner, False)
+    if p.get('variant') == 'z63':
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        decode = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+        def instruction(pc, expected):
+            decoded = list(decode.disasm_lite(data[pc - BASE:pc - BASE + 4], pc))
+            if len(decoded) != 1 or decoded[0][2:] != expected:
+                raise ValueError(f'original NOR copier ABI differs at {pc:#x}')
+        exact(getter2+0x00, 0xa9bf4ffe)  # stp x30, x19, [sp, #-0x10]!
+        exact(getter2+0x04, cmp)
+        branch(getter2+0x20, p['getter2_check'], True)
+        exact(getter2+0x24, 0x36000080)
+        exact(getter2+0x2c, 0xa8c14ffe)
+        branch(getter2+0x30, inner, False)
+        branch(getter2+0x3c, p['getter2_rom'], False)
+        exact(inner+0x00, 0xf81f0ffe)
+        exact(inner+0x04, cmp)
+        branch(inner+0x14, desc, True)
+        for off, val in {0x18:0xb4000040, 0x1c:0xf9400800, 0x20:0xf84107fe, 0x24:0xd65f03c0}.items():
+            exact(inner+off, val)
+        exact(desc, cmp)
+        exact(desc+4, 0x54000168)
+        for lane, off in ((0, 8), (1, 16), (2, 20), (3, 24)):
+            value = (p['table'] >> (16*lane)) & 65535
+            exact(desc+off, (0xd2800000 if lane == 0 else 0xf2800000) | (lane << 21) | (value << 5) | 8)
+        for off, val in {0x1c:0x9ba92008, 0x20:0xb9400109, 0x24:0x6b00013f, 0x28:0x9a9f0100}.items():
+            exact(desc+off, val)
+        describe = p['describe']
+        branch(describe+0x1c, desc, True)
+        branch(describe+0x34, p['describe_inner'], True)
+        exact(describe+0x0c, cmp)
+        for off, val in {0x54:0xf9000668, 0x58:0xf94003e8, 0x5c:0x2902aa69, 0x60:0xf9000268}.items():
+            exact(describe+off, val)
+        helper = p['describe_inner']
+        branch(helper+0x30, desc, True)
+        branch(helper+0x4c, p['group'], True)
+        branch(helper+0xa4, p['bank_select'], True)
+        copy = p['copy']; submit = p['copy_submit']; wait = p['copy_wait']; xlate = p['copy_xlate']
+        instruction(copy, ('sub', 'sp, sp, #0x90'))
+        for off, exp in {0x18:('mov','w19, w2'), 0x1c:('mov','x20, x1'), 0x20:('mov','x21, x0'),
+                         0x14:('mov','x9, #0x40000000'), 0x28:('movk','x9, #8, lsl #32'),
+                         0x284:('mov','w19, #3'), 0x288:('mov','w0, w19'), 0x29c:('ret','')}.items():
+            instruction(copy+off, exp)
+        branch(copy+0x254, submit, True)
+        for off, exp in {0x00:('str','x30, [sp, #-0x40]!'), 0x10:('mov','w8, w3'),
+                         0x14:('mov','x23, x2'), 0x1c:('mov','x22, x1'),
+                         0x28:('mov','x20, x4'), 0x2c:('mov','w21, w3'),
+                         0x9c:('stp','w23, w0, [x20, #4]'), 0xa0:('str','w9, [x20]'),
+                         0xec:('mov','w19, #3'), 0x104:('ret','')}.items():
+            instruction(submit+off, exp)
+        for off in (0x38, 0x4c, 0x64, 0x78):
+            branch(submit+off, xlate, True)
+        branch(submit+0xd4, wait, True)
+        branch(wait+0x64, p['copy_event_wait'], True)
+        instruction(wait+0x68, ('ldr', 'd0, [x21, #0x10]'))
+        instruction(wait+0x74, ('cmp', 'w8, #8'))
+        instruction(wait+0x7c, ('cset', 'w0, ne'))
+        latched_slots = []
+        for rid, call_pc, store_pc, _link, _th, _st, slot in p['latched']:
+            instruction(call_pc, ('mov', f'w0, #{rid:#x}'))
+            branch(call_pc+4, getter2, True)
+            exact(store_pc, 0xf9000280)  # str x0, [x20]
+            latched_slots.append(dict(resource=rid, slot=slot))
+        callers = []; copy_callers = []
+        code_end = struct.unpack_from('<Q', data, 0x8148)[0]
+        if not getter - BASE < code_end <= len(data):
+            raise ValueError('original data boundary differs')
+        for offset in range(0, code_end & ~3, 4):
+            wv = struct.unpack_from('<I', data, offset)[0]
+            if wv >> 26 != 0x25: continue
+            delta = wv & 0x3ffffff
+            if delta & 0x2000000: delta -= 0x4000000
+            pc = BASE + offset
+            if pc + delta * 4 in (getter, getter2): callers.append(pc + 4)
+            if pc + delta * 4 == copy: copy_callers.append(pc + 4)
+        if not callers:
+            raise ValueError('no original resource pointer consumers')
+        from platform_profiles import PROFILES as PLATFORM_PROFILES
+        ddr_min, ddr_max = PLATFORM_PROFILES.get(target, {}).get('ddr_range', (0xa00000000, 0xa80000000))
+        ddr_span = ddr_max - ddr_min
+        return dict(schema='fenestra.nor-resource/v1', **{k:v for k,v in p.items() if k!='latched'},
+                    latched_slots=latched_slots,
+                    site=getter+16, before=data[getter+16-BASE:getter+20-BASE].hex(),
+                    site2=getter2+0x30, before2=data[getter2+0x30-BASE:getter2+0x34-BASE].hex(),
+                    site3=getter2+0x3c, before3=data[getter2+0x3c-BASE:getter2+0x40-BASE].hex(),
+                    callers=callers,
+                    copy_before=data[copy-BASE:copy-BASE+4].hex(),
+                    copy_submit_before=data[submit-BASE:submit-BASE+4].hex(),
+                    copy_callers=copy_callers,
+                    copy_sha256=hashlib.sha256(data[copy-BASE:copy-BASE+0x2a0]).hexdigest(),
+                    copy_submit_sha256=hashlib.sha256(data[submit-BASE:submit-BASE+0x108]).hexdigest(),
+                    copy_ram=[ddr_min, ddr_max],
+                    copy_alt_ram=[0x880000000, 0x880000000 + ddr_span],
+                    reader_sha256=hashlib.sha256(data[inner-BASE:inner-BASE+40]).hexdigest(),
+                    descriptor_sha256=hashlib.sha256(data[describe-BASE:describe-BASE+128]).hexdigest(),
+                    descriptor_helper_sha256=hashlib.sha256(data[helper-BASE:helper-BASE+236]).hexdigest(),
+                    consumer_persistence_classified=False)
     # Verify the second public resource getter's cache-vs-ROM dispatch and tail B to inner.
     exact(getter2+0x00, 0xa9bf7bf3)  # stp x19, x30, [sp, #-0x10]!
     exact(getter2+0x08, 0x7100027f | p['limit'] << 10)  # cmp w19, #limit

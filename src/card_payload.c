@@ -138,9 +138,10 @@ static FxResult read_body(const FxCardBootIO *io,uint32_t minimum,uint32_t maxim
     uint64_t last_progress=began;
     const uint32_t hard_cap=timeout>HARD_LOAD_CAP_MS?timeout:HARD_LOAD_CAP_MS;
     for(uint32_t i=0;i<FX_READ_CALL_LIMIT;++i) {
-        if(elapsed(io,last_progress)>=timeout || elapsed(io,began)>=hard_cap)return FX_TIMEOUT;
-        if(io->mount_state(io->context)!=FX_CARD_MOUNT_READY)return FX_IO;
-        if(elapsed(io,last_progress)>=timeout || elapsed(io,began)>=hard_cap)return FX_TIMEOUT;
+        uint64_t now=io->clock_ms(io->context);
+        if((now>=last_progress && now-last_progress>=timeout) ||
+           (now>=began && now-began>=hard_cap))return FX_TIMEOUT;
+        if((i&7u)==0u && io->mount_state(io->context)!=FX_CARD_MOUNT_READY)return FX_IO;
         uint32_t requested=maximum+1u-loaded,actual=0u;
         if(requested>READ_CHUNK)requested=READ_CHUNK;
         if(loaded+requested>*cap_io) {
@@ -157,7 +158,9 @@ static FxResult read_body(const FxCardBootIO *io,uint32_t minimum,uint32_t maxim
             *cap_io=next_cap;
         }
         if(io->files.read(io->files.context,fd,(*buffer_io)+loaded,requested,&actual))return FX_IO;
-        if(elapsed(io,last_progress)>=timeout || elapsed(io,began)>=hard_cap)return FX_TIMEOUT;
+        now=io->clock_ms(io->context);
+        if((now>=last_progress && now-last_progress>=timeout) ||
+           (now>=began && now-began>=hard_cap))return FX_TIMEOUT;
         if(actual>requested || actual>maximum-loaded)return FX_BOUNDS;
         if(!actual) {
             *size=loaded;
@@ -166,7 +169,7 @@ static FxResult read_body(const FxCardBootIO *io,uint32_t minimum,uint32_t maxim
         loaded+=actual;
         /* Progress lease (SL-10): renew idle timeout on forward bytes while
          * still enforcing hard_cap so slow large cards never false-timeout. */
-        last_progress=io->clock_ms(io->context);
+        last_progress=now;
         if(io->progress)io->progress(io->context);
     }
     return FX_IO;

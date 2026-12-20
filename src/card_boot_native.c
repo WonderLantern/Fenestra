@@ -16,6 +16,9 @@
 #ifndef FX_BOOT_MOUNT_PENDING_1
 #define FX_BOOT_MOUNT_PENDING_1 UINT32_C(0x80001003)
 #endif
+#ifndef FX_BOOT_MOUNT_PENDING_2
+#define FX_BOOT_MOUNT_PENDING_2 UINT32_C(0x80001005)
+#endif
 
 static FxCardMountState single_drive_state(char letter) {
     const char spec[3]={letter,':','\0'};
@@ -23,7 +26,8 @@ static FxCardMountState single_drive_state(char letter) {
     if((drive&UINT32_C(0x80000000)) || drive>FX_BOOT_MAX_DRIVE_INDEX)return FX_CARD_MOUNT_PENDING;
     uint32_t status=NATIVE(FX_BOOT_DRIVE_STATUS,uint32_t (*)(uint32_t))(drive);
     if(status==0u)return FX_CARD_MOUNT_READY;
-    if(status==FX_BOOT_MOUNT_PENDING_0 || status==FX_BOOT_MOUNT_PENDING_1)
+    if(status==FX_BOOT_MOUNT_PENDING_0 || status==FX_BOOT_MOUNT_PENDING_1 ||
+       status==FX_BOOT_MOUNT_PENDING_2)
         return FX_CARD_MOUNT_PENDING;
     return FX_CARD_MOUNT_FAILED;
 }
@@ -115,6 +119,11 @@ static int is_aliased(uintptr_t address,uintptr_t alias) {
     return !(src&1u) && !(dst&1u) && is_ddr_pa(src&PHYS_MASK) && (src&PHYS_MASK)==(dst&PHYS_MASK);
 }
 
+int fx_card_boot_alias_live(uintptr_t address,uintptr_t alias) {
+    if((address|alias)&(FX_BOOT_PAGE-1u))return 0;
+    return is_aliased(address,alias);
+}
+
 uintptr_t fx_card_boot_select_alias(void) {
     if(fx_card_boot_control_ready()) {
         uint64_t stored=atomic_load_explicit(
@@ -182,7 +191,7 @@ static int32_t mmu_op(uint32_t op,uintptr_t va,uint64_t len,uint64_t pa,uint32_t
         if(op!=MMU_OP_ATTR) {
             for(uint32_t k=0u;k<sizeof(src->allocated);++k) {
                 uint8_t added=(uint8_t)(view.allocated[k]&~before[k]);
-                if(added)src->allocated[k]|=added;
+                if(added)__atomic_fetch_or(&src->allocated[k],added,__ATOMIC_RELEASE);
             }
         }
 #else
