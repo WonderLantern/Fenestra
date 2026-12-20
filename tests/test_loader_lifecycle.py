@@ -535,7 +535,7 @@ class LoaderLifecycleTests(unittest.TestCase):
                 'static uint64_t now_fn(void) { return g_now; }\n'
                 'static int32_t open_fn(const char *path, uint32_t flags, uint32_t attr) {\n'
                 '    (void)path; (void)attr;\n'
-                '    if (flags == 0u) return -1;\n'
+                '    if (flags == 0u) return (int32_t)UINT32_C(0x80000010);\n'
                 '    assert(!g_in_open);\n'
                 '    g_in_open = 1;\n'
                 '    ++g_open_calls;\n'

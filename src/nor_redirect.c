@@ -34,6 +34,7 @@ static inline void nor_dc_civac_range(uintptr_t addr, uint32_t bytes) { (void)ad
 #endif
 
 typedef struct FxNorDdrMeta {
+    struct FxNorDdrMeta *retired_next;
     uint64_t roots[FX_NOR_CPU_MAX_ROOTS];
     uint32_t root_count, page_count, bytes, alloc_bytes;
     uint8_t *orig_bytes;
@@ -1285,9 +1286,14 @@ static FxResult global_apply_batch(FxNorRedirectRegistry *r, const FxNorRedirect
             uint32_t no_copiers = (atomic_load_explicit(&r->active_copiers, memory_order_seq_cst) == 0u);
             for (uint32_t k = 0u; k < span_count; ++k) {
                 atomic_store_explicit(&spans[k]->enabled, SPAN_OFF, memory_order_release);
-                if (no_copiers) {
-                    FxNorDdrMeta *old_meta = atomic_exchange_explicit(&spans[k]->ddr_meta, NULL, memory_order_acq_rel);
-                    if (old_meta) free_budget(r, free_fn, old_meta, old_meta->alloc_bytes);
+                FxNorDdrMeta *old_meta = atomic_exchange_explicit(&spans[k]->ddr_meta, NULL, memory_order_acq_rel);
+                if (old_meta) {
+                    if (no_copiers) {
+                        free_budget(r, free_fn, old_meta, old_meta->alloc_bytes);
+                    } else {
+                        old_meta->retired_next = r->retired_metas;
+                        r->retired_metas = old_meta;
+                    }
                 }
             }
         }
@@ -1346,6 +1352,13 @@ static FxResult global_apply_batch(FxNorRedirectRegistry *r, const FxNorRedirect
                 FxNorSpanTable *next_rt = rt->retired_next;
                 free_budget(r, free_fn, rt, rt->alloc_bytes);
                 rt = next_rt;
+            }
+            FxNorDdrMeta *rm = r->retired_metas;
+            r->retired_metas = NULL;
+            while (rm) {
+                FxNorDdrMeta *next_rm = rm->retired_next;
+                free_budget(r, free_fn, rm, rm->alloc_bytes);
+                rm = next_rm;
             }
         }
     } else if (result == FX_CLOSE) {
@@ -1410,6 +1423,13 @@ static int unlink_and_free_span(FxNorRedirectRegistry *r, void (*free_fn)(void *
             if (meta) free_budget(r, free_fn, meta, meta->alloc_bytes);
             free_budget(r, free_fn, sp, bytes);
             freed = 1;
+        }
+        FxNorDdrMeta *rm = r->retired_metas;
+        r->retired_metas = NULL;
+        while (rm) {
+            FxNorDdrMeta *next_rm = rm->retired_next;
+            free_budget(r, free_fn, rm, rm->alloc_bytes);
+            rm = next_rm;
         }
     }
     leave(r);

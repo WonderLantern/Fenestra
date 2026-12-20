@@ -128,10 +128,12 @@ typedef struct FxNorShadowPage FxNorShadowPage;
 typedef struct FxNorResourceOverride FxNorResourceOverride;
 typedef struct FxNorResourceTable FxNorResourceTable;
 typedef struct FxNorSpanTable FxNorSpanTable;
+typedef struct FxNorDdrMeta FxNorDdrMeta;
 typedef struct {
     _Atomic(FxNorGlobalSpan *) global_spans;
     _Atomic(FxNorSpanTable *) span_table;
     FxNorSpanTable *retired_tables;
+    FxNorDdrMeta *retired_metas;
     _Atomic(FxNorShadowPage *) shadow_head[FX_NOR_SHADOW_BUCKETS];
     _Atomic(FxNorResourceTable *) res_table;
     _Atomic uint32_t override_count;

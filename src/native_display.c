@@ -851,24 +851,41 @@ void fx_native_display_detach(FxNativeDisplay *d) {
     FN(native_menu_compositor_submit,void (*)(void *,uint32_t,uint32_t))
         ((void *)(uintptr_t)fx_native_display_profile.native_menu_progress,3u,7u);
 }
-void fx_native_display_reorder_global(FxNativeDisplay *const *layers,uint32_t count) {
+FxResult fx_native_display_reorder_global(FxNativeDisplay *const *layers,uint32_t count) {
     if(!layers || !count || !fx_native_display_profile.gui_object_remove ||
-       !fx_native_display_profile.gui_object_insert)return;
+       !fx_native_display_profile.gui_object_insert)return FX_CAPABILITY;
+    if(count>FX_SCENE_MAX_LAYERS)return FX_ARGUMENT;
     lock();
+    FxSceneLayerRegistry *r=display_layer_registry();
     void *surface=0;
+    uint8_t removed[FX_SCENE_MAX_LAYERS];
+    memset(removed,0,sizeof(removed));
+    FxResult err=FX_OK;
     for(uint32_t i=0u;i<count;++i) {
         FxNativeDisplay *d=layers[i];
         if(!d || !atomic_load_explicit(&d->attached,memory_order_acquire) || !d->global_overlay || !d->surface)continue;
         if(!surface)surface=d->surface;
         if(d->surface!=surface)continue;
-        (void)FN(gui_object_remove,uint32_t (*)(void *,void *))(surface,d->object);
+        /* Both gui_object_remove and gui_object_insert return 1 on success, 0 on failure. */
+        if(FN(gui_object_remove,uint32_t (*)(void *,void *))(surface,d->object)&1u)
+            removed[i]=1u;
+        else
+            err=FX_IO;
     }
     if(surface) {
         for(uint32_t i=0u;i<count;++i) {
+            if(!removed[i])continue;
             FxNativeDisplay *d=layers[i];
-            if(!d || !atomic_load_explicit(&d->attached,memory_order_acquire) || !d->global_overlay || d->surface!=surface)continue;
-            (void)FN(gui_object_insert,uint32_t (*)(void *,void *))(surface,d->object);
+            if(!(FN(gui_object_insert,uint32_t (*)(void *,void *))(surface,d->object)&1u)) {
+                atomic_store_explicit(&d->attached,0u,memory_order_release);
+                if(r && r->global_attach_count) {
+                    --r->global_attach_count;
+                    if(!r->global_attach_count)r->global_surface=0;
+                }
+                err=FX_IO;
+            }
         }
     }
     unlock();
+    return err;
 }

@@ -229,13 +229,31 @@ FxResult fx_nvm_virtual_activate(FxNvmVirtualStore *store, const FxNvmVirtualIO 
     atomic_store_explicit(&store->card_healthy, 0u, memory_order_relaxed);
     lock_leave(store);
 
-    /* Ensure <drive>:\FENESTRA\NVM and <drive>:\FENESTRA\NVM\<TAG6> exist. */
+    /* Ensure <drive>:\FENESTRA\NVM and <drive>:\FENESTRA\NVM\<TAG6> exist and are writable (H-02). */
+    int dir_ok = 1;
     if (io->mkdir) {
         char d1[64], d2[64];
         build_dir_path(io->drive, io->tag6, 0, d1);
         build_dir_path(io->drive, io->tag6, 1, d2);
         (void)io->mkdir(d1);
-        (void)io->mkdir(d2);
+        uint32_t m2 = io->mkdir(d2);
+        if (m2 != 0u) {
+            /* Probe writability directly instead of assuming an unverified EEXIST code. */
+            char probe[64];
+            uint32_t pos = 0u;
+            while (d2[pos] && pos + 9u < sizeof(probe)) { probe[pos] = d2[pos]; ++pos; }
+            static const char leaf[] = "\\FXCHK.0";
+            for (uint32_t i = 0u; leaf[i]; ++i) probe[pos++] = leaf[i];
+            probe[pos] = '\0';
+            int32_t pfd = io->open(probe, 0x301u, 0u);
+            if (pfd < 0) {
+                dir_ok = 0;
+            } else {
+                uint32_t pcl = io->close(pfd);
+                uint32_t pur = io->unlink ? io->unlink(probe) : 0u;
+                if (pcl != 0u || pur != 0u) dir_ok = 0;
+            }
+        }
     }
 
     for (uint32_t i = 0u; i < spec_count; ++i) {
@@ -298,7 +316,7 @@ FxResult fx_nvm_virtual_activate(FxNvmVirtualStore *store, const FxNvmVirtualIO 
 
     /* Publish io, replayed slots, and card_healthy BEFORE setting ACTIVE_BIT so
      * concurrent writers/readers never observe partially initialized state (H-02). */
-    atomic_store_explicit(&store->card_healthy, 1u, memory_order_release);
+    atomic_store_explicit(&store->card_healthy, dir_ok ? 1u : 0u, memory_order_release);
     nvm_dmb();
     for (;;) {
         uint32_t cur = atomic_load_explicit(&store->active, memory_order_acquire);
@@ -444,10 +462,11 @@ int fx_nvm_virtual_read(FxNvmVirtualStore *store, uint32_t block_id, void *dst, 
     return hit;
 }
 
-static FxResult flush_one_slot(FxNvmVirtualStore *store, uint32_t index, uint64_t now_ms, int force_all) {
+static FxResult flush_one_slot(FxNvmVirtualStore *store, uint32_t index, uint64_t now_ms, int force_all, uint32_t *did_flush) {
     uint32_t block_id = 0u, bytes = 0u, erased = 0u, next_slot = 0u;
     uint64_t gen = 0u;
     int should_flush = 0;
+    if (did_flush) *did_flush = 0u;
 
     lock_enter(store);
     if (index < store->slot_count) {
@@ -550,6 +569,7 @@ static FxResult flush_one_slot(FxNvmVirtualStore *store, uint32_t index, uint64_
     lock_leave(store);
 
     atomic_fetch_add_explicit(&store->flush_count, 1u, memory_order_relaxed);
+    if (did_flush) *did_flush = 1u;
     return FX_OK;
 }
 
@@ -563,7 +583,7 @@ FxResult fx_nvm_virtual_poll_flush(FxNvmVirtualStore *store, uint64_t now_ms, in
         first_err = FX_CAPABILITY;
         goto done;
     }
-    uint32_t max_passes = force_all ? 4u : 1u;
+    uint32_t max_passes = force_all ? 16u : 1u;
     for (uint32_t pass = 0u; pass < max_passes; ++pass) {
         if (!atomic_load_explicit(&store->dirty_count, memory_order_acquire)) break;
         lock_enter(store);
@@ -571,12 +591,16 @@ FxResult fx_nvm_virtual_poll_flush(FxNvmVirtualStore *store, uint64_t now_ms, in
         lock_leave(store);
         uint32_t flushed_any = 0u;
         for (uint32_t i = 0u; i < count; ++i) {
-            FxResult r = flush_one_slot(store, i, now_ms, force_all);
-            if (r == FX_OK) flushed_any = 1u;
-            else if (r != FX_BUSY && first_err == FX_OK) first_err = r;
+            uint32_t did = 0u;
+            FxResult r = flush_one_slot(store, i, now_ms, force_all, &did);
+            if (did) flushed_any = 1u;
+            else if (r != FX_OK && r != FX_BUSY && first_err == FX_OK) first_err = r;
         }
         if (first_err != FX_OK && !flushed_any) break;
     }
+    if (force_all && first_err == FX_OK &&
+        atomic_load_explicit(&store->dirty_count, memory_order_acquire) != 0u)
+        first_err = FX_BUSY;
 done:
     io_lock_release(store);
     return first_err;
@@ -631,11 +655,18 @@ FxResult fx_nvm_virtual_clear(FxNvmVirtualStore *store, const FxNvmReplaySpec *s
                 int exists = 1;
                 if (store->io.open && store->io.close) {
                     int32_t fd = store->io.open(path, 0u, 0u);
-                    if (fd < 0) exists = 0;
-                    else (void)store->io.close(fd);
+                    if (fd < 0) {
+                        if ((uint32_t)fd == UINT32_C(0x80000010)) exists = 0;
+                        else { unlink_failed = 1; exists = 0; }
+                    } else {
+                        if (store->io.close(fd) != 0u) unlink_failed = 1;
+                    }
                 }
-                if (exists && store->io.unlink(path) != 0u)
-                    unlink_failed = 1;
+                if (exists) {
+                    uint32_t ur = store->io.unlink(path);
+                    if (ur != 0u && ur != UINT32_C(0x80000010))
+                        unlink_failed = 1;
+                }
             }
         }
     }

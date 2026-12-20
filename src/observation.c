@@ -17,9 +17,12 @@ static const FxObservationSegment *active_segments(const FxObservationIO *io,uin
 static uint32_t record_size_for(const FxObservationIO *io) {
     uint32_t count=0u;
     const FxObservationSegment *segs=active_segments(io,&count);
-    uint32_t total=128u;
-    for(uint32_t i=0u;i<count;++i)total+=48u+segs[i].bytes;
-    return total;
+    uint64_t total=128u;
+    for(uint32_t i=0u;i<count;++i) {
+        total+=48u+(uint64_t)segs[i].bytes;
+        if(total>FX_OBS_BYTES)return 0u;
+    }
+    return (uint32_t)total;
 }
 static uint64_t ticks_for_ms(uint64_t freq,uint32_t ms) {
     return (freq/1000u)*ms + ((freq%1000u)*ms)/1000u;
@@ -168,7 +171,8 @@ uint32_t fx_observation_request(FxObservation *s,const FxObservationIO *io,
         if(bytes!=40u)goto done;
         uint32_t seg_count=0u;
         (void)active_segments(io,&seg_count);
-        if(!seg_count){result=FX_PTP_ARGUMENT;goto done;}
+        uint32_t rec_bytes=record_size_for(io);
+        if(!seg_count || !rec_bytes || rec_bytes>FX_OBS_BYTES){result=FX_PTP_ARGUMENT;goto done;}
         uint32_t template=fx_ptp_get32(in+16),period=fx_ptp_get32(in+20),duration=fx_ptp_get32(in+24),
             maximum=fx_ptp_get32(in+28),flags=fx_ptp_get32(in+32);
         uint8_t nonzero=0;for(uint32_t i=0;i<16u;++i)nonzero|=in[i];

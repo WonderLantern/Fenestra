@@ -68,6 +68,8 @@ typedef struct {
     void *layers[FX_SCENE_MAX_LAYERS];
     uint32_t global_attach_count,global_orig_visible,global_orig_target_enabled,global_pad;
     void *global_surface;
+    _Atomic uint32_t reorder_lock;
+    uint32_t order_epoch,applied_epoch,order_pad;
 } FxSceneLayerRegistry;
 typedef struct { _Atomic(FxHookPage *) pages;_Atomic uint32_t growing,used,peak;
     FxAllocationObserver page_observer;FxAllocationObserver (*owner_account)(FxPlatformOwner *);

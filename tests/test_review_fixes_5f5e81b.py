@@ -114,7 +114,7 @@ static int32_t m_open(const char *p, uint32_t flags, uint32_t attr) {
         assert(fx_nvm_virtual_write(&g_store, 0x11u, tmp, 4u) == 0);
     }
     File *f = find_f(p, (flags & 0x300u) != 0u);
-    if (!f) return -1;
+    if (!f) return (int32_t)UINT32_C(0x80000010);
     if (flags & 0x200u) { free(f->data); f->data = NULL; f->len = 0; }
     for (int i = 1; i < 16; ++i) if (!g_fds[i]) { g_fds[i] = (int)(f - g_files) + 1; g_pos[i] = 0; return i; }
     return -1;
@@ -319,7 +319,7 @@ int main(void) {
         _run_c(self, [], code_copy)
 
         # M-01 / M-02 / M-05 / M-09(d) / M-12 source contracts.
-        self.assertIn('if(!seg_count){result=FX_PTP_ARGUMENT;goto done;}',
+        self.assertIn('if(!seg_count || !rec_bytes || rec_bytes>FX_OBS_BYTES){result=FX_PTP_ARGUMENT;goto done;}',
                       (ROOT / 'src/observation.c').read_text(encoding='utf-8'))
         self.assertIn('fx_native_display_profile.draw_utf8_text?FX_SCENE_CAP_TEXT_UTF8:0u',
                       (ROOT / 'src/native_display.c').read_text(encoding='utf-8'))

@@ -39,10 +39,10 @@ struct FxNativeL3Chunk {
 };
 
 typedef struct {
-    FxNativeL3Chunk *chunks;
-    uint32_t total_tables;
-    uint32_t free_tables;
-    uint32_t max_tables;
+    _Atomic(FxNativeL3Chunk *) chunks;
+    _Atomic uint32_t total_tables;
+    _Atomic uint32_t free_tables;
+    _Atomic uint32_t max_tables;
     _Atomic uint32_t lock;
 } FxNativeL3Pool;
 

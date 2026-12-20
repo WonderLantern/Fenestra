@@ -75,15 +75,21 @@ FxResult fx_native_mmu_geometry(FxNativeMmuGeometry *out) {
 
 void fx_native_l3_pool_init(FxNativeL3Pool *pool, uint32_t max_tables) {
     if (!pool) return;
-    memset(pool, 0, sizeof(*pool));
-    pool->max_tables = max_tables ? max_tables : FX_MMU_L3_DEFAULT_MAX_TABLES;
+    atomic_store_explicit(&pool->chunks, NULL, memory_order_relaxed);
+    atomic_store_explicit(&pool->total_tables, 0u, memory_order_relaxed);
+    atomic_store_explicit(&pool->free_tables, 0u, memory_order_relaxed);
+    atomic_store_explicit(&pool->max_tables, max_tables ? max_tables : FX_MMU_L3_DEFAULT_MAX_TABLES, memory_order_release);
+    atomic_store_explicit(&pool->lock, 0u, memory_order_release);
 }
 
 uint32_t fx_native_l3_pool_available(const FxNativeL3Pool *pool) {
     if (!pool) return 0u;
-    uint32_t max_t = pool->max_tables ? pool->max_tables : FX_MMU_L3_DEFAULT_MAX_TABLES;
-    uint32_t growth = pool->total_tables < max_t ? (max_t - pool->total_tables) : 0u;
-    return pool->free_tables + growth;
+    uint32_t max_t = atomic_load_explicit(&pool->max_tables, memory_order_acquire);
+    if (!max_t) max_t = FX_MMU_L3_DEFAULT_MAX_TABLES;
+    uint32_t total = atomic_load_explicit(&pool->total_tables, memory_order_acquire);
+    uint32_t free_t = atomic_load_explicit(&pool->free_tables, memory_order_acquire);
+    uint32_t growth = total < max_t ? (max_t - total) : 0u;
+    return free_t + growth;
 }
 
 static void l3_pool_lock(FxNativeL3Pool *pool) {
@@ -104,12 +110,16 @@ FxResult fx_native_l3_pool_ensure(FxNativeL3Pool *pool, uint32_t need_free,
                                   void *ctx) {
     if (!pool || !alloc_fn || !free_fn || !va_to_pa) return FX_ARGUMENT;
     l3_pool_lock(pool);
-    if (!pool->max_tables) pool->max_tables = FX_MMU_L3_DEFAULT_MAX_TABLES;
-    uint32_t max_t = pool->max_tables;
+    uint32_t max_t = atomic_load_explicit(&pool->max_tables, memory_order_relaxed);
+    if (!max_t) {
+        max_t = FX_MMU_L3_DEFAULT_MAX_TABLES;
+        atomic_store_explicit(&pool->max_tables, max_t, memory_order_relaxed);
+    }
     if (need_free > max_t) { l3_pool_unlock(pool); return FX_BUDGET; }
-    while (pool->free_tables < need_free) {
-        if (pool->total_tables >= max_t) { l3_pool_unlock(pool); return FX_BUDGET; }
-        uint32_t take = max_t - pool->total_tables;
+    while (atomic_load_explicit(&pool->free_tables, memory_order_relaxed) < need_free) {
+        uint32_t total_t = atomic_load_explicit(&pool->total_tables, memory_order_relaxed);
+        if (total_t >= max_t) { l3_pool_unlock(pool); return FX_BUDGET; }
+        uint32_t take = max_t - total_t;
         if (take > FX_MMU_L3_CHUNK_TABLES) take = FX_MMU_L3_CHUNK_TABLES;
         l3_pool_unlock(pool);
         uint32_t raw_bytes = take * FX_MMU_PAGE_BYTES + (FX_MMU_PAGE_BYTES - 1u);
@@ -146,18 +156,20 @@ FxResult fx_native_l3_pool_ensure(FxNativeL3Pool *pool, uint32_t need_free,
         chunk->count = take;
         chunk->alloc_bytes = raw_bytes;
         l3_pool_lock(pool);
-        if (pool->free_tables >= need_free || pool->total_tables + take > max_t) {
+        uint32_t free_t = atomic_load_explicit(&pool->free_tables, memory_order_relaxed);
+        uint32_t cur_total_t = atomic_load_explicit(&pool->total_tables, memory_order_relaxed);
+        if (free_t >= need_free || cur_total_t + take > max_t) {
             l3_pool_unlock(pool);
             free_fn(raw);
             free_fn(chunk);
             l3_pool_lock(pool);
             continue;
         }
-        chunk->next = pool->chunks;
+        chunk->next = atomic_load_explicit(&pool->chunks, memory_order_relaxed);
         mmu_dsb_ishst();
-        pool->chunks = chunk;
-        pool->total_tables += take;
-        pool->free_tables += take;
+        atomic_store_explicit(&pool->chunks, chunk, memory_order_release);
+        atomic_store_explicit(&pool->total_tables, cur_total_t + take, memory_order_release);
+        atomic_store_explicit(&pool->free_tables, free_t + take, memory_order_release);
     }
     l3_pool_unlock(pool);
     return FX_OK;
@@ -167,12 +179,13 @@ FxResult fx_native_l3_pool_take_locked(FxNativeL3Pool *pool, uint64_t *va_out, u
     if (!pool || !va_out || !pa_out) return FX_ARGUMENT;
     *va_out = 0u;
     *pa_out = 0u;
-    if (!pool->free_tables) return FX_BUDGET;
-    for (FxNativeL3Chunk *c = pool->chunks; c; c = c->next) {
+    uint32_t free_t = atomic_load_explicit(&pool->free_tables, memory_order_acquire);
+    if (!free_t) return FX_BUDGET;
+    for (FxNativeL3Chunk *c = atomic_load_explicit(&pool->chunks, memory_order_acquire); c; c = c->next) {
         for (uint32_t i = 0u; i < c->count; ++i) {
             if (!c->entries[i].in_use) {
                 c->entries[i].in_use = 1u;
-                --pool->free_tables;
+                atomic_store_explicit(&pool->free_tables, free_t - 1u, memory_order_release);
                 *va_out = c->entries[i].va;
                 *pa_out = c->entries[i].pa;
                 return FX_OK;
@@ -184,7 +197,7 @@ FxResult fx_native_l3_pool_take_locked(FxNativeL3Pool *pool, uint64_t *va_out, u
 
 uint64_t fx_native_l3_pool_find_va(const FxNativeL3Pool *pool, uint64_t pa) {
     if (!pool || (pa & (FX_MMU_PAGE_BYTES - 1u))) return 0u;
-    for (const FxNativeL3Chunk *c = pool->chunks; c; c = c->next) {
+    for (const FxNativeL3Chunk *c = atomic_load_explicit(&pool->chunks, memory_order_acquire); c; c = c->next) {
         for (uint32_t i = 0u; i < c->count; ++i) {
             if (c->entries[i].pa == pa) return c->entries[i].va;
         }

@@ -796,10 +796,12 @@ int fx_c110_menu_ptp_active(void) {
 void fx_port_nvm_guard_latch(void) {
     State *s=state();
     if(!s)return;
+    int rc=FX_OK;
 #ifdef FX_CARD_PORT_INPUTS
     if(!atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire))
-        fx_card_port_nvm_on_latch();
+        rc=fx_card_port_nvm_on_latch();
 #endif
+    if(rc==FX_BUSY)return;
     __asm__ volatile("dmb ish":::"memory");
     atomic_store_explicit(&s->nvm_guard_latched,1u,memory_order_release);
 }
@@ -1092,14 +1094,8 @@ static int attach(void) {
     if(fx_native_text_bank_create((FxIndexMemory){0,map_allocate,map_release},font_map,attribute_roots,
         STOCK_TEXT_COUNT,STOCK_LANGUAGE_COUNT,STOCK_TEXT_COUNT+CUSTOM_TEXT_COUNT,font_map[FX_PORT_SETUP_TEMPLATE_TEXT_ID],
         ((const uint8_t *)attribute_roots[1])[FX_PORT_SETUP_FIRST_TEXT_ID],&bank)!=FX_OK){atomic_store(&s->menu_claiming,0u);return 0;}
-    atomic_store_explicit(&s->text_bank,bank,memory_order_seq_cst);
-#ifdef FX_PLATFORM_PROFILE
-    if(atomic_load_explicit(&s->accounting.ready,memory_order_acquire))
-        fx_retained_account(fx_shared_text_account(&s->accounting),&bank->accounted,bank->bytes);
-#endif
     uintptr_t prev_font_root=*(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT;
     uintptr_t prev_attr_root=*(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT;
-    __asm__ volatile("dmb ish":::"memory");
     __asm__ volatile("dmb ish":::"memory");
     *(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT=(uintptr_t)bank->fonts;
     *(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT=(uintptr_t)bank->attributes;
@@ -1116,6 +1112,11 @@ static int attach(void) {
         atomic_store_explicit(&s->menu_claiming,0u,memory_order_release);
         return fx_c110_menu_ui_ready();
     }
+    atomic_store_explicit(&s->text_bank,bank,memory_order_seq_cst);
+#ifdef FX_PLATFORM_PROFILE
+    if(atomic_load_explicit(&s->accounting.ready,memory_order_acquire))
+        fx_retained_account(fx_shared_text_account(&s->accounting),&bank->accounted,bank->bytes);
+#endif
     return 1;
 }
 
@@ -1417,6 +1418,7 @@ static void fx_c110_menu_text_impl(int32_t language,int32_t id,const uint16_t **
     uint32_t index=(count>0 && (uint32_t)id<(uint32_t)count)?(uint32_t)id:0u;
     const uint32_t *offsets=((const uint32_t *const *)(uintptr_t)(*(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_OFFSETS_ROOT))[language];
     const uint8_t *pool=((const uint8_t *const *)(uintptr_t)(*(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_POOL_ROOT))[language];
+    if(!offsets || !pool){static const uint16_t empty[]=u"";*text=empty;*bytes=0u;return;}
     *text=(const uint16_t *)(const void *)(pool+(int32_t)offsets[index]);
     *bytes=offsets[index+1u]-offsets[index];
 }
@@ -1485,7 +1487,8 @@ void fx_c110_menu_system_event(uint32_t event,int before) {
             atomic_store_explicit(&s->startup.cleanup_window,0u,memory_order_release);
             atomic_store_explicit(&s->startup.shutdown_done,0u,memory_order_release);
             atomic_store_explicit(&s->startup.shutdown,0u,memory_order_release);
-            refresh_startup(s);
+            /* Defer GUI text refresh to startup worker to avoid Sysc->GUI_MUTEX deadlock (H-10). */
+            atomic_store_explicit(&s->startup.inspect_requested,1u,memory_order_release);
         }
         return;
     }

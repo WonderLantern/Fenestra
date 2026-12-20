@@ -294,7 +294,7 @@ int main(void) {
     assert(intercepted == 1);
     assert(status == FX_SAFE_FORMAT_ERROR);
     assert(g_setattr_calls >= 2u);
-    assert(g_setattr_vals[0] == 0u);
+    assert(g_setattr_vals[0] == 0x20u);
     assert(g_setattr_vals[g_setattr_calls - 1u] == 0x21u);
     assert(strcmp(g_setattr_paths[g_setattr_calls - 1u], "A:\\DCIM\\LOCKED.NEF") == 0);
     return 0;

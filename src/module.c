@@ -209,6 +209,7 @@ static FxResult inspect_core(const uint8_t *package, uint32_t size, const uint8_
             }
         }
         if (candidate.header_flags & FX_MODULE_HEADER_FLAG_INIT_ARRAY) {
+            if (entry_abi != FX_MODULE_ENTRY_NATIVE) return FX_CAPABILITY;
             if (header_bytes < FX_MODULE_HEADER_EXT_INIT) return FX_BOUNDS;
             candidate.init_array_offset = u32(package + 152u);
             candidate.init_array_count = u32(package + 156u);
@@ -408,6 +409,7 @@ FxResult fx_module_prepare(const uint8_t *package, uint32_t size,
 FxResult fx_module_run_init_array(const FxModule *module, const uint8_t *image) {
     if (!module || !image) return FX_ARGUMENT;
     if (!module->init_array_count) return FX_OK;
+    if (module->entry_abi != FX_MODULE_ENTRY_NATIVE) return FX_CAPABILITY;
     if (!module->prepared || module->init_array_count > FX_MODULE_INIT_ARRAY_MAX)
         return FX_STATE;
     uint64_t arr_bytes = (uint64_t)module->init_array_count * 8u;

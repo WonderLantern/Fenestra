@@ -40,7 +40,10 @@ static FxNorCpuNativeState *state(void) {
 FxNativeL3Pool *fx_native_mmu_l3_pool(void) {
     FxNorCpuNativeState *s=state();
     if(!s)return NULL;
-    if(!s->l3_pool.max_tables)fx_native_l3_pool_init(&s->l3_pool,FX_MMU_L3_DEFAULT_MAX_TABLES);
+    uint32_t z=0u;
+    (void)atomic_compare_exchange_strong_explicit(
+        &s->l3_pool.max_tables,&z,FX_MMU_L3_DEFAULT_MAX_TABLES,
+        memory_order_release,memory_order_relaxed);
     return &s->l3_pool;
 }
 static void ensure_spinlock_ready(FxNorCpuNativeState *s) {
@@ -431,7 +434,7 @@ static FxResult target_live_data(void *context,uint64_t va,uint32_t bytes) {
     }
     FxNativeL3Pool *pool=fx_native_mmu_l3_pool();
     if(pool) {
-        for(const FxNativeL3Chunk *c=pool->chunks;c;c=c->next) {
+        for(const FxNativeL3Chunk *c=atomic_load_explicit(&pool->chunks,memory_order_acquire);c;c=c->next) {
             if(overlaps(va,bytes,(uint64_t)(uintptr_t)c,sizeof(*c)))return FX_CAPABILITY;
             if(c->raw_alloc && c->alloc_bytes && overlaps(va,bytes,(uint64_t)(uintptr_t)c->raw_alloc,c->alloc_bytes))
                 return FX_CAPABILITY;

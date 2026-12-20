@@ -176,11 +176,18 @@ static int join_path(char out[FX_SAFE_FORMAT_PATH_MAX], const char *dir, const c
     return nlen > 0u;
 }
 
+#define FX_SAFE_FORMAT_NAME_POOL_BYTES 32768u
+#define FX_SAFE_FORMAT_DIR_POOL_BYTES 16384u
+
 typedef struct {
-    char stack[FX_SAFE_FORMAT_MAX_DEPTH][FX_SAFE_FORMAT_PATH_MAX];
+    char dir_pool[FX_SAFE_FORMAT_DIR_POOL_BYTES];
+    uint32_t dir_off[FX_SAFE_FORMAT_MAX_DEPTH];
+    uint32_t dir_used;
     uint8_t dir_attr[FX_SAFE_FORMAT_MAX_DEPTH];
     uint8_t dir_attr_known[FX_SAFE_FORMAT_MAX_DEPTH];
-    char files[FX_SAFE_FORMAT_BATCH][FX_SAFE_FORMAT_NAME_MAX];
+    char name_pool[FX_SAFE_FORMAT_NAME_POOL_BYTES];
+    uint32_t name_off[FX_SAFE_FORMAT_BATCH];
+    uint32_t name_used;
     uint8_t file_attr[FX_SAFE_FORMAT_BATCH];
     char child_dir[FX_SAFE_FORMAT_NAME_MAX];
     uint8_t child_dir_attr;
@@ -188,6 +195,7 @@ typedef struct {
     char name_buf[FX_SAFE_FORMAT_NAME_MAX];
     uint8_t raw[0x220];
 } SafeFormatWork;
+_Static_assert(sizeof(SafeFormatWork) <= 65536u, "SafeFormatWork heap budget");
 
 static int ci_equal(const char *a, const char *b) {
     size_t i = 0u;
@@ -253,29 +261,35 @@ static uint32_t clear_tree(const FxSafeFormatIO *io, SafeFormatWork *w, char drv
 
     size_t rlen = 0u;
     while (root[rlen] && rlen + 1u < FX_SAFE_FORMAT_PATH_MAX) {
-        w->stack[0][rlen] = root[rlen];
+        w->scratch[rlen] = root[rlen];
         ++rlen;
     }
     if (root[rlen]) return FX_SAFE_FORMAT_ERROR;
-    while (rlen > 3u && (w->stack[0][rlen - 1u] == '\\' || w->stack[0][rlen - 1u] == '/')) --rlen;
-    w->stack[0][rlen] = '\0';
+    while (rlen > 3u && (w->scratch[rlen - 1u] == '\\' || w->scratch[rlen - 1u] == '/')) --rlen;
+    w->scratch[rlen] = '\0';
+    if (rlen + 1u > FX_SAFE_FORMAT_DIR_POOL_BYTES) return FX_SAFE_FORMAT_ERROR;
+    memcpy(w->dir_pool, w->scratch, rlen + 1u);
+    w->dir_off[0] = 0u;
+    w->dir_used = (uint32_t)(rlen + 1u);
     w->dir_attr[0] = 0u;
-    w->dir_attr_known[0] = remove_root ? (uint8_t)snapshot_root_attr(io, w, w->stack[0], &w->dir_attr[0]) : 0u;
+    w->dir_attr_known[0] = remove_root ? (uint8_t)snapshot_root_attr(io, w, w->dir_pool, &w->dir_attr[0]) : 0u;
 
     uint32_t depth = 1u;
     uint32_t ops = 0u;
     while (depth > 0u) {
         if (++ops > FX_SAFE_FORMAT_OP_LIMIT) return FX_SAFE_FORMAT_ERROR;
-        const char *cur = w->stack[depth - 1u];
+        const char *cur = w->dir_pool + w->dir_off[depth - 1u];
         int32_t fd = -1;
         uint32_t r = io->dir_open(cur, &fd);
         if (r == FX_SAFE_FORMAT_MISSING) {
+            w->dir_used = w->dir_off[depth - 1u];
             --depth;
             continue;
         }
         if (r != 0u || fd < 0) return r ? r : FX_SAFE_FORMAT_ERROR;
 
         uint32_t file_count = 0u;
+        w->name_used = 0u;
         int has_subdir = 0;
         uint32_t scan_err = 0u;
         uint32_t scans = 0u;
@@ -303,11 +317,22 @@ static uint32_t clear_tree(const FxSafeFormatIO *io, SafeFormatWork *w, char drv
                     w->child_dir_attr = attr;
                     has_subdir = 1;
                 }
-                if (file_count > 0u) break;
                 break;
             }
             if (file_count < FX_SAFE_FORMAT_BATCH) {
-                memcpy(w->files[file_count], w->name_buf, FX_SAFE_FORMAT_NAME_MAX);
+                uint32_t nlen = 0u;
+                while (nlen < FX_SAFE_FORMAT_NAME_MAX && w->name_buf[nlen]) ++nlen;
+                if (nlen >= FX_SAFE_FORMAT_NAME_MAX) { scan_err = FX_SAFE_FORMAT_ERROR; break; }
+                uint32_t need = nlen + 1u;
+                if (need > FX_SAFE_FORMAT_NAME_POOL_BYTES - w->name_used) {
+                    /* Flush collected batch first when packed name pool fills; next pass continues. */
+                    if (file_count > 0u) break;
+                    scan_err = FX_SAFE_FORMAT_ERROR;
+                    break;
+                }
+                w->name_off[file_count] = w->name_used;
+                memcpy(w->name_pool + w->name_used, w->name_buf, need);
+                w->name_used += need;
                 w->file_attr[file_count] = attr;
                 ++file_count;
                 if (file_count == FX_SAFE_FORMAT_BATCH) break;
@@ -319,14 +344,15 @@ static uint32_t clear_tree(const FxSafeFormatIO *io, SafeFormatWork *w, char drv
 
         /* Delete collected regular files while holding zero directory FCBs. */
         for (uint32_t i = 0u; i < file_count; ++i) {
-            if (!join_path(w->scratch, cur, w->files[i])) return FX_SAFE_FORMAT_ERROR;
+            if (!join_path(w->scratch, cur, w->name_pool + w->name_off[i])) return FX_SAFE_FORMAT_ERROR;
             if (!fx_safe_format_path_allowed_drive(w->scratch, drv, io->media_dirs, io->media_dir_count))
                 return FX_SAFE_FORMAT_ERROR;
+            uint32_t cleared_val = (uint32_t)(w->file_attr[i] & ~0x01u);
             int cleared_attr = 0;
-            if ((w->file_attr[i] & 0x01u) && io->setattr && io->setattr(w->scratch, 0u) == 0u)
+            if ((w->file_attr[i] & 0x01u) && io->setattr && io->setattr(w->scratch, cleared_val) == 0u)
                 cleared_attr = 1;
             uint32_t ur = io->unlink(w->scratch);
-            if (ur != 0u && !cleared_attr && io->setattr && io->setattr(w->scratch, 0u) == 0u) {
+            if (ur != 0u && !cleared_attr && io->setattr && io->setattr(w->scratch, cleared_val) == 0u) {
                 cleared_attr = 1;
                 ur = io->unlink(w->scratch);
             }
@@ -340,9 +366,16 @@ static uint32_t clear_tree(const FxSafeFormatIO *io, SafeFormatWork *w, char drv
 
         if (has_subdir) {
             if (depth >= FX_SAFE_FORMAT_MAX_DEPTH) return FX_SAFE_FORMAT_ERROR;
-            if (!join_path(w->stack[depth], cur, w->child_dir)) return FX_SAFE_FORMAT_ERROR;
-            if (!fx_safe_format_path_allowed_drive(w->stack[depth], drv, io->media_dirs, io->media_dir_count))
+            if (!join_path(w->scratch, cur, w->child_dir)) return FX_SAFE_FORMAT_ERROR;
+            if (!fx_safe_format_path_allowed_drive(w->scratch, drv, io->media_dirs, io->media_dir_count))
                 return FX_SAFE_FORMAT_ERROR;
+            uint32_t plen = 0u;
+            while (plen < FX_SAFE_FORMAT_PATH_MAX && w->scratch[plen]) ++plen;
+            if (plen >= FX_SAFE_FORMAT_PATH_MAX || plen + 1u > FX_SAFE_FORMAT_DIR_POOL_BYTES - w->dir_used)
+                return FX_SAFE_FORMAT_ERROR;
+            w->dir_off[depth] = w->dir_used;
+            memcpy(w->dir_pool + w->dir_used, w->scratch, plen + 1u);
+            w->dir_used += plen + 1u;
             w->dir_attr[depth] = w->child_dir_attr;
             w->dir_attr_known[depth] = 1u;
             ++depth;
@@ -353,12 +386,13 @@ static uint32_t clear_tree(const FxSafeFormatIO *io, SafeFormatWork *w, char drv
          * were captured (FS-15) and restore them if rmdir still fails. */
         if (depth > 1u || remove_root) {
             uint8_t dattr = w->dir_attr[depth - 1u];
+            uint32_t dclear = (uint32_t)(dattr & ~0x11u);
             int attr_known = w->dir_attr_known[depth - 1u] != 0u;
             int cleared_dir = 0;
-            if (attr_known && (dattr & 0x01u) && io->setattr && io->setattr(cur, 0u) == 0u)
+            if (attr_known && (dattr & 0x01u) && io->setattr && io->setattr(cur, dclear) == 0u)
                 cleared_dir = 1;
             uint32_t rr = io->rmdir(cur);
-            if (rr != 0u && attr_known && !cleared_dir && io->setattr && io->setattr(cur, 0u) == 0u) {
+            if (rr != 0u && attr_known && !cleared_dir && io->setattr && io->setattr(cur, dclear) == 0u) {
                 cleared_dir = 1;
                 rr = io->rmdir(cur);
             }
@@ -368,6 +402,7 @@ static uint32_t clear_tree(const FxSafeFormatIO *io, SafeFormatWork *w, char drv
                 return rr;
             }
         }
+        w->dir_used = w->dir_off[depth - 1u];
         --depth;
     }
     return 0u;

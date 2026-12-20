@@ -184,10 +184,12 @@ int fx_z63_menu_ptp_active(void) {
 void fx_port_nvm_guard_latch(void) {
     State *s=state();
     if(!s)return;
+    int rc=FX_OK;
 #ifdef FX_CARD_PORT_INPUTS
     if(!atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire))
-        fx_card_port_nvm_on_latch();
+        rc=fx_card_port_nvm_on_latch();
 #endif
+    if(rc==FX_BUSY)return;
     __asm__ volatile("dmb ish":::"memory");
     atomic_store_explicit(&s->nvm_guard_latched,1u,memory_order_release);
 }
@@ -849,8 +851,13 @@ static FxResult startup_stop(void *context) {
     }
 #ifdef FX_CARD_PORT_INPUTS
     if(!pending && atomic_load(&s->startup.cleanup_window) &&
-       atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire))
-        fx_card_port_nvm_poll(0u, 1);
+       atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire)) {
+        for(uint32_t i=0u;i<250u && atomic_load(&s->startup.cleanup_window) &&
+            !atomic_load_explicit(&s->shutdown_cancelled,memory_order_acquire);++i) {
+            if(fx_card_port_nvm_poll(0u, 1)!=FX_BUSY)break;
+            (void)fx_z63_task_delay_ticks(2u);
+        }
+    }
 #endif
     return pending?FX_BUSY:FX_OK;
 }
@@ -1175,9 +1182,6 @@ static void try_install_menu(void) {
         atomic_store(&s->menu_claiming, 0u);
         return;
     }
-    atomic_store_explicit(&s->text_bank,bank,memory_order_seq_cst);
-    if(atomic_load_explicit(&s->accounting.ready,memory_order_acquire))
-        fx_retained_account(fx_shared_text_account(&s->accounting),&bank->accounted,bank->bytes);
     uintptr_t prev_font_root = *(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT;
     uintptr_t prev_attr_root = *(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT;
     __asm__ volatile("dmb ish" ::: "memory");
@@ -1196,6 +1200,9 @@ static void try_install_menu(void) {
         atomic_store_explicit(&s->menu_claiming, 0u, memory_order_release);
         return;
     }
+    atomic_store_explicit(&s->text_bank,bank,memory_order_seq_cst);
+    if(atomic_load_explicit(&s->accounting.ready,memory_order_acquire))
+        fx_retained_account(fx_shared_text_account(&s->accounting),&bank->accounted,bank->bytes);
     ensure_loader_started(s);
 }
 FxNativePage *fx_z63_menu_page(uint32_t group, uint32_t id) {
@@ -1324,6 +1331,7 @@ static void fx_z63_menu_text_impl(int32_t language, int32_t id, const uint16_t *
         volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_OFFSETS_ROOT))[language];
     const uint8_t *pool = ((const uint8_t *const *)(uintptr_t)(*(volatile uintptr_t *)(uintptr_t)
         FX_PORT_TEXT_POOL_ROOT))[language];
+    if (!offsets || !pool) { static const uint16_t empty[] = u""; *text = empty; *bytes = 0u; return; }
     *text = (const uint16_t *)(const void *)(pool + (int32_t)offsets[index]);
     *bytes = offsets[index + 1u] - offsets[index];
 }
@@ -1416,9 +1424,9 @@ uint64_t fx_z63_system_dispatch(void *message, uint32_t sync) {
 #ifdef FX_CARD_PORT_INPUTS
                 if (atomic_load_explicit(&s->nvm_guard_latched, memory_order_acquire) &&
                     fx_card_port_card_mounted()) {
-                    for (uint32_t i = 0u; i < 60u; ++i) {
+                    for (uint32_t i = 0u; i < 250u; ++i) {
                         if (fx_card_port_nvm_poll(0u, 1) != FX_BUSY) break;
-                        (void)fx_z63_task_delay_ticks(1u);
+                        (void)fx_z63_task_delay_ticks(2u);
                     }
                 }
 #endif

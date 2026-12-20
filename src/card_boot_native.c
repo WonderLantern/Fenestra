@@ -155,7 +155,7 @@ enum { MMU_OP_ATTR=0u, MMU_OP_MAP=1u, MMU_OP_UNMAP=2u, MMU_OP_PROTECT=3u };
 static uint64_t boot_irq_save(void) {
 #if defined(__aarch64__)
     uint64_t daif;
-    __asm__ volatile("mrs %0,daif; msr daifset,#2":"=r"(daif)::"memory");
+    __asm__ volatile("mrs %0,daif; msr daifset,#3":"=r"(daif)::"memory");
     return daif;
 #else
     return 0u;
@@ -181,8 +181,6 @@ static int32_t ctx_op_one(uint32_t op,FxNativeMmuContext *src,uintptr_t root,
     view.root=root;view.private_roots=0u;view.pages=fx_native_mmu_view_pages(src);
     uint32_t mode=(op==MMU_OP_PROTECT)?norm_protect_mode(a):(a&UINT32_C(0x9fffffff));
     uint32_t dev=(a>>30u)&1u;
-    uint32_t before[5];
-    if(op!=MMU_OP_ATTR)memcpy(before,view.allocated,sizeof(before));
     int32_t st;
     if(op==MMU_OP_ATTR)
         st=NATIVE(FX_BOOT_CTX_ATTRIBUTES,int32_t (*)(void *,uint64_t,uint32_t *,int32_t))(&view,va,attr_io,-1);
@@ -193,13 +191,23 @@ static int32_t ctx_op_one(uint32_t op,FxNativeMmuContext *src,uintptr_t root,
     else
         st=NATIVE(FX_BOOT_CTX_PROTECT,int32_t (*)(void *,uint64_t,uint64_t,uint32_t,uint32_t,int32_t))(&view,va,len,mode,0u,-1);
     if(op!=MMU_OP_ATTR) {
-        uint32_t after[5];
-        memcpy(after,view.allocated,sizeof(after));
-        _Static_assert(sizeof(view.allocated)==sizeof(after),"allocated bitmap size");
-        _Static_assert((offsetof(FxNativeMmuContext,allocated)%4u)==0u,"allocated bitmap alignment");
-        for(uint32_t k=0u;k<5u;++k) {
-            uint32_t diff=after[k]^before[k];
-            if(diff)__atomic_fetch_xor((uint32_t *)(void *)&src->allocated[k*4u],diff,__ATOMIC_RELEASE);
+        /* Once fx_card_port_phase != 0, FX_BOOT_CTX_* is hooked by fx_card_nor_mmu_*_gate,
+         * which already copies view.allocated back under the unified MMU spinlock.
+         * Never XOR back: that flips concurrent 0->1 bits and deterministically undoes
+         * hooked writes (C-03). Unhooked <2 MiB ops only set bits, so atomic OR is safe. */
+        int hooked=0;
+#ifdef FX_CARD_PORT_INPUTS
+        extern _Atomic uint32_t fx_card_port_phase;
+        hooked=(atomic_load_explicit(&fx_card_port_phase,memory_order_acquire)!=0u);
+#endif
+        if(!hooked) {
+            uint32_t after[5];
+            memcpy(after,view.allocated,sizeof(after));
+            _Static_assert(sizeof(view.allocated)==sizeof(after),"allocated bitmap size");
+            _Static_assert((offsetof(FxNativeMmuContext,allocated)%4u)==0u,"allocated bitmap alignment");
+            for(uint32_t k=0u;k<5u;++k) {
+                if(after[k])__atomic_fetch_or((uint32_t *)(void *)&src->allocated[k*4u],after[k],__ATOMIC_RELEASE);
+            }
         }
     }
     return st;
@@ -250,9 +258,11 @@ static int32_t mmu_op(uint32_t op,uintptr_t va,uint64_t len,uint64_t pa,uint32_t
             if(op==MMU_OP_UNMAP){if(!err)err=st;}
             else {
 #if defined(FX_BOOT_CTX_MAP) && defined(FX_BOOT_CTX_UNMAP) && defined(FX_BOOT_CTX_PROTECT) && defined(FX_BOOT_CTX_ATTRIBUTES)
-                for(uint32_t rb=i;rb>0u;--rb)
-                    (void)ctx_op_one(op==MMU_OP_MAP?MMU_OP_UNMAP:MMU_OP_PROTECT,src,roots[rb-1u],va,len,0u,
-                                     prev_attrs[rb-1u],0);
+                for(uint32_t rb=i;rb>0u;--rb) {
+                    int32_t rbs=ctx_op_one(op==MMU_OP_MAP?MMU_OP_UNMAP:MMU_OP_PROTECT,src,roots[rb-1u],va,len,0u,
+                                           prev_attrs[rb-1u],0);
+                    if(rbs)st=rbs;
+                }
 #endif
                 return st;
             }
@@ -327,8 +337,13 @@ static FxResult migrate_span(uintptr_t address,uint32_t bytes,uint32_t executabl
             run_len+=FX_BOOT_PAGE;
         }
         if(mmu_map_all(address+off,run_len,run_pa,perm)) {
-            /* Restore full span back to original identity XIP PA (C-03). */
-            int32_t rb=mmu_map_all(address,bytes,(uint64_t)address,orig_attr);
+            /* Unmap any already-remapped DDR prefix before restoring identity XIP PA (C-03). */
+            int32_t rb=0;
+            if(off>0u) {
+                rb=mmu_unmap_all(address,off);
+                fx_card_boot_invalidate_tlb();
+            }
+            if(!rb)rb=mmu_map_all(address,bytes,(uint64_t)address,orig_attr);
             fx_card_boot_invalidate_tlb();
             if(executable)fx_card_boot_sync_instructions();
             boot_irq_restore(irq_state);

@@ -312,6 +312,27 @@ def verify_nor_cpu(target, data):
             if disp & 0x2000: disp -= 0x4000
             return ('cond', pc + disp * 4)
         return (None, None)
+    def _decode_veneer(pc):
+        # Match PC-relative AArch64 veneer: ldr x16, #off; adr x17, #off; add x16, x16, x17; br x16
+        if pc - BASE + 16 > len(data):
+            return None
+        w0, w1, w2, w3 = word(pc), word(pc + 4), word(pc + 8), word(pc + 12)
+        if (w0 & 0xff00001f) != 0x58000010 or (w1 & 0x9f00001f) != 0x10000011:
+            return None
+        if w2 != 0x8b110210 or w3 != 0xd61f0200:
+            return None
+        imm_ldr = (w0 >> 5) & 0x7ffff
+        if imm_ldr & 0x40000:
+            imm_ldr -= 0x80000
+        lit_pc = pc + imm_ldr * 4
+        if lit_pc < BASE or lit_pc - BASE + 8 > len(data):
+            return None
+        off_val = struct.unpack_from('<q', data, lit_pc - BASE)[0]
+        imm_adr = (((w1 >> 5) & 0x7ffff) << 2) | ((w1 >> 29) & 0x3)
+        if imm_adr & 0x100000:
+            imm_adr -= 0x200000
+        return (pc + 4 + imm_adr + off_val) & 0xffffffffffffffff
+
     visited = set()
     queue = []
     # Seed every instruction inside the known NOR worker and cache-helper spans.
@@ -319,14 +340,30 @@ def verify_nor_cpu(target, data):
         queue.append((span_lo, span_hi))
     while queue:
         lo, hi = queue.pop()
+        is_callee = (hi == lo + 0x800)
         pc = lo
+        closed = not is_callee
         while pc < hi and pc - BASE + 4 <= len(data):
-            if pc in visited and hi == lo + 0x800:
+            if pc in visited and is_callee:
+                closed = True
                 break
             visited.add(pc)
             w = word(pc)
+            veneer_dst = _decode_veneer(pc)
+            if veneer_dst is not None:
+                if 0x40200000 <= veneer_dst < 0x50000000:
+                    if not any(rlo <= veneer_dst < rhi for rlo, rhi in protected):
+                        raise ValueError(f'{target} unprotected NOR worker XIP veneer target {veneer_dst:#x} from {pc:#x}')
+                    if veneer_dst not in visited:
+                        queue.append((veneer_dst, veneer_dst + 0x800))
+                if is_callee:
+                    closed = True
+                    break
+                pc += 16
+                continue
             if w in (0xd65f03c0, 0xd65f0fff) or (w & 0xfffffc1f) == 0xd61f0000:  # ret/reta/br
-                if hi == lo + 0x800:
+                if is_callee:
+                    closed = True
                     break
                 pc += 4
                 continue
@@ -334,11 +371,16 @@ def verify_nor_cpu(target, data):
             if kind is not None and dst >= 0x40200000:
                 if not any(rlo <= dst < rhi for rlo, rhi in protected):
                     raise ValueError(f'{target} unprotected NOR worker XIP target {dst:#x} from {pc:#x}')
-                if kind in ('bl', 'b', 'cond') and dst not in visited and len(visited) < 8192:
+                if kind in ('bl', 'b', 'cond') and dst not in visited:
+                    if len(visited) >= 8192:
+                        raise ValueError(f'{target} NOR worker CFG closure exceeded 8192 instructions at {dst:#x}')
                     queue.append((dst, dst + 0x800))
-                if kind == 'b' and hi == lo + 0x800:
+                if kind == 'b' and is_callee:
+                    closed = True
                     break
             pc += 4
+        if is_callee and not closed:
+            raise ValueError(f'{target} NOR worker callee at {lo:#x} exceeded 0x800 byte CFG scan limit')
 
     return dict(
         schema='fenestra.nor-cpu/v1',

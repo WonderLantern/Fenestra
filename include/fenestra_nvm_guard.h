@@ -26,7 +26,7 @@ int fx_port_nvm_guard_active(void);
 
 #ifdef FX_CARD_PORT_INPUTS
 /* Card-port Virtual NVM lifecycle hooks (implemented in generated card_nvm_guard_port.c). */
-void fx_card_port_nvm_on_latch(void);
+int fx_card_port_nvm_on_latch(void);
 int fx_card_port_nvm_poll(uint64_t now_ms, int force_all);
 int fx_card_port_nvm_clear(void);
 uint32_t fx_card_port_nvm_status(int clearing);

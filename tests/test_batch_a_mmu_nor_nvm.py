@@ -658,7 +658,7 @@ static int32_t m_open(const char *path, uint32_t flags, uint32_t attr) {
     (void)attr; ++g_card_io_calls;
     int is_write = (flags & 1u) != 0u;
     MemFile *mf = find_file(path, is_write);
-    if (!mf) return -1;
+    if (!mf) return (int32_t)UINT32_C(0x80000010);
     if (is_write && (flags & 0x200u)) mf->len = 0u;
     for (int fd = 1; fd < 16; ++fd) {
         if (!g_open_fd_used[fd]) {
