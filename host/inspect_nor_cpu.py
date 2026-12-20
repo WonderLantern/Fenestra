@@ -40,6 +40,10 @@ PROFILES = {
         free=0x40f410c4,
         thunk_cache_1=0x40e015d8,
         thunk_cache_2=0x40e015f0,
+        extra_protected=(
+            (0x40e01590, 0x40e016c8),
+            (0x413827fc, 0x41382860),
+        ),
     ),
     'z9-c532': dict(
         mmu_unmap=0x40172380,
@@ -76,6 +80,11 @@ PROFILES = {
         free=0x40d30498,
         thunk_cache_1=0x40c015c0,
         thunk_cache_2=0x40c015d8,
+        extra_protected=(
+            (0x40c011fc, 0x40c01220),
+            (0x40d314e8, 0x40d31660),
+            (0x4118b754, 0x4118b7b0),
+        ),
     ),
 }
 
@@ -209,8 +218,21 @@ def verify_nor_cpu(target, data):
         (p['worker_cache_fn'], p['worker_cache_fn'] + 0x80),
         (p['alloc'], p['free'] + 0x100),
         (p['thunk_cache_1'], p['thunk_cache_2'] + 0x20),
+        *p.get('extra_protected', ()),
     ]
     protected = merge_ranges(raw_ranges)
+    # Enforce direct-branch XIP call closure for the NOR worker and cache helper.
+    for span_lo, span_hi in ((p['post'], p['peer_park_end']), (p['worker_cache_fn'], p['worker_cache_fn'] + 0x80)):
+        for pc in range(span_lo, span_hi, 4):
+            w = word(pc)
+            if (w >> 26) not in (0x05, 0x25):
+                continue
+            disp = w & 0x3ffffff
+            if disp & 0x2000000:
+                disp -= 0x4000000
+            dst = pc + disp * 4
+            if dst >= 0x40200000 and not any(lo <= dst < hi for lo, hi in protected):
+                raise ValueError(f'{target} unprotected NOR worker XIP target {dst:#x} from {pc:#x}')
 
     return dict(
         schema='fenestra.nor-cpu/v1',

@@ -165,9 +165,18 @@ def verify_nor_resource(target, data):
         if pc+delta*4 in (getter,getter2):callers.append(pc+4)
         if pc+delta*4==copy:copy_callers.append(pc+4)
     if not callers:raise ValueError('no original resource pointer consumers')
+    # Independently verify the uncached DDR alias window [0x840000000, 0x8c0000000)
+    # checked by stock NOR copy(): mov #-0x40000001; movk #0xfff7, lsl #32 and
+    # mov #0x40000000; movk #8, lsl #32.
+    copy_head = struct.unpack_from('<20I', data, copy - BASE)
+    base_lo = {w & 0x1F for w in copy_head if (w & 0xFFFFFFE0) == 0xD2A80000}   # mov x*, #0x40000000
+    base_hi = {w & 0x1F for w in copy_head if (w & 0xFFFFFFE0) == 0xF2C00100}   # movk x*, #8, lsl #32
+    neg_lo = {w & 0x1F for w in copy_head if (w & 0xFFFFFFE0) == 0x92A80000}    # mov x*, #-0x40000001
+    neg_hi = {w & 0x1F for w in copy_head if (w & 0xFFFFFFE0) == 0xF2DFFEE0}    # movk x*, #0xfff7, lsl #32
+    if not ((base_lo & base_hi) and (neg_lo & neg_hi)):
+        raise ValueError(f'{target} NOR copy uncached DDR window check (0x840000000) differs')
     from platform_profiles import PROFILES as PLATFORM_PROFILES
     ddr_min, ddr_max = PLATFORM_PROFILES.get(target, {}).get('ddr_range', (0xa00000000, 0xa80000000))
-    ddr_span = ddr_max - ddr_min
     return dict(schema='fenestra.nor-resource/v1', **{k:v for k,v in p.items() if k!='latched'},
                 latched_slots=latched_slots,
                 site=getter+16,
@@ -183,7 +192,7 @@ def verify_nor_resource(target, data):
                 copy_sha256=hashlib.sha256(data[copy-BASE:copy-BASE+0x2a4]).hexdigest(),
                 copy_submit_sha256=hashlib.sha256(data[submit-BASE:submit-BASE+0x108]).hexdigest(),
                 copy_ram=[ddr_min, ddr_max],
-                copy_alt_ram=[0x880000000, 0x880000000 + ddr_span],
+                copy_alt_ram=[0x840000000, 0x8c0000000],
                 reader_sha256=hashlib.sha256(data[inner-BASE:inner-BASE+40]).hexdigest(),
                 descriptor_sha256=hashlib.sha256(data[describe-BASE:describe-BASE+128]).hexdigest(),
                 descriptor_helper_sha256=hashlib.sha256(data[helper-BASE:helper-BASE+236]).hexdigest(),

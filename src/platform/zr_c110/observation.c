@@ -26,12 +26,32 @@ static uint64_t clock(void *context) {
 static int read_normal(void *context,uint64_t address,uint32_t bytes,uint8_t *out,uint64_t *par) {
     (void)context;return fx_c110_rtos_read_normal(address,bytes,out,par);
 }
+static const FxObservationSegment zr_segments[FX_OBS_SEGMENTS]={
+    {UINT64_C(0xa02b6f4c8),408,0},{UINT64_C(0xa057b2250),100,0},
+    {UINT64_C(0xa03df3d8c),4,0},{UINT64_C(0xa02be8df8),32,0},
+    {UINT64_C(0xa03df2938),192,0},{UINT64_C(0xa03def068),64,0},
+    {UINT64_C(0xa057b0a20),128,0},{UINT64_C(0xa057b0eec),18,0},
+    {UINT64_C(0xa02b6f4c8),408,0},{UINT64_C(0xa03df2938),192,0}
+};
+static int zr_verify(const uint8_t *const *payloads,uint32_t count) {
+    if(count!=FX_OBS_SEGMENTS)return 0;
+    const uint8_t *pool=payloads[3],*manager=payloads[5];
+    int ok=fx_ptp_get32(pool)==512u && fx_ptp_get32(pool+4)==0x40c86000u &&
+        fx_ptp_get32(pool+8)==0x8a3400u && fx_ptp_get32(pool+12)==120u &&
+        fx_ptp_get64(pool+16)==UINT64_C(0x8af5d9c00) &&
+        fx_ptp_get32(pool+24)==1u && fx_ptp_get32(pool+28)==7u &&
+        fx_ptp_get32(manager)==1u && fx_ptp_get64(manager+16)==UINT64_C(0x41239374);
+    /* Bit 1 reports equality of two time-separated observations, not atomicity. */
+    int eq=!memcmp(payloads[0],payloads[8],408u) && !memcmp(payloads[4],payloads[9],192u);
+    return (ok?1:0)|(eq?2:0);
+}
 static FxObservationIO io(FxC110Observation *s) {
     uint64_t frequency;__asm__ volatile("mrs %0,cntfrq_el0":"=r"(frequency));
     FxPtp *p=fx_c110_menu_ptp();
     uint32_t max_r=(p?fx_ptp_payload_limit(p):FX_PTP_PAYLOAD)-16u;
     FxObservationIO result={s,clock,read_normal,frequency,s->boot,fx_c110_observation_activation(),
-        atomic_load_explicit(&s->disconnect_epoch,memory_order_acquire),{0},0,0u,0u,max_r,0u,0};
+        atomic_load_explicit(&s->disconnect_epoch,memory_order_acquire),{0},
+        zr_segments,FX_OBS_SEGMENTS,FX_OBS_IO_PARAMETERIZED|FX_OBS_IO_VERIFY_PAIR,max_r,0u,zr_verify};
     memcpy(result.build,fx_c110_debug_identity,32u);return result;
 }
 static int admitted(void) {

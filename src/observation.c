@@ -4,22 +4,15 @@
 #include "fenestra_ptp.h"
 #include "fenestra_memory.h"
 #include "fenestra_sha256.h"
-static const FxObservationSegment default_segments[FX_OBS_SEGMENTS]={
-    {UINT64_C(0xa02b6f4c8),408,0},{UINT64_C(0xa057b2250),100,0},
-    {UINT64_C(0xa03df3d8c),4,0},{UINT64_C(0xa02be8df8),32,0},
-    {UINT64_C(0xa03df2938),192,0},{UINT64_C(0xa03def068),64,0},
-    {UINT64_C(0xa057b0a20),128,0},{UINT64_C(0xa057b0eec),18,0},
-    {UINT64_C(0xa02b6f4c8),408,0},{UINT64_C(0xa03df2938),192,0}
-};
 static const FxObservationSegment *active_segments(const FxObservationIO *io,uint32_t *count_out) {
-    if(io->io_flags&FX_OBS_IO_PARAMETERIZED) {
-        uint32_t c=io->segment_count;
-        if(c>FX_OBS_MAX_SEGMENTS)c=FX_OBS_MAX_SEGMENTS;
-        *count_out=io->segments?c:0u;
-        return io->segments;
+    if(!(io->io_flags&FX_OBS_IO_PARAMETERIZED) || !io->segments) {
+        *count_out=0u;
+        return 0;
     }
-    *count_out=FX_OBS_SEGMENTS;
-    return default_segments;
+    uint32_t c=io->segment_count;
+    if(c>FX_OBS_MAX_SEGMENTS)c=FX_OBS_MAX_SEGMENTS;
+    *count_out=c;
+    return io->segments;
 }
 static uint32_t record_size_for(const FxObservationIO *io) {
     uint32_t count=0u;
@@ -60,13 +53,6 @@ static void finish(FxObservation *s,uint32_t phase,uint32_t reason,uint64_t now)
     (void)fx_sha256_update(&hash,s->data,s->used);fx_sha256_final(&hash,s->digest);
     s->phase=phase;
 }
-static int source_template(const uint8_t *pool,const uint8_t *manager) {
-    return fx_ptp_get32(pool)==512u && fx_ptp_get32(pool+4)==0x40c86000u &&
-        fx_ptp_get32(pool+8)==0x8a3400u && fx_ptp_get32(pool+12)==120u &&
-        fx_ptp_get64(pool+16)==UINT64_C(0x8af5d9c00) &&
-        fx_ptp_get32(pool+24)==1u && fx_ptp_get32(pool+28)==7u &&
-        fx_ptp_get32(manager)==1u && fx_ptp_get64(manager+16)==UINT64_C(0x41239374);
-}
 static void sample(FxObservation *s,const FxObservationIO *io) {
     uint32_t seg_count=0u;
     const FxObservationSegment *segs=active_segments(io,&seg_count);
@@ -94,18 +80,13 @@ static void sample(FxObservation *s,const FxObservationIO *io) {
         offset+=48u+segs[i].bytes;
     }
     fx_ptp_put64(record+48,io->clock(io->context));fx_ptp_put32(record+76,errors);
-    if(io->io_flags&FX_OBS_IO_PARAMETERIZED) {
-        fx_ptp_put32(record+80,!errors?1u:0u);
-    } else {
-        /* This is equality of two time-separated observations, not atomicity or
-         * frame association. Raw before/after segments remain in the record. */
-        fx_ptp_put32(record+80,!errors && !memcmp(payloads[0],payloads[8],408u) &&
-            !memcmp(payloads[4],payloads[9],192u)?1u:0u);
-    }
+    int verify_rc=io->verify?io->verify((const uint8_t *const *)payloads,seg_count):1;
+    int verified=(io->io_flags&FX_OBS_IO_VERIFY_PAIR)?((verify_rc&1)!=0):(verify_rc!=0);
+    uint32_t consistent=(io->io_flags&FX_OBS_IO_VERIFY_PAIR)
+        ?(!errors && (verify_rc&2)!=0?1u:0u)
+        :(!errors?1u:0u);
+    fx_ptp_put32(record+80,consistent);
     s->used+=offset;++s->records;
-    int verified=1;
-    if(io->verify)verified=io->verify((const uint8_t *const *)payloads,seg_count);
-    else if(!(io->io_flags&FX_OBS_IO_PARAMETERIZED))verified=source_template(payloads[3],payloads[5]);
     if(errors || !verified) {
         s->error=FX_PTP_INTEGRITY;fx_observation_cancel(s,FX_OBS_SOURCE_ERROR);
     }

@@ -211,13 +211,19 @@ static void request_abort(uintptr_t alias, int force_after_commit) {
     atomic_fetch_or_explicit(gate_w, bits, memory_order_release);
 }
 
+static FxCardMountState worker_mount_state(void *ctx) {
+    if (atomic_load_explicit(GATE_R, memory_order_acquire) & FX_BOOT_GATE_ABORT)
+        return FX_CARD_MOUNT_FAILED;
+    return fx_card_boot_mount_state(ctx);
+}
+
 static void worker(void *unused) {
     (void)unused;
     const uintptr_t alias = fx_card_boot_active_alias();
     FxCardBootDrive drive_ctx = {(char)FX_BOOT_DRIVE, alias};
     const FxCardBootIO io = {
         .context = &drive_ctx,
-        .mount_state = fx_card_boot_mount_state, .clock_ms = fx_card_boot_clock_ms,
+        .mount_state = worker_mount_state, .clock_ms = fx_card_boot_clock_ms,
         .wait_ms = fx_card_boot_wait_ms, .allocate = fx_card_boot_allocate, .release = fx_card_boot_release,
         .progress = bump_progress,
         .files = {.context = &drive_ctx, .open = fx_card_boot_open, .read = fx_card_boot_read_native, .close = fx_card_boot_close},
@@ -362,7 +368,7 @@ uint64_t fx_card_boot_dispatch(void *message, uint32_t synchronous) {
     if (event == FX_BOOT_SHUTDOWN && fx_card_boot_control_ready() &&
         atomic_load_explicit(PHASE_R, memory_order_acquire) != 0u) {
         uintptr_t alias = fx_card_boot_active_alias();
-        if (fx_card_boot_ensure_alias(FX_BOOT_CONTROL_ADDRESS, alias) == FX_OK) {
+        if (fx_card_boot_alias_live(FX_BOOT_CONTROL_ADDRESS, alias)) {
             request_abort(alias, 1);
             uint32_t expected = STARTED;
             (void)atomic_compare_exchange_strong(CTRL_W(alias, 0u), &expected, SKIPPED);

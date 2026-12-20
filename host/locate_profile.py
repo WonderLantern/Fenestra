@@ -23,6 +23,7 @@ SYSC_EVENT_NAMES = {
     'eSyscCommandId_Create2nd': 'EVT_CREATE_2ND',
     'eSyscCommandId_Initialize2nd': 'EVT_INIT_2ND',
     'eSyscCommandId_BSShutdown': 'EVT_BS_SHUTDOWN',
+    'eSyscCommandId_BSShutdownCancel': 'EVT_SHUTDOWN_CANCEL',
     'eSyscCommandId_BSShutdownSyncHook': 'EVT_BS_SHUTDOWN_SYNC',
     'eSyscCommandId_AllAppReadySyncHook': 'EVT_ALL_APP_READY',
     'eSyscCommandId_AppFirstStartCompleteSyncHook': 'EVT_APP_READY_SYNC',
@@ -652,8 +653,7 @@ def compare_against_target(located: dict, target: str) -> dict:
     loc_ev = located['sysc_dispatch']['port_events']
     for k, expected in port.items():
         if k == 'EVT_SHUTDOWN':
-            valid = (loc_ev.get('EVT_BS_SHUTDOWN'), loc_ev.get('EVT_BS_SHUTDOWN_SYNC'))
-            checks.append(('port.EVT_SHUTDOWN', expected in valid, True))
+            checks.append(('port.EVT_SHUTDOWN', expected, loc_ev.get('EVT_BS_SHUTDOWN')))
         elif k.startswith('EVT_'):
             checks.append((f'port.{k}', loc_ev.get(k), expected))
     probe, d_idx, d_stat = BOOT_DRIVE[target]

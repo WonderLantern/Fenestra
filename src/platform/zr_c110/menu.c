@@ -813,7 +813,8 @@ void fx_c110_menu_nvm_poll(int force_all) {
 #ifdef FX_CARD_PORT_INPUTS
     if(atomic_exchange_explicit(&s->clear_nvm_requested,0u,memory_order_acq_rel)) {
         fx_card_port_nvm_clear();
-        refresh_startup(s);
+        if(!atomic_load_explicit(&s->startup.shutdown,memory_order_acquire))
+            refresh_startup(s);
     }
     if(atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire))
         fx_card_port_nvm_poll(0u,force_all);
@@ -1471,6 +1472,12 @@ void fx_c110_menu_system_event(uint32_t event,int before) {
 #endif
             fx_c110_startup_shutdown(&s->startup);
         }
+        return;
+    }
+    if(event==FX_PORT_EVT_SHUTDOWN_CANCEL) {
+        State *s=state();
+        if(s && atomic_load_explicit(&s->startup.shutdown,memory_order_acquire))
+            atomic_store_explicit(&s->startup.shutdown_cancelled,1u,memory_order_release);
         return;
     }
     if(event==FX_PORT_EVT_APP_READY) {
