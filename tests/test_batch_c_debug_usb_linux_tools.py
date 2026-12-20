@@ -609,7 +609,7 @@ int main(void) {
     io.max_read_bytes = 65520u;
 
     uint8_t in[64], out[4096];
-    uint32_t on = 0u;
+    uint32_t on = sizeof(out);
 
     /* 1. Observation DESCRIBE + >140 sequential jobs (never bricks at 128!) */
     fx_ptp_put32(in, FX_OBS_DESCRIBE);
@@ -628,6 +628,7 @@ int main(void) {
         fx_ptp_put32(in + 24u, 1000u);
         fx_ptp_put32(in + 28u, 300000u);
         fx_ptp_put32(in + 32u, 1u);
+        on = sizeof(out);
         assert(fx_observation_request(obs, &io, in, 44u, out, &on) == FX_PTP_OK);
         uint64_t cid = fx_ptp_get64(out + 16u);
         fx_observation_step(obs, &io, 1);
@@ -647,6 +648,7 @@ int main(void) {
     fx_ptp_put32(in + 24u, 1000u);
     fx_ptp_put32(in + 28u, 1000u);
     fx_ptp_put32(in + 32u, 1u);
+    on = sizeof(out);
     assert(fx_observation_request(obs, &io, in, 44u, out, &on) == FX_PTP_STALE);
 
     /* 2. SensorTrace >140 jobs + 256-byte SPI TX without truncation */

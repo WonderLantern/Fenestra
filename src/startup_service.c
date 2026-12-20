@@ -5,25 +5,38 @@ void fx_startup_service_init(FxStartupService *s,uint32_t identity,FxStartupBack
     s->backend=backend;atomic_store(&s->desired,s->journal.desired);
 }
 static void activate(FxStartupService *s) {
-    if(s->journal.phase!=FX_STARTUP_READY || atomic_load(&s->shutdown))return;
+    if(s->journal.phase!=FX_STARTUP_READY || fx_startup_service_shutting_down(s))return;
     uint64_t token=s->backend.token(s->backend.context);
     FxResult r=fx_startup_arm(&s->journal,&s->io,token?token:1u);
-    if(r==FX_OK)r=atomic_load(&s->shutdown)?FX_STATE:s->backend.activate(s->backend.context);
+    if(r==FX_OK)r=fx_startup_service_shutting_down(s)?FX_STATE:s->backend.activate(s->backend.context);
     if(r!=FX_OK)s->journal.error=r;
 }
 void fx_startup_service_tick(FxStartupService *s) {
-    if(atomic_load_explicit(&s->shutdown,memory_order_acquire)) {
-        if(!atomic_load(&s->shutdown_done)) {
+    uint32_t ep=atomic_load_explicit(&s->shutdown_epoch,memory_order_acquire);
+    int legacy=(ep==0u && atomic_load_explicit(&s->shutdown,memory_order_acquire)!=0u);
+    if((ep&1u) || legacy) {
+        int already_done=ep?fx_startup_service_shutdown_completed(s,ep)
+                           :(atomic_load_explicit(&s->shutdown_done,memory_order_acquire)!=0u);
+        if(!already_done) {
+            atomic_store_explicit(&s->shutdown_active_epoch,ep,memory_order_release);
             if(s->journal.phase==FX_STARTUP_ARMED && s->backend.health &&
                s->backend.health(s->backend.context)==FX_OK)
                 fx_startup_running(&s->journal);
             FxResult stopped=s->backend.stop(s->backend.context);
-            if(stopped!=FX_BUSY) {
-                if(stopped==FX_OK && atomic_load(&s->cleanup_window) && s->journal.phase==FX_STARTUP_RUNNING)
+            uint32_t cur_ep=atomic_load_explicit(&s->shutdown_epoch,memory_order_acquire);
+            int still_same=ep?((cur_ep&~3u)==(ep&~3u) && (cur_ep&1u)):(cur_ep==0u && atomic_load_explicit(&s->shutdown,memory_order_acquire)!=0u);
+            if(stopped!=FX_BUSY && still_same) {
+                int cw_ok=fx_startup_service_cleanup_open(s,ep);
+                if(stopped==FX_OK && cw_ok && s->journal.phase==FX_STARTUP_RUNNING)
                     (void)fx_startup_clean_shutdown(&s->journal,&s->io,1);
                 else if(stopped!=FX_OK)
                     s->journal.error=stopped;
-                atomic_store_explicit(&s->shutdown_done,1u,memory_order_release);
+                cur_ep=atomic_load_explicit(&s->shutdown_epoch,memory_order_acquire);
+                still_same=ep?((cur_ep&~3u)==(ep&~3u) && (cur_ep&1u)):(cur_ep==0u && atomic_load_explicit(&s->shutdown,memory_order_acquire)!=0u);
+                if(still_same) {
+                    if(ep)atomic_store_explicit(&s->shutdown_done_epoch,ep&~3u,memory_order_release);
+                    else atomic_store_explicit(&s->shutdown_done,1u,memory_order_release);
+                }
             }
         }
     } else {
@@ -91,7 +104,7 @@ void fx_startup_service_tick(FxStartupService *s) {
     atomic_store_explicit(&s->phase,s->journal.phase,memory_order_release);
 }
 FxResult fx_startup_service_request(FxStartupService *s,uint32_t command) {
-    if(!s || command<FX_START_AUTO_ON || command>FX_START_RESET || atomic_load(&s->shutdown))return FX_STATE;
+    if(!s || command<FX_START_AUTO_ON || command>FX_START_RESET || fx_startup_service_shutting_down(s))return FX_STATE;
     uint32_t empty=0;
     return atomic_compare_exchange_strong(&s->command,&empty,command)?FX_OK:FX_BUSY;
 }

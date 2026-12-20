@@ -106,7 +106,8 @@ typedef struct {
     _Atomic uint32_t readers;
     uint32_t exact_colors;
     uint32_t target[3],target_was_enabled;
-    uint32_t object_id,preserve_backdrop; /* Multi-layer global compositor ID & overlay mode (SL-21). */
+    uint32_t object_id;
+    _Atomic uint32_t preserve_backdrop; /* Multi-layer global compositor ID & overlay mode (SL-21). */
     FxVgImageCache image_cache; /* LRU OpenVG texture cache (SL-21). */
 } FxNativeDisplay;
 typedef struct { uintptr_t address;uint32_t id,state; } FxNativeView;
@@ -125,6 +126,10 @@ FxResult fx_native_display_attach(FxNativeDisplay *,void *,const FxDemoScene *);
 FxResult fx_native_display_present(FxNativeDisplay *,const FxDemoScene *);
 void fx_native_display_detach(FxNativeDisplay *);
 FxResult fx_native_display_reorder_global(FxNativeDisplay *const *layers,uint32_t count);
+FxResult fx_native_display_sync_global_order(
+    uint32_t (*collect)(void *ctx,FxNativeDisplay **out,uint32_t capacity),
+    void (*on_evict)(void *ctx,FxNativeDisplay *evicted),
+    void *ctx);
 void *fx_native_display_current_page(uint32_t expected_id);
 void *fx_native_display_current_page_id(uint32_t *page_id_out);
 #endif

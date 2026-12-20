@@ -116,12 +116,12 @@ static int start(FxC110Observation *s) {
     return 1;
 }
 uint32_t fx_c110_observation_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t *n) {
-    *n=0;FxC110Observation *s=fx_c110_menu_observation();
+    uint32_t out_cap=*n;*n=0;FxC110Observation *s=fx_c110_menu_observation();
     if(!s)return FX_PTP_CLOSED;
     if(bytes<4u)return FX_PTP_ARGUMENT;
     uint32_t operation=fx_ptp_get32(in);FxObservationIO current=io(s);
     if(operation==FX_OBS_DESCRIBE) {
-        if(bytes!=4u)return FX_PTP_ARGUMENT;
+        if(bytes!=4u || out_cap<224u)return FX_PTP_ARGUMENT;
         memset(out,0,224u);memcpy(out,"FXOV",4u);fx_ptp_put32(out+4,1u);fx_ptp_put32(out+8,224u);
         fx_ptp_put32(out+12,15u); /* normal read, video-pool read, context, offline */
 #ifdef FX_C110_SENSOR_TRACE

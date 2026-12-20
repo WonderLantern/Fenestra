@@ -17,6 +17,7 @@ typedef struct {
 typedef struct {
     const FxStartupFileProfile *profile;
     const _Atomic uint32_t *shutdown,*cleanup_window;
+    const _Atomic uint32_t *shutdown_epoch; /* Optional single-word authority (bit0=active, bit1=cleanup). */
     _Atomic uint32_t native_error;
     FxFileObserver observer;
 } FxStartupFiles;

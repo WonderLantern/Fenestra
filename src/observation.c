@@ -17,6 +17,7 @@ static const FxObservationSegment *active_segments(const FxObservationIO *io,uin
 static uint32_t record_size_for(const FxObservationIO *io) {
     uint32_t count=0u;
     const FxObservationSegment *segs=active_segments(io,&count);
+    if(!count || !segs)return 0u;
     uint64_t total=128u;
     for(uint32_t i=0u;i<count;++i) {
         total+=48u+(uint64_t)segs[i].bytes;
@@ -52,14 +53,19 @@ void fx_observation_cancel(FxObservation *s,uint32_t reason) {
 }
 static void finish(FxObservation *s,uint32_t phase,uint32_t reason,uint64_t now) {
     s->phase=FX_OBS_STOPPING;s->reason=reason;s->end=now;
+    if(s->used>FX_OBS_BYTES)s->used=0u;
     FxSha256 hash;fx_sha256_init(&hash);
-    (void)fx_sha256_update(&hash,s->data,s->used);fx_sha256_final(&hash,s->digest);
+    (void)fx_sha256_update(&hash,s->data,s->used);
+    fx_sha256_final(&hash,s->digest);
     s->phase=phase;
 }
 static void sample(FxObservation *s,const FxObservationIO *io) {
     uint32_t seg_count=0u;
     const FxObservationSegment *segs=active_segments(io,&seg_count);
     uint32_t rec_bytes=record_size_for(io);
+    if(!seg_count || !rec_bytes || s->used>FX_OBS_BYTES || rec_bytes>FX_OBS_BYTES-s->used) {
+        s->error=FX_PTP_INTEGRITY;fx_observation_cancel(s,FX_OBS_SOURCE_ERROR);return;
+    }
     uint8_t *record=s->data+s->used,*payloads[FX_OBS_MAX_SEGMENTS];
     memset(payloads,0,sizeof(payloads));
     memset(record,0,rec_bytes);
@@ -106,7 +112,12 @@ void fx_observation_step(FxObservation *s,const FxObservationIO *io,int allowed)
     if(now>=s->deadline){finish(s,FX_OBS_EXPIRED,FX_OBS_LIMIT_TIME,now);unlock(s);return;}
     if(now<s->next){unlock(s);return;}
     s->phase=FX_OBS_RUNNING;
+    uint32_t seg_count=0u;
+    (void)active_segments(io,&seg_count);
     uint32_t rec_bytes=record_size_for(io);
+    if(!seg_count || !rec_bytes || s->used>FX_OBS_BYTES) {
+        s->error=FX_PTP_INTEGRITY;finish(s,FX_OBS_FAULT,FX_OBS_SOURCE_ERROR,now);unlock(s);return;
+    }
     if(rec_bytes>FX_OBS_BYTES-s->used) {
         finish(s,FX_OBS_COMPLETE,FX_OBS_LIMIT_BYTES,now);unlock(s);return;
     }
@@ -154,7 +165,7 @@ uint32_t fx_observation_request(FxObservation *s,const FxObservationIO *io,
     if(!lock(s))return FX_PTP_BUSY;
     uint32_t result=FX_PTP_ARGUMENT;
     if(op==FX_OBS_DESCRIBE) {
-        if(bytes)goto done;
+        if(bytes || out_cap<224u)goto done;
         uint32_t seg_count=0u;
         (void)active_segments(io,&seg_count);
         uint32_t max_r=io->max_read_bytes?io->max_read_bytes:1008u;
@@ -168,7 +179,7 @@ uint32_t fx_observation_request(FxObservation *s,const FxObservationIO *io,
         *n=224u;result=FX_PTP_OK;goto done;
     }
     if(op==FX_OBS_ARM || op==FX_OBS_SNAPSHOT) {
-        if(bytes!=40u)goto done;
+        if(bytes!=40u || out_cap<FX_OBS_STATUS_BYTES)goto done;
         uint32_t seg_count=0u;
         (void)active_segments(io,&seg_count);
         uint32_t rec_bytes=record_size_for(io);
@@ -200,21 +211,22 @@ uint32_t fx_observation_request(FxObservation *s,const FxObservationIO *io,
         s->next=now;s->deadline=now+span;memset(s->digest,0,sizeof(s->digest));
         atomic_store(&s->stop,0u);s->phase=FX_OBS_ARMED;status(s,io,out,n);result=FX_PTP_OK;
     } else if(op==FX_OBS_FIND) {
-        if(bytes!=16u)goto done;
+        if(bytes!=16u || out_cap<FX_OBS_STATUS_BYTES)goto done;
         if(s->phase==FX_OBS_IDLE || memcmp(s->nonce,in,16u) ||
            s->boot!=io->boot || s->activation!=io->activation){result=FX_PTP_STALE;goto done;}
         status(s,io,out,n);result=FX_PTP_OK;
     } else if(op>=FX_OBS_STATUS && op<=FX_OBS_RELEASE) {
         if(bytes!=(op==FX_OBS_READ?32u:24u))goto done;
         if(!ticket(s,io,in)){result=FX_PTP_STALE;goto done;}
-        if(op==FX_OBS_STATUS){status(s,io,out,n);result=FX_PTP_OK;}
-        else if(op==FX_OBS_STOP){fx_observation_cancel(s,FX_OBS_HOST_STOP);status(s,io,out,n);result=FX_PTP_OK;}
+        if(op==FX_OBS_STATUS){if(out_cap<FX_OBS_STATUS_BYTES)goto done;status(s,io,out,n);result=FX_PTP_OK;}
+        else if(op==FX_OBS_STOP){if(out_cap<FX_OBS_STATUS_BYTES)goto done;fx_observation_cancel(s,FX_OBS_HOST_STOP);status(s,io,out,n);result=FX_PTP_OK;}
         else if(!terminal(s->phase)){result=FX_PTP_BUSY;}
         else if(op==FX_OBS_RELEASE){s->phase=FX_OBS_IDLE;result=FX_PTP_OK;}
         else {
             uint32_t at=fx_ptp_get32(in+24),count=fx_ptp_get32(in+28);
             uint32_t max_r=io->max_read_bytes?io->max_read_bytes:1008u;
-            if(out_cap && max_r>out_cap)max_r=out_cap;
+            if(!out_cap || s->used>FX_OBS_BYTES)goto done;
+            if(max_r>out_cap)max_r=out_cap;
             if(!count || count>max_r || at>s->used || count>s->used-at)goto done;
             memcpy(out,s->data+at,count);*n=count;result=FX_PTP_OK;
         }

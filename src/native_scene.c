@@ -66,8 +66,12 @@ static FxSceneLayerRegistry *layer_registry(void) {
 }
 static void layer_lock(FxSceneLayerRegistry *r) {
     uint32_t z = 0u;
-    while (!atomic_compare_exchange_weak_explicit(&r->lock, &z, 1u, memory_order_acquire, memory_order_relaxed))
+    while (!atomic_compare_exchange_weak_explicit(&r->lock, &z, 1u, memory_order_acquire, memory_order_relaxed)) {
         z = 0u;
+#if defined(__aarch64__)
+        __asm__ volatile("yield" ::: "memory");
+#endif
+    }
 }
 static void layer_unlock(FxSceneLayerRegistry *r) {
     atomic_store_explicit(&r->lock, 0u, memory_order_release);
@@ -87,43 +91,67 @@ static void layer_sort_locked(FxSceneLayerRegistry *r) {
         r->layers[j] = cur;
     }
     for (uint32_t i = 0u; i < r->count; ++i)
-        ((FxNativeSceneState *)r->layers[i])->display.preserve_backdrop = (i > 0u) ? 1u : 0u;
+        atomic_store_explicit(&((FxNativeSceneState *)r->layers[i])->display.preserve_backdrop,
+                              (i > 0u) ? 1u : 0u, memory_order_release);
 }
-static uint32_t layer_collect_locked(FxSceneLayerRegistry *r,FxNativeDisplay *out[FX_SCENE_MAX_LAYERS]) {
-    uint32_t n=r->count<FX_SCENE_MAX_LAYERS?r->count:FX_SCENE_MAX_LAYERS;
+static uint32_t layer_collect_cb(void *ctx,FxNativeDisplay **out,uint32_t capacity) {
+    FxSceneLayerRegistry *r=ctx;
+    if(!r || !out || !capacity)return 0u;
+    layer_lock(r);
+    uint32_t n=r->count<capacity?r->count:capacity;
     for(uint32_t i=0u;i<n;++i)out[i]=&((FxNativeSceneState *)r->layers[i])->display;
+    layer_unlock(r);
     return n;
 }
-static void sync_global_order(FxSceneLayerRegistry *r) {
-    if(!r)return;
-    uint32_t z=0u;
-    while(!atomic_compare_exchange_weak_explicit(&r->reorder_lock,&z,1u,memory_order_acquire,memory_order_relaxed))
-        z=0u;
-    for(uint32_t pass=0u;pass<8u;++pass) {
-        FxNativeDisplay *ordered[FX_SCENE_MAX_LAYERS];
-        layer_lock(r);
-        if(r->applied_epoch==r->order_epoch){layer_unlock(r);break;}
-        uint32_t epoch=r->order_epoch;
-        uint32_t ordered_n=layer_collect_locked(r,ordered);
-        layer_unlock(r);
-        (void)fx_native_display_reorder_global(ordered,ordered_n);
-        layer_lock(r);
-        r->applied_epoch=epoch;
-        int done=(r->applied_epoch==r->order_epoch);
-        layer_unlock(r);
-        if(done)break;
+/* Called strictly under GUI_MUTEX when gui_object_insert() fails for a layer
+ * during reorder so r->layers[], slot_mask, preserve_backdrop, gate, and
+ * budget->active stay consistent (GUI_MUTEX -> layer_lock, H-05). */
+static void revoke(FxNativeSceneState *s);
+static void layer_evict_cb(void *ctx,FxNativeDisplay *evicted) {
+    FxSceneLayerRegistry *r=ctx;
+    if(!r || !evicted)return;
+    FxNativeSceneState *found=0;
+    layer_lock(r);
+    for(uint32_t i=0u;i<r->count;++i) {
+        FxNativeSceneState *s=(FxNativeSceneState *)r->layers[i];
+        if(&s->display==evicted) {
+            found=s;
+            for(uint32_t j=i+1u;j<r->count;++j)
+                r->layers[j-1u]=r->layers[j];
+            --r->count;
+            break;
+        }
     }
-    atomic_store_explicit(&r->reorder_lock,0u,memory_order_release);
+    if(found) {
+        if(found->layer_slot && found->layer_slot<=FX_SCENE_MAX_LAYERS) {
+            r->slot_mask &= ~(1u<<(found->layer_slot-1u));
+            found->layer_slot=0u;
+        }
+        atomic_store_explicit(&found->display.preserve_backdrop,0u,memory_order_release);
+        layer_sort_locked(r);
+    }
+    layer_unlock(r);
+    if(found) {
+        revoke(found);
+        if(found->budget) {
+            FxNativeSceneState *exp=found;
+            (void)atomic_compare_exchange_strong_explicit(&found->budget->active,&exp,0,
+                memory_order_release,memory_order_relaxed);
+        }
+    }
+}
+static FxResult sync_global_order(FxSceneLayerRegistry *r) {
+    if(!r)return FX_OK;
+    return fx_native_display_sync_global_order(layer_collect_cb,layer_evict_cb,r);
 }
 static FxResult layer_register(FxNativeSceneState *s) {
     FxSceneLayerRegistry *r = layer_registry();
     if (!r) {
         s->layer_slot = 1u;
         s->display.object_id = 0x7fe0u;
-        s->display.preserve_backdrop = 0u;
+        atomic_store_explicit(&s->display.preserve_backdrop, 0u, memory_order_release);
         return FX_OK;
     }
-    int changed = 0;
     layer_lock(r);
     for (uint32_t i = 0u; i < r->count; ++i) {
         if (r->layers[i] == s) {
@@ -148,20 +176,18 @@ static FxResult layer_register(FxNativeSceneState *s) {
     if (!s->reg_seq) s->reg_seq = ++r->seq;
     r->layers[r->count++] = s;
     layer_sort_locked(r);
-    ++r->order_epoch;
-    changed = 1;
     layer_unlock(r);
-    if (changed) sync_global_order(r);
+    /* Caller (submit) invokes sync_global_order() once s->display is attached (H-05). */
     return FX_OK;
 }
 static void layer_unregister(FxNativeSceneState *s) {
     FxSceneLayerRegistry *r = layer_registry();
     if (!r) {
         s->layer_slot = 0u;
-        s->display.preserve_backdrop = 0u;
+        atomic_store_explicit(&s->display.preserve_backdrop, 0u, memory_order_release);
         return;
     }
-    int changed = 0;
+    int changed = 0, has_layers = 0;
     layer_lock(r);
     for (uint32_t i = 0u; i < r->count; ++i) {
         if (r->layers[i] == s) {
@@ -176,11 +202,11 @@ static void layer_unregister(FxNativeSceneState *s) {
         r->slot_mask &= ~(1u << (s->layer_slot - 1u));
         s->layer_slot = 0u;
     }
-    s->display.preserve_backdrop = 0u;
+    atomic_store_explicit(&s->display.preserve_backdrop, 0u, memory_order_release);
     layer_sort_locked(r);
-    if (changed) ++r->order_epoch;
+    has_layers = (r->count > 0u);
     layer_unlock(r);
-    if (changed) sync_global_order(r);
+    if (changed && has_layers) (void)sync_global_order(r);
 }
 FxResult fx_native_scene_layers_snapshot(FxNativeSceneLayerSnapshot *out) {
     if (!out) return FX_ARGUMENT;
@@ -367,10 +393,11 @@ static FxResult submit(FxNativeSceneState *s,const FxServiceRequest *q,FxService
     if(page==FX_SCENE_GLOBAL_PAGE && !was_attached && s->display.attached) {
         FxSceneLayerRegistry *r=layer_registry();
         if(r) {
-            layer_lock(r);
-            ++r->order_epoch;
-            layer_unlock(r);
-            sync_global_order(r);
+            FxResult rr=sync_global_order(r);
+            if((rr!=FX_OK && rr!=FX_CAPABILITY) || !s->display.attached) {
+                (void)hide(s);
+                return rr!=FX_OK?rr:FX_IO;
+            }
         }
     }
     s->display.scene=candidate;
@@ -440,16 +467,36 @@ FxResult fx_native_scene_resource(void *context,uint32_t op,const FxNamedBinding
         if(!r){s->z_order=(uint32_t)q->arg[3];a->value[0]=0u;a->value[1]=UINT32_MAX;return FX_OK;}
         layer_lock(r);
         uint32_t old_z=s->z_order;
-        s->z_order=(uint32_t)q->arg[3];
+        uint32_t new_z=(uint32_t)q->arg[3];
+        s->z_order=new_z;
         layer_sort_locked(r);
         uint32_t pos=UINT32_MAX;
         for(uint32_t i=0u;i<r->count;++i)if(r->layers[i]==s){pos=i;break;}
-        int need_sync=(pos!=UINT32_MAX && s->z_order!=old_z);
-        if(need_sync)++r->order_epoch;
+        int need_sync=(pos!=UINT32_MAX && new_z!=old_z);
         a->value[0]=r->count;
         a->value[1]=pos;
         layer_unlock(r);
-        if(need_sync)sync_global_order(r);
+        if(need_sync) {
+            FxResult rr=sync_global_order(r);
+            if(rr!=FX_OK && rr!=FX_CAPABILITY) {
+                int resync=0;
+                layer_lock(r);
+                int still_registered=0;
+                for(uint32_t i=0u;i<r->count;++i)if(r->layers[i]==s){still_registered=1;break;}
+                if(s->z_order==new_z) {
+                    s->z_order=old_z;
+                    layer_sort_locked(r);
+                    resync=(still_registered && r->count>0u);
+                }
+                uint32_t rb_pos=UINT32_MAX;
+                for(uint32_t i=0u;i<r->count;++i)if(r->layers[i]==s){rb_pos=i;break;}
+                a->value[0]=r->count;
+                a->value[1]=rb_pos;
+                layer_unlock(r);
+                if(resync)(void)sync_global_order(r);
+                return rr;
+            }
+        }
         return FX_OK;
     }
     if(q->bytes || q->arg[3])return FX_ARGUMENT;

@@ -317,7 +317,7 @@ int main(int argc, char **argv) {
 #include <stdio.h>
 #include <string.h>
 
-extern const uint32_t fx_core_abi_descriptor[10];
+extern const uint32_t fx_core_abi_descriptor[];
 
 static void build_port(uint8_t *buf, uint32_t *out_bytes, const uint8_t app[32],
                        const uint8_t core_abi[32], const uint64_t *hashes, uint32_t import_count,

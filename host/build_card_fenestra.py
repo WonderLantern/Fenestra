@@ -317,7 +317,7 @@ def build_core(destination, *, overwrite=False, timeout=180):
 
     # Compute canonical semantic Core<->Port ABI SHA-256 directly from Core's compiled descriptor (SL-33).
     desc_addr, desc_size, _ = table['fx_core_abi_descriptor']
-    if desc_size != 40 or desc_addr + desc_size > pie['rx_bytes']:
+    if desc_size < 40 or (desc_size % 4) != 0 or desc_addr + desc_size > pie['rx_bytes']:
         raise ValueError('invalid fx_core_abi_descriptor in Core ELF')
     desc_bytes = pie['image'][desc_addr:desc_addr + desc_size]
     core_abi_sha = hashlib.sha256(b'FXPORT-ABI-v2:' + desc_bytes).hexdigest()
@@ -367,8 +367,10 @@ def read_core(out):
     pie = extract_pie_image(out / 'main.elf', table)
     if sha(image) != sha(pie['image']) or core['entry'] != table['fx_universal_core_start'][0]:
         raise ValueError('Core ELF does not match main.bin')
-    desc_addr = table['fx_core_abi_descriptor'][0]
-    want_abi = hashlib.sha256(b'FXPORT-ABI-v2:' + pie['image'][desc_addr:desc_addr + 40]).hexdigest()
+    desc_addr, desc_size, _ = table['fx_core_abi_descriptor']
+    if desc_size < 40 or (desc_size % 4) != 0 or desc_addr + desc_size > pie['rx_bytes']:
+        raise ValueError('invalid fx_core_abi_descriptor in Core ELF')
+    want_abi = hashlib.sha256(b'FXPORT-ABI-v2:' + pie['image'][desc_addr:desc_addr + desc_size]).hexdigest()
     if core['core_abi_sha256'] != want_abi:
         raise ValueError('Core semantic ABI hash mismatch')
     for name, hex_hash in core['exports'].items():

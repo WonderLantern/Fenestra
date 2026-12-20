@@ -419,7 +419,7 @@ int main(void) {
         _run_c(self, ['src/native_display.c', 'src/scene.c', 'src/memory.c'], code)
         scene_txt = (ROOT / 'src/native_scene.c').read_text(encoding='utf-8')
         self.assertIn('if(page==FX_SCENE_GLOBAL_PAGE && !was_attached && s->display.attached)', scene_txt)
-        self.assertIn('static void sync_global_order(', scene_txt)
+        self.assertIn('static FxResult sync_global_order(', scene_txt)
 
     def test_m03_safe_format_packed_pool_and_ro_mask(self) -> None:
         code = r'''
@@ -573,8 +573,10 @@ int main(void) {
         self.assertIn('if(fx_card_port_nvm_poll(0u, 1)!=FX_BUSY)break;', z63_menu)
         # ZR worker avoids re-entering s->stop() once stopped.
         self.assertIn('if(!stop_done)', zr_startup)
-        # H-09: retired_metas deferred drain wired.
-        self.assertIn('r->retired_metas', (ROOT / 'src/nor_redirect.c').read_text(encoding='utf-8'))
+        # H-09: unified FxNorRetired deferred drain wired.
+        nor_txt = (ROOT / 'src/nor_redirect.c').read_text(encoding='utf-8')
+        self.assertIn('retire_drain_if_quiesced(', nor_txt)
+        self.assertIn('retire_push(', nor_txt)
 
 
 if __name__ == '__main__':

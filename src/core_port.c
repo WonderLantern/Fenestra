@@ -7,12 +7,35 @@
 #include "fenestra_native_ptp.h"
 #include "fenestra_native_rtos.h"
 #include "fenestra_native_ui_dispatch.h"
+#include "fenestra_hooks.h"
+#include "fenestra_native_mapping.h"
+#include "fenestra_native_apps.h"
+#include "fenestra_module_bus.h"
+#include "fenestra_platform_native.h"
+#include "fenestra_nvm_virtual.h"
+#include "fenestra_ptp.h"
+#include "fenestra_observation.h"
+#include "fenestra_startup_service.h"
+#include "fenestra_startup_files.h"
+#include "fenestra_native_font.h"
+#include "fenestra_text_regions.h"
+#include "fenestra_shared_accounts.h"
+#include "fenestra_capacity.h"
+#include "fenestra_native_ui_pager.h"
+#include "fenestra_native_modules.h"
+#include "fenestra_native_menu.h"
+#include "fenestra_native_ui.h"
+#include <stddef.h>
 
 _Static_assert(FX_CORE_PORT_ABI == FX_CORE_PORT_ABI_VER, "core-port ABI constant sync");
 
 /* Canonical semantic ABI descriptor (also read by host/build_card_fenestra.py
- * from Core's ELF to compute the exact same Core<->Port ABI SHA-256, SL-33). */
-const uint32_t fx_core_abi_descriptor[10]={
+ * from Core's ELF using its actual symbol size to compute the exact same
+ * Core<->Port ABI SHA-256, SL-33). Fingerprints struct sizes and key field
+ * offsets across profiles and Port-allocated shared runtime state structs
+ * passed into Core (structural layout check; does not hash internal padding
+ * bytes or same-width field/callback swaps). */
+const uint32_t fx_core_abi_descriptor[]={
     FX_CORE_PORT_ABI,
     (uint32_t)sizeof(FxCorePort),
     FX_CORE_PORT_IMPORT_COUNT,
@@ -22,14 +45,84 @@ const uint32_t fx_core_abi_descriptor[10]={
     (uint32_t)sizeof(FxNativePtpProfile),
     (uint32_t)sizeof(FxNativeRtosProfile),
     (uint32_t)sizeof(FxNativeUiDispatchProfile),
-    (uint32_t)sizeof(FxNorApi)
+    (uint32_t)sizeof(FxNorApi),
+    (uint32_t)sizeof(FxHookRegistry),
+    (uint32_t)offsetof(FxHookRegistry,nor_pointers),
+    (uint32_t)offsetof(FxHookRegistry,nor_cpu),
+    (uint32_t)offsetof(FxHookRegistry,scene_layers),
+    (uint32_t)offsetof(FxHookRegistry,patch_ddr),
+    (uint32_t)sizeof(FxNorRedirectRegistry),
+    (uint32_t)offsetof(FxNorRedirectRegistry,shadow_head),
+    (uint32_t)sizeof(FxNorCpuNativeState),
+    (uint32_t)sizeof(FxNativeL3Pool),
+    (uint32_t)sizeof(FxSceneLayerRegistry),
+    (uint32_t)sizeof(FxNativeMappingRegistry),
+    (uint32_t)sizeof(FxNativeApps),
+    (uint32_t)sizeof(FxModuleBus),
+    (uint32_t)sizeof(FxNativeUiDispatch),
+    (uint32_t)sizeof(FxPlatformOwner),
+    (uint32_t)sizeof(FxNvmVirtualStore),
+    (uint32_t)sizeof(FxNvmVirtualIO),
+    (uint32_t)sizeof(FxNorCpuNativeProfile),
+    (uint32_t)sizeof(FxNorCopySubmitPort),
+    (uint32_t)sizeof(FxNorRedirectPort),
+    (uint32_t)sizeof(FxPtp),
+    (uint32_t)sizeof(FxRtos),
+    (uint32_t)sizeof(FxLinuxBridge),
+    (uint32_t)sizeof(FxObservation),
+    (uint32_t)sizeof(FxStartupService),
+    (uint32_t)offsetof(FxStartupService,shutdown_epoch),
+    (uint32_t)offsetof(FxStartupService,shutdown_active_epoch),
+    (uint32_t)offsetof(FxStartupService,shutdown_done_epoch),
+    (uint32_t)offsetof(FxStartupService,phase),
+    (uint32_t)offsetof(FxStartupService,error),
+    (uint32_t)sizeof(FxStartupFiles),
+    (uint32_t)sizeof(FxNativeFont),
+    (uint32_t)sizeof(FxTextRegions),
+    (uint32_t)sizeof(FxTextRegion),
+    (uint32_t)sizeof(FxSharedAccounts),
+    (uint32_t)sizeof(FxCapacityRegistry),
+    (uint32_t)sizeof(FxNativeCapacityDomains),
+    (uint32_t)sizeof(FxNativeUiSpace),
+    (uint32_t)sizeof(FxNativeModules),
+    (uint32_t)sizeof(FxNvmReplaySpec),
+    (uint32_t)sizeof(FxNativeDisplay),
+    (uint32_t)offsetof(FxNativeDisplay,preserve_backdrop),
+    (uint32_t)offsetof(FxNativeDisplay,image_cache),
+    (uint32_t)offsetof(FxNorRedirectRegistry,span_table),
+    (uint32_t)offsetof(FxNorRedirectRegistry,retired_tables),
+    (uint32_t)offsetof(FxNorRedirectRegistry,res_table),
+    (uint32_t)offsetof(FxNorRedirectRegistry,override_count),
+    (uint32_t)offsetof(FxNorRedirectRegistry,active_copiers),
+    (uint32_t)offsetof(FxNorRedirectRegistry,used),
+    (uint32_t)offsetof(FxNorRedirectRegistry,revision),
+    (uint32_t)offsetof(FxSceneLayerRegistry,global_attach_count),
+    (uint32_t)offsetof(FxSceneLayerRegistry,global_surface),
+    (uint32_t)offsetof(FxSceneLayerRegistry,lock),
+    (uint32_t)offsetof(FxHookRegistry,used),
+    (uint32_t)offsetof(FxHookRegistry,peak),
+    (uint32_t)offsetof(FxHookRegistry,pages),
+    (uint32_t)offsetof(FxNativeL3Pool,free_tables),
+    (uint32_t)offsetof(FxNativeL3Pool,total_tables),
+    (uint32_t)offsetof(FxNativeL3Pool,lock),
+    (uint32_t)sizeof(FxNativeMenu),
+    (uint32_t)offsetof(FxNativeMenu,backdrop),
+    (uint32_t)sizeof(FxNativeTextBank),
+    (uint32_t)sizeof(FxNativeUi),
+    (uint32_t)sizeof(FxNativePage),
+    (uint32_t)sizeof(FxNativeBackdrop),
+    (uint32_t)sizeof(FxNativeRow),
+    (uint32_t)sizeof(FxNativeEvent),
+    (uint32_t)sizeof(FxNativeDescriptor),
+    (uint32_t)sizeof(FxStartupFileProfile)
 };
 
 void fx_core_port_abi_digest(uint8_t out[32]) {
     static const char tag[]="FXPORT-ABI-v2:";
     uint8_t buf[sizeof(tag)-1u + sizeof(fx_core_abi_descriptor)];
     memcpy(buf,tag,sizeof(tag)-1u);
-    for(uint32_t i=0u;i<10u;++i) {
+    uint32_t count=(uint32_t)(sizeof(fx_core_abi_descriptor)/sizeof(fx_core_abi_descriptor[0]));
+    for(uint32_t i=0u;i<count;++i) {
         uint32_t v=fx_core_abi_descriptor[i];
         uint32_t off=(uint32_t)(sizeof(tag)-1u)+i*4u;
         buf[off+0u]=(uint8_t)(v&0xffu);

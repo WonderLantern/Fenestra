@@ -128,12 +128,10 @@ typedef struct FxNorShadowPage FxNorShadowPage;
 typedef struct FxNorResourceOverride FxNorResourceOverride;
 typedef struct FxNorResourceTable FxNorResourceTable;
 typedef struct FxNorSpanTable FxNorSpanTable;
-typedef struct FxNorDdrMeta FxNorDdrMeta;
 typedef struct {
     _Atomic(FxNorGlobalSpan *) global_spans;
     _Atomic(FxNorSpanTable *) span_table;
     FxNorSpanTable *retired_tables;
-    FxNorDdrMeta *retired_metas;
     _Atomic(FxNorShadowPage *) shadow_head[FX_NOR_SHADOW_BUCKETS];
     _Atomic(FxNorResourceTable *) res_table;
     _Atomic uint32_t override_count;
@@ -164,9 +162,9 @@ uint32_t fx_nor_redirect_copy_submit(FxNorRedirectRegistry *, const FxNorCopySub
     uint32_t channel, uint64_t dst, uint64_t src, uint32_t bytes, void *desc);
 uint32_t fx_native_nor_copy_submit(uint32_t channel, uint64_t dst, uint64_t src,
     uint32_t bytes, void *desc, const FxNorCopySubmitPort *);
-FxResult fx_nor_redirect_read_original(const FxNorRedirectRegistry *, uint64_t va,
+FxResult fx_nor_redirect_read_original(FxNorRedirectRegistry *, uint64_t va,
     uint64_t expected_pa, void *out, uint32_t bytes);
-FxResult fx_nor_redirect_describe_overlay(const FxNorRedirectRegistry *, FxNorRedirectOverlayInfo *);
+FxResult fx_nor_redirect_describe_overlay(FxNorRedirectRegistry *, FxNorRedirectOverlayInfo *);
 FxResult fx_native_nor_source(const FxNorCopyPort *, uintptr_t, uint32_t, uint64_t *, uint32_t *);
 FxResult fx_native_nor_destination(const FxNorCopyPort *, uintptr_t, uint32_t);
 
