@@ -13,11 +13,16 @@ void fx_rtos_worker_step(FxRtos *s) {
         if(atomic_compare_exchange_strong_explicit(&s->phase,&expected,FX_RTOS_REVOKED,
                 memory_order_acq_rel,memory_order_acquire))
             atomic_store_explicit(&s->closed,1u,memory_order_release);
-    } else if(atomic_compare_exchange_strong_explicit(&s->phase,&expected,FX_RTOS_RUNNING,
-                  memory_order_acq_rel,memory_order_acquire)) {
-        /* Debug jobs have no session or deadline admission policy. */
-        if(atomic_load_explicit(&s->phase,memory_order_acquire)!=FX_RTOS_RUNNING)return;
+    } else {
+        /* Set worker_busy BEFORE transitioning QUEUED -> RUNNING so revoke()+RECOVER
+         * cannot observe worker_busy==0 between the CAS and native invocation (H-08). */
         atomic_store_explicit(&s->worker_busy,1u,memory_order_release);
+        if(!atomic_compare_exchange_strong_explicit(&s->phase,&expected,FX_RTOS_RUNNING,
+                memory_order_acq_rel,memory_order_acquire)) {
+            atomic_store_explicit(&s->worker_busy,0u,memory_order_release);
+            return;
+        }
+        /* Debug jobs have no session or deadline admission policy. */
         if(s->kind==0u) {
             char *parameters=s->command;
             while(*parameters && *parameters!=' ' && *parameters!='\t')++parameters;
@@ -266,6 +271,15 @@ uint32_t fx_rtos_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t 
         atomic_store_explicit(&s->closed,0u,memory_order_release);
         atomic_store_explicit(&s->phase,FX_RTOS_IDLE,memory_order_release);
         *n=0u;return FX_PTP_OK;
+    }
+    if(op==FX_RTOS_OP_CALL_EXT_RESULT) {
+        if(bytes!=4u || !s->job || fx_ptp_get32(in)!=s->job)return FX_PTP_ARGUMENT;
+        if(s->kind!=2u)return FX_PTP_ARGUMENT;
+        if(phase!=FX_RTOS_DONE)return FX_PTP_BUSY;
+        fx_ptp_put64(out,s->ext_call.result[0]);
+        fx_ptp_put64(out+8u,s->ext_call.result[1]);
+        memcpy(out+16u,s->ext_call.vector_result,64u);
+        *n=80u;return FX_PTP_OK;
     }
     if(op==FX_RTOS_OP_CALL_EXT) {
         if(bytes!=12u+(uint32_t)sizeof(FxNativeCallFrame))return FX_PTP_ARGUMENT;

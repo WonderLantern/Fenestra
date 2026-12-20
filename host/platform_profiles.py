@@ -647,7 +647,7 @@ def generate(target,firmware,output,overwrite=False):
                         native_provider=True,conditional='FX_NATIVE_TASKS'))
     tag=firmware_tag(p['sha256'])
     boot_drive=p.get('boot_drive','A')
-    ddr_min,ddr_max=p.get('ddr_range',(0xa00000000,0xa80000000))
+    ddr_min,ddr_max=p.get('ddr_range',(0xa00000000,0xa40000000))
     rec_id=p.get('build',{}).get('record_identity')
     if rec_id is None:
         rec_id=int(p['sha256'][:8],16)

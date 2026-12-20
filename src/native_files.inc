@@ -8,6 +8,8 @@ static int card_path_n(char out[280], const char *name, uint32_t name_cap) {
     if (!len || len >= name_cap) return 0;
     char boot_drv = fx_port_active_drive();
     uint32_t src = 0u, dst = 0u;
+    if (len > 3u && (name[len - 1u] == '/' || name[len - 1u] == '\\'))
+        --len;
     if (len >= 3u && name[1] == ':' && (name[2] == '/' || name[2] == '\\')) {
         char up = (name[0] >= 'a' && name[0] <= 'z') ? (char)(name[0] - 32) : name[0];
         if (up != boot_drv && up != 'A' && up != 'B') return 0;

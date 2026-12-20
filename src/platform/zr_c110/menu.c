@@ -211,6 +211,7 @@ static int text_ensure(State *s,uint32_t required) {
     FxNativeTextBank *old=atomic_load_explicit(&s->text_bank,memory_order_acquire),*bank=0;
     if(fx_native_text_bank_grow((FxIndexMemory){0,map_allocate,map_release},old,required,&bank)!=FX_OK)return 0;
     if(bank==old)return 1;
+    __asm__ volatile("dmb ish":::"memory");
     *(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT=(uintptr_t)bank->fonts;
     *(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT=(uintptr_t)bank->attributes;
     __asm__ volatile("dmb ish":::"memory");
@@ -567,7 +568,7 @@ static int module_text(State *s,uint32_t id,const uint16_t **text,uint32_t *byte
         return 1;
     }
     if(offset==FX_NATIVE_UI_TEXTS) {
-        *text=u->contribution_title;uint32_t n=0u;while(n<FX_UI_TEXT && (*text)[n])++n;*bytes=n*2u;
+        *text=u->contribution_title;uint32_t n=0u;while(n<FX_UI_TEXT_V2 && (*text)[n])++n;*bytes=n*2u;
     }
     return 1;
 }
@@ -795,32 +796,34 @@ int fx_c110_menu_ptp_active(void) {
 void fx_port_nvm_guard_latch(void) {
     State *s=state();
     if(!s)return;
-    uint32_t prev=atomic_exchange_explicit(&s->nvm_guard_latched,1u,memory_order_acq_rel);
-    __asm__ volatile("dmb ish":::"memory");
 #ifdef FX_CARD_PORT_INPUTS
-    if(!prev)fx_card_port_nvm_on_latch();
-#else
-    (void)prev;
+    if(!atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire))
+        fx_card_port_nvm_on_latch();
 #endif
+    __asm__ volatile("dmb ish":::"memory");
+    atomic_store_explicit(&s->nvm_guard_latched,1u,memory_order_release);
 }
 int fx_port_nvm_guard_active(void) {
     State *s=state();
     return s && atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire)!=0u;
 }
-void fx_c110_menu_nvm_poll(int force_all) {
+int fx_c110_menu_nvm_poll(int force_all) {
     State *s=state();
-    if(!s)return;
+    if(!s)return FX_OK;
 #ifdef FX_CARD_PORT_INPUTS
-    if(atomic_exchange_explicit(&s->clear_nvm_requested,0u,memory_order_acq_rel)) {
-        fx_card_port_nvm_clear();
-        if(!atomic_load_explicit(&s->startup.shutdown,memory_order_acquire))
+    int sd=atomic_load_explicit(&s->startup.shutdown,memory_order_acquire)!=0u;
+    if(!sd && atomic_exchange_explicit(&s->clear_nvm_requested,0u,memory_order_acq_rel)) {
+        if(fx_card_port_nvm_clear()==FX_BUSY)
+            atomic_store_explicit(&s->clear_nvm_requested,1u,memory_order_release);
+        else if(!atomic_load_explicit(&s->startup.shutdown,memory_order_acquire))
             refresh_startup(s);
     }
     if(atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire))
-        fx_card_port_nvm_poll(0u,force_all);
+        return fx_card_port_nvm_poll(0u,force_all);
 #else
     (void)force_all;
 #endif
+    return FX_OK;
 }
 static uint32_t usb_toggle(void *context) {
     (void)context;State *s=state();
@@ -1097,6 +1100,7 @@ static int attach(void) {
     uintptr_t prev_font_root=*(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT;
     uintptr_t prev_attr_root=*(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT;
     __asm__ volatile("dmb ish":::"memory");
+    __asm__ volatile("dmb ish":::"memory");
     *(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT=(uintptr_t)bank->fonts;
     *(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT=(uintptr_t)bank->attributes;
     __asm__ volatile("dmb ish":::"memory");
@@ -1301,7 +1305,7 @@ static void fx_c110_menu_text_impl(int32_t language,int32_t id,const uint16_t **
 #ifdef FX_PLATFORM_PROFILE
             FxNativeUi *u=module_ui(index,0);
             if(u && id<(int32_t)PLUGIN_VALUE_BASE && u->count) {
-                *text=u->labels[0];uint32_t length=0;while(length<FX_UI_TEXT && (*text)[length])++length;
+                *text=u->labels[0];uint32_t length=0;while(length<FX_UI_TEXT_V2 && (*text)[length])++length;
                 *bytes=length*2u;return;
             }
 #endif
@@ -1476,8 +1480,13 @@ void fx_c110_menu_system_event(uint32_t event,int before) {
     }
     if(event==FX_PORT_EVT_SHUTDOWN_CANCEL) {
         State *s=state();
-        if(s && atomic_load_explicit(&s->startup.shutdown,memory_order_acquire))
+        if(s && atomic_load_explicit(&s->startup.shutdown,memory_order_acquire)) {
             atomic_store_explicit(&s->startup.shutdown_cancelled,1u,memory_order_release);
+            atomic_store_explicit(&s->startup.cleanup_window,0u,memory_order_release);
+            atomic_store_explicit(&s->startup.shutdown_done,0u,memory_order_release);
+            atomic_store_explicit(&s->startup.shutdown,0u,memory_order_release);
+            refresh_startup(s);
+        }
         return;
     }
     if(event==FX_PORT_EVT_APP_READY) {

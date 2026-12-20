@@ -525,34 +525,49 @@ int main(void) {
         _compile_and_run_c(self, ['src/native_font.c', 'src/text_regions.c', 'src/memory.c'], code)
 
     def test_sl02_ddr_range_2gib_and_bounds(self):
-        """SL-02: real fx_native_ram_contains() from src/core_port_profiles.h and 2+ GiB DDR bounds across host tools."""
+        """SL-02: real fx_native_ram_contains() defaults to verified 1 GiB DDR and honors 2+ GiB overrides."""
         prof_src = (ROOT / 'host' / 'platform_profiles.py').read_text(encoding='utf-8')
-        self.assertIn("ddr_min,ddr_max=p.get('ddr_range',(0xa00000000,0xa80000000))", prof_src)
+        self.assertIn("ddr_min,ddr_max=p.get('ddr_range',(0xa00000000,0xa40000000))", prof_src)
         self.assertIn('#define FX_PORT_DDR_MIN UINT64_C({ddr_min:#x})', prof_src)
         self.assertIn('#define FX_PORT_DDR_MAX UINT64_C({ddr_max:#x})', prof_src)
         ptp_src = Path(ptp_observe.__file__).read_text(encoding='utf-8')
-        self.assertIn("get('ddr_range', (0xa00000000, 0xa80000000))", ptp_src)
+        self.assertIn("get('ddr_range', (0xa00000000, 0xa40000000))", ptp_src)
         self.assertIn('ddr_range', Path(inspect_nor_resource.__file__).read_text(encoding='utf-8'))
 
         # Compile and execute the REAL fx_native_ram_contains() from src/core_port_profiles.h!
-        code = r'''
+        code_1g = r'''
 #include <assert.h>
 #include <stdint.h>
 #include "core_port_profiles.h"
 
 int main(void) {
-    /* Default 2 GiB range [0xa00000000, 0xa80000000) */
-    assert(fx_native_ram_contains((const void *)(uintptr_t)UINT64_C(0xa50000000), 4096u, 8u) == 1);
-    assert(fx_native_ram_contains((const void *)(uintptr_t)UINT64_C(0xa7ffff000), 4096u, 8u) == 1);
-    assert(fx_native_ram_contains((const void *)(uintptr_t)UINT64_C(0xa7ffff000), 8192u, 8u) == 0);
-    assert(fx_native_ram_contains((const void *)(uintptr_t)UINT64_C(0xa80000000), 4096u, 8u) == 0);
+    /* Verified EXPEED 7 default 1 GiB range [0xa00000000, 0xa40000000) */
+    assert(fx_native_ram_contains((const void *)(uintptr_t)UINT64_C(0xa3fff0000), 4096u, 8u) == 1);
+    assert(fx_native_ram_contains((const void *)(uintptr_t)UINT64_C(0xa3ffff000), 8192u, 8u) == 0);
+    assert(fx_native_ram_contains((const void *)(uintptr_t)UINT64_C(0xa40000000), 4096u, 8u) == 0);
+    assert(fx_native_ram_contains((const void *)(uintptr_t)UINT64_C(0xa50000000), 4096u, 8u) == 0);
     assert(fx_native_ram_contains((const void *)(uintptr_t)UINT64_C(0x9fffff000), 4096u, 8u) == 0);
     /* Alignment rejection */
-    assert(fx_native_ram_contains((const void *)(uintptr_t)UINT64_C(0xa50000004), 4096u, 8u) == 0);
+    assert(fx_native_ram_contains((const void *)(uintptr_t)UINT64_C(0xa10000004), 4096u, 8u) == 0);
     return 0;
 }
 '''
-        _compile_and_run_c(self, [], code)
+        _compile_and_run_c(self, [], code_1g)
+        code_2g = r'''
+#include <assert.h>
+#include <stdint.h>
+#define FX_PORT_DDR_MIN UINT64_C(0xa00000000)
+#define FX_PORT_DDR_MAX UINT64_C(0xa80000000)
+#include "core_port_profiles.h"
+
+int main(void) {
+    assert(fx_native_ram_contains((const void *)(uintptr_t)UINT64_C(0xa50000000), 4096u, 8u) == 1);
+    assert(fx_native_ram_contains((const void *)(uintptr_t)UINT64_C(0xa7ffff000), 4096u, 8u) == 1);
+    assert(fx_native_ram_contains((const void *)(uintptr_t)UINT64_C(0xa80000000), 4096u, 8u) == 0);
+    return 0;
+}
+'''
+        _compile_and_run_c(self, [], code_2g)
 
     def test_sl03_safe_format_255_lfn_latin1_utf8_and_deep_tree(self):
         """SL-03: Safe Format deletes 200-char LFN, Latin-1 exFAT, UTF-8 CJK+emoji, 20-level deep tree; preserves FENESTRA."""

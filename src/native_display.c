@@ -6,6 +6,7 @@
  * This is an internal, version-pinned ABI; it is not a public Nikon SDK. */
 #include "fenestra_native_display.h"
 #include "fenestra_memory.h"
+#include "fenestra_hooks.h"
 #define FN(name,t) ((t)(uintptr_t)fx_native_display_profile.name)
 #define GUI_LOCK fx_native_display_profile.gui_mutex
 static void lock(void) { FN(native_mutex_acquire,void (*)(void *))((void *)GUI_LOCK); }
@@ -76,8 +77,14 @@ FxNativeView fx_native_current_view(void) {
     uint32_t state=FN(native_view_state,uint32_t (*)(void *))(view);
     return (FxNativeView){(uintptr_t)view,id,state};
 }
+static FxSceneLayerRegistry *display_layer_registry(void) {
+    FxHookRegistry *hooks=fx_native_hooks();
+    return hooks?&hooks->scene_layers:0;
+}
+
 uint32_t fx_native_display_capabilities(void) {
-    return FX_SCENE_CAP_PAGE | FX_SCENE_CAP_ALPHA | FX_SCENE_CAP_TEXT_UTF8 | FX_SCENE_CAP_MULTI_LAYER |
+    return FX_SCENE_CAP_PAGE | FX_SCENE_CAP_ALPHA | FX_SCENE_CAP_MULTI_LAYER |
+        (fx_native_display_profile.draw_utf8_text?FX_SCENE_CAP_TEXT_UTF8:0u) |
         (fx_native_display_profile.vgCreateImage && fx_native_display_profile.vgDestroyImage &&
          fx_native_display_profile.vgImageSubData && fx_native_display_profile.vgDrawImage &&
          fx_native_display_profile.vgLoadMatrix && fx_native_display_profile.vgGetMatrix?FX_SCENE_CAP_IMAGE:0u) |
@@ -714,9 +721,22 @@ FxResult fx_native_display_attach(FxNativeDisplay *d,void *page,const FxDemoScen
     uint32_t added=FN(gui_object_insert,uint32_t (*)(void *,void *))(surface,d->object);
     d->attached=added&1u;
     if(d->attached && d->global_overlay) {
-        d->original_visible=FN(gui_get_visible,uint32_t (*)(void *))(surface)&1u;
-        d->target_was_enabled=FN(native_graphics_target_enabled,uint32_t (*)(uint32_t,uint32_t,uint32_t))
-            (d->target[0],d->target[1],d->target[2]);
+        FxSceneLayerRegistry *r=display_layer_registry();
+        if(r) {
+            if(r->global_attach_count==0u || r->global_surface!=surface) {
+                r->global_orig_visible=FN(gui_get_visible,uint32_t (*)(void *))(surface)&1u;
+                r->global_orig_target_enabled=FN(native_graphics_target_enabled,uint32_t (*)(uint32_t,uint32_t,uint32_t))
+                    (d->target[0],d->target[1],d->target[2]);
+                r->global_surface=surface;
+            }
+            d->original_visible=r->global_orig_visible;
+            d->target_was_enabled=r->global_orig_target_enabled;
+            ++r->global_attach_count;
+        } else {
+            d->original_visible=FN(gui_get_visible,uint32_t (*)(void *))(surface)&1u;
+            d->target_was_enabled=FN(native_graphics_target_enabled,uint32_t (*)(uint32_t,uint32_t,uint32_t))
+                (d->target[0],d->target[1],d->target[2]);
+        }
         FN(native_graphics_target_enable,void (*)(uint32_t,uint32_t,uint32_t,uint32_t))
             (d->target[0],d->target[1],d->target[2],1u);
         FN(gui_set_visible,void (*)(void *,uint32_t))(surface,1u);
@@ -767,14 +787,15 @@ void fx_native_display_detach(FxNativeDisplay *d) {
     if(!d || !d->attached) return;
     lock();
     if(d->attached) {
+        FxSceneLayerRegistry *r=display_layer_registry();
         uint32_t owns_target=!d->global_overlay || owns_global_target(d);
+        uint32_t last_global=d->global_overlay && (!r || r->global_attach_count<=1u);
         if(owns_target)bind(d);
         const uint16_t rect[4]={0u,0u,(uint16_t)d->width,(uint16_t)d->height};
         const uint32_t size=d->width|(d->height<<16);
-        if(d->global_overlay && owns_target) {
+        if(d->global_overlay && owns_target && last_global) {
             /* Original shooting UI can leave a restricted graphics clip.
-             * Select this native target and clear it with scissoring disabled,
-             * then restore graphics state before native objects redraw. */
+             * Clear and restore the shared target ONLY when the last global layer leaves (H-05). */
             rectangle(d,0u,0u,d->scene->width,d->scene->height,0u);
             FN(native_graphics_acquire,void (*)(void))();
             uint32_t scissor=FN(vgGeti,uint32_t (*)(uint32_t))(0x1131u);
@@ -803,12 +824,23 @@ void fx_native_display_detach(FxNativeDisplay *d) {
             unlock();return; /* Keep attached/pinned until removal is observed. */
         }
         d->attached=0u;
+        if(d->global_overlay && r && r->global_attach_count)
+            --r->global_attach_count;
         if(d->global_overlay && owns_target) {
             uint32_t budget=1024u;
             invalidate(d->surface,0u,&budget);
-            FN(gui_set_visible,void (*)(void *,uint32_t))(d->surface,d->original_visible);
-            FN(native_graphics_target_enable,void (*)(uint32_t,uint32_t,uint32_t,uint32_t))
-                (d->target[0],d->target[1],d->target[2],d->target_was_enabled);
+            if(last_global) {
+                uint32_t restore_vis=d->original_visible;
+                uint32_t restore_en=d->target_was_enabled;
+                if(r) {
+                    restore_vis=r->global_orig_visible;
+                    restore_en=r->global_orig_target_enabled;
+                    r->global_surface=0;
+                }
+                FN(gui_set_visible,void (*)(void *,uint32_t))(d->surface,restore_vis);
+                FN(native_graphics_target_enable,void (*)(uint32_t,uint32_t,uint32_t,uint32_t))
+                    (d->target[0],d->target[1],d->target[2],restore_en);
+            }
             (void)FN(gui_extended_draw_body,uint32_t (*)(void *,void *,void *))(d->surface,0,0);
         }
         void *page=FN(native_current_page,void *(*)(void))();
@@ -818,4 +850,25 @@ void fx_native_display_detach(FxNativeDisplay *d) {
     unlock();
     FN(native_menu_compositor_submit,void (*)(void *,uint32_t,uint32_t))
         ((void *)(uintptr_t)fx_native_display_profile.native_menu_progress,3u,7u);
+}
+void fx_native_display_reorder_global(FxNativeDisplay *const *layers,uint32_t count) {
+    if(!layers || !count || !fx_native_display_profile.gui_object_remove ||
+       !fx_native_display_profile.gui_object_insert)return;
+    lock();
+    void *surface=0;
+    for(uint32_t i=0u;i<count;++i) {
+        FxNativeDisplay *d=layers[i];
+        if(!d || !atomic_load_explicit(&d->attached,memory_order_acquire) || !d->global_overlay || !d->surface)continue;
+        if(!surface)surface=d->surface;
+        if(d->surface!=surface)continue;
+        (void)FN(gui_object_remove,uint32_t (*)(void *,void *))(surface,d->object);
+    }
+    if(surface) {
+        for(uint32_t i=0u;i<count;++i) {
+            FxNativeDisplay *d=layers[i];
+            if(!d || !atomic_load_explicit(&d->attached,memory_order_acquire) || !d->global_overlay || d->surface!=surface)continue;
+            (void)FN(gui_object_insert,uint32_t (*)(void *,void *))(surface,d->object);
+        }
+    }
+    unlock();
 }

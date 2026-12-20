@@ -275,7 +275,7 @@ def verify_nor_resource(target, data):
     if not ((base_lo & base_hi) and (neg_lo & neg_hi)):
         raise ValueError(f'{target} NOR copy uncached DDR window check (0x840000000) differs')
     from platform_profiles import PROFILES as PLATFORM_PROFILES
-    ddr_min, ddr_max = PLATFORM_PROFILES.get(target, {}).get('ddr_range', (0xa00000000, 0xa80000000))
+    ddr_min, ddr_max = PLATFORM_PROFILES.get(target, {}).get('ddr_range', (0xa00000000, 0xa40000000))
     return dict(schema='fenestra.nor-resource/v1', **{k:v for k,v in p.items() if k not in ('latched','direct_latched','layout')},
                 latched_slots=latched_slots,
                 site=getter+16,

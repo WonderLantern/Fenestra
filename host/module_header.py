@@ -108,6 +108,8 @@ def validate_package(data, identity, *, capabilities=ALL_CAPABILITIES_MASK):
                     raise ValueError('module budget_ms out of range')
                 budget_ms = bms
         if header_flags & HEADER_FLAG_INIT_ARRAY:
+            if not native:
+                raise ValueError('init_array header extension requires native entry_abi == 2')
             if header_bytes < HEADER_EXT_INIT:
                 raise ValueError('truncated init_array extended header')
             init_array_offset, init_array_count = struct.unpack_from('<II', data, 152)

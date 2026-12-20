@@ -14,8 +14,8 @@ static int module_path(const char *p) {
     for(uint32_t i=0;i<sizeof(suffix)-1u;++i)if(p[1u+i]!=suffix[i])return 0;
     p+=sizeof(suffix);
     uint32_t n=0;
-    while(n<32u && p[n])++n;
-    if(n<5u || n>=32u || p[n-4u]!='.' || p[n-3u]!='w' || p[n-2u]!='l' || p[n-1u]!='m')return 0;
+    while(n<36u && p[n])++n;
+    if(n<5u || n>35u || p[n-4u]!='.' || p[n-3u]!='w' || p[n-2u]!='l' || p[n-1u]!='m')return 0;
     for(uint32_t i=0;i<n-4u;++i)
         if(!((p[i]>='a' && p[i]<='z') || (p[i]>='0' && p[i]<='9') || p[i]=='_' || p[i]=='-'))return 0;
     return 1;

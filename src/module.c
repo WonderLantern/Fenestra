@@ -112,6 +112,7 @@ FxResult fx_module_preflight_metadata(const uint8_t *header, uint32_t header_ava
             }
         }
         if (candidate.header_flags & FX_MODULE_HEADER_FLAG_INIT_ARRAY) {
+            if (entry_abi != FX_MODULE_ENTRY_NATIVE) return FX_CAPABILITY;
             if (header_bytes < FX_MODULE_HEADER_EXT_INIT) return FX_BOUNDS;
             candidate.init_array_offset = u32(header + 152u);
             candidate.init_array_count = u32(header + 156u);

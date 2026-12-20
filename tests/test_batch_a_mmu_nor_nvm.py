@@ -411,6 +411,7 @@ static FxPlatformOwner g_owner;
 static FxNamedBinding g_binds[2];
 
 FxCapacityDomain *fx_capacity_find(FxCapacityRegistry *r, const char *name) { (void)r; (void)name; return NULL; }
+FxCapacityDomain *fx_capacity_find_card_domain(FxCapacityRegistry *r) { (void)r; return NULL; }
 FxCapacityClaim fx_capacity_file_open(FxCapacityDomain *d, int32_t res) { (void)d; (void)res; return (FxCapacityClaim){0}; }
 void fx_capacity_release(FxCapacityClaim *c, uint32_t res) { (void)c; (void)res; }
 const FxNamedBinding *fx_platform_find(const FxPlatformOwner *o, const char *name) {
@@ -1102,6 +1103,7 @@ static FxNorCpuPort make_cpu(const void *c) {
 }
 static FxNamedBinding g_auto_binds[5];
 FxCapacityDomain *fx_capacity_find(FxCapacityRegistry *r, const char *name) { (void)r; (void)name; return NULL; }
+FxCapacityDomain *fx_capacity_find_card_domain(FxCapacityRegistry *r) { (void)r; return NULL; }
 FxCapacityClaim fx_capacity_file_open(FxCapacityDomain *d, int32_t res) { (void)d; (void)res; return (FxCapacityClaim){0}; }
 void fx_capacity_release(FxCapacityClaim *c, uint32_t res) { (void)c; (void)res; }
 const FxNamedBinding *fx_platform_find(const FxPlatformOwner *o, const char *name) {

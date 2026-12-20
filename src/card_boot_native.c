@@ -88,7 +88,7 @@ uint32_t fx_card_boot_close(void *unused,int32_t fd) {
 #define FX_BOOT_DDR_MIN UINT64_C(0xa00000000)
 #endif
 #ifndef FX_BOOT_DDR_MAX
-#define FX_BOOT_DDR_MAX UINT64_C(0xa80000000)
+#define FX_BOOT_DDR_MAX UINT64_C(0xa40000000)
 #endif
 
 static int is_ddr_pa(uint64_t pa) {
@@ -152,6 +152,60 @@ void fx_card_boot_invalidate_tlb(void) {
 
 enum { MMU_OP_ATTR=0u, MMU_OP_MAP=1u, MMU_OP_UNMAP=2u, MMU_OP_PROTECT=3u };
 
+static uint64_t boot_irq_save(void) {
+#if defined(__aarch64__)
+    uint64_t daif;
+    __asm__ volatile("mrs %0,daif; msr daifset,#2":"=r"(daif)::"memory");
+    return daif;
+#else
+    return 0u;
+#endif
+}
+static void boot_irq_restore(uint64_t daif) {
+#if defined(__aarch64__)
+    __asm__ volatile("msr daif,%0"::"r"(daif):"memory");
+#else
+    (void)daif;
+#endif
+}
+
+#if defined(FX_BOOT_CTX_MAP) && defined(FX_BOOT_CTX_UNMAP) && defined(FX_BOOT_CTX_PROTECT) && defined(FX_BOOT_CTX_ATTRIBUTES)
+static uint32_t norm_protect_mode(uint32_t a) {
+    uint32_t mode=a&UINT32_C(0x9fffffff);
+    if(mode&0x20u){if(mode&4u)mode&=~0x20u;else if(mode&8u)mode&=~8u;}
+    return mode;
+}
+static int32_t ctx_op_one(uint32_t op,FxNativeMmuContext *src,uintptr_t root,
+                          uintptr_t va,uint64_t len,uint64_t pa,uint32_t a,uint32_t *attr_io) {
+    FxNativeMmuContext view=*src;
+    view.root=root;view.private_roots=0u;view.pages=fx_native_mmu_view_pages(src);
+    uint32_t mode=(op==MMU_OP_PROTECT)?norm_protect_mode(a):(a&UINT32_C(0x9fffffff));
+    uint32_t dev=(a>>30u)&1u;
+    uint32_t before[5];
+    if(op!=MMU_OP_ATTR)memcpy(before,view.allocated,sizeof(before));
+    int32_t st;
+    if(op==MMU_OP_ATTR)
+        st=NATIVE(FX_BOOT_CTX_ATTRIBUTES,int32_t (*)(void *,uint64_t,uint32_t *,int32_t))(&view,va,attr_io,-1);
+    else if(op==MMU_OP_MAP)
+        st=NATIVE(FX_BOOT_CTX_MAP,int32_t (*)(void *,uint64_t,uint64_t,uint64_t,uint32_t,uint32_t,int32_t))(&view,va,len,pa,mode,dev,-1);
+    else if(op==MMU_OP_UNMAP)
+        st=NATIVE(FX_BOOT_CTX_UNMAP,int32_t (*)(void *,uint64_t,uint64_t,uint32_t,int32_t))(&view,va,len,1u,-1);
+    else
+        st=NATIVE(FX_BOOT_CTX_PROTECT,int32_t (*)(void *,uint64_t,uint64_t,uint32_t,uint32_t,int32_t))(&view,va,len,mode,0u,-1);
+    if(op!=MMU_OP_ATTR) {
+        uint32_t after[5];
+        memcpy(after,view.allocated,sizeof(after));
+        _Static_assert(sizeof(view.allocated)==sizeof(after),"allocated bitmap size");
+        _Static_assert((offsetof(FxNativeMmuContext,allocated)%4u)==0u,"allocated bitmap alignment");
+        for(uint32_t k=0u;k<5u;++k) {
+            uint32_t diff=after[k]^before[k];
+            if(diff)__atomic_fetch_xor((uint32_t *)(void *)&src->allocated[k*4u],diff,__ATOMIC_RELEASE);
+        }
+    }
+    return st;
+}
+#endif
+
 /* Unified multi-root MMU dispatcher (supports private_roots != 0, SL-09). */
 static int32_t mmu_op(uint32_t op,uintptr_t va,uint64_t len,uint64_t pa,uint32_t *attr_io) {
     FxNativeMmuContext *src=(FxNativeMmuContext *)(uintptr_t)FX_BOOT_MMU_CONTEXT;
@@ -170,43 +224,38 @@ static int32_t mmu_op(uint32_t op,uintptr_t va,uint64_t len,uint64_t pa,uint32_t
     }
     uint32_t n=(op==MMU_OP_ATTR)?1u:count;
     uint32_t a=attr_io?*attr_io:0u;
-    uint32_t mode=a&UINT32_C(0x9fffffff),dev=(a>>30u)&1u;
-    if(op==MMU_OP_PROTECT && (mode&0x20u)) {
-        if(mode&4u)mode&=~0x20u;
-        else if(mode&8u)mode&=~8u;
+    uint32_t prev_attrs[4]={0u,0u,0u,0u};
+#if defined(FX_BOOT_CTX_MAP) && defined(FX_BOOT_CTX_UNMAP) && defined(FX_BOOT_CTX_PROTECT) && defined(FX_BOOT_CTX_ATTRIBUTES)
+    if(op==MMU_OP_PROTECT && n>1u) {
+        for(uint32_t i=0u;i<n;++i)
+            if(ctx_op_one(MMU_OP_ATTR,src,roots[i],va,0u,0u,0u,&prev_attrs[i]))return -1;
     }
+#endif
     int32_t err=0;
     for(uint32_t i=0u;i<n;++i) {
-        FxNativeMmuContext view=*src;
-        view.root=roots[i];view.private_roots=0u;view.pages=fx_native_mmu_view_pages(src);
-        int32_t st=-1;
 #if defined(FX_BOOT_CTX_MAP) && defined(FX_BOOT_CTX_UNMAP) && defined(FX_BOOT_CTX_PROTECT) && defined(FX_BOOT_CTX_ATTRIBUTES)
-        uint8_t before[sizeof(src->allocated)];
-        if(op!=MMU_OP_ATTR)memcpy(before,view.allocated,sizeof(before));
-        if(op==MMU_OP_ATTR)
-            st=NATIVE(FX_BOOT_CTX_ATTRIBUTES,int32_t (*)(void *,uint64_t,uint32_t *,int32_t))(&view,va,attr_io,-1);
-        else if(op==MMU_OP_MAP)
-            st=NATIVE(FX_BOOT_CTX_MAP,int32_t (*)(void *,uint64_t,uint64_t,uint64_t,uint32_t,uint32_t,int32_t))(&view,va,len,pa,mode,dev,-1);
-        else if(op==MMU_OP_UNMAP)
-            st=NATIVE(FX_BOOT_CTX_UNMAP,int32_t (*)(void *,uint64_t,uint64_t,uint32_t,int32_t))(&view,va,len,1u,-1);
-        else
-            st=NATIVE(FX_BOOT_CTX_PROTECT,int32_t (*)(void *,uint64_t,uint64_t,uint32_t,uint32_t,int32_t))(&view,va,len,mode,0u,-1);
-        if(op!=MMU_OP_ATTR) {
-            for(uint32_t k=0u;k<sizeof(src->allocated);++k) {
-                uint8_t added=(uint8_t)(view.allocated[k]&~before[k]);
-                if(added)__atomic_fetch_or(&src->allocated[k],added,__ATOMIC_RELEASE);
-            }
-        }
+        int32_t st=ctx_op_one(op,src,roots[i],va,len,pa,a,attr_io);
 #else
-        (void)view;(void)mode;(void)dev;
+        (void)prev_attrs;
+        int32_t st=-1;
         if(count>1u)return -1;
         if(op==MMU_OP_ATTR)st=NATIVE(FX_BOOT_ATTRIBUTES,int32_t (*)(uintptr_t,uint32_t *))(va,attr_io);
         else if(op==MMU_OP_MAP)st=NATIVE(FX_BOOT_MAP,int32_t (*)(uintptr_t,uint64_t,uint64_t,uint32_t))(va,len,pa,a);
         else if(op==MMU_OP_UNMAP)st=NATIVE(FX_BOOT_UNMAP,int32_t (*)(uintptr_t,uint64_t))(va,len);
+#ifdef FX_BOOT_PROTECT
+        else if(op==MMU_OP_PROTECT)st=NATIVE(FX_BOOT_PROTECT,int32_t (*)(uintptr_t,uint64_t,uint32_t))(va,len,a);
+#endif
 #endif
         if(st) {
             if(op==MMU_OP_UNMAP){if(!err)err=st;}
-            else return st;
+            else {
+#if defined(FX_BOOT_CTX_MAP) && defined(FX_BOOT_CTX_UNMAP) && defined(FX_BOOT_CTX_PROTECT) && defined(FX_BOOT_CTX_ATTRIBUTES)
+                for(uint32_t rb=i;rb>0u;--rb)
+                    (void)ctx_op_one(op==MMU_OP_MAP?MMU_OP_UNMAP:MMU_OP_PROTECT,src,roots[rb-1u],va,len,0u,
+                                     prev_attrs[rb-1u],0);
+#endif
+                return st;
+            }
         }
     }
     return err;
@@ -226,16 +275,16 @@ static int overlaps_page(uintptr_t address,uint32_t bytes,uintptr_t target) {
  * Caller guarantees all pages in [address, address+bytes) are non-DDR. */
 static FxResult migrate_span(uintptr_t address,uint32_t bytes,uint32_t executable,
                              const void *src_data,uint32_t src_bytes,int copy_existing) {
-    if(copy_existing && (overlaps_page(address,bytes,FX_BOOT_UNMAP) ||
-                         overlaps_page(address,bytes,FX_BOOT_MAP) ||
-                         overlaps_page(address,bytes,FX_BOOT_INVALIDATE_ALL)
+    if(copy_existing) {
+        static const uintptr_t guarded[]={
+            FX_BOOT_UNMAP,FX_BOOT_MAP,FX_BOOT_INVALIDATE_ALL
 #ifdef FX_BOOT_CTX_MAP
-                         || overlaps_page(address,bytes,FX_BOOT_CTX_MAP)
-                         || overlaps_page(address,bytes,FX_BOOT_CTX_UNMAP)
-                         || overlaps_page(address,bytes,FX_BOOT_CTX_PROTECT)
+            ,FX_BOOT_CTX_MAP,FX_BOOT_CTX_UNMAP,FX_BOOT_CTX_PROTECT
 #endif
-                         ))
-        return FX_CAPABILITY;
+        };
+        for(uint32_t g=0u;g<(uint32_t)(sizeof(guarded)/sizeof(guarded[0]));++g)
+            if(overlaps_page(address,bytes,guarded[g]))return FX_CAPABILITY;
+    }
     uint32_t orig_attr=0u;
     if(mmu_attr_query(address,&orig_attr))
         return FX_CAPABILITY;
@@ -261,7 +310,9 @@ static FxResult migrate_span(uintptr_t address,uint32_t bytes,uint32_t executabl
         memset((void *)ddr,0,bytes);
     }
     fx_card_boot_clean(ddr,bytes);
+    uint64_t irq_state=boot_irq_save();
     if(mmu_unmap_all(address,bytes)) {
+        boot_irq_restore(irq_state);
         fx_card_boot_release(0,raw);return FX_IO;
     }
     fx_card_boot_invalidate_tlb();
@@ -276,16 +327,19 @@ static FxResult migrate_span(uintptr_t address,uint32_t bytes,uint32_t executabl
             run_len+=FX_BOOT_PAGE;
         }
         if(mmu_map_all(address+off,run_len,run_pa,perm)) {
-            /* Restore unmapped tail back to identity XIP PA so no unmapped Data Abort hole remains. */
-            (void)mmu_map_all(address+off,bytes-off,(uint64_t)(address+off),orig_attr);
+            /* Restore full span back to original identity XIP PA (C-03). */
+            int32_t rb=mmu_map_all(address,bytes,(uint64_t)address,orig_attr);
             fx_card_boot_invalidate_tlb();
-            if(off==0u)fx_card_boot_release(0,raw);
+            if(executable)fx_card_boot_sync_instructions();
+            boot_irq_restore(irq_state);
+            if(!rb)fx_card_boot_release(0,raw);
             return FX_IO;
         }
         off+=run_len;
     }
     fx_card_boot_invalidate_tlb();
     if(executable)fx_card_boot_sync_instructions();
+    boot_irq_restore(irq_state);
     return FX_OK;
 }
 

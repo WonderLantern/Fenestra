@@ -82,6 +82,7 @@ fx_c110_private_call:
     orr x8,x19,#0x1000000000000 /* ASID 1: non-global private EL1 view */
     dsb ishst
     msr ttbr0_el1,x8
+    isb
     dsb ish
     tlbi vmalle1
     dsb ish
@@ -104,6 +105,7 @@ fx_c110_private_restore:
     ldp x8,x9,[sp,#96]
     dsb ishst
     msr ttbr0_el1,x9
+    isb
     dsb ish
     mov x10,#0x1000000000000
     tlbi aside1,x10

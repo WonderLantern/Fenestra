@@ -104,6 +104,7 @@ def build(firmware,output,*,card_port_inputs=False,overwrite=False,timeout=60):
          *(['--undefined=fx_z9_card_port_attach','--defsym=__fx_code_limit=0x405a0000','--defsym=fx_card_nor_cpu_profile=0',
             '--defsym=fx_core_image_bounds=0',
             '--defsym=fx_card_port_wait_boot=0','--defsym=fx_card_port_notify_shutdown=0',
+            '--defsym=fx_card_port_cancel_shutdown=0',
             '--defsym=fx_card_port_boot_aborted=0','--defsym=fx_card_port_card_mounted=0',
             '--defsym=fx_card_port_state_get=0','--defsym=fx_card_port_state_publish=0',
             '--defsym=fx_card_port_nvm_on_latch=0','--defsym=fx_card_port_nvm_poll=0',

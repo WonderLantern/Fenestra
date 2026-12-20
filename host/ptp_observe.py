@@ -125,7 +125,7 @@ class Observation:
         names=('normal_ram_read','video_pool_read','configuration_snapshot','offline_observation',
                'software_submit_trace','real_rec_events','frame_completion_and_lease','roi_sample')
         from platform_profiles import PROFILES as PLATFORM_PROFILES
-        ddr_min, ddr_max = PLATFORM_PROFILES['zr-c110'].get('ddr_range', (0xa00000000, 0xa80000000))
+        ddr_min, ddr_max = PLATFORM_PROFILES['zr-c110'].get('ddr_range', (0xa00000000, 0xa40000000))
         self.description=dict(schema='FXOV/1',base_sha256=BASE,package_base_sha256=PACKAGE,
             build_identity=build,build_identity_kind='source-and-build-configuration/v1',
             boot_epoch=boot,activation_epoch=activation,available={n:bool(caps&(1<<i)) for i,n in enumerate(names)},

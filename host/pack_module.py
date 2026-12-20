@@ -267,6 +267,8 @@ def pack(elf: bytes, firmware: bytes, capabilities: int = 0, *, entry_abi: int =
             raise ValueError("schedule/init_array extensions require entry_abi >= 1")
         ext_extra = bytearray()
         if init_array_count:
+            if entry_abi != 2:
+                raise ValueError("FX_MODULE_HEADER_FLAG_INIT_ARRAY is supported only for entry_abi == 2 (native resident)")
             header_flags |= HEADER_FLAG_INIT_ARRAY
             if period_ms or budget_ms:
                 header_flags |= HEADER_FLAG_SCHEDULE

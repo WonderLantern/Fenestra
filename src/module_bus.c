@@ -153,6 +153,7 @@ static FxResult call(FxModuleBus *b,FxPlatformOwner *o,const FxServiceRequest *q
         FxModuleEndpoint *e=fx_slot_pool_get(&b->endpoints,bulk.endpoint);
         if(!running(e))return FX_STALE;
         if(op==FX_BUS_SEND_BULK) {
+            if(e->owner!=o)return FX_CAPABILITY; /* buffer_handle is owner-private until handle leases exist (M-05). */
             if(!bulk.buffer_handle || !bulk.bytes || bulk.reserved)return FX_ARGUMENT;
             if(e->count==e->limit)return FX_BUSY;
             if(e->count==e->capacity) {

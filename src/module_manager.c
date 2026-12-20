@@ -40,7 +40,7 @@ static void copy_text(char *out,const char *in,uint32_t cap) {
     if(!cap)return;
     uint32_t i=0;for(;i+1u<cap && in[i];++i)out[i]=in[i];
     /* Never split a trailing multi-byte UTF-8 sequence when truncating. */
-    while(i>0u && ((uint8_t)out[i-1u]&0xc0u)==0x80u && (uint8_t)in[i]>=0x80u)--i;
+    while(i>0u && ((uint8_t)out[i-1u]&0xc0u)==0x80u && ((uint8_t)in[i]&0xc0u)==0x80u)--i;
     if(i>0u && (uint8_t)out[i-1u]>=0xc0u && ((uint8_t)in[i]&0xc0u)==0x80u)--i;
     out[i]=0;
 }

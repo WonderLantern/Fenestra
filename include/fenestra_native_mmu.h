@@ -43,7 +43,7 @@ typedef struct {
     uint32_t total_tables;
     uint32_t free_tables;
     uint32_t max_tables;
-    uint32_t reserved;
+    _Atomic uint32_t lock;
 } FxNativeL3Pool;
 
 typedef struct {

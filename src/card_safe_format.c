@@ -323,13 +323,10 @@ static uint32_t clear_tree(const FxSafeFormatIO *io, SafeFormatWork *w, char drv
             if (!fx_safe_format_path_allowed_drive(w->scratch, drv, io->media_dirs, io->media_dir_count))
                 return FX_SAFE_FORMAT_ERROR;
             int cleared_attr = 0;
-            if ((w->file_attr[i] & 0x01u) && io->setattr) {
-                (void)io->setattr(w->scratch, 0u);
+            if ((w->file_attr[i] & 0x01u) && io->setattr && io->setattr(w->scratch, 0u) == 0u)
                 cleared_attr = 1;
-            }
             uint32_t ur = io->unlink(w->scratch);
-            if (ur != 0u && io->setattr) {
-                (void)io->setattr(w->scratch, 0u);
+            if (ur != 0u && !cleared_attr && io->setattr && io->setattr(w->scratch, 0u) == 0u) {
                 cleared_attr = 1;
                 ur = io->unlink(w->scratch);
             }
@@ -358,13 +355,10 @@ static uint32_t clear_tree(const FxSafeFormatIO *io, SafeFormatWork *w, char drv
             uint8_t dattr = w->dir_attr[depth - 1u];
             int attr_known = w->dir_attr_known[depth - 1u] != 0u;
             int cleared_dir = 0;
-            if (attr_known && (dattr & 0x01u) && io->setattr) {
-                (void)io->setattr(cur, 0u);
+            if (attr_known && (dattr & 0x01u) && io->setattr && io->setattr(cur, 0u) == 0u)
                 cleared_dir = 1;
-            }
             uint32_t rr = io->rmdir(cur);
-            if (rr != 0u && attr_known && !cleared_dir && io->setattr) {
-                (void)io->setattr(cur, 0u);
+            if (rr != 0u && attr_known && !cleared_dir && io->setattr && io->setattr(cur, 0u) == 0u) {
                 cleared_dir = 1;
                 rr = io->rmdir(cur);
             }

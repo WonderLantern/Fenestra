@@ -419,9 +419,27 @@ static FxResult target_live_data(void *context,uint64_t va,uint32_t bytes) {
 #endif
     if(p->mmu && overlaps(va,bytes,(uint64_t)(uintptr_t)p->mmu,sizeof(*p->mmu)))return FX_CAPABILITY;
     if(p->mmu && p->mmu->root && overlaps(va,bytes,(uint64_t)p->mmu->root,FX_NOR_CPU_PAGE))return FX_CAPABILITY;
+    if(p->mmu && p->mmu->private_roots) {
+        for(uint32_t i=0u;i<3u;++i) {
+            if(p->mmu->roots[i] && overlaps(va,bytes,(uint64_t)p->mmu->roots[i],FX_NOR_CPU_PAGE))
+                return FX_CAPABILITY;
+        }
+    }
     if(p->mmu && p->mmu->pool) {
         uint64_t pbytes=(uint64_t)(p->mmu->pages?p->mmu->pages:160u)*FX_NOR_CPU_PAGE;
         if(overlaps(va,bytes,(uint64_t)p->mmu->pool,pbytes))return FX_CAPABILITY;
+    }
+    FxNativeL3Pool *pool=fx_native_mmu_l3_pool();
+    if(pool) {
+        for(const FxNativeL3Chunk *c=pool->chunks;c;c=c->next) {
+            if(overlaps(va,bytes,(uint64_t)(uintptr_t)c,sizeof(*c)))return FX_CAPABILITY;
+            if(c->raw_alloc && c->alloc_bytes && overlaps(va,bytes,(uint64_t)(uintptr_t)c->raw_alloc,c->alloc_bytes))
+                return FX_CAPABILITY;
+            for(uint32_t i=0u;i<c->count;++i) {
+                if(c->entries[i].va && overlaps(va,bytes,c->entries[i].va,FX_NOR_CPU_PAGE))
+                    return FX_CAPABILITY;
+            }
+        }
     }
     return check_protected_and_self(p,va,bytes,0);
 }

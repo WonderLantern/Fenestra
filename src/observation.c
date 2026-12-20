@@ -166,6 +166,9 @@ uint32_t fx_observation_request(FxObservation *s,const FxObservationIO *io,
     }
     if(op==FX_OBS_ARM || op==FX_OBS_SNAPSHOT) {
         if(bytes!=40u)goto done;
+        uint32_t seg_count=0u;
+        (void)active_segments(io,&seg_count);
+        if(!seg_count){result=FX_PTP_ARGUMENT;goto done;}
         uint32_t template=fx_ptp_get32(in+16),period=fx_ptp_get32(in+20),duration=fx_ptp_get32(in+24),
             maximum=fx_ptp_get32(in+28),flags=fx_ptp_get32(in+32);
         uint8_t nonzero=0;for(uint32_t i=0;i<16u;++i)nonzero|=in[i];

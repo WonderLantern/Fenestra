@@ -27,7 +27,7 @@ static inline int fx_native_ram_contains(const void *ptr,uint32_t bytes,uintptr_
 #elif defined(FX_PORT_DDR_MIN) && defined(FX_PORT_DDR_MAX)
     uint64_t begin=FX_PORT_DDR_MIN,end=FX_PORT_DDR_MAX;
 #else
-    uint64_t begin=UINT64_C(0xa00000000),end=UINT64_C(0xa80000000);
+    uint64_t begin=UINT64_C(0xa00000000),end=UINT64_C(0xa40000000);
 #endif
     uintptr_t address=(uintptr_t)ptr;
     return ptr && !(address&(alignment-1u)) && address>=begin &&

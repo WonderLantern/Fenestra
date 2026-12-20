@@ -124,6 +124,7 @@ FxResult fx_native_display_attach_global(FxNativeDisplay *,const FxDemoScene *);
 FxResult fx_native_display_attach(FxNativeDisplay *,void *,const FxDemoScene *);
 FxResult fx_native_display_present(FxNativeDisplay *,const FxDemoScene *);
 void fx_native_display_detach(FxNativeDisplay *);
+void fx_native_display_reorder_global(FxNativeDisplay *const *layers,uint32_t count);
 void *fx_native_display_current_page(uint32_t expected_id);
 void *fx_native_display_current_page_id(uint32_t *page_id_out);
 #endif

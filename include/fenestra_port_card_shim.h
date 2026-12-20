@@ -132,16 +132,16 @@ static inline void fx_port_translate_module_dirent(void *entry) {
             d[15u + pos * 2u] = 0u;
         }
     } else {
-        /* Also translate UTF-16LE LFN "<stem>.off" -> "<stem>.wlm.disabled" (stem <= 15). */
+        /* Also translate UTF-16LE LFN "<stem>.off" -> "<stem>.wlm.disabled" (stem <= 31). */
         size_t n = 0u;
         int ascii = 1;
-        while (n < 24u) {
+        while (n < 40u) {
             uint16_t ch = (uint16_t)((uint16_t)d[14u + n * 2u] | ((uint16_t)d[15u + n * 2u] << 8u));
             if (!ch) break;
             if (ch > 127u) { ascii = 0; break; }
             ++n;
         }
-        if (ascii && n >= 5u && n <= 19u &&
+        if (ascii && n >= 5u && n <= 35u &&
             d[14u + n * 2u] == 0u && d[15u + n * 2u] == 0u &&
             fx_port_ascii_lower((char)d[14u + (n - 4u) * 2u]) == '.' &&
             fx_port_ascii_lower((char)d[14u + (n - 3u) * 2u]) == 'o' &&

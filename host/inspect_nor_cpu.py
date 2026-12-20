@@ -292,18 +292,53 @@ def verify_nor_cpu(target, data):
         *p.get('extra_protected', ()),
     ]
     protected = merge_ranges(raw_ranges)
-    # Enforce direct-branch XIP call closure for the NOR worker and cache helper.
-    for span_lo, span_hi in ((p['post'], p['peer_park_end']), (p['worker_cache_fn'], p['worker_cache_fn'] + 0x80)):
-        for pc in range(span_lo, span_hi, 4):
-            w = word(pc)
-            if (w >> 26) not in (0x05, 0x25):
-                continue
+    # Enforce bounded multi-hop CFG direct-branch XIP call closure (never falls past ret/b/br).
+    def _branch_target(pc, w):
+        op = w >> 26
+        if op in (0x05, 0x25):  # b / bl
             disp = w & 0x3ffffff
-            if disp & 0x2000000:
-                disp -= 0x4000000
-            dst = pc + disp * 4
-            if dst >= 0x40200000 and not any(lo <= dst < hi for lo, hi in protected):
-                raise ValueError(f'{target} unprotected NOR worker XIP target {dst:#x} from {pc:#x}')
+            if disp & 0x2000000: disp -= 0x4000000
+            return ('bl' if op == 0x25 else 'b', pc + disp * 4)
+        if (w & 0xff000010) == 0x54000000:  # b.cond
+            disp = (w >> 5) & 0x7ffff
+            if disp & 0x40000: disp -= 0x80000
+            return ('cond', pc + disp * 4)
+        if (w & 0x7e000000) == 0x34000000:  # cbz / cbnz
+            disp = (w >> 5) & 0x7ffff
+            if disp & 0x40000: disp -= 0x80000
+            return ('cond', pc + disp * 4)
+        if (w & 0x7e000000) == 0x36000000:  # tbz / tbnz
+            disp = (w >> 5) & 0x3fff
+            if disp & 0x2000: disp -= 0x4000
+            return ('cond', pc + disp * 4)
+        return (None, None)
+    visited = set()
+    queue = []
+    # Seed every instruction inside the known NOR worker and cache-helper spans.
+    for span_lo, span_hi in ((p['post'], p['peer_park_end']), (p['worker_cache_fn'], p['worker_cache_fn'] + 0x80)):
+        queue.append((span_lo, span_hi))
+    while queue:
+        lo, hi = queue.pop()
+        pc = lo
+        while pc < hi and pc - BASE + 4 <= len(data):
+            if pc in visited and hi == lo + 0x800:
+                break
+            visited.add(pc)
+            w = word(pc)
+            if w in (0xd65f03c0, 0xd65f0fff) or (w & 0xfffffc1f) == 0xd61f0000:  # ret/reta/br
+                if hi == lo + 0x800:
+                    break
+                pc += 4
+                continue
+            kind, dst = _branch_target(pc, w)
+            if kind is not None and dst >= 0x40200000:
+                if not any(rlo <= dst < rhi for rlo, rhi in protected):
+                    raise ValueError(f'{target} unprotected NOR worker XIP target {dst:#x} from {pc:#x}')
+                if kind in ('bl', 'b', 'cond') and dst not in visited and len(visited) < 8192:
+                    queue.append((dst, dst + 0x800))
+                if kind == 'b' and hi == lo + 0x800:
+                    break
+            pc += 4
 
     return dict(
         schema='fenestra.nor-cpu/v1',
@@ -330,7 +365,7 @@ def verify_nor_cpu(target, data):
         clear=p['clear'],
         callback_wrapper=cw,
         callback_wrapper_before=data[cw - BASE:cw - BASE + 4].hex(),
-        ram_range=[0xa00000000, 0xa80000000],
+        ram_range=[0xa00000000, 0xa40000000],
         code_begin=0x40200000,
         protected_ranges=protected,
         callback_wrapper_sha256=hashlib.sha256(data[cw - BASE:cw - BASE + 0x8c]).hexdigest(),

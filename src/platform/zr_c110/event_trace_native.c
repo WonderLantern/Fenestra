@@ -43,7 +43,7 @@ static void inline_pair(FxEventInput *e,uint16_t label,uint64_t a,uint64_t b) {
 #endif
 #ifndef FX_PORT_DDR_MIN
 #define FX_PORT_DDR_MIN UINT64_C(0xa00000000)
-#define FX_PORT_DDR_MAX UINT64_C(0xa80000000)
+#define FX_PORT_DDR_MAX UINT64_C(0xa40000000)
 #endif
 static void kernel_identity(const FxObservationIO *io,FxEventInput *e) {
     /* Original kernel4018569c/401865f0/40189174 use TPIDR_EL1->[0]

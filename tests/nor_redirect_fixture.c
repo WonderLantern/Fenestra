@@ -6,6 +6,7 @@
 #include <string.h>
 
 FxCapacityDomain *fx_capacity_find(FxCapacityRegistry *r, const char *name) { (void)r; (void)name; return NULL; }
+FxCapacityDomain *fx_capacity_find_card_domain(FxCapacityRegistry *r) { (void)r; return NULL; }
 FxCapacityClaim fx_capacity_file_open(FxCapacityDomain *d, int32_t res) { (void)d; (void)res; return (FxCapacityClaim){0}; }
 void fx_capacity_release(FxCapacityClaim *c, uint32_t res) { (void)c; (void)res; }
 

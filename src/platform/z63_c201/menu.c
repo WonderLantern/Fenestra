@@ -111,6 +111,7 @@ static int text_ensure(State *s,uint32_t required) {
     FxNativeTextBank *old=atomic_load_explicit(&s->text_bank,memory_order_acquire),*bank=0;
     if(fx_native_text_bank_grow((FxIndexMemory){0,map_allocate,map_release},old,required,&bank)!=FX_OK)return 0;
     if(bank==old)return 1;
+    __asm__ volatile("dmb ish":::"memory");
     *(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT=(uintptr_t)bank->fonts;
     *(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT=(uintptr_t)bank->attributes;
     __asm__ volatile("dmb ish":::"memory");
@@ -183,13 +184,12 @@ int fx_z63_menu_ptp_active(void) {
 void fx_port_nvm_guard_latch(void) {
     State *s=state();
     if(!s)return;
-    uint32_t prev=atomic_exchange_explicit(&s->nvm_guard_latched,1u,memory_order_acq_rel);
-    __asm__ volatile("dmb ish":::"memory");
 #ifdef FX_CARD_PORT_INPUTS
-    if(!prev)fx_card_port_nvm_on_latch();
-#else
-    (void)prev;
+    if(!atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire))
+        fx_card_port_nvm_on_latch();
 #endif
+    __asm__ volatile("dmb ish":::"memory");
+    atomic_store_explicit(&s->nvm_guard_latched,1u,memory_order_release);
 }
 int fx_port_nvm_guard_active(void) {
     State *s=state();
@@ -518,7 +518,7 @@ static FxNativeUi *instance_ui(State *s,uint32_t index,const FxNativePage *paren
     FxNativeUi *u=allocate((uint32_t)sizeof(*u));if(!u)return 0;memset(u,0,sizeof(*u));
     fx_allocation_observe(observer,(uint32_t)sizeof(*u),FX_ALLOC_REQUESTED);
     FxNativeMenuProfile profile={parent,&s->rows[FX_PORT_SETUP_TEMPLATE_ROW_INDEX+2u],s->navigation,
-        0x3f2u,0x2abu,{0x2b3u,0x2b8u,0x2ccu,0x2dbu},FX_PORT_MENU_STAY_SELECTOR,parent->identity>>16};
+        0x3f2u,0x2b2u,{0x2b3u,0x2b8u,0x2ccu,0x2dbu},FX_PORT_MENU_STAY_SELECTOR,parent->identity>>16};
     uintptr_t callbacks[5]={(uintptr_t)page_opened,(uintptr_t)fx_native_ui_page_close,UINT64_C(0x403c32c8),(uintptr_t)noop,(uintptr_t)noop};
     uint32_t controls=0u,primary_pages=FX_NATIVE_UI_PAGES;int visible=0;
     if(fx_ui_presence(owner,&controls,&visible)==FX_OK && controls>FX_UI_CONTROLS)primary_pages=2u;
@@ -558,8 +558,8 @@ static FxNativePage *apps_page(State *s,uint32_t page) {
     if(!s->apps) {
         FxNativeApps *apps=&s->apps_storage;
     FxNativeMenuProfile profile={stock(2u,SETUP),&s->rows[FX_PORT_SETUP_TEMPLATE_ROW_INDEX+2u],s->navigation,
-        0x3f2u,0x2abu,{0x2b3u,0x2b8u,0x2ccu,0x2dbu},FX_PORT_MENU_STAY_SELECTOR,SETUP};
-    uintptr_t callbacks[5]={(uintptr_t)page_opened,(uintptr_t)fx_native_ui_page_close,UINT64_C(0x403b2748),(uintptr_t)noop,(uintptr_t)noop};
+        0x3f2u,0x2b2u,{0x2b3u,0x2b8u,0x2ccu,0x2dbu},FX_PORT_MENU_STAY_SELECTOR,SETUP};
+    uintptr_t callbacks[5]={(uintptr_t)page_opened,(uintptr_t)fx_native_ui_page_close,UINT64_C(0x403c32c8),(uintptr_t)noop,(uintptr_t)noop};
         if(fx_native_apps_init(apps,&profile,callbacks,s,allocate,apps_count,apps_entry,apps_action,
             TEXT+1u,TEXT+21u,TEXT+22u,TEXT+5u,TEXT+4u,TEXT+24u,TEXT+25u)!=FX_OK)return 0;
         apps->capture_task=fx_native_ui_capture_task;
@@ -577,7 +577,7 @@ static int module_text(State *s,uint32_t id,const uint16_t **text,uint32_t *byte
     if(!u)return 1;
     if(offset<FX_NATIVE_UI_TEXTS){(void)fx_native_ui_text(u,id,text,bytes);return 1;}
     if(offset==FX_NATIVE_UI_TEXTS) {
-        *text=u->contribution_title;uint32_t n=0u;while(n<FX_UI_TEXT && (*text)[n])++n;*bytes=n*2u;
+        *text=u->contribution_title;uint32_t n=0u;while(n<FX_UI_TEXT_V2 && (*text)[n])++n;*bytes=n*2u;
     }
     return 1;
 }
@@ -884,18 +884,21 @@ static void loader(void *context) {
 #endif
         fx_startup_service_tick(&s->startup);
 #ifdef FX_CARD_PORT_INPUTS
-        if(atomic_exchange_explicit(&s->clear_nvm_requested,0u,memory_order_acq_rel))
-            fx_card_port_nvm_clear();
+        int sd_now=atomic_load(&s->shutdown) || atomic_load(&s->startup.shutdown);
+        if(!sd_now && atomic_exchange_explicit(&s->clear_nvm_requested,0u,memory_order_acq_rel)) {
+            if(fx_card_port_nvm_clear()==FX_BUSY)
+                atomic_store_explicit(&s->clear_nvm_requested,1u,memory_order_release);
+        }
         if(atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire)) {
             int sd=atomic_load(&s->shutdown) || atomic_load(&s->startup.shutdown);
             if(!sd)
-                fx_card_port_nvm_poll(0u, 0);
+                (void)fx_card_port_nvm_poll(0u, 0);
             else if(atomic_load(&s->startup.cleanup_window) &&
                     !atomic_load_explicit(&s->startup.shutdown_done,memory_order_acquire))
-                fx_card_port_nvm_poll(0u, 1);
+                (void)fx_card_port_nvm_poll(0u, 1);
             else if(atomic_load_explicit(&s->shutdown_cancelled,memory_order_acquire) &&
                     fx_card_port_card_mounted())
-                fx_card_port_nvm_poll(0u, 0);
+                (void)fx_card_port_nvm_poll(0u, 0);
         }
 #endif
         if (!atomic_load_explicit(&s->boot_settled, memory_order_relaxed)) {
@@ -1004,7 +1007,7 @@ static uint32_t manage_modules(void *p) {
         FxNativeModules *m=allocate((uint32_t)sizeof(*m));if(!m)return 0u;
         FxNativeMenuProfile profile={&s->core.page,&s->rows[FX_PORT_SETUP_TEMPLATE_ROW_INDEX+2u],
             s->navigation,
-            0x3f2u,0x2abu,{0x2b3u,0x2b8u,0x2ccu,0x2dbu},FX_PORT_MENU_STAY_SELECTOR,FENESTRA};
+            0x3f2u,0x2b2u,{0x2b3u,0x2b8u,0x2ccu,0x2dbu},FX_PORT_MENU_STAY_SELECTOR,FENESTRA};
         uintptr_t callbacks[5]={(uintptr_t)page_opened,(uintptr_t)fx_native_ui_page_close,
             (uintptr_t)noop,(uintptr_t)noop,(uintptr_t)noop};
         if(fx_native_modules_init(m,fx_platform_target(),&profile,allocate,
@@ -1124,9 +1127,9 @@ static void try_install_menu(void) {
         return;
     }
     const FxNativeEvent *nav = s->navigation;
-    FxNativeMenuProfile profile = {p, &rows[FX_PORT_SETUP_TEMPLATE_ROW_INDEX], nav, 0x3f2u, 0x2abu,
+    FxNativeMenuProfile profile = {p, &rows[FX_PORT_SETUP_TEMPLATE_ROW_INDEX], nav, 0x3f2u, 0x2b2u,
                                    {0x2b3u, 0x2b8u, 0x2ccu, 0x2dbu}, FX_PORT_MENU_STAY_SELECTOR, SETUP};
-    uintptr_t callbacks[5] = {(uintptr_t)page_opened, (uintptr_t)fx_native_ui_page_close, UINT64_C(0x403b2748),
+    uintptr_t callbacks[5] = {(uintptr_t)page_opened, (uintptr_t)fx_native_ui_page_close, UINT64_C(0x403c32c8),
                               (uintptr_t)noop, (uintptr_t)noop};
     FxNativeEntry core[] = {{TEXT + 12u, 0x7ff5u, 0, 1, (uintptr_t)enable_toggle, profile.stay},
 #ifdef FX_CARD_PORT_INPUTS
@@ -1353,6 +1356,7 @@ void fx_z63_menu_text(int32_t language,int32_t id,const uint16_t **text,uint32_t
 extern uint64_t fx_z63_system_original(void *, uint32_t);
 #ifdef FX_CARD_PORT_INPUTS
 extern void fx_card_port_notify_shutdown(void);
+extern void fx_card_port_cancel_shutdown(void);
 static FxResult wait_boot_ready(void) {
     State *s = state();
     if (!s) return FX_STATE;
@@ -1411,19 +1415,33 @@ uint64_t fx_z63_system_dispatch(void *message, uint32_t sync) {
             if (was_cancelled && atomic_load_explicit(&s->startup.shutdown_done, memory_order_acquire)) {
 #ifdef FX_CARD_PORT_INPUTS
                 if (atomic_load_explicit(&s->nvm_guard_latched, memory_order_acquire) &&
-                    fx_card_port_card_mounted())
-                    fx_card_port_nvm_poll(0u, 1);
+                    fx_card_port_card_mounted()) {
+                    for (uint32_t i = 0u; i < 60u; ++i) {
+                        if (fx_card_port_nvm_poll(0u, 1) != FX_BUSY) break;
+                        (void)fx_z63_task_delay_ticks(1u);
+                    }
+                }
 #endif
-            } else {
+            } else if (atomic_load_explicit(&s->loader_started, memory_order_acquire) &&
+                       !atomic_load_explicit(&s->task_start_error, memory_order_acquire)) {
                 for(uint32_t i=0;i<60u && !atomic_load_explicit(&s->startup.shutdown_done,memory_order_acquire);++i)
                     (void)fx_z63_task_delay_ticks(33u);
             }
             atomic_store(&s->startup.cleanup_window,0u);
         }
     } else if (event == FX_PORT_EVT_SHUTDOWN_CANCEL) {
+#ifdef FX_CARD_PORT_INPUTS
+        fx_card_port_cancel_shutdown();
+#endif
         State *s = state();
-        if (s && atomic_load_explicit(&s->startup.shutdown, memory_order_acquire))
+        if (s && (atomic_load_explicit(&s->startup.shutdown, memory_order_acquire) ||
+                  atomic_load_explicit(&s->shutdown, memory_order_acquire))) {
             atomic_store_explicit(&s->shutdown_cancelled, 1u, memory_order_release);
+            atomic_store_explicit(&s->startup.cleanup_window, 0u, memory_order_release);
+            atomic_store_explicit(&s->startup.shutdown_done, 0u, memory_order_release);
+            atomic_store_explicit(&s->startup.shutdown, 0u, memory_order_release);
+            atomic_store_explicit(&s->shutdown, 0u, memory_order_release);
+        }
     }
 #ifdef FX_CARD_PORT_INPUTS
     /* Block all non-card-mount-dependent Stage-4 boot events (Create2nd,

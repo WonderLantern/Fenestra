@@ -43,7 +43,7 @@
 #endif
 #ifndef FX_PORT_DDR_MIN
 #define FX_PORT_DDR_MIN UINT64_C(0xa00000000)
-#define FX_PORT_DDR_MAX UINT64_C(0xa80000000)
+#define FX_PORT_DDR_MAX UINT64_C(0xa40000000)
 #endif
 #include <stdatomic.h>
 #include "c110_demo_config.h"

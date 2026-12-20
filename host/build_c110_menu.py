@@ -258,6 +258,7 @@ def main():
             '--defsym=fx_core_image_bounds=0',
             '--defsym=fx_card_port_wait_boot=0',
             '--defsym=fx_card_port_notify_shutdown=0',
+            '--defsym=fx_card_port_cancel_shutdown=0',
             '--defsym=fx_card_port_boot_aborted=0',
             '--defsym=fx_card_port_card_mounted=0',
             '--defsym=fx_card_port_state_get=0',

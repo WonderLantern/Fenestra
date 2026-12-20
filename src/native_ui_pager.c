@@ -410,7 +410,7 @@ int fx_native_ui_pager_text(FxNativeUiSpace *space,uint32_t id,const uint16_t **
     static const uint16_t empty[]=u"";
     if(!view || view->text_base>id || id-view->text_base>=FX_NATIVE_UI_TEXTS+2u){*out=empty;*bytes=0u;return 1;}
     if(id-view->text_base>=FX_NATIVE_UI_TEXTS) {
-        *out=view->contribution_title;uint32_t n=0u;while(n<FX_UI_TEXT && (*out)[n])++n;*bytes=n*2u;return 1;
+        *out=view->contribution_title;uint32_t n=0u;while(n<FX_UI_TEXT_V2 && (*out)[n])++n;*bytes=n*2u;return 1;
     }
     return fx_native_ui_text(view,id,out,bytes);
 }

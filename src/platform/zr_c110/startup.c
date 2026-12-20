@@ -74,12 +74,13 @@ static void worker(void *argument) {
                 if(core>=2u && core<=4u)fx_startup_running(&s->journal);
             }
             int stopped=s->stop(s->context);
+            int nvm_ready=1;
             if(stopped && atomic_load(&s->cleanup_window)) {
-                fx_c110_menu_nvm_poll(1);
-                if(s->journal.phase==FX_STARTUP_RUNNING)
+                if(fx_c110_menu_nvm_poll(1)==FX_BUSY)nvm_ready=0;
+                else if(s->journal.phase==FX_STARTUP_RUNNING)
                     (void)fx_startup_clean_shutdown(&s->journal,&s->io,1);
             }
-            if(stopped) {
+            if(stopped && nvm_ready) {
                 publish(s);atomic_store_explicit(&s->shutdown_done,1u,memory_order_release);
             }
         } else if(atomic_load_explicit(&s->shutdown,memory_order_acquire)) {
@@ -170,7 +171,12 @@ void fx_c110_startup_shutdown(FxC110Startup *s) {
     atomic_store_explicit(&s->shutdown,1u,memory_order_release);
     if(was_cancelled && atomic_load_explicit(&s->shutdown_done,memory_order_acquire)) {
 #ifdef FX_CARD_PORT_INPUTS
-        if(fx_card_port_card_mounted())fx_c110_menu_nvm_poll(1);
+        if(fx_card_port_card_mounted()) {
+            for(uint32_t i=0;i<60u;++i) {
+                if(fx_c110_menu_nvm_poll(1)!=FX_BUSY)break;
+                (void)FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(1u);
+            }
+        }
 #endif
         atomic_store(&s->cleanup_window,0u);
         return;
@@ -185,6 +191,7 @@ extern void fx_c110_menu_try_attach(void);
 #ifdef FX_CARD_PORT_INPUTS
 extern void fx_card_port_wait_boot(void);
 extern void fx_card_port_notify_shutdown(void);
+extern void fx_card_port_cancel_shutdown(void);
 #endif
 uint64_t fx_c110_system_dispatch(void *event,uint32_t synchronous) {
     uint32_t id=event?*(const uint32_t *)((const uint8_t *)event+32u):UINT32_MAX;
@@ -194,6 +201,9 @@ uint64_t fx_c110_system_dispatch(void *event,uint32_t synchronous) {
 #endif
         fx_c110_menu_system_event(id,1);
     } else if(id==FX_PORT_EVT_SHUTDOWN_CANCEL) {
+#ifdef FX_CARD_PORT_INPUTS
+        fx_card_port_cancel_shutdown();
+#endif
         fx_c110_menu_system_event(id,0);
     }
 #ifdef FX_CARD_PORT_INPUTS

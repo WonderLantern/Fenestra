@@ -126,30 +126,11 @@ FxResult fx_card_port_install(const FxCardPayloadBoot *boot) {
     }
 
 #ifndef FX_PORT_INSTALL_TEST
-    /* Coalesce contiguous XIP route pages so cold boot migrates spans in batches
-     * instead of paying 2x TLBI + IC IALLUIS per individual route page. */
+    /* Migrate one 4 KiB route page at a time so multiple live XIP pages are never
+     * simultaneously unmapped during early boot (C-03). */
     if (result == FX_OK && unique_pages) {
-        uintptr_t sorted[ROUTE_COUNT];
-        for (size_t i = 0u; i < unique_pages; ++i) sorted[i] = page_va[i];
-        for (size_t i = 1u; i < unique_pages; ++i) {
-            uintptr_t key = sorted[i];
-            size_t j = i;
-            while (j > 0u && sorted[j - 1u] > key) {
-                sorted[j] = sorted[j - 1u];
-                --j;
-            }
-            sorted[j] = key;
-        }
-        for (size_t i = 0u; i < unique_pages && result == FX_OK; ) {
-            uintptr_t span_va = sorted[i];
-            uint32_t span_bytes = FX_BOOT_PAGE;
-            ++i;
-            while (i < unique_pages && sorted[i] == span_va + span_bytes) {
-                span_bytes += FX_BOOT_PAGE;
-                ++i;
-            }
-            result = fx_card_boot_ensure_ddr_copy(span_va, span_bytes, 1u);
-        }
+        for (size_t i = 0u; i < unique_pages && result == FX_OK; ++i)
+            result = fx_card_boot_ensure_ddr_copy(page_va[i], FX_BOOT_PAGE, 1u);
     }
 #endif
 
@@ -321,14 +302,34 @@ uintptr_t fx_card_port_state_publish(uintptr_t candidate) {
     return expected;
 }
 
+static _Atomic uint32_t g_shutdown_aborted;
+static _Atomic uint32_t g_shutdown_requested;
+
 void fx_card_port_notify_shutdown(void) {
+    /* Always latch Port-owned shutdown flag even if a private TTBR0 root lacks alias (M-11). */
+    atomic_store_explicit(&g_shutdown_requested, 1u, memory_order_release);
     uintptr_t alias = FX_ACTIVE_ALIAS();
     if (atomic_load_explicit(PHASE_R, memory_order_acquire) != 0u &&
+        fx_card_boot_alias_live(FX_BOOT_CONTROL_ADDRESS, alias)) {
+        uint32_t prev = atomic_fetch_or_explicit(GATE_W(alias), FX_BOOT_GATE_ABORT, memory_order_acq_rel);
+        if (!(prev & FX_BOOT_GATE_ABORT))
+            atomic_store_explicit(&g_shutdown_aborted, 1u, memory_order_release);
+    }
+}
+
+void fx_card_port_cancel_shutdown(void) {
+    atomic_store_explicit(&g_shutdown_requested, 0u, memory_order_release);
+    uintptr_t alias = FX_ACTIVE_ALIAS();
+    if (!atomic_exchange_explicit(&g_shutdown_aborted, 0u, memory_order_acq_rel))
+        return;
+    if (atomic_load_explicit(PHASE_R, memory_order_acquire) != 0u &&
         fx_card_boot_alias_live(FX_BOOT_CONTROL_ADDRESS, alias))
-        atomic_fetch_or_explicit(GATE_W(alias), FX_BOOT_GATE_ABORT, memory_order_release);
+        atomic_fetch_and_explicit(GATE_W(alias), ~(uint32_t)FX_BOOT_GATE_ABORT, memory_order_release);
 }
 
 int fx_card_port_boot_aborted(void) {
+    if (atomic_load_explicit(&g_shutdown_requested, memory_order_acquire) != 0u)
+        return 1;
     if ((atomic_load_explicit(GATE_R, memory_order_acquire) & FX_BOOT_GATE_ABORT) != 0u)
         return 1;
     return fx_card_boot_mount_state(0) == FX_CARD_MOUNT_FAILED;
@@ -341,6 +342,7 @@ int fx_card_port_card_mounted(void) {
 void fx_card_port_wait_boot(void) {
     uint32_t phase = atomic_load_explicit(PHASE_R, memory_order_acquire);
     if (phase == 0u || phase == 2u || phase == 4u) return;
+    if (atomic_load_explicit(&g_shutdown_requested, memory_order_acquire) != 0u) return;
     if (atomic_load_explicit(GATE_R, memory_order_acquire) &
         (FX_BOOT_GATE_READY | FX_BOOT_GATE_ABORT | FX_BOOT_GATE_BARRIER_EXPIRED))
         return;
@@ -353,6 +355,7 @@ void fx_card_port_wait_boot(void) {
     for (uint32_t iter = 0u; iter < 6001u; ++iter) {
         phase = atomic_load_explicit(PHASE_R, memory_order_acquire);
         if (phase == 0u || phase == 2u || phase == 4u) return;
+        if (atomic_load_explicit(&g_shutdown_requested, memory_order_acquire) != 0u) return;
         uint32_t gate = atomic_load_explicit(GATE_R, memory_order_acquire);
         if (gate & (FX_BOOT_GATE_READY | FX_BOOT_GATE_ABORT | FX_BOOT_GATE_BARRIER_EXPIRED)) return;
         if (phase == 1u && fx_card_boot_mount_state(0) == FX_CARD_MOUNT_FAILED) return;

@@ -738,8 +738,9 @@ FxResult fx_native_ui_refresh_values(FxNativeUi *u,uint32_t *changed_rows) {
     if(!unsubmitted)u->structure_pending=u->title_pending=u->picker_rows_pending=0u;
     if(revision==u->revision && !reproject) {
         if(!unsubmitted)return FX_EMPTY;
+        uint32_t wide_picker=picker && u->editing<u->count && picker_count(&u->controls[u->editing])>FX_UI_OPTIONS;
         *changed_rows=(u->count?(1u<<u->count)-1u:0u)|(picker?all_options:0u)|
-            (u->structure_pending?FX_NATIVE_UI_STRUCTURE:0u)|
+            ((u->structure_pending||wide_picker)?FX_NATIVE_UI_STRUCTURE:0u)|
             (u->title_pending?FX_NATIVE_UI_TITLE:0u);return FX_OK;
     }
     if(count<u->count && !u->source)return FX_STATE;
@@ -759,8 +760,14 @@ FxResult fx_native_ui_refresh_values(FxNativeUi *u,uint32_t *changed_rows) {
         r=picker_stage(u,next,u->pending_control_revisions[u->editing],revision);
         if(r!=FX_OK)return r; /* Neither logical native snapshot nor text changed. */
         if(picker_count(old)!=picker_count(next))structural=1u;
-        if((old->flags^next->flags)&(FX_UI_ENABLED|FX_UI_VISIBLE))option_mask=all_options;
-        if(u->owner->phase!=FX_OWNER_RUNNING)option_mask=all_options;
+        if((old->flags^next->flags)&(FX_UI_ENABLED|FX_UI_VISIBLE)) {
+            option_mask=all_options;
+            if(picker_count(next)>FX_UI_OPTIONS)structural=1u;
+        }
+        if(u->owner->phase!=FX_OWNER_RUNNING) {
+            option_mask=all_options;
+            if(picker_count(next)>FX_UI_OPTIONS)structural=1u;
+        }
     }
     FxNativeRowProgram *programs[FX_UI_CONTROLS];
     r=fx_native_ui_routes_prepare(u,count,programs);if(r!=FX_OK)return r;

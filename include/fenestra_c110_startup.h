@@ -30,5 +30,5 @@ void fx_c110_startup_shutdown(FxC110Startup *);
 void fx_c110_startup_files(FxC110Startup *);
 void fx_c110_menu_system_event(uint32_t,int);
 void fx_c110_menu_wait_boot_ready(void);
-void fx_c110_menu_nvm_poll(int force_all);
+int fx_c110_menu_nvm_poll(int force_all);
 #endif

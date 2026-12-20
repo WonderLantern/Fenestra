@@ -83,17 +83,6 @@ static uint32_t mapping_protection_attributes(uint32_t attributes) {
     }
     return attributes;
 }
-#if defined(__aarch64__)
-static FxResult mapping_va_to_pa_probe(void *ctx,uintptr_t addr,uint64_t *pa_out) {
-    FxPlatformOwner *o=ctx;
-    uintptr_t tr=native(o,"rtos.mmu.translate");
-    if(!tr)return FX_CAPABILITY;
-    uint64_t pa=0u;
-    if(((int32_t (*)(uint64_t,uint64_t *))tr)((uint64_t)addr,&pa)!=0)return FX_IO;
-    *pa_out=pa;
-    return FX_OK;
-}
-#endif
 static int32_t mapping_mutate_one(FxPlatformOwner *o,FxNativeMmuContext *view,uint32_t op,
                                   uint64_t va,uint64_t bytes,uint64_t pa,uint32_t attributes) {
     if(op==FX_MAPPING_MAP)return ((int32_t (*)(void *,uint64_t,uint64_t,uint64_t,uint32_t,uint32_t,int32_t))native(o,"rtos.mmu.context.map"))(view,va,bytes,pa,attributes&0x9fffffffu,0u,-1);
@@ -322,22 +311,6 @@ static FxResult mapping_call(FxPlatformOwner *o,Resources *s,const FxServiceRequ
     if(atomic_load_explicit(&registry->lock,memory_order_acquire))return FX_BUSY;
     Mapping *reserved=0;uint64_t handle=0u;
     if(op==FX_MAPPING_MAP) {
-#if defined(__aarch64__)
-        /* Pre-ensure self-managed DDR L3 pool OUTSIDE registry->lock and writer_lock (SL-17). */
-        if(r.bytes && r.bytes<=FX_MAPPING_MAX_BYTES && r.address<=UINT64_MAX-r.bytes) {
-            FxNativeL3Pool *pool=fx_native_mmu_l3_pool();
-            uintptr_t alloc_fn=native(o,"rtos.memory.allocate");
-            uintptr_t free_fn=native(o,"rtos.memory.release");
-            if(pool && alloc_fn && free_fn) {
-                uint64_t blocks=((r.address+r.bytes-1u)>>21u)-(r.address>>21u)+1u;
-                uint64_t need=blocks*(root==FX_MAPPING_ROOT_ALL?8u:2u);
-                if(need>FX_MMU_L3_DEFAULT_MAX_TABLES)need=FX_MMU_L3_DEFAULT_MAX_TABLES;
-                (void)fx_native_l3_pool_ensure(pool,(uint32_t)need,
-                    (void *(*)(uint32_t,uint32_t))alloc_fn,(void (*)(void *))free_fn,
-                    mapping_va_to_pa_probe,o);
-            }
-        }
-#endif
         void *item=0;FxResult prepared=resource_slot(o,&s->mapping,&item,&handle);if(prepared!=FX_OK)return prepared;reserved=item;
     }
     if(!atomic_compare_exchange_strong_explicit(&registry->lock,&zero,1u,memory_order_acquire,memory_order_relaxed)) {

@@ -212,16 +212,27 @@ int main(void) {
     def test_domain3_elf_relro_relr_init_array_schedule_and_portable_nor(self) -> None:
         """SL-13/15/30: real ELF64 SHT_RELR + RELRO + SHT_INIT_ARRAY + schedule + portable .nor -> C preflight & prepare."""
         elf_bytes = _build_synthetic_aarch64_elf_with_relr_relro_init()
+        # H-04: INIT_ARRAY is supported only for entry_abi == 2 (native resident); entry_abi == 1 fails closed.
+        with self.assertRaises(ValueError):
+            pack_module.pack(
+                elf_bytes,
+                module_header.PORTABLE_IDENTITY,
+                capabilities=0x10000,
+                entry_abi=1,
+                nor_decls=[dict(path='multi_patch.nor', sha256=b'\x42' * 32, optional=False)],
+                period_ms=16,
+                budget_ms=500,
+            )
         pkg = pack_module.pack(
             elf_bytes,
-            module_header.PORTABLE_IDENTITY,
+            b'\x5a' * 32,
             capabilities=0x10000,
-            entry_abi=1,
+            entry_abi=2,
             nor_decls=[dict(path='multi_patch.nor', sha256=b'\x42' * 32, optional=False)],
             period_ms=16,
             budget_ms=500,
         )
-        info = module_header.validate_package(pkg, module_header.PORTABLE_IDENTITY)
+        info = module_header.validate_package(pkg, b'\x5a' * 32, capabilities=0x10000)
         self.assertEqual(info['period_ms'], 16)
         self.assertEqual(info['budget_ms'], 500)
         self.assertEqual(info['init_array_offset'], 0x1000)
@@ -289,9 +300,11 @@ int main(void) {{
         txt = module_manifest.format_loadord(['alpha_base_service_012345678901', 'beta_mod'])
         self.assertEqual(txt.splitlines()[1:], ['alpha_base_service_012345678901', 'beta_mod'])
 
-        elf_bytes = _build_synthetic_aarch64_elf_with_relr_relro_init()
+        elf_bytes = bytearray(_build_synthetic_aarch64_elf_with_relr_relro_init())
+        shoff = struct.unpack_from('<Q', elf_bytes, 40)[0]
+        struct.pack_into('<I', elf_bytes, shoff + 128 + 4, 1)  # SHT_PROGBITS: portable entry_abi=1 has no INIT_ARRAY (H-04)
         pkg = pack_module.pack(
-            elf_bytes,
+            bytes(elf_bytes),
             module_header.PORTABLE_IDENTITY,
             capabilities=0x10000,
             entry_abi=1,
@@ -555,7 +568,9 @@ int main(void) {
     FxBusBulkMessage bm = { .endpoint = ep_id, .correlation = 99u, .buffer_handle = 0x1234u, .offset = 64u, .bytes = 65536u };
     memset(&req, 0, sizeof(req)); memset(&rep, 0, sizeof(rep));
     req.arg[2] = FX_BUS_SEND_BULK; req.bytes = sizeof(bm); memcpy(req.data, &bm, sizeof(bm));
-    assert(fx_module_bus_call(bus, owner, &req, &rep) == FX_OK);
+    /* M-05: cross-owner raw buffer_handle bulk send must fail closed; same-owner succeeds. */
+    assert(fx_module_bus_call(bus, owner, &req, &rep) == FX_CAPABILITY);
+    assert(fx_module_bus_call(bus, owner2, &req, &rep) == FX_OK);
     FxBusBulkMessage poll_q = { .endpoint = ep_id };
     memset(&req, 0, sizeof(req)); memset(&rep, 0, sizeof(rep));
     req.arg[2] = FX_BUS_POLL_BULK; req.bytes = sizeof(poll_q); memcpy(req.data, &poll_q, sizeof(poll_q));

@@ -121,7 +121,7 @@ def main(argv=None):
         p.error('static .a libraries required')
     row = dict(id=args.id, file=args.id + '.wlm', sha256='00' * 32, bytes=129,
                required=args.required, optional=args.optional, enabled=True)
-    if (not args.id or len(args.id) > 15 or args.id in _WINDOWS_RESERVED_IDS or
+    if (not args.id or len(args.id) > 31 or args.id in _WINDOWS_RESERVED_IDS or
         any(c not in 'abcdefghijklmnopqrstuvwxyz0123456789_-' for c in args.id) or
         not 0 <= args.required <= 0xffffffff or
         not 0 <= args.optional <= 0xffffffffffffffff):

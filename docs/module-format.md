@@ -23,10 +23,10 @@ This specification accompanies `include/fenestra_module.h`, `host/module_header.
 | 120 | 4 | v3 native task stack bytes (32 KiB–8 MiB, 4 KiB-aligned); **must be zero in v1, v2, and v4** |
 | 124 | 4 | v3 user stack bytes (4 KiB–8 MiB, 4 KiB-aligned); **must be zero in v1, v2, and v4** |
 | 128 | 8 | *(Optional, when `header_bytes >= 144`)* Lossless 64-bit advisory `optional_capabilities` bitmap (preserved without truncation in `FxDiscoveredModule`; unknown bits are ignored by `1.x`) |
-| 136 | 4 | *(Optional, when `header_bytes >= 144`)* `header_flags`: bits `0..15` mandatory (bit `1` = `FX_MODULE_HEADER_FLAG_INIT_ARRAY`; unknown mandatory bits fail closed with `FX_CAPABILITY`); bits `16..31` advisory (bit `17` = `FX_MODULE_HEADER_FLAG_SCHEDULE`) |
+| 136 | 4 | *(Optional, when `header_bytes >= 144`)* `header_flags`: bits `0..15` mandatory (bit `1` = `FX_MODULE_HEADER_FLAG_INIT_ARRAY`, supported only for native resident `entry_abi == 2` and rejected for `entry_abi == 1`; unknown mandatory bits fail closed with `FX_CAPABILITY`); bits `16..31` advisory (bit `17` = `FX_MODULE_HEADER_FLAG_SCHEDULE`) |
 | 140 | 4 | *(Optional, when `header_bytes >= 144`)* Reserved zero (`header_reserved`) |
 | 144 | 8 | *(Optional, when `header_bytes >= 152` and `FX_MODULE_HEADER_FLAG_SCHEDULE`)* `period_ms` (`8..5000`, default `33`) and `budget_ms` (`10..2000`, default `100`) |
-| 152 | 8 | *(Optional, when `header_bytes >= 160` and `FX_MODULE_HEADER_FLAG_INIT_ARRAY`)* `init_array_offset` and `init_array_count` (`<= 1024` constructors invoked by `fx_module_run_init_array()`) |
+| 152 | 8 | *(Optional, when `header_bytes >= 160` and `FX_MODULE_HEADER_FLAG_INIT_ARRAY`)* `init_array_offset` and `init_array_count` (`<= 1024` constructors invoked by `fx_module_run_init_array()`; `entry_abi == 2` only) |
 | 160..`header_bytes` | — | *(Optional)* Future extension metadata bytes (covered by body SHA-256) |
 
 Legacy v1 service-entry inference uses capability bits for compatibility. New packers should explicitly emit v2, v3, or v4: bytes 116–127 are not all reserved in those formats. Target-pinned v2/v3/v4 packages (including standalone `.nor`-carrier packages built by `fenestra.py nor-module` with `FX_SDK_QUERY = 0x10000`) — as well as `--portable` packages paired with multi-target FNOR v2 `.nor` files — may include an `FX_READ | FX_SEG_NOR_DECL` `FND1` external `.nor` declaration segment to auto-activate card `.nor` overlays when the module binds.

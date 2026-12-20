@@ -24,9 +24,16 @@ def verify(target,firmware,build):
     from unicorn import Uc,UC_ARCH_ARM64,UC_MODE_ARM,UC_HOOK_CODE,UC_HOOK_MEM_WRITE,UC_PROT_READ,UC_PROT_EXEC
     from unicorn.arm64_const import UC_ARM64_REG_X0,UC_ARM64_REG_X1,UC_ARM64_REG_X20,UC_ARM64_REG_X30,UC_ARM64_REG_SP,UC_ARM64_REG_PC
     u=Uc(UC_ARCH_ARM64,UC_MODE_ARM);u.mem_map(BASE,(len(candidate)+4095)&~4095,UC_PROT_READ|UC_PROT_EXEC);u.mem_write(BASE,candidate)
-    ram=0xa02800000;u.mem_map(ram,0x4000000)
     data_file=struct.unpack_from('<Q',original,0x8148)[0]
     data_ram=struct.unpack_from('<Q',original,0x80d8)[0];data_bytes=struct.unpack_from('<Q',original,0x80d0)[0]
+    if not (data_file <= namespace['first_file'] < data_file + data_bytes):
+        raise ValueError(f'{target} first_file outside data segment')
+    ram=min(data_ram, b['root']) & ~0xfffff
+    ram_end=max(data_ram + data_bytes, b['root'] + 64)
+    ram_size=((ram_end - ram) + 0xfffff) & ~0xfffff
+    if ram_size > 0x10000000:
+        raise ValueError(f'{target} unexpected data RAM span {ram_size:#x}')
+    u.mem_map(ram,ram_size)
     u.mem_write(data_ram,original[data_file:data_file+data_bytes])
     page0=namespace['first_file']-96-data_file+data_ram
     for group in range(7):u.mem_write(b['root']+8*group,struct.pack('<Q',page0))

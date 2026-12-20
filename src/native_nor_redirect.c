@@ -27,6 +27,10 @@ FxResult fx_native_nor_destination(const FxNorCopyPort *p, uintptr_t address, ui
         in_window(address, bytes, p->alt_ram_begin, p->alt_ram_end)) return FX_OK;
     return FX_CAPABILITY;
 }
+static int pa_in_any_window(const FxNorCopyPort *p, uint64_t pa, uint32_t bytes) {
+    return in_window((uintptr_t)pa, bytes, p->ram_begin, p->ram_end) ||
+           in_window((uintptr_t)pa, bytes, p->alt_ram_begin, p->alt_ram_end);
+}
 FxResult fx_native_nor_source(const FxNorCopyPort *p, uintptr_t address, uint32_t bytes, uint64_t *source, uint32_t *actual) {
     *source = 0u; *actual = 0u;
     if (!p || !bytes || address > UINTPTR_MAX - bytes) return FX_ARGUMENT;
@@ -34,7 +38,7 @@ FxResult fx_native_nor_source(const FxNorCopyPort *p, uintptr_t address, uint32_
     uint64_t physical = (par & UINT64_C(0x0000fffffffff000)) | (address & 4095u);
     uint32_t take = (uint32_t)(4096u - (address & 4095u));
     if (take > bytes) take = bytes;
-    if ((par & 1u) || physical < p->ram_begin || physical >= p->ram_end || take > p->ram_end - physical)
+    if ((par & 1u) || !pa_in_any_window(p, physical, take))
         return FX_CAPABILITY;
     /* Coalesce consecutive physically contiguous 4 KiB RAM pages into one DMA burst (P1-15). */
     while (take < bytes) {
@@ -44,7 +48,7 @@ FxResult fx_native_nor_source(const FxNorCopyPort *p, uintptr_t address, uint32_
         uint64_t next_par = fx_translation_probe(next_va, FX_TRANSLATE_EL1_READ);
         uint64_t next_pa = next_par & UINT64_C(0x0000fffffffff000);
         if ((next_par & 1u) || next_pa != physical + take ||
-            next_pa < p->ram_begin || next_pa >= p->ram_end || step > p->ram_end - next_pa)
+            !pa_in_any_window(p, next_pa, step))
             break;
         take += step;
     }
