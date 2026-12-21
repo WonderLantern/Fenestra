@@ -1,6 +1,5 @@
 {
   "schema": "fenestra.source-inventory/v1",
-  "version": "1.0.0",
   "files": [
     {
       "path": ".gitattributes",
@@ -324,8 +323,8 @@
     },
     {
       "path": "host/module_header.py",
-      "bytes": 9058,
-      "sha256": "fd3ab46658e05865609d29c3cd23f3732412d3156d81249aa014de01e37f8fed"
+      "bytes": 9094,
+      "sha256": "e4134ad182f8bdb99fcbdd41b4af10c04d449f87469c181d04a419d40d5d8fa5"
     },
     {
       "path": "host/module_manifest.py",
@@ -1334,8 +1333,8 @@
     },
     {
       "path": "src/exec.c",
-      "bytes": 16902,
-      "sha256": "3a0f4343e92aaeb6e89ffe7bbd4ea95d394adff5d2d2e9101bda272f957e6bdb"
+      "bytes": 16940,
+      "sha256": "b7ab382240d10c59784009c03488a8fbf8fe81c58c1fad468838f5eefbd36571"
     },
     {
       "path": "src/extensions.c",
@@ -1384,8 +1383,8 @@
     },
     {
       "path": "src/module.c",
-      "bytes": 23213,
-      "sha256": "bd387b1945f1a8f3238454b02520f6af1fb8f76e3ca61a1cc3ab9b474b2a5c0e"
+      "bytes": 23255,
+      "sha256": "f693b9f244a0bf0365c593617a92503ae48db7e53b9efd830b07fbc8e731ab73"
     },
     {
       "path": "src/module_bus.c",
@@ -1684,8 +1683,8 @@
     },
     {
       "path": "src/platform/z63_c201/menu.c",
-      "bytes": 82344,
-      "sha256": "1c7562544f59220c15a9a6def48015c165a2909ac16f284dfdb3fe34addb4118"
+      "bytes": 83000,
+      "sha256": "ee32a8dd6405cb370025b247415930fe20f98f58f15cbb4fb4647a608a6a1c12"
     },
     {
       "path": "src/platform/z63_c201/menu_data.h",
@@ -1834,8 +1833,8 @@
     },
     {
       "path": "src/platform/z9_c532/menu.c",
-      "bytes": 82021,
-      "sha256": "126b7e61251cea311d55f870af16178dfe454962e11990784de750c12b5d1e14"
+      "bytes": 82677,
+      "sha256": "5e6f236be4e3c4daa3aae4b10164dde6d4e7cc290f6d61ee7fc66399ed1aee80"
     },
     {
       "path": "src/platform/z9_c532/menu_data.h",
@@ -2019,8 +2018,8 @@
     },
     {
       "path": "src/platform/zr_c110/menu.c",
-      "bytes": 79388,
-      "sha256": "a3796084791354f679b59392309b380f2ebb13e1a15d31ab3ec2487df0705fe6"
+      "bytes": 80044,
+      "sha256": "604b6fc75f4a5591c0d4ea9ada3da020370a47bf214449f26c33778a0c090177"
     },
     {
       "path": "src/platform/zr_c110/observation.c",
@@ -2401,6 +2400,11 @@
       "path": "tests/test_model_resident_wake.py",
       "bytes": 28691,
       "sha256": "d060fe3929cfe769a6a832ba2eaa0097bba06fdb6454e15e8b0292abd8644b27"
+    },
+    {
+      "path": "tests/test_model_segments_and_text_lock.py",
+      "bytes": 15657,
+      "sha256": "57ab9e8972e1fab590cfcfe4a7d7ccf6664bdfb951af645ad6522f16d6927f9c"
     },
     {
       "path": "tests/test_multi_camera_card.py",

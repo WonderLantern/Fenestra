@@ -144,7 +144,7 @@ def validate_package(data, identity, *, capabilities=ALL_CAPABILITIES_MASK):
         for other, file_at, file_n, memory_n, other_flags, _ in segments[:i]:
             if overlaps(start, memory_bytes, other, memory_n) or (file_bytes and file_n and overlaps(offset, file_bytes, file_at, file_n)):
                 raise ValueError('overlapping module segments')
-            if flags != other_flags and overlaps(start & ~4095, ((start + memory_bytes + 4095) & ~4095) - (start & ~4095),
+            if (flags & SEG_PERM_MASK) != (other_flags & SEG_PERM_MASK) and overlaps(start & ~4095, ((start + memory_bytes + 4095) & ~4095) - (start & ~4095),
                                                   other & ~4095, ((other + memory_n + 4095) & ~4095) - (other & ~4095)):
                 raise ValueError('incompatible permissions share a native page')
     if entry & 3 or not inside(entry, 4, 4, True):

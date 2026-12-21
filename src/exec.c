@@ -27,7 +27,7 @@ FxResult fx_exec_plan(const FxModule *m,uint64_t va,uint64_t pa,uint32_t capacit
         uint32_t first=a->image_offset/FX_EXEC_PAGE,last=(a->image_offset+a->memory_bytes-1u)/FX_EXEC_PAGE;
         for(uint32_t j=0;j<i;++j) {
             const FxSegment *b=&m->segments[j];
-            if(a->flags!=b->flags && first<=(b->image_offset+b->memory_bytes-1u)/FX_EXEC_PAGE &&
+            if((a->flags&FX_SEG_PERM_MASK)!=(b->flags&FX_SEG_PERM_MASK) && first<=(b->image_offset+b->memory_bytes-1u)/FX_EXEC_PAGE &&
                b->image_offset/FX_EXEC_PAGE<=last)return FX_INTEGRITY;
         }
         if((a->flags&FX_EXECUTE) && m->entry_offset>=a->image_offset &&

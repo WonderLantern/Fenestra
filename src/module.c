@@ -273,7 +273,7 @@ static FxResult inspect_core(const uint8_t *package, uint32_t size, const uint8_
                 (s->file_bytes != 0u && other->file_bytes != 0u &&
                  overlap(s->file_offset, s->file_bytes, other->file_offset, other->file_bytes)))
                 return FX_BOUNDS;
-            if (s->flags != other->flags &&
+            if ((s->flags & FX_SEG_PERM_MASK) != (other->flags & FX_SEG_PERM_MASK) &&
                 overlap(s->image_offset & ~4095u,
                         ((s->image_offset + s->memory_bytes + 4095u) & ~4095u) - (s->image_offset & ~4095u),
                         other->image_offset & ~4095u,

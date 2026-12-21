@@ -66,6 +66,7 @@ typedef struct {
     FxNativeEvent entry_events[2][18];
     FxNativeMenu core, wonder;
     _Atomic(FxNativeTextBank *) text_bank;
+    _Atomic uint32_t text_lock;
     FxZ9TaskScope task;
     _Atomic(void *) task_stack;
     uint8_t scratch[16385];
@@ -109,14 +110,31 @@ static void *map_allocate(void *context,uint32_t bytes){(void)context;return FN(
 static void map_release(void *context,void *memory){(void)context;FN(FX_PORT_HEAP_RELEASE,void (*)(void *))(memory);}
 static int text_ensure(State *s,uint32_t required) {
     if(!s || !atomic_load_explicit(&s->menu_attached,memory_order_acquire))return 0;
+    uint32_t locked=0u;
+    for(uint32_t tries=0u;tries<500u;++tries) {
+        uint32_t expected=0u;
+        if(atomic_compare_exchange_strong_explicit(&s->text_lock,&expected,1u,memory_order_acquire,memory_order_relaxed)) {
+            locked=1u;break;
+        }
+        (void)FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(1u);
+    }
+    if(!locked)return 0;
     FxNativeTextBank *old=atomic_load_explicit(&s->text_bank,memory_order_acquire),*bank=0;
-    if(fx_native_text_bank_grow((FxIndexMemory){0,map_allocate,map_release},old,required,&bank)!=FX_OK)return 0;
-    if(bank==old)return 1;
+    FxResult grow=fx_native_text_bank_grow((FxIndexMemory){0,map_allocate,map_release},old,required,&bank);
+    if(grow!=FX_OK) {
+        atomic_store_explicit(&s->text_lock,0u,memory_order_release);
+        return 0;
+    }
+    if(bank==old) {
+        atomic_store_explicit(&s->text_lock,0u,memory_order_release);
+        return 1;
+    }
     __asm__ volatile("dmb ish":::"memory");
     *(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT=(uintptr_t)bank->fonts;
     *(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT=(uintptr_t)bank->attributes;
     __asm__ volatile("dmb ish":::"memory");
     atomic_store_explicit(&s->text_bank,bank,memory_order_seq_cst);
+    atomic_store_explicit(&s->text_lock,0u,memory_order_release);
     fx_retained_account(fx_shared_text_account(&s->accounting),&bank->accounted,bank->bytes);return 1;
 }
 #ifdef FX_CARD_PORT_INPUTS
