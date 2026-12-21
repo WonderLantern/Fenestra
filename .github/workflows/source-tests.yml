@@ -17,14 +17,21 @@ jobs:
       - name: Verify source inventory
         if: runner.os == 'Linux'
         run: python -B verify_source.py
-      - name: Install Linux cross/LLVM toolchains
+      - name: Install Linux cross/LLVM/sanitizer toolchains
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends clang lld gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          sudo apt-get install -y -qq --no-install-recommends gcc libc6-dev clang lld gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          gcc --version | head -n 1
+          TSAN_LIB=$(gcc -print-file-name=libtsan.so)
+          echo "libtsan=$TSAN_LIB"
+          test -f "$TSAN_LIB"
           clang --version
           ld.lld --version
-      - run: python -B -m unittest discover -s tests -v
+      - name: Run test suite
+        env:
+          FENESTRA_REQUIRE_SANITIZERS: ${{ runner.os == 'Linux' && '1' || '0' }}
+        run: python -B -m unittest discover -s tests -v
       - name: AArch64 Linux helper build
         if: runner.os == 'Linux'
         run: python -B host/build_linux_overlay.py --output-dir build/linux-overlay-aarch64

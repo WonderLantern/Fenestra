@@ -1,36 +1,38 @@
-"""Tier 1 WSL GCC 13 sanitizer & concurrency interleaving bench (TSan + ASan + UBSan).
+"""Tier 1 GCC sanitizer & concurrency interleaving bench (TSan + ASan + UBSan).
 
-Stages clean LF sources in D:\\CodexWork\\tmp and compiles/runs inside WSL ubuntu-noble
-across 5 domains, each paired with mandatory positive-control mutants applied directly
-to REAL production source files (no mock-only mutants) proving the bench catches the
-underlying concurrency, lifecycle, memory, and fail-closed defects.
+Stages clean LF sources in a portable temp dir and compiles/runs natively on Linux
+or via WSL on Windows across 5 domains, each paired with mandatory positive-control
+mutants applied directly to REAL production source files (no mock-only mutants)
+proving the bench catches the underlying concurrency, lifecycle, memory, and
+fail-closed defects.
 """
 from __future__ import annotations
 
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
 
+from _native_runner import (
+    asan_exec_prefix,
+    default_tmp_root,
+    ensure_tsan_ready,
+    run_cmd,
+    to_runner_path,
+    tsan_available,
+    tsan_exec_prefix,
+)
+
 ROOT = Path(__file__).resolve().parents[1]
-TMP_ROOT = Path('D:/CodexWork/tmp')
+TMP_ROOT = default_tmp_root()
 
 
 def _to_wsl(p: Path) -> str:
-    s = str(p.resolve()).replace('\\', '/')
-    drive = s[0].lower()
-    return f'/mnt/{drive}{s[2:]}'
+    return to_runner_path(p)
 
 
 def _wsl_ready() -> bool:
-    if not shutil.which('wsl'):
-        return False
-    r = subprocess.run(
-        ['wsl', '-d', 'ubuntu-noble', '--', 'test', '-f', '/usr/lib/gcc/x86_64-linux-gnu/13/libtsan.so'],
-        capture_output=True, timeout=15,
-    )
-    return r.returncode == 0
+    return tsan_available()
 
 
 def _compile_run_wsl(
@@ -50,7 +52,6 @@ def _compile_run_wsl(
         else ['-fsanitize=address,undefined', '-O1', '-g', '-fno-omit-frame-pointer']
     )
     cmd = [
-        'wsl', '-d', 'ubuntu-noble', '--',
         'gcc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-pthread',
         *san_flags,
         *(extra_defs or []),
@@ -60,21 +61,11 @@ def _compile_run_wsl(
         *[_to_wsl(s) for s in sources],
         '-o', _to_wsl(exe),
     ]
-    comp = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    comp = run_cmd(cmd, capture_output=True, text=True, timeout=120)
     if comp.returncode != 0:
         raise AssertionError(f'{name} failed to COMPILE (rc={comp.returncode}):\n{comp.stdout}\n{comp.stderr}')
-    if sanitizer == 'tsan':
-        return subprocess.run(
-            ['wsl', '-d', 'ubuntu-noble', '--', 'setarch', 'x86_64', '-R', 'env',
-             'TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1', _to_wsl(exe)],
-            capture_output=True, text=True, timeout=90,
-        )
-    return subprocess.run(
-        ['wsl', '-d', 'ubuntu-noble', '--', 'env',
-         'ASAN_OPTIONS=detect_leaks=1:halt_on_error=1',
-         'UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1', _to_wsl(exe)],
-        capture_output=True, text=True, timeout=90,
-    )
+    prefix = tsan_exec_prefix() if sanitizer == 'tsan' else asan_exec_prefix()
+    return run_cmd([*prefix, _to_wsl(exe)], capture_output=True, text=True, timeout=90)
 
 
 H10_HARNESS = r"""
@@ -937,8 +928,7 @@ def _extract_real_port_latches(fail_open_zr: bool = False) -> tuple[str, str]:
 
 class WslSanitizerTests(unittest.TestCase):
     def setUp(self) -> None:
-        if not _wsl_ready():
-            self.skipTest('WSL ubuntu-noble GCC 13 sanitizers unavailable')
+        ensure_tsan_ready(self)
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
 
     def test_h10_tsan_asan_and_mutants(self) -> None:

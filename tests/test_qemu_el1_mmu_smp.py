@@ -19,13 +19,14 @@ import subprocess
 import tempfile
 import unittest
 
+from _native_runner import default_tmp_root, run_cmd, to_runner_path, tool_available
+
 ROOT = Path(__file__).resolve().parents[1]
-TMP_ROOT = Path('D:/CodexWork/tmp')
+TMP_ROOT = default_tmp_root()
 
 
 def _to_wsl(p: Path) -> str:
-    s = str(p.resolve()).replace('\\', '/')
-    return f'/mnt/{s[0].lower()}{s[2:]}'
+    return to_runner_path(p)
 
 
 def _find_tool(*names: str) -> str | None:
@@ -37,11 +38,7 @@ def _find_tool(*names: str) -> str | None:
 
 
 def _qemu_ready() -> bool:
-    if not shutil.which('wsl'):
-        return False
-    r = subprocess.run(['wsl', '-d', 'ubuntu-noble', '--', 'which', 'qemu-system-aarch64'],
-                       capture_output=True, timeout=15)
-    return r.returncode == 0
+    return tool_available('qemu-system-aarch64')
 
 
 START_S = r"""
@@ -449,9 +446,8 @@ def _build_and_run_qemu(mmu_engine_override: Path | None = None) -> subprocess.C
         elf = folder / 'kernel.elf'
         subprocess.run([lld, '-m', 'aarch64elf', '-T', str(ld_script), *objs, '-o', str(elf)],
                        cwd=ROOT, check=True, timeout=60)
-        return subprocess.run(
-            ['wsl', '-d', 'ubuntu-noble', '--',
-             'timeout', '10',
+        return run_cmd(
+            ['timeout', '10',
              'qemu-system-aarch64', '-M', 'virt', '-cpu', 'cortex-a53', '-smp', '4',
              '-m', '1024', '-nic', 'none', '-nographic', '-semihosting',
              '-kernel', _to_wsl(elf)],

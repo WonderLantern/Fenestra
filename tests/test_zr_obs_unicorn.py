@@ -15,6 +15,8 @@ import subprocess
 import tempfile
 import unittest
 
+from _native_runner import default_tmp_root
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -294,7 +296,7 @@ def _build_and_run_unicorn(
     objcopy = _find_tool('llvm-objcopy')
     nm = _find_tool('llvm-nm')
     assert clang and lld and objcopy and nm
-    tmp_root = Path('D:/CodexWork/tmp')
+    tmp_root = default_tmp_root()
     tmp_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='zr-obs-uc-', dir=tmp_root) as tmp:
         folder = Path(tmp)
@@ -395,7 +397,7 @@ class ZrObsUnicornTests(unittest.TestCase):
         self.assertEqual(_build_and_run_unicorn(None), 0)
 
         # Positive control 1: reintroduce 5a492c8 *n=0 before forwarding -> MUST fail with error 12 (FX_OBS_ARM)!
-        tmp_root = Path('D:/CodexWork/tmp')
+        tmp_root = default_tmp_root()
         tmp_root.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='zr-obs-mut-', dir=tmp_root) as tmp:
             mut = Path(tmp) / 'observation.c'

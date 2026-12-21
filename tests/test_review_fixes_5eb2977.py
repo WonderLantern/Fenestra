@@ -17,9 +17,10 @@ sys.path.insert(0, str(ROOT / 'host'))
 import ptp_linux  # noqa: E402
 import ptp_observe  # noqa: E402
 import ptp_wpd  # noqa: E402
+from _native_runner import default_tmp_root, run_cmd, to_runner_path, tool_available, tsan_available, tsan_exec_prefix
 from platform_profiles import PROFILES  # noqa: E402
 
-TMP_ROOT = Path('D:/CodexWork/tmp')
+TMP_ROOT = default_tmp_root()
 
 
 def _find_cc() -> str | None:
@@ -555,11 +556,9 @@ int main(void) {
             body = body.replace('state()', '(&g_state)')
             body = body.replace('__asm__ volatile("dmb ish":::"memory");', 'atomic_thread_fence(memory_order_release);')
             body = body.replace('FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(1u)', 'usleep(1000)')
-            # Run on WSL GCC 13 with pthread + TSan to verify no double invocation or early FX_OK.
-            wsl = subprocess.run(['wsl', '-d', 'ubuntu-noble', '--', 'which', 'gcc'],
-                                 capture_output=True, text=True, timeout=15)
-            if wsl.returncode != 0:
-                self.skipTest('WSL gcc unavailable')
+            # Run on GCC with pthread + TSan to verify no double invocation or early FX_OK.
+            if not tsan_available():
+                self.skipTest('gcc + libtsan.so runner unavailable')
             code = f"""
 #define _DEFAULT_SOURCE
 #include "fenestra.h"
@@ -605,13 +604,13 @@ int main(void) {{
             with tempfile.TemporaryDirectory(prefix=f'fenestra-latch-{label}-', dir=TMP_ROOT) as td:
                 src = Path(td) / 'latch.c'
                 src.write_text(code, encoding='utf-8', newline='\n')
-                wsl_src = '/mnt/' + src.drive[0].lower() + str(src)[2:].replace('\\', '/')
-                wsl_inc = '/mnt/' + str(ROOT / 'include')[0].lower() + str(ROOT / 'include')[2:].replace('\\', '/')
+                wsl_src = to_runner_path(src)
+                wsl_inc = to_runner_path(ROOT / 'include')
                 wsl_bin = wsl_src[:-2]
-                subprocess.run(['wsl', '-d', 'ubuntu-noble', '--', 'gcc', '-std=c11', '-O1', '-pthread',
-                                '-fsanitize=thread', '-I', wsl_inc, wsl_src, '-o', wsl_bin], check=True, timeout=60)
-                run = subprocess.run(['wsl', '-d', 'ubuntu-noble', '--', 'setarch', 'x86_64', '-R', wsl_bin],
-                                     capture_output=True, text=True, timeout=30)
+                run_cmd(['gcc', '-std=c11', '-O1', '-pthread',
+                         '-fsanitize=thread', '-I', wsl_inc, wsl_src, '-o', wsl_bin], check=True, timeout=60)
+                run = run_cmd([*tsan_exec_prefix(), wsl_bin],
+                              capture_output=True, text=True, timeout=30)
                 self.assertEqual(run.returncode, 0, f'{label}: {run.stdout}\n{run.stderr}')
                 self.assertIn('LATCH_CONC_OK', run.stdout)
 

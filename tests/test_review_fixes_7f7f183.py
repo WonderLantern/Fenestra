@@ -8,25 +8,26 @@ import subprocess
 import tempfile
 import unittest
 
+from _native_runner import (
+    asan_exec_prefix,
+    default_tmp_root,
+    run_cmd,
+    to_runner_path,
+    tool_available,
+    tsan_available,
+    tsan_exec_prefix,
+)
+
 ROOT = Path(__file__).resolve().parents[1]
-TMP_ROOT = Path('D:/CodexWork/tmp')
+TMP_ROOT = default_tmp_root()
 
 
 def _wsl_ready() -> bool:
-    if os.name != 'nt' or not shutil.which('wsl'):
-        return False
-    probe = subprocess.run(
-        ['wsl', '-d', 'ubuntu-noble', '--', 'bash', '-lc', 'command -v gcc >/dev/null'],
-        capture_output=True, text=True, timeout=15,
-    )
-    return probe.returncode == 0
+    return tool_available('gcc') and tsan_available()
 
 
 def _to_wsl(p: Path) -> str:
-    s = str(p.resolve()).replace('\\', '/')
-    if len(s) >= 2 and s[1] == ':':
-        return f'/mnt/{s[0].lower()}{s[2:]}'
-    return s
+    return to_runner_path(p)
 
 
 def _compile_run_wsl(d: Path, name: str, sources: list[Path], code: str, mode: str) -> subprocess.CompletedProcess[str]:
@@ -35,18 +36,14 @@ def _compile_run_wsl(d: Path, name: str, sources: list[Path], code: str, mode: s
     src.write_text(code, encoding='utf-8', newline='\n')
     flags = ['-fsanitize=thread'] if mode == 'tsan' else ['-fsanitize=address,undefined', '-fno-omit-frame-pointer']
     cmd = [
-        'wsl', '-d', 'ubuntu-noble', '--', 'gcc', '-std=c11', '-O1', '-g',
+        'gcc', '-std=c11', '-O1', '-g',
         '-Wall', '-Wextra', '-Werror', '-pthread', *flags,
         '-I', _to_wsl(ROOT / 'include'),
         _to_wsl(src), *(_to_wsl(s) for s in sources), '-o', _to_wsl(exe),
     ]
-    subprocess.run(cmd, check=True, timeout=120)
-    run_prefix = (['setarch', 'x86_64', '-R', 'env', 'TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1']
-                  if mode == 'tsan' else [])
-    run = subprocess.run(
-        ['wsl', '-d', 'ubuntu-noble', '--', *run_prefix, _to_wsl(exe)],
-        capture_output=True, text=True, timeout=60,
-    )
+    run_cmd(cmd, check=True, timeout=120)
+    run_prefix = tsan_exec_prefix() if mode == 'tsan' else asan_exec_prefix()
+    run = run_cmd([*run_prefix, _to_wsl(exe)], capture_output=True, text=True, timeout=60)
     if run.returncode != 0:
         raise AssertionError(f'{name} failed ({run.returncode}):\nSTDOUT:\n{run.stdout}\nSTDERR:\n{run.stderr}')
     return run

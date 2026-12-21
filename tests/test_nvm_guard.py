@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'host'))
 
 import inspect_nvm_guard as nvm_mod  # noqa: E402
+from _native_runner import default_tmp_root
 from platform_profiles import BASE  # noqa: E402
 
 
@@ -255,7 +256,7 @@ class NvmGuardTests(unittest.TestCase):
                 '    assert(atomic_load(&g_state.nvm_guard_latched) == 1u && g_calls == 3);\n'
             )
         code += '    return 0;\n}\n'
-        tmp_root = Path('D:/CodexWork/tmp')
+        tmp_root = default_tmp_root()
         tmp_root.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='nvm-latch-3p-', dir=tmp_root) as tmp:
             src = Path(tmp) / 't.c'

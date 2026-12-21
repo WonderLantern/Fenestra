@@ -39,8 +39,18 @@ import tempfile
 import unittest
 from unittest import mock
 
+from _native_runner import (
+    asan_exec_prefix,
+    default_tmp_root,
+    run_cmd,
+    to_runner_path,
+    tool_available,
+    tsan_available,
+    tsan_exec_prefix,
+)
+
 ROOT = Path(__file__).resolve().parents[1]
-TMP_ROOT = Path('D:/CodexWork/tmp')
+TMP_ROOT = default_tmp_root()
 sys.path.insert(0, str(ROOT / 'host'))
 
 import export_sdk  # noqa: E402
@@ -53,18 +63,11 @@ from platform_profiles import PROFILES  # noqa: E402
 
 
 def _to_wsl(p: Path) -> str:
-    s = str(p.resolve()).replace('\\', '/')
-    return f'/mnt/{s[0].lower()}{s[2:]}'
+    return to_runner_path(p)
 
 
 def _wsl_ready() -> bool:
-    if not shutil.which('wsl'):
-        return False
-    r = subprocess.run(
-        ['wsl', '-d', 'ubuntu-noble', '--', 'test', '-f', '/usr/lib/gcc/x86_64-linux-gnu/13/libtsan.so'],
-        capture_output=True, timeout=15,
-    )
-    return r.returncode == 0
+    return tsan_available()
 
 
 def _compile_run_wsl(
@@ -90,7 +93,6 @@ def _compile_run_wsl(
     for inc in incs:
         inc_args += ['-I', _to_wsl(inc)]
     cmd = [
-        'wsl', '-d', 'ubuntu-noble', '--',
         'gcc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-pthread',
         *san_flags,
         *(extra_defs or []),
@@ -99,14 +101,11 @@ def _compile_run_wsl(
         *[_to_wsl(s) for s in sources],
         '-o', _to_wsl(exe),
     ]
-    comp = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    comp = run_cmd(cmd, capture_output=True, text=True, timeout=120)
     if comp.returncode != 0:
         raise AssertionError(f'{name} failed to COMPILE (rc={comp.returncode}):\n{comp.stdout}\n{comp.stderr}')
-    env_prefix = ['setarch', 'x86_64', '-R'] if sanitizer == 'tsan' else []
-    run = subprocess.run(
-        ['wsl', '-d', 'ubuntu-noble', '--', *env_prefix, _to_wsl(exe)],
-        capture_output=True, text=True, timeout=60,
-    )
+    env_prefix = tsan_exec_prefix() if sanitizer == 'tsan' else asan_exec_prefix()
+    run = run_cmd([*env_prefix, _to_wsl(exe)], capture_output=True, text=True, timeout=60)
     if not expect_fail and run.returncode != 0:
         raise AssertionError(f'{name} FAILED (rc={run.returncode}):\n{run.stdout}\n{run.stderr}')
     return run
@@ -1478,8 +1477,8 @@ int main(void) {{
             self.assertFalse((ign_tree / 'z_ok.txt').exists())
 
             if _wsl_ready():
-                wsl_py = subprocess.run([
-                    'wsl', '-d', 'ubuntu-noble', '--', 'python3', '-c',
+                wsl_py = run_cmd([
+                    'python3', '-c',
                     'import os, stat, sys, tempfile; '
                     f'sys.path.insert(0, "{_to_wsl(ROOT / "host")}"); '
                     'from file_io import rmtree_force; '
@@ -2214,12 +2213,10 @@ int main(void) {{
             self.assertLess(body.index('w>FX_FS_MAX_ROI'), body.index('(w*bpp+7u)/8u'), marker)
         self.assertIn('if((source!=1u && source!=2u) || ', fn)
         # Also compile with clang -fsanitize=unsigned-integer-overflow if available on host/WSL.
-        wsl_clang = shutil.which('wsl') and subprocess.run(
-            ['wsl', '-d', 'ubuntu-noble', '--', 'which', 'clang'], capture_output=True, text=True, timeout=10
-        ).returncode == 0
+        wsl_clang = tool_available('clang')
         req_fn = _extract_c_function(ROOT / 'src/platform/zr_c110/frame_debug.c', 'static uint32_t request(')
         if not wsl_clang:
-            self.skipTest('WSL clang required for -fsanitize=unsigned-integer-overflow check')
+            self.skipTest('clang required for -fsanitize=unsigned-integer-overflow check')
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
         harness = f"""
 #include "fenestra_ptp.h"
@@ -2267,8 +2264,8 @@ int main(void) {{
             hp = d / 'i10.c'
             hp.write_text(harness, encoding='ascii', newline='\n')
             exe = d / 'i10.elf'
-            comp = subprocess.run([
-                'wsl', '-d', 'ubuntu-noble', '--', 'clang', '-std=c11', '-Werror',
+            comp = run_cmd([
+                'clang', '-std=c11', '-Werror',
                 '-fsanitize=undefined,unsigned-integer-overflow',
                 '-fsanitize-trap=undefined,unsigned-integer-overflow',
                 '-I', _to_wsl(ROOT / 'include'), '-I', _to_wsl(ROOT / 'src'),
@@ -2276,8 +2273,7 @@ int main(void) {{
                 _to_wsl(hp), _to_wsl(ROOT / 'src/ptp.c'), _to_wsl(ROOT / 'src/memory.c'), '-o', _to_wsl(exe),
             ], capture_output=True, text=True, timeout=60)
             self.assertEqual(comp.returncode, 0, comp.stdout + comp.stderr)
-            run = subprocess.run(['wsl', '-d', 'ubuntu-noble', '--', _to_wsl(exe)],
-                                 capture_output=True, text=True, timeout=30)
+            run = run_cmd([_to_wsl(exe)], capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn('ITEM10_PASS', run.stdout)
             # Positive control: computing (w*bpp+7u)/8u before w>FX_FS_MAX_ROI MUST trap!
@@ -2290,8 +2286,8 @@ int main(void) {{
             hp_bad = d / 'i10_bad.c'
             hp_bad.write_text(harness.replace(fn, bad_fn, 1), encoding='ascii', newline='\n')
             exe_bad = d / 'i10_bad.elf'
-            comp_bad = subprocess.run([
-                'wsl', '-d', 'ubuntu-noble', '--', 'clang', '-std=c11', '-Werror',
+            comp_bad = run_cmd([
+                'clang', '-std=c11', '-Werror',
                 '-fsanitize=undefined,unsigned-integer-overflow',
                 '-fsanitize-trap=undefined,unsigned-integer-overflow',
                 '-I', _to_wsl(ROOT / 'include'), '-I', _to_wsl(ROOT / 'src'),
@@ -2299,8 +2295,7 @@ int main(void) {{
                 _to_wsl(hp_bad), _to_wsl(ROOT / 'src/ptp.c'), _to_wsl(ROOT / 'src/memory.c'), '-o', _to_wsl(exe_bad),
             ], capture_output=True, text=True, timeout=60)
             self.assertEqual(comp_bad.returncode, 0, comp_bad.stdout + comp_bad.stderr)
-            run_bad = subprocess.run(['wsl', '-d', 'ubuntu-noble', '--', _to_wsl(exe_bad)],
-                                     capture_output=True, text=True, timeout=30)
+            run_bad = run_cmd([_to_wsl(exe_bad)], capture_output=True, text=True, timeout=30)
             self.assertNotEqual(run_bad.returncode, 0, 'positive control did not trap on unsigned overflow')
         self.assertIn('w>FX_FS_MAX_ROI', full)
 

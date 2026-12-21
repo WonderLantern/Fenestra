@@ -9,8 +9,8 @@
     },
     {
       "path": ".github/workflows/source-tests.yml",
-      "bytes": 1281,
-      "sha256": "c0de5a970f2ed150bd6604cd3b2d372161018c30223fc4273410bd249f2c2e98"
+      "bytes": 1583,
+      "sha256": "99029e4e6a6cc6ba20afa6096f8233f954a40c319e2e8ce537847802588a4045"
     },
     {
       "path": ".gitignore",
@@ -2283,6 +2283,11 @@
       "sha256": "29600b919a21dda3e986a2808716fea43dbe8d722911a6498369d3dbde9b7450"
     },
     {
+      "path": "tests/_native_runner.py",
+      "bytes": 5433,
+      "sha256": "d05b578364fa99e280f5598ad3454106b9823992f9883127e6f66c767399ac37"
+    },
+    {
       "path": "tests/card_payload_fixture.c",
       "bytes": 9090,
       "sha256": "8cf6900634333a9d49d5fd715317567d910d50c42437a78cad745e17e3421f8a"
@@ -2424,8 +2429,8 @@
     },
     {
       "path": "tests/test_nvm_guard.py",
-      "bytes": 14126,
-      "sha256": "28a051361b0d4b883be38a28f052958a87e04956043dec6213df0a096b8276d7"
+      "bytes": 14164,
+      "sha256": "d360ea0fb72f7285c50f59b92d1ad3c6c53b3c3c4854b8e7909b504a5c5fee8a"
     },
     {
       "path": "tests/test_overlay_ranges.py",
@@ -2474,8 +2479,8 @@
     },
     {
       "path": "tests/test_qemu_el1_mmu_smp.py",
-      "bytes": 19767,
-      "sha256": "b15e6e922ee94b05ece0244d81003b88fcfddd4f338beaceafb676a9aa3857b9"
+      "bytes": 19555,
+      "sha256": "f75b4af3a76f4dc7d4ad56eee5ffc83b9b7d6e28c25c5053d983639a4ff41f51"
     },
     {
       "path": "tests/test_r8_ecosystem.py",
@@ -2494,8 +2499,8 @@
     },
     {
       "path": "tests/test_review_fixes_5eb2977.py",
-      "bytes": 30767,
-      "sha256": "7e445af9d0f0e0d7e72e6cfbed07caaecaa4b78dcd1fe47afc226c30676cf33f"
+      "bytes": 30521,
+      "sha256": "299ece330b6a6294a56921ad89515b99feede24dbcfc52051edf3f0d011e51bb"
     },
     {
       "path": "tests/test_review_fixes_5f5e81b.py",
@@ -2504,13 +2509,13 @@
     },
     {
       "path": "tests/test_review_fixes_7f7f183.py",
-      "bytes": 26862,
-      "sha256": "2a5e9c2921d3bd77be360cba8b2ec5b651bc142a8b6792ff7f93ece6a3771e06"
+      "bytes": 26509,
+      "sha256": "d6099b1c6924c26a0d234e477130a6ca8614fea36501cdde11895efda0d3112c"
     },
     {
       "path": "tests/test_review_fixes_b4870e7.py",
-      "bytes": 116297,
-      "sha256": "1934c873509cf4568276dfcfef618520f820d94bda090464b1378539a15c4490"
+      "bytes": 115631,
+      "sha256": "737610a1d7eb4e802bd76edf47cc26f558e8ebec2c18739925ddffd05369a698"
     },
     {
       "path": "tests/test_review_fixes_e033e54.py",
@@ -2544,8 +2549,8 @@
     },
     {
       "path": "tests/test_wsl_sanitizers.py",
-      "bytes": 53234,
-      "sha256": "c9f56f6e1df80d35b6a67c6e98e61dc3ee03b93b050c056f35508b1ffc8ee775"
+      "bytes": 52578,
+      "sha256": "1dc720acf93de75e09bb89e409363d600fefd6aa1d7082da22154c7e06a84112"
     },
     {
       "path": "tests/test_z63_port.py",
@@ -2559,8 +2564,8 @@
     },
     {
       "path": "tests/test_zr_obs_unicorn.py",
-      "bytes": 18792,
-      "sha256": "79fc5b186d81e64eec1621b4d761fbb3c5a5d899382794ba991ed2382cb300d5"
+      "bytes": 18825,
+      "sha256": "937a3b3086b727d1642d624793f762f375a0025cad28b58bb49ac3f2e0b9f45c"
     },
     {
       "path": "verify_source.py",
