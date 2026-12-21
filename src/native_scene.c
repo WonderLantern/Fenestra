@@ -254,9 +254,13 @@ static FxResult hide(FxNativeSceneState *s) {
 int fx_native_scene_needs_poll(FxPlatformOwner *owner) {
     if(!owner)return 0;
     FxNativeSceneBudget *budget=scene_budget(owner);if(!budget)return 0;
-    if(atomic_load_explicit(&budget->active,memory_order_acquire)!=0)return 1;
+    FxNativeSceneState *active=atomic_load_explicit(&budget->active,memory_order_acquire);
     for(FxNativeSceneState *at=atomic_load_explicit(&budget->head,memory_order_acquire);at;at=at->next) {
-        if(atomic_load_explicit(&at->display.attached,memory_order_acquire))return 1;
+        if((atomic_load_explicit(&at->display.attached,memory_order_acquire) || active==at) &&
+           (atomic_load_explicit(&at->retired,memory_order_acquire) ||
+            !(atomic_load_explicit(&at->gate,memory_order_acquire)&1u) ||
+            !fx_native_display_is_current(&at->display)))
+            return 1;
     }
     return 0;
 }
@@ -266,7 +270,8 @@ void fx_native_scene_poll(FxPlatformOwner *owner) {
     for(FxNativeSceneState *at=atomic_load_explicit(&budget->head,memory_order_acquire);at;at=at->next) {
         if((atomic_load_explicit(&at->display.attached,memory_order_acquire) ||
             atomic_load_explicit(&budget->active,memory_order_acquire)==at) &&
-           (at->retired || !(atomic_load_explicit(&at->gate,memory_order_acquire)&1u) ||
+           (atomic_load_explicit(&at->retired,memory_order_acquire) ||
+            !(atomic_load_explicit(&at->gate,memory_order_acquire)&1u) ||
             !fx_native_display_is_current(&at->display))) {
             (void)hide(at);
         }
@@ -477,9 +482,9 @@ FxResult fx_native_scene_resource(void *context,uint32_t op,const FxNamedBinding
     }
     FxNativeSceneState *s=(FxNativeSceneState *)(uintptr_t)*cookie;
     if(!s || s->owner!=owner || s->token!=token)return FX_STALE;
-    if(op==FX_RESOURCE_PANIC){s->retired=1u;revoke(s);retain_storage(s);return FX_OK;}
+    if(op==FX_RESOURCE_PANIC){atomic_store_explicit(&s->retired,1u,memory_order_release);revoke(s);retain_storage(s);return FX_OK;}
     if(op==FX_RESOURCE_DETACH) {
-        s->retired=1u;FxResult result=hide(s);if(result!=FX_OK)return result;
+        atomic_store_explicit(&s->retired,1u,memory_order_release);FxResult result=hide(s);if(result!=FX_OK)return result;
         if(s->reference){result=fx_ui_reference(owner,0);if(result!=FX_OK)return result;s->reference=0u;}
         if(!s->registered) {
             uintptr_t release=function(owner,"rtos.memory.release");if(!release)return FX_CAPABILITY;
@@ -492,7 +497,7 @@ FxResult fx_native_scene_resource(void *context,uint32_t op,const FxNamedBinding
         }
         *cookie=0u;return FX_OK;
     }
-    if(op!=FX_RESOURCE_CALL || !q || !a || s->retired || s->error)return FX_STATE;
+    if(op!=FX_RESOURCE_CALL || !q || !a || atomic_load_explicit(&s->retired,memory_order_acquire) || s->error)return FX_STATE;
     if(q->arg[2]==FX_SCENE_SUBMIT)return submit(s,q,a);
     if(q->arg[2]==FX_SCENE_SET_ZORDER) {
         if(q->bytes || q->arg[3]>255u)return FX_ARGUMENT;

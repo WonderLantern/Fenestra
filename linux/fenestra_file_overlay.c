@@ -318,6 +318,30 @@ static int is_file_mountpoint(const char *path,const struct stat *st) {
     return found;
 }
 
+static int detach_prior_overlays(const char *path,int *target_fd,struct stat *orig_stat,
+                                 int *target_mounted,int *detached,const char **step) {
+    for(int layer=0;*target_mounted>0;++layer) {
+        if(layer>=64){errno=ELOOP;return -1;}
+        *step="detach prior overlay";
+        if(umount2(path,MNT_DETACH))return -1;
+        *detached=1;
+        *step="reopen underlying original";
+        int under=open_noatime_fallback(path,O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
+        struct stat under_stat;
+        if(under<0 || regular(under,&under_stat)) {
+            if(under>=0)close(under);
+            return -1;
+        }
+        close(*target_fd);
+        *target_fd=under;
+        *orig_stat=under_stat;
+        *step="inspect mountinfo";
+        *target_mounted=is_file_mountpoint(path,orig_stat);
+        if(*target_mounted<0)return -1;
+    }
+    return 0;
+}
+
 int main(int argc,char **argv) {
     const char *const program=argv[0];
     if(argc==3 && !strcmp(argv[1],"--unmount")) {
@@ -403,25 +427,7 @@ int main(int argc,char **argv) {
     if(payload<0)goto cleanup;
     if(ranges && target_mounted) {
         /* Live replacement in --ranges mode: detach prior overlay(s) and reopen the true underlying file (SL-31). */
-        for(int layer=0;target_mounted>0;++layer) {
-            if(layer>=64){errno=ELOOP;goto cleanup;}
-            step="detach prior overlay";
-            if(umount2(argv[2],MNT_DETACH))goto cleanup;
-            detached=1;
-            step="reopen underlying original";
-            int under=open_noatime_fallback(argv[2],O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
-            struct stat under_stat;
-            if(under<0 || regular(under,&under_stat)) {
-                if(under>=0)close(under);
-                goto cleanup;
-            }
-            close(target);
-            target=under;
-            original=under_stat;
-            step="inspect mountinfo";
-            target_mounted=is_file_mountpoint(argv[2],&original);
-            if(target_mounted<0)goto cleanup;
-        }
+        if(detach_prior_overlays(argv[2],&target,&original,&target_mounted,&detached,&step))goto cleanup;
     }
     step="copy and verify replacement";
     if(ranges) {
@@ -430,25 +436,7 @@ int main(int argc,char **argv) {
     if(target_mounted) {
         /* Detach prior overlay(s) before applying metadata so uid/gid/mode and
          * MS_NOEXEC always come from the true underlying file, not a prior overlay. */
-        for(int layer=0;target_mounted>0;++layer) {
-            if(layer>=64){errno=ELOOP;goto cleanup;}
-            step="detach prior overlay";
-            if(umount2(argv[2],MNT_DETACH))goto cleanup;
-            detached=1;
-            step="reopen underlying original";
-            int under=open_noatime_fallback(argv[2],O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
-            struct stat under_stat;
-            if(under<0 || regular(under,&under_stat)) {
-                if(under>=0)close(under);
-                goto cleanup;
-            }
-            close(target);
-            target=under;
-            original=under_stat;
-            step="inspect mountinfo";
-            target_mounted=is_file_mountpoint(argv[2],&original);
-            if(target_mounted<0)goto cleanup;
-        }
+        if(detach_prior_overlays(argv[2],&target,&original,&target_mounted,&detached,&step))goto cleanup;
     }
     step="set snapshot ownership";
     /* Preserve true underlying file permissions (incl. execute bit) across hot-replace (SL-31). */

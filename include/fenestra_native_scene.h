@@ -14,7 +14,9 @@ struct FxNativeSceneState {
     FxPlatformOwner *owner;uint64_t token;
     _Atomic uint64_t gate;
     _Atomic uint32_t page;
-    uint32_t registered,reference,retired,error;
+    uint32_t registered,reference;
+    _Atomic uint32_t retired;
+    uint32_t error;
     FxSceneStore store;FxNativeDisplay display;
     FxAllocationObserver observer;uint32_t retained_mask;
     FxNativeSceneBudget *budget;FxNativeSceneState *next;

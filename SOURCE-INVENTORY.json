@@ -869,8 +869,8 @@
     },
     {
       "path": "include/fenestra_native_scene.h",
-      "bytes": 1510,
-      "sha256": "86263be9b484a41181784295812449864a7ad150933e1c2246663c2d65d17bb4"
+      "bytes": 1546,
+      "sha256": "83f052fdce5706a849d79bd4ebf11afbe24883f00958a0603e48a939d820143f"
     },
     {
       "path": "include/fenestra_native_sdk.h",
@@ -1229,8 +1229,8 @@
     },
     {
       "path": "linux/fenestra_file_overlay.c",
-      "bytes": 20562,
-      "sha256": "2bb0e179a404d129b7616ee0caf7c7719bb29e6ab71a83ee7c9983272b596f04"
+      "bytes": 20095,
+      "sha256": "1033bccf3b4a0e95447a2e28f32b5618c8e59b8f9fc710d667ad30018a9237e8"
     },
     {
       "path": "modules/demo/module.c",
@@ -1434,8 +1434,8 @@
     },
     {
       "path": "src/native_files.inc",
-      "bytes": 15631,
-      "sha256": "57c486d438865633113e315388c4d69ab2725e8c283b74bcfd05b610cab77ed8"
+      "bytes": 15714,
+      "sha256": "b9d8cdf0f5178ebd7e02e5c0474429d9221e9cbd135b9908d3d7ec97c8bdd8ae"
     },
     {
       "path": "src/native_font.c",
@@ -1474,8 +1474,8 @@
     },
     {
       "path": "src/native_modules.c",
-      "bytes": 9888,
-      "sha256": "d56e024ef7a0e340e420da8eec0b9d738b4cab2a99ad50e329b57b5875ba479a"
+      "bytes": 9902,
+      "sha256": "10394a2278eb6bd82bdbc28895752bebd3a45d521f09bc7424d60072c207df2d"
     },
     {
       "path": "src/native_nor.c",
@@ -1519,8 +1519,8 @@
     },
     {
       "path": "src/native_scene.c",
-      "bytes": 26679,
-      "sha256": "02a473e26f24063437e54eb7f01e2577cb231de4ba85f0e68e09445dcbd87f51"
+      "bytes": 27115,
+      "sha256": "72d0e5ad509d4edec4681ff3fb0039273028064e5bbded320de746c67c6e18a7"
     },
     {
       "path": "src/native_tasks.c",
@@ -1684,8 +1684,8 @@
     },
     {
       "path": "src/platform/z63_c201/menu.c",
-      "bytes": 83975,
-      "sha256": "e39dd62e70b49109abf21928623cad44ca97e7ca03d9912288f6df0f57ab6fa6"
+      "bytes": 83902,
+      "sha256": "68f9ddd6067c0d61e06d0af175a84a78356e9537689dbeacc53d833217d42b97"
     },
     {
       "path": "src/platform/z63_c201/menu_data.h",
@@ -1834,8 +1834,8 @@
     },
     {
       "path": "src/platform/z9_c532/menu.c",
-      "bytes": 83652,
-      "sha256": "f081c55e30397865b8075a3abc6c3a3a038f03a35b575fc41d2bcf544d36311f"
+      "bytes": 83579,
+      "sha256": "27580aae5f41cbc39b35506f7a1ae3c03d5500ff18efe711bb559f81f104033d"
     },
     {
       "path": "src/platform/z9_c532/menu_data.h",
@@ -1969,8 +1969,8 @@
     },
     {
       "path": "src/platform/zr_c110/demo_worker.c",
-      "bytes": 77288,
-      "sha256": "60e79f1e3222e8c67239b667abcd0262cb9973484c4068785683ac90dc4fb1ee"
+      "bytes": 77795,
+      "sha256": "a3dcf2dd00e508d2751744b737061bddf4c8e7a4a1c0df5998a3e9693bc32dec"
     },
     {
       "path": "src/platform/zr_c110/display.c",

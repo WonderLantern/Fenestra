@@ -926,10 +926,8 @@ static FxResult startup_stop(void *context, uint32_t ep) {
         }
         if(!s->workers[i])continue;
         fx_z63_worker_shutdown(s->workers[i]);
-        if(s->services && s->services[i]) {
-            fx_native_scene_poll(&s->services[i]->platform);
-            if(fx_native_scene_needs_poll(&s->services[i]->platform))pending=1;
-        }
+        if(s->services && s->services[i] && fx_native_scene_needs_poll(&s->services[i]->platform))
+            pending=1;
         if(!fx_z63_worker_quiesced(s->workers[i]))pending=1;
     }
     if(pending)return FX_BUSY;

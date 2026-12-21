@@ -70,7 +70,7 @@ static FxResult next_directory(void *ctx,FxModuleDirectoryEntry *out) {
     for(;out_n<256u;++out_n) {
         uint32_t ch=(uint32_t)data[14u+2u*out_n]|(uint32_t)data[15u+2u*out_n]<<8;
         if(!ch)break;
-        if(out_n>=FX_MODULE_FILE_BYTES-1u || ch>127u){out->name[0]=0;return FX_OK;}
+        if(out_n>=FX_MODULE_FILE_BYTES-1u || ch<0x20u || ch>=0x7fu){out->name[0]=0;return FX_OK;}
         out->name[out_n]=(char)(ch>='A' && ch<='Z'?ch+32u:ch);
     }
     if(!out_n)for(uint32_t j=0;j<13u && data[j];++j) {

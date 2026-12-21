@@ -710,6 +710,19 @@ static int scene_needs_poll(FxPlatformOwner *owner) {
     (void)owner;return 0;
 #endif
 }
+static int demo_any_scene_needs_poll(FxC110Demo *d) {
+#ifdef FX_NATIVE_SCENE
+    if(!d)return 0;
+    FxPlatformOwner *owner=atomic_load_explicit(&d->native.platform,memory_order_acquire);
+    if(scene_needs_poll(owner))return 1;
+    uint32_t n=atomic_load_explicit(&d->child_count,memory_order_acquire);
+    for(uint32_t i=0u;d->residents && i<n;++i)
+        if(d->residents[i] && scene_needs_poll(fx_resident_owner(d->residents[i])))return 1;
+#else
+    (void)d;
+#endif
+    return 0;
+}
 static void park(FxC110Demo *d,uint64_t ticket,uint32_t ticks) {
     uint32_t expired=0u;FxResult r=fx_worker_wait_step(&d->wait,ticket,ticks,&expired);
     if(r!=FX_OK)(void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(ticks==UINT32_MAX?100u:ticks>1000u?1000u:ticks);
@@ -803,8 +816,7 @@ static void worker(void *argument) {
         if(atomic_load_explicit(&d->stopping,memory_order_acquire)) {
             d->wait.armed=0u;d->wait.resumed=0u;d->wait.timed_out=0u;
             if(d->generic && atomic_load_explicit(&d->stopped,memory_order_acquire)) {
-                FxPlatformOwner *stopped_owner=atomic_load_explicit(&d->native.platform,memory_order_acquire);
-                park(d,loop_ticket,scene_needs_poll(stopped_owner)?1u:UINT32_MAX);
+                park(d,loop_ticket,demo_any_scene_needs_poll(d)?1u:UINT32_MAX);
                 continue;
             }
             if(!d->generic)fx_c110_usb_revoke();
@@ -817,8 +829,7 @@ static void worker(void *argument) {
                 display_restore(d);
                 if(d->generic && d->service.stop_state!=FX_SERVICE_STOP_FAULT_PENDING) {
                     atomic_store_explicit(&d->stopped,1u,memory_order_release);
-                    FxPlatformOwner *stopped_owner=atomic_load_explicit(&d->native.platform,memory_order_acquire);
-                    park(d,loop_ticket,scene_needs_poll(stopped_owner)?1u:UINT32_MAX);
+                    park(d,loop_ticket,demo_any_scene_needs_poll(d)?1u:UINT32_MAX);
                 } else (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(33u);
                 continue;
             }
@@ -826,6 +837,9 @@ static void worker(void *argument) {
              * a new lease or publish its scene during shutdown. Otherwise an
              * ordinary power-off during a frame would leave a false flag. */
             if(d->user_context[34] && fx_c110_demo_phase(d)!=PANICKED) {
+                uint64_t clock=now();
+                if(!d->stop_grace_deadline)d->stop_grace_deadline=clock+200u;
+                d->invocation_deadline=d->stop_grace_deadline;
                 d->operation=1u;
                 r=private_checked(d,private_operation);
                 if(r!=FX_OK && r!=FX_INTERRUPTED)fail(d,r);
@@ -840,9 +854,11 @@ static void worker(void *argument) {
                         if(fx_resident_poll(res)==FX_BUSY)children_stopped=0;
 #ifdef FX_NATIVE_SCENE
                         fx_c110_scene_poll(fx_resident_owner(res));
-                        if(scene_needs_poll(fx_resident_owner(res)))children_stopped=0;
 #endif
                     }
+#ifdef FX_NATIVE_SCENE
+                    if(scene_needs_poll(fx_resident_owner(res)))children_stopped=0;
+#endif
                     uint32_t rph=fx_resident_phase(res);
                     if(rph!=FX_RESIDENT_STOPPED && rph!=FX_RESIDENT_FAULT)children_stopped=0;
                 }
@@ -892,7 +908,8 @@ static void worker(void *argument) {
                 if(r!=FX_OK && r!=FX_BUSY)fail(d,r);
                 services_stopped=r==FX_OK;
             }
-            if(!d->extension.loader.runtime.outstanding && children_stopped && services_stopped)
+            if(!d->extension.loader.runtime.outstanding && children_stopped && services_stopped &&
+               !demo_any_scene_needs_poll(d))
                 atomic_store_explicit(&d->stopped,1u,memory_order_release);
             (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(33u);
             continue;

@@ -255,13 +255,14 @@ static FxResult extended_file_call(FxPlatformOwner *o, Resources *s, const FxSer
              * so OEM codepage bytes (>=0x80) are never zero-extended as Latin-1. */
             int sfn_ok = 1;
             uint32_t sfn_len = 0u;
-            for (; sfn_len < 13u && raw[sfn_len]; ++sfn_len) {
-                if (raw[sfn_len] < 0x20u || raw[sfn_len] >= 0x7fu) {
+            for (; sfn_len < 12u && raw[sfn_len]; ++sfn_len) {
+                uint8_t c = raw[sfn_len];
+                if (c < 0x20u || c >= 0x7fu || c == '\\' || c == '/') {
                     sfn_ok = 0;
                     break;
                 }
             }
-            if (sfn_ok)
+            if (sfn_ok && sfn_len > 0u && raw[sfn_len] == 0u)
                 for (uint32_t i = 0u; i < sfn_len; ++i)
                     entry.name[i] = raw[i];
         }
