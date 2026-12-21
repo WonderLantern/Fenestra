@@ -197,17 +197,18 @@ int fx_port_nvm_guard_active(void) {
 }
 void fx_native_module_fault(FxPlatformOwner *owner,FxResult error) {
     if(error==FX_OK)error=FX_INTEGRITY;
-    if(owner) {
-        uint32_t zero=0u;
-        (void)atomic_compare_exchange_strong_explicit(&owner->first_error,&zero,(uint32_t)error,
-            memory_order_release,memory_order_relaxed);
-        atomic_store_explicit(&owner->phase,FX_OWNER_FAULT,memory_order_release);
-    }
+    int latched=fx_owner_latch_fault(owner,error);
+    if(!latched)return;
     State *s=state();if(!s || !owner)return;
     uint32_t count=atomic_load_explicit(&s->modules,memory_order_acquire);
     for(uint32_t i=0u;i<count;++i) {
-        if(s->residents && s->residents[i] && s->owners[i]==owner) {
-            fx_resident_request_stop(s->residents[i],1u);
+        if(s->owners && s->owners[i]==owner) {
+            if(s->residents && s->residents[i])
+                fx_resident_request_stop(s->residents[i],1u);
+            else if(s->workers && s->workers[i])
+                fx_z9_worker_shutdown(s->workers[i]);
+            if(latched==1)
+                fx_platform_wake(owner);
             return;
         }
     }

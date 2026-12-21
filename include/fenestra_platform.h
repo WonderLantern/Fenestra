@@ -213,6 +213,32 @@ struct FxPlatformOwner {
     _Atomic uint32_t period_ms,budget_ms; /* Dynamic runtime schedule overrides (SL-13); 0 = use entry default. */
     FxUiControlExt *ui_inline_ext[FX_UI_CONTROLS]; /* Lazy UTF-8/32-option extensions (SL-19). */
 };
+/* Latch FX_OWNER_FAULT without ever overwriting terminal FX_OWNER_QUIESCED.
+ * Returns: 0 if owner is null or already FX_OWNER_QUIESCED;
+ *          1 if this call transitioned owner into FX_OWNER_FAULT (edge);
+ *          2 if owner was already in FX_OWNER_FAULT.
+ * Transitions phase FIRST so QUIESCED can never observe a transient first_error. */
+static inline int fx_owner_latch_fault(FxPlatformOwner *owner, FxResult error) {
+    if (!owner) return 0;
+    if (error == FX_OK) error = FX_INTEGRITY;
+    uint32_t phase = atomic_load_explicit(&owner->phase, memory_order_acquire);
+    for (;;) {
+        if (phase == FX_OWNER_QUIESCED) return 0;
+        if (phase == FX_OWNER_FAULT) {
+            uint32_t zero = 0u;
+            (void)atomic_compare_exchange_strong_explicit(&owner->first_error, &zero, (uint32_t)error,
+                memory_order_release, memory_order_relaxed);
+            return 2;
+        }
+        if (atomic_compare_exchange_weak_explicit(&owner->phase, &phase, FX_OWNER_FAULT,
+                memory_order_acq_rel, memory_order_acquire)) {
+            uint32_t zero = 0u;
+            (void)atomic_compare_exchange_strong_explicit(&owner->first_error, &zero, (uint32_t)error,
+                memory_order_release, memory_order_relaxed);
+            return 1;
+        }
+    }
+}
 static inline FxAllocationObserver fx_platform_account_observer(FxPlatformOwner *owner,const char *name) {
     return owner && owner->account_observer?owner->account_observer(owner,name):(FxAllocationObserver){0};
 }

@@ -78,11 +78,12 @@ static FxResult record_fault(void *context, FxResult error, uint64_t detail) {
     uint32_t zero = 0u;
     if (atomic_compare_exchange_strong_explicit(&r->fault_claim, &zero, 1u, memory_order_acq_rel,
                                                 memory_order_relaxed)) {
-        r->detail = detail;
-        atomic_store_explicit(&r->error, (uint32_t)error, memory_order_release);
-        atomic_store_explicit(&r->owner.phase, FX_OWNER_FAULT, memory_order_release);
-        atomic_store_explicit(&r->stop, 2u, memory_order_release);
-        atomic_store_explicit(&r->phase, FX_RESIDENT_FAULT, memory_order_release);
+        if (fx_owner_latch_fault(&r->owner, error)) {
+            r->detail = detail;
+            atomic_store_explicit(&r->error, (uint32_t)error, memory_order_release);
+            atomic_store_explicit(&r->stop, 2u, memory_order_release);
+            atomic_store_explicit(&r->phase, FX_RESIDENT_FAULT, memory_order_release);
+        }
     }
     return error;
 }

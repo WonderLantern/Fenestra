@@ -748,8 +748,11 @@ static void worker(void *argument) {
         if(d->generic) {
             fx_service_fault_poll(&d->service);
             FxPlatformOwner *owner=atomic_load_explicit(&d->native.platform,memory_order_acquire);
-            if(owner && owner->phase==FX_OWNER_FAULT && fx_c110_demo_phase(d)!=PANICKED)
-                fail(d,owner->first_error?(FxResult)owner->first_error:FX_INTEGRITY);
+            if(owner && atomic_load_explicit(&owner->phase,memory_order_acquire)==FX_OWNER_FAULT && fx_c110_demo_phase(d)!=PANICKED) {
+                uint32_t err=atomic_load_explicit(&owner->first_error,memory_order_acquire);
+                if(!err){(void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(1u);err=atomic_load_explicit(&owner->first_error,memory_order_acquire);}
+                fail(d,err?(FxResult)err:FX_INTEGRITY);
+            }
             if(fx_c110_demo_phase(d)==PANICKED && d->service.stop_state!=FX_SERVICE_STOP_FAULT_PENDING)
                 atomic_store_explicit(&d->stopped,1u,memory_order_release);
 #ifdef FX_NATIVE_SCENE
@@ -1136,30 +1139,26 @@ FxResult fx_c110_demo_start(FxSettings *s,FxC110Demo **out,void *page,void *text
     return start_module(s,out,page,text,selection,0,0u);
 }
 void fx_c110_demo_observer_fault(FxC110Demo *d,FxResult error) {
-    if(!d || !d->generic)return;
+    if(!d || !d->generic || fx_c110_demo_phase(d)==PANICKED)return;
     uint32_t empty=0u;
-    (void)atomic_compare_exchange_strong_explicit(&d->observer_fault,&empty,(uint32_t)(error==FX_OK?FX_INTEGRITY:error),memory_order_release,memory_order_relaxed);
+    if(!atomic_compare_exchange_strong_explicit(&d->observer_fault,&empty,(uint32_t)(error==FX_OK?FX_INTEGRITY:error),memory_order_release,memory_order_relaxed))return;
     fx_worker_wait_signal(&d->wait);
 }
 void fx_c110_demo_fault_owner(FxC110Demo *d,FxPlatformOwner *owner,FxResult error) {
     if(error==FX_OK)error=FX_INTEGRITY;
-    if(owner) {
-        uint32_t zero=0u;
-        (void)atomic_compare_exchange_strong_explicit(&owner->first_error,&zero,(uint32_t)error,
-            memory_order_release,memory_order_relaxed);
-        atomic_store_explicit(&owner->phase,FX_OWNER_FAULT,memory_order_release);
-    }
+    int latched=fx_owner_latch_fault(owner,error);
+    if(!latched)return;
     if(!d || !owner)return;
     uint32_t count=atomic_load_explicit(&d->child_count,memory_order_acquire);
     for(uint32_t i=0u;i<count;++i) {
         if(d->residents && d->residents[i] && fx_resident_owner(d->residents[i])==owner) {
             fx_resident_request_stop(d->residents[i],1u);
-            fx_worker_wait_signal(&d->wait);
+            if(latched==1)fx_worker_wait_signal(&d->wait);
             return;
         }
         FxC110Demo *child=d->children?atomic_load_explicit(&d->children[i],memory_order_acquire):0;
         if(child && atomic_load_explicit(&child->native.platform,memory_order_acquire)==owner) {
-            fx_c110_demo_observer_fault(child,error);
+            if(latched==1)fx_c110_demo_observer_fault(child,error);
             return;
         }
     }
@@ -1253,13 +1252,14 @@ static int debug_region(FxC110Demo *d,uint32_t id,const uint8_t **start,uint32_t
 }
 uint32_t fx_c110_demo_debug(FxC110Demo *d,uint16_t op,const uint8_t *in,uint32_t bytes,
                             uint8_t *out,uint32_t *count) {
-    *count=0;
+    if(!out || !count) return FX_PTP_ARGUMENT;
+    uint32_t out_cap=*count;*count=0;
     if(op<FX_PTP_DIAGNOSTICS || op>FX_PTP_READ_REGION) return FX_PTP_UNSUPPORTED;
     if(!d) return FX_PTP_CLOSED;
     uint32_t phase=fx_c110_demo_phase(d);
     if(phase!=ACTIVE && phase!=PLAYING && phase!=FINISHED) return FX_PTP_CLOSED;
     if(op==FX_PTP_DIAGNOSTICS) {
-        if(bytes) return FX_PTP_ARGUMENT;
+        if(bytes || out_cap<128u) return FX_PTP_ARGUMENT;
         memset(out,0,128u);memcpy(out,"FXD1",4u);fx_ptp_put32(out+4,1u);
         fx_ptp_put32(out+8,128u);fx_ptp_put32(out+12,phase);
         fx_ptp_put64(out+16,now());
@@ -1287,7 +1287,7 @@ uint32_t fx_c110_demo_debug(FxC110Demo *d,uint16_t op,const uint8_t *in,uint32_t
 #ifndef FX_C110_FAULT_TEST
         if(bytes==4u) {
             uint32_t cursor=fx_ptp_get32(in),total=2u*atomic_load_explicit(&d->child_count,memory_order_acquire),rows=0u;
-            if(cursor>total)return FX_PTP_ARGUMENT;
+            if(cursor>total || out_cap<FX_PTP_PAYLOAD)return FX_PTP_ARGUMENT;
             memset(out,0,FX_PTP_PAYLOAD);memcpy(out,"FXR3",4u);fx_ptp_put32(out+4,3u);
             fx_ptp_put32(out+12,32u);fx_ptp_put32(out+16,total);
             while(cursor<total && rows<(FX_PTP_PAYLOAD-32u)/32u) {
@@ -1302,7 +1302,7 @@ uint32_t fx_c110_demo_debug(FxC110Demo *d,uint16_t op,const uint8_t *in,uint32_t
             *count=32u+rows*32u;return FX_PTP_OK;
         }
         uint32_t slots=2u*atomic_load_explicit(&d->child_count,memory_order_acquire);
-        if(bytes || slots>8u)return FX_PTP_ARGUMENT;
+        if(bytes || slots>8u || out_cap<16u+slots*32u)return FX_PTP_ARGUMENT;
         memset(out,0,16u+slots*32u);memcpy(out,"FXR2",4u);
         fx_ptp_put32(out+4,2u);fx_ptp_put32(out+12,32u);uint32_t rows=0u;
         for(uint32_t id=1u;id<=slots;++id) {
@@ -1314,7 +1314,7 @@ uint32_t fx_c110_demo_debug(FxC110Demo *d,uint16_t op,const uint8_t *in,uint32_t
         }
         fx_ptp_put32(out+8,rows);*count=16u+rows*32u;return FX_PTP_OK;
 #else
-        if(bytes)return FX_PTP_ARGUMENT;
+        if(bytes || out_cap<80u)return FX_PTP_ARGUMENT;
         memset(out,0,80u);memcpy(out,"FXR1",4u);
         fx_ptp_put32(out+4,1u);fx_ptp_put32(out+8,2u);fx_ptp_put32(out+12,32u);
         for(uint32_t id=1u;id<=2u;++id) {
@@ -1330,8 +1330,9 @@ uint32_t fx_c110_demo_debug(FxC110Demo *d,uint16_t op,const uint8_t *in,uint32_t
     }
     if(bytes!=12u) return FX_PTP_ARGUMENT;
     uint32_t id=fx_ptp_get32(in),offset=fx_ptp_get32(in+4),n=fx_ptp_get32(in+8);
+    uint32_t max_n=out_cap<FX_PTP_MAX_PAYLOAD?out_cap:FX_PTP_MAX_PAYLOAD;
     const uint8_t *start;uint32_t size;
-    if(!n || n>FX_PTP_PAYLOAD || !debug_region(d,id,&start,&size) ||
+    if(!n || n>max_n || !debug_region(d,id,&start,&size) ||
        offset>size || n>size-offset) return FX_PTP_ARGUMENT;
     memcpy(out,start+offset,n);*count=n;return FX_PTP_OK;
 }

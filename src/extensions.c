@@ -437,11 +437,11 @@ FxResult fx_extensions_stream(FxExtensionDomain *d, uint64_t token, FxStreamInfo
             r = FX_OK;
             break;
         }
+    if (r == FX_OK && !stream_header_matches(&found))
+        r = FX_INTEGRITY;
     unlock(&d->lock);
     if (r != FX_OK)
         return r;
-    if (!stream_header_matches(&found))
-        return FX_INTEGRITY;
     *out = found;
     return FX_OK;
 }

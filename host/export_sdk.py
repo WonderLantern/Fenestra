@@ -5,12 +5,13 @@ import json
 from pathlib import Path
 import shutil
 import tempfile
+from file_io import replace_dir_atomic
 from platform_profiles import FENESTRA_RELEASE, FENESTRA_VERSION
 
 ROOT=Path(__file__).resolve().parents[1]
 FILES=('LICENSE','EXCEPTIONS.md','NOTICE','docs/compatibility.md',
        'src/memory.c','src/stream.c','src/audio.c','src/frame_broker.c','src/hud.c',
-       'host/build_sdk_module.py','host/module_manifest.py','host/pack_module.py','host/nor_file.py','host/module_header.py','host/symbolize_module.py',
+       'host/build_sdk_module.py','host/file_io.py','host/module_manifest.py','host/pack_module.py','host/nor_file.py','host/module_header.py','host/symbolize_module.py',
        'host/target_c110.py','host/platform_profiles.py','targets/nikon-zr.json')
 
 # Explicit public SDK header allowlist (P1-13): excludes all camera-private
@@ -118,11 +119,9 @@ def export(output,*,overwrite=False):
             path=stage/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
         manifest={'schema':'fenestra.sdk/v1','version':FENESTRA_VERSION,'files':[{'path':name,'bytes':len(data),'sha256':hashlib.sha256(data).hexdigest()} for name,data in sorted(contents.items())]}
         (stage/'SDK-INVENTORY.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8')
-        if output.exists() or output.is_symlink():
-            if not overwrite:raise ValueError('SDK output must be a new directory')
-            if output.is_symlink() or output.is_file():output.unlink()
-            else:shutil.rmtree(output)
-        stage.rename(output)
+        if not overwrite and (output.exists() or output.is_symlink()):
+            raise ValueError('SDK output must be a new directory')
+        replace_dir_atomic(stage, output, overwrite=overwrite)
     except BaseException:
         shutil.rmtree(stage,ignore_errors=True)
         raise

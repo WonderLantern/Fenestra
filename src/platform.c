@@ -1415,11 +1415,7 @@ FxResult fx_platform_stop(FxPlatformOwner *s, uint32_t panic) {
         /* Latch before attempting either lock: native callbacks can report a
          * fault while the GUI or a resource call owns them. BUSY defers only
          * provider notification, never publication of the fault itself. */
-        uint32_t zero=0u;
-        (void)atomic_compare_exchange_strong(&s->first_error,&zero,FX_STATE);
-        do {
-            if(phase==FX_OWNER_QUIESCED)return FX_OK;
-        } while(!atomic_compare_exchange_strong(&s->phase,&phase,FX_OWNER_FAULT));
+        if(!fx_owner_latch_fault(s,FX_STATE))return FX_OK;
     } else {
         if(phase==FX_OWNER_FAULT)return FX_STATE;
         if(!lock(s))return FX_BUSY;

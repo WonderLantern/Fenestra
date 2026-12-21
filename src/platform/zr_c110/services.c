@@ -179,9 +179,15 @@ FxResult fx_c110_service_stop(void *context,uint32_t panic) {
     FxC110Services *s=context;if(!s)return FX_ARGUMENT;s->io_revoked=1u;
     if(panic)for(uint32_t i=0u;i<FX_C110_FILE_STREAMS;++i)if(s->streams[i].id)
         fx_file_observe_retain(file_observer(),&s->streams[i].claim);
+    FxResult err=FX_OK;
 #ifdef FX_PLATFORM_PROFILE
     FxPlatformOwner *p=atomic_load_explicit(&s->platform,memory_order_acquire);
-    if(p){FxResult r=fx_platform_stop(p,panic);if(r!=FX_OK)return r;}
+    if(p){
+        FxResult r=fx_platform_stop(p,panic);
+        if(panic)return r;
+        if(r==FX_BUSY)return FX_BUSY;
+        if(r!=FX_OK)err=r;
+    }
 #endif
     /* Panic retains native handles: closing through an uncertain native lock
      * is not a safe substitute for stopping the camera. Normal stop may close
@@ -190,13 +196,13 @@ FxResult fx_c110_service_stop(void *context,uint32_t panic) {
         return FX_OK;
     }
     for(uint32_t i=0;i<FX_C110_FILE_STREAMS;++i)if(s->streams[i].id) {
-        if(s->streams[i].failed==2u)return FX_CLOSE;
+        if(s->streams[i].failed==2u){if(err==FX_OK)err=FX_CLOSE;continue;}
         uint32_t error=FN(UINT64_C(0x402e889c),uint32_t (*)(int32_t))(s->streams[i].fd);
         fx_file_observe_close(file_observer(),&s->streams[i].claim,error);
-        if(error) {s->last_native_error=error;s->streams[i].failed=2u;s->close_uncertain=1u;return FX_CLOSE;}
+        if(error){s->last_native_error=error;s->streams[i].failed=2u;s->close_uncertain=1u;if(err==FX_OK)err=FX_CLOSE;continue;}
         memset(&s->streams[i],0,sizeof(s->streams[i]));
     }
-    return FX_OK;
+    return err;
 }
 static FxResult stream_call(FxC110Services *s,const FxServiceRequest *q,FxServiceReply *a) {
     if(q->operation==FX_S_FILE_OPEN) {
@@ -316,7 +322,7 @@ FxResult fx_c110_service_call(void *context,const FxServiceRequest *q,FxServiceR
         return FX_OK;
     }
     if(q->operation==FX_S_FILE_READ || q->operation==FX_S_FILE_CREATE) {
-        char file[32];if(q->bytes<32u || !file_name(s,q->data,file))return FX_ARGUMENT;
+        char file[FX_MODULE_FILE_BYTES];if(q->bytes<32u || !file_name(s,q->data,file))return FX_ARGUMENT;
         ++s->file_calls;
         if(q->operation==FX_S_FILE_READ) {
             if(q->bytes!=32u)return FX_ARGUMENT;
@@ -326,7 +332,7 @@ FxResult fx_c110_service_call(void *context,const FxServiceRequest *q,FxServiceR
             if(n>FX_SERVICE_BYTES)return FX_BOUNDS;
             memcpy(a->data,data,n);a->bytes=n;return FX_OK;
         }
-        char p[96];if(!path(p,file) || q->bytes==32u)return FX_ARGUMENT;
+        char p[128];if(!path(p,file) || q->bytes==32u)return FX_ARGUMENT;
 #ifdef FX_PLATFORM_PROFILE
         int32_t fd=fx_port_card_open(p,0x101u,0u);
 #else

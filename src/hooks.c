@@ -132,8 +132,9 @@ uint64_t fx_hook_invoke(uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t e,u
          * A failed before-program never continues the original operation. */
         uint32_t zero=0;(void)atomic_compare_exchange_strong(&s->fault,&zero,(uint32_t)error);
         close_gate(s);zero=0;
-        (void)atomic_compare_exchange_strong(&s->owner->first_error,&zero,(uint32_t)error);
-        s->owner->phase=FX_OWNER_FAULT;fx_native_module_fault(s->owner,error);fx_platform_wake(s->owner);
+        int latched=fx_owner_latch_fault(s->owner,error);
+        if(latched)fx_native_module_fault(s->owner,error);
+        if(latched==1)fx_platform_wake(s->owner);
         atomic_fetch_sub_explicit(s->gate,1u,memory_order_release);return s->failure_result;
     }
     Native original=(Native)(uintptr_t)s->original;
@@ -149,8 +150,9 @@ uint64_t fx_hook_invoke(uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t e,u
     if(error==FX_EMPTY)error=FX_OK;
     if(error!=FX_OK) {
         uint32_t zero=0;(void)atomic_compare_exchange_strong(&s->fault,&zero,(uint32_t)error);
-        close_gate(s);zero=0;(void)atomic_compare_exchange_strong(&s->owner->first_error,&zero,(uint32_t)error);s->owner->phase=FX_OWNER_FAULT;
-        r[8]=original_result;fx_native_module_fault(s->owner,error);fx_platform_wake(s->owner);
+        close_gate(s);int latched=fx_owner_latch_fault(s->owner,error);
+        r[8]=original_result;if(latched)fx_native_module_fault(s->owner,error);
+        if(latched==1)fx_platform_wake(s->owner);
     }
     atomic_fetch_sub_explicit(s->gate,1u,memory_order_release);return r[8];
 }

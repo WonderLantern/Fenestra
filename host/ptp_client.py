@@ -194,7 +194,7 @@ class Client:
                 id,flags,size,volatile,address,reserved=struct.unpack_from('<4I2Q',raw,start+32*index)
                 owner,kind=(reserved&0xffffffff,reserved>>32) if version>=2 else (1,index)
                 if (not 1<=owner<=(65534 if paged else 4) or kind>1 or id!=(owner-1)*2+kind+1 or id in seen
-                        or flags!=1 or not 0<size<=(1048576 if kind==0 else 4194304) or volatile!=kind
+                        or flags!=1 or not 0<size<=((64*1024*1024) if kind==0 else (128*1024*1024)) or volatile!=kind
                         or (version==1 and reserved) or (paged and not cursor<id<=last)):
                     raise ValueError('invalid region descriptor')
                 seen.add(id)
@@ -204,8 +204,9 @@ class Client:
             cursor=nxt;raw=self.query(4,struct.pack('<I',cursor))
 
     def read_region(self,region,offset,length):
-        if type(region) is not int or not 1<=region<=131068 or not 0<=offset<1<<32 or not 1<=length<=MAX_PAYLOAD:
-            raise ValueError('region read requires id1..131068, uint32 offset and length1..1024')
+        limit=getattr(self,'payload_limit',MAX_PAYLOAD)
+        if type(region) is not int or not 1<=region<=131068 or not 0<=offset<1<<32 or not 1<=length<=limit:
+            raise ValueError(f'region read requires id1..131068, uint32 offset and length1..{limit}')
         raw=self.query(5,struct.pack('<III',region,offset,length))
         if len(raw)!=length:raise ValueError('short region read')
         return raw
@@ -214,26 +215,30 @@ class Client:
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command',choices=['hello','identity','status','echo','diagnostics','regions','read-region'])
-    parser.add_argument('--hex',default='',help='binary echo input, at most1024 bytes')
+    parser.add_argument('--hex',default='',help='binary echo input, up to negotiated payload_limit (max 262144 bytes)')
     parser.add_argument('--region',type=int,help='region id returned by regions')
     parser.add_argument('--offset',type=lambda s:int(s,0),default=0)
-    parser.add_argument('--length',type=int,default=256,help='region read length1..1024')
+    parser.add_argument('--length',type=int,default=256,help='region read length up to negotiated payload_limit (max 262144)')
     parser.add_argument('--output',type=Path,help='new file for region bytes; existing files are preserved')
     args=parser.parse_args()
     data=bytes.fromhex(args.hex)
-    if len(data)>1024 or (args.command!='echo' and data):parser.error('invalid payload')
-    if args.command=='read-region' and (args.region is None or not 0<=args.offset<1<<32 or not 1<=args.length<=1024):
-        parser.error('read-region requires --region1/2, nonnegative uint32 --offset and --length1..1024')
+    if len(data)>262144 or (args.command!='echo' and data):parser.error('invalid payload')
+    if args.command=='read-region' and (args.region is None or not 0<=args.offset<1<<32 or not 1<=args.length<=262144):
+        parser.error('read-region requires --region, nonnegative uint32 --offset and --length1..262144')
     if args.command!='read-region' and (args.region is not None or args.output is not None or args.offset!=0 or args.length!=256):
         parser.error('region arguments require read-region')
     if args.output is not None and args.output.exists():parser.error('output already exists')
     from ptp_transport import open_transport
     with open_transport() as transport:
         client=Client(transport);report=client.hello()
+        if args.command=='echo' and len(data)>client.payload_limit:
+            parser.error(f'echo payload exceeds negotiated payload_limit ({client.payload_limit})')
         if args.command=='identity':report['identity']=client.identity()
         elif args.command=='diagnostics':report['diagnostics']=client.diagnostics()
         elif args.command=='regions':report['regions']=client.regions()
         elif args.command=='read-region':
+            if args.length>client.payload_limit:
+                parser.error(f'--length exceeds negotiated payload_limit ({client.payload_limit})')
             result=client.read_region(args.region,args.offset,args.length)
             if args.output is not None:
                 with args.output.open('xb') as stream:stream.write(result)

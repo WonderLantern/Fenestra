@@ -100,8 +100,11 @@ static void run(void *context) {
         fx_service_fault_poll(&w->service);
         FxPlatformOwner *owner=&((FxZ63Services *)w->service.backend.context)->platform;
         fx_native_scene_poll(owner);
-        if(owner->phase==FX_OWNER_FAULT && atomic_load(&w->phase)!=FX_Z63_WORKER_FAULT)
-            fault_worker(w,owner->first_error?(FxResult)owner->first_error:FX_INTEGRITY);
+        if(atomic_load_explicit(&owner->phase,memory_order_acquire)==FX_OWNER_FAULT && atomic_load(&w->phase)!=FX_Z63_WORKER_FAULT) {
+            uint32_t err=atomic_load_explicit(&owner->first_error,memory_order_acquire);
+            if(!err){(void)fx_z63_task_delay_ticks(1u);err=atomic_load_explicit(&owner->first_error,memory_order_acquire);}
+            fault_worker(w,err?(FxResult)err:FX_INTEGRITY);
+        }
         if(atomic_load_explicit(&w->phase,memory_order_acquire)==FX_Z63_WORKER_FAULT) {
             w->wait.armed=0u;
             if(w->service.stop_state==FX_SERVICE_STOP_FAULT_PENDING)(void)fx_z63_task_delay_ticks(100u);

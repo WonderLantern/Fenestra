@@ -41,7 +41,7 @@ uint32_t fx_rtos_debug(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t *n
             :"=r"(r[0]),"=r"(r[1]),"=r"(r[2]),"=r"(r[3]),"=r"(r[4]),
              "=r"(r[5]),"=r"(r[6]),"=r"(r[7]),"=r"(r[8]),"=r"(r[9])::"memory");
         memset(out,0,96u);memcpy(out,"FXT1",4u);fx_ptp_put32(out+4,1u);
-        uint32_t caps=63u|128u; /* bit 7: op=10 recoverable reset + op=11 AAPCS64 ext call */
+        uint32_t caps=63u|128u; /* bit 7: op=10 recover + op=11/12 AAPCS64 ext call & result */
         if(fx_native_rtos_profile.allocate && fx_native_rtos_profile.release &&
            fx_native_rtos_profile.mmu_attributes && fx_native_rtos_profile.mmu_protect &&
            fx_native_rtos_profile.mmu_invalidate)caps|=64u; /* op=9 programmable binary loader */
@@ -97,6 +97,6 @@ uint32_t fx_rtos_debug(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t *n
         }
         return FX_PTP_OK;
     }
-    if(op>=4u && op<=FX_RTOS_OP_CALL_EXT)return fx_rtos_request(in-4u,bytes+4u,out,n);
+    if(op>=4u && op<=FX_RTOS_OP_CALL_EXT_RESULT)return fx_rtos_request(in-4u,bytes+4u,out,n);
     return FX_PTP_UNSUPPORTED;
 }

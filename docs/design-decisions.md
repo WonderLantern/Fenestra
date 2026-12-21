@@ -47,7 +47,7 @@ This document records behaviors of Fenestra v1.0 that are **deliberate design ch
 ## 8. Programmable `USB Debug` binary loader (`op = 9`) and extended RTOS monitor lifecycle
 
 - **Behavior:**
-  - Hardcoded `zr-c110` `--sensor-trace` and `--event-trace` hooks are disabled by default in `fenestra.py dist` (opt-in on custom builds); ad-hoc probes use PTP RTOS monitor `op = 9` (plus `op = 10` `FX_RTOS_OP_RECOVER` for post-timeout recovery once the worker clears `worker_busy`, and `op = 11` `FX_RTOS_OP_CALL_EXT` for extended AAPCS64 calls with up to 16 args, SIMD/FP vectors, and 128-bit returns).
+  - Hardcoded `zr-c110` `--sensor-trace` and `--event-trace` hooks are disabled by default in `fenestra.py dist` (opt-in on custom builds); ad-hoc probes use PTP RTOS monitor `op = 9` (plus `op = 10` `FX_RTOS_OP_RECOVER` for post-timeout recovery once the worker clears `worker_busy`, `op = 11` `FX_RTOS_OP_CALL_EXT` for extended AAPCS64 calls carrying a 560-byte `FxNativeCallFrame` with `stack_bytes <= 256` and `CPACR_EL1` bit 20 gating on SIMD calls, and `op = 12` `FX_RTOS_OP_CALL_EXT_RESULT` returning the 80-byte `x0`/`x1`/`q0..q3` result).
   - Uploaded executable slots (`FX_RTOS_BIN_SLOTS = 16`, up to `16 MiB` each; `64 KiB` output buffer; `2048 B` command line) are intentionally **not** automatically freed on PTP disconnect, host timeout, or `fx_rtos_revoke()`.
   - If `mmu_protect()` fails partway through `PREPARE` or fails to restore `orig_attr` during `FREE`, the slot transitions to `FX_RTOS_BIN_DIRTY` (`3`), invalidates TLBs, and refuses heap release (intentionally leaking that allocation until reboot).
   - Uploaded binaries execute unsigned at privileged EL1 (matching existing `op = 3` write + `op = 5 kind = 1` / `op = 11` native call).

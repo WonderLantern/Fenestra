@@ -97,6 +97,13 @@ class RtosDebug:
         if len(raw)!=4 or not (job:=struct.unpack('<I',raw)[0]):raise ValueError('RTOS job identifier')
         return job
 
+    def call_ext_result(self,job):
+        if not 0<job<1<<32:raise ValueError('RTOS job identifier')
+        raw=self.request(12,struct.pack('<I',job))
+        if len(raw)!=80:raise ValueError('RTOS extended result schema')
+        r0,r1,v0,v1,v2,v3=struct.unpack('<QQ16s16s16s16s',raw)
+        return dict(result=(r0,r1),vector_results=(v0,v1,v2,v3))
+
     def recover(self):
         """Recover revoked/closed state without reboot when worker task is not inside native code."""
         if self.request(10):raise ValueError('RTOS recover schema')

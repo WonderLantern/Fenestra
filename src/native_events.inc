@@ -13,11 +13,12 @@ static FxResult event_error(FxServiceReply *a,int32_t code) {
     return code==0?FX_OK:code==-50?FX_EMPTY:FX_IO;
 }
 static FxResult event_delete(FxPlatformOwner *o,Resources *s,Event *e,FxServiceReply *a) {
+    if(e->uncertain)return FX_IO;
     uintptr_t fn=native(o,"rtos.event.delete");if(!fn)return FX_CAPABILITY;
     int32_t code=((int32_t (*)(int32_t))fn)(e->id);
     if(a)a->value[3]=(uint64_t)(int64_t)code;
     fx_capacity_release(&e->claim,(uint32_t)code);
-    if(code){(void)retain_object(&s->event,e->token,s->events,0u);return FX_IO;}
+    if(code){e->uncertain=1u;e->released=1u;(void)retain_object(&s->event,e->token,s->events,0u);return FX_IO;}
     return release_object(&s->event,e->token,s->events,0u);
 }
 static FxResult event_call(FxPlatformOwner *o,Resources *s,const FxServiceRequest *q,FxServiceReply *a) {

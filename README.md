@@ -1,6 +1,6 @@
 # Fenestra v1.0
 
-> **Fenestra v1.0 (`1.0.0`):** Card-boot camera firmware extension runtime with keyless [AnyZCam](https://github.com/AnyZcam) `.zplugin` installation, `FNB3+FPI1` PIE DDR Core & Ports (`<= 16 MiB` each, semantic ABI decoupling), unified `SOLID + SNOR_USER + Live DDR` `FNOR` v1/v2 overlays, slot 0 (`A:`) exclusive multi-camera single-card support, UTF-16LE Safe Format card protection, latched `DataService` internal-NVM guard with Card-Backed Virtual NVM (`A/B` CRC-32), decoupled `USB Debug` (`op = 9/10/11`, `16 × 16 MiB` binary loader, `256 KiB` PTP, `128 KiB` `FXL3` Linux bridge, Windows/Linux/macOS), and frozen Core / unrestricted Port separation. Physical-device hardware qualification is ongoing.
+> **Fenestra v1.0 (`1.0.0`):** Card-boot camera firmware extension runtime with keyless [AnyZCam](https://github.com/AnyZcam) `.zplugin` installation, `FNB3+FPI1` PIE DDR Core & Ports (`<= 16 MiB` each, semantic ABI decoupling), unified `SOLID + SNOR_USER + Live DDR` `FNOR` v1/v2 overlays, slot 0 (`A:`) exclusive multi-camera single-card support, UTF-16LE Safe Format card protection, latched `DataService` internal-NVM guard with Card-Backed Virtual NVM (`A/B` CRC-32), decoupled `USB Debug` (`op = 9/10/11/12`, `16 × 16 MiB` binary loader, `256 KiB` PTP, `128 KiB` `FXL3` Linux bridge, Windows/Linux/macOS), and frozen Core / unrestricted Port separation. Physical-device hardware qualification is ongoing.
 
 **Bricking risk is still there, but we found ways to unbrick your brick😋.**
 

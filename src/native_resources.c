@@ -14,7 +14,7 @@
 #include "fenestra_port_card_shim.h"
 typedef struct {void *address;uint64_t token;uint32_t bytes,released,escaped;FxCapacityClaim claim;} Buffer;
 typedef struct {int32_t fd;uint32_t uncertain,mode,directory;uint64_t id;FxCapacityClaim claim;} File;
-typedef struct {int32_t id;uint32_t released,escaped;uint64_t token;uintptr_t context,set,set_irq;FxPlatformOwner *owner;FxCapacityClaim claim;} Event;
+typedef struct {int32_t id;uint32_t released,escaped,uncertain;uint64_t token;uintptr_t context,set,set_irq;FxPlatformOwner *owner;FxCapacityClaim claim;} Event;
 typedef struct FxNativeMappingLease Mapping;
 struct FxNativeMappingLease {Mapping *next;uint64_t token,address,physical,bytes;uintptr_t table;uint32_t released,root;uint64_t writer_lock;FxCapacityClaim claim;};
 typedef struct {
@@ -85,6 +85,22 @@ static __attribute__((noinline)) FxResult critical_call(FxPlatformOwner *o,uint3
     a->value[0]=values[0];a->value[1]=values[1];a->value[3]=(uint64_t)(int64_t)released;
     if(fn.abi==FX_CALL_AAPCS64){memcpy(a->data,call.call,sizeof(FxNativeCallFrame));a->bytes=sizeof(FxNativeCallFrame);}
     return released?FX_IO:r;
+}
+static uintptr_t platform_function(const FxPlatform *p,const char *name) {
+    if(!p || !p->bindings)return 0u;
+    for(uint32_t i=0u;i<p->count;++i) {
+        const FxNamedBinding *b=&p->bindings[i];
+        if(b->kind==FX_BIND_FUNCTION && b->abi==FX_CALL_U64_8 && same(b->name,name))return (uintptr_t)b->address;
+    }
+    return 0u;
+}
+static void *platform_allocate(void *context,uint32_t bytes) {
+    uintptr_t fn=platform_function((const FxPlatform *)context,"rtos.memory.allocate");
+    return fn?((void *(*)(uint32_t,uint32_t))fn)(bytes,0u):0;
+}
+static void platform_release(void *context,void *memory) {
+    uintptr_t fn=platform_function((const FxPlatform *)context,"rtos.memory.release");
+    if(fn)((void (*)(void *))fn)(memory);
 }
 static void *resource_allocate(void *context,uint32_t bytes) {
     uintptr_t fn=native(context,"rtos.memory.allocate");
@@ -287,9 +303,17 @@ FxResult fx_native_resource(void *context,uint32_t op,const FxNamedBinding *b,Fx
         FxModuleBus *bus=fx_native_module_bus();if(!bus)return FX_BUDGET;
         if(op==FX_RESOURCE_ATTACH){
             if(!native(o,"rtos.memory.allocate") || !native(o,"rtos.memory.release"))return FX_CAPABILITY;
-            FxResult r=fx_module_bus_init(bus,(FxIndexMemory){o,resource_allocate,resource_release});
-            if(r==FX_OK)*cookie=(uintptr_t)bus;
-            return r;
+            FxIndexMemory mem={0};
+            FxResult mr=fx_module_bus_memory(bus,&mem);
+            if(mr==FX_BUSY)return FX_BUSY;
+            if(mr!=FX_OK) {
+                if(!platform_function(o->platform,"rtos.memory.allocate") ||
+                   !platform_function(o->platform,"rtos.memory.release"))return FX_CAPABILITY;
+                FxResult r=fx_module_bus_init(bus,(FxIndexMemory){(void *)o->platform,platform_allocate,platform_release});
+                if(r!=FX_OK)return r;
+            }
+            *cookie=(uintptr_t)bus;
+            return FX_OK;
         }
         if(*cookie!=(uintptr_t)bus)return FX_STALE;
         if(op==FX_RESOURCE_DETACH && other_binding(o,b,token)){*cookie=0;return FX_OK;}
@@ -318,22 +342,25 @@ FxResult fx_native_resource(void *context,uint32_t op,const FxNamedBinding *b,Fx
     }
     if(op==FX_RESOURCE_DETACH) {
         if(other_binding(o,b,token)){*cookie=0;return FX_OK;}
+        FxResult err=FX_OK;
         if(mappings)for(uint32_t i=0u;i<s->mapping.issued;++i){Mapping *m=fx_slot_pool_at(&s->mapping,i);if(m){m->released=1u;fx_capacity_retain(&m->claim);(void)retain_object(&s->mapping,m->token,s->mappings,m->bytes);}}
         if(memory)for(uint32_t i=0u;i<s->buffer.issued;++i) {
             Buffer *buffer=fx_slot_pool_at(&s->buffer,i);
             if(buffer && !buffer->escaped) {
-                uintptr_t release=native(o,"rtos.memory.release");if(!release)return FX_CAPABILITY;
+                uintptr_t release=native(o,"rtos.memory.release");
+                if(!release){if(err==FX_OK)err=FX_CAPABILITY;continue;}
                 ((void (*)(void *))release)(buffer->address);s->buffer_bytes-=buffer->bytes;
                 fx_capacity_release(&buffer->claim,0u);
                 (void)release_object(&s->buffer,buffer->token,s->buffers,buffer->bytes);
             } else if(buffer){fx_capacity_retain(&buffer->claim);(void)retain_object(&s->buffer,buffer->token,s->buffers,buffer->bytes);}
         }
-        if(files)for(uint32_t i=0u;i<s->file.issued;++i){FxResult r=close_file(o,s,fx_slot_pool_at(&s->file,i),0);if(r!=FX_OK)return r;}
+        if(files)for(uint32_t i=0u;i<s->file.issued;++i){FxResult r=close_file(o,s,fx_slot_pool_at(&s->file,i),0);if(r!=FX_OK && err==FX_OK)err=r;}
         if(events)for(uint32_t i=0u;i<s->event.issued;++i) {
             Event *e=fx_slot_pool_at(&s->event,i);if(!e)continue;
-            if(e->escaped){e->released=1u;fx_capacity_retain(&e->claim);(void)retain_object(&s->event,e->token,s->events,0u);continue;}
-            FxResult r=event_delete(o,s,e,0);if(r!=FX_OK)return r;
+            if(e->escaped){e->released=1u;fx_capacity_retain(&e->claim);(void)retain_object(&s->event,e->token,s->events,0u);if(e->uncertain && err==FX_OK)err=FX_IO;continue;}
+            FxResult r=event_delete(o,s,e,0);if(r!=FX_OK && err==FX_OK)err=r;
         }
+        if(err!=FX_OK)return err;
         *cookie=0;return FX_OK;
     }
     if(op!=FX_RESOURCE_CALL || !q || !a || s->revoked)return FX_STATE;

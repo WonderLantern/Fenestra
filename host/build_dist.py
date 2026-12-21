@@ -12,7 +12,7 @@ import uuid
 from build_card_fenestra import build_core as build_card_core, build_port as build_card_port
 from build_card_loader import CONTROL, LOADER, build as build_loader
 from card_payload import ADDRESS, CAPACITY, PIE_MAX_BYTES
-from file_io import atomic_new, prepare_output_dir, sha
+from file_io import atomic_new, prepare_output_dir, replace_dir_atomic, sha
 from platform_profiles import (
     FENESTRA_VERSION,
     PROFILES,
@@ -277,14 +277,7 @@ def build_dist(
             flashable=False,
         )
         atomic_new(staging / 'manifest.json', (json.dumps(manifest, indent=2) + '\n').encode('utf-8'))
-        if out.exists() or out.is_symlink():
-            if not overwrite:
-                raise FileExistsError(f'output directory already exists: {out}')
-            if out.is_symlink() or out.is_file():
-                out.unlink()
-            else:
-                shutil.rmtree(out)
-        staging.rename(out)
+        replace_dir_atomic(staging, out, overwrite=overwrite)
         published = True
         return manifest
     finally:

@@ -47,6 +47,7 @@ typedef struct {
 } FxModuleBus;
 /* Zero-initialized bus; idempotent while live. No allocation until PUBLISH. */
 FxResult fx_module_bus_init(FxModuleBus *,FxIndexMemory);
+FxResult fx_module_bus_memory(FxModuleBus *,FxIndexMemory *);
 FxResult fx_module_bus_call(FxModuleBus *,FxPlatformOwner *,const FxServiceRequest *,FxServiceReply *);
 FxResult fx_module_bus_stop(FxModuleBus *,FxPlatformOwner *);
 /* Unpublished/quiescent bus only; not a module hot-unload facility. */

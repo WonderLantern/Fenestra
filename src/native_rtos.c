@@ -32,9 +32,24 @@ void fx_rtos_worker_step(FxRtos *s) {
             s->result=0; /* parser has no command exit-code contract */
         } else if(s->kind==2u) {
 #if defined(__aarch64__)
-            fx_native_aapcs64(&s->ext_call,(uintptr_t)s->address);
+            if(s->ext_call.flags&FX_NATIVE_CALL_SIMD) {
+                uint64_t cpacr;__asm__ volatile("mrs %0,cpacr_el1":"=r"(cpacr));
+                if(!(cpacr&(UINT64_C(1)<<20))) {
+                    memset(s->ext_call.result,0,sizeof(s->ext_call.result));
+                    memset(s->ext_call.vector_result,0,sizeof(s->ext_call.vector_result));
+                    s->result=0;
+                    atomic_store_explicit(&s->worker_busy,0u,memory_order_release);
+                    expected=FX_RTOS_RUNNING;
+                    (void)atomic_compare_exchange_strong_explicit(&s->phase,&expected,FX_RTOS_REVOKED,
+                        memory_order_release,memory_order_relaxed);
+                    return;
+                }
+            }
+            fx_native_aapcs64_ext(&s->ext_call,(uintptr_t)s->address,NULL,0u);
             s->result=s->ext_call.result[0];
 #else
+            memset(s->ext_call.result,0,sizeof(s->ext_call.result));
+            memset(s->ext_call.vector_result,0,sizeof(s->ext_call.vector_result));
             s->result=((uint64_t (*)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t))
                 (uintptr_t)s->address)(s->ext_call.integer[0],s->ext_call.integer[1],s->ext_call.integer[2],
                                      s->ext_call.integer[3],s->ext_call.integer[4],s->ext_call.integer[5],
@@ -291,6 +306,8 @@ uint32_t fx_rtos_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t 
         if(frame.abi!=1u || frame.bytes!=sizeof(frame) || (frame.flags&~1u) || frame.reserved ||
            frame.stack_bytes>FX_NATIVE_STACK_BYTES || (frame.stack_bytes&15u))
             return FX_PTP_ARGUMENT;
+        memset(frame.result,0,sizeof(frame.result));
+        memset(frame.vector_result,0,sizeof(frame.vector_result));
         FxPtp *p=fx_native_rtos_profile.ptp();
         if(!p || !atomic_load_explicit(&p->enabled,memory_order_acquire))return FX_PTP_CLOSED;
         s->address=address;s->ext_call=frame;

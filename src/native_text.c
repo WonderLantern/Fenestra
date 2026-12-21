@@ -54,7 +54,7 @@ FxResult fx_native_text_prepare(const FxNativeTextProfile *p, FxNativePage *page
          * the arrow beyond the value's right edge. No framebuffer pixels. */
         int32_t width=(int32_t)value_bounds[2]-row_bounds[0]-16;
         if(width>16) {
-            TextMeasure m={p,{row,object}};uint16_t empty[FX_UI_TEXT]={0};
+            TextMeasure m={p,{row,object}};uint16_t empty[FX_UI_TEXT_V2]={0};
             FxResult result=fx_text_fit_pair(ui->row_labels[index],object?ui->row_values[index]:empty,
                                             width,16,measure,&m);
             (void)((uint32_t (*)(void *))p->release_text)(row);

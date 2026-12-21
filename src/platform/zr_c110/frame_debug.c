@@ -120,10 +120,11 @@ static uint32_t request(FxFrameSample *s,const uint8_t *in,uint32_t bytes,uint8_
         uint32_t bpp=fx_ptp_get32(in+56u);
         if(!bpp)bpp=14u;
         if(bpp!=8u && bpp!=10u && bpp!=12u && bpp!=14u && bpp!=16u)return FX_PTP_ARGUMENT;
+        if((source!=1u && source!=2u) || (source==1u?count>FX_FS_MAX_PACKET || count>FX_FS_BYTES-FX_FS_HEADER:
+           (!w || !h || w>FX_FS_MAX_ROI || h>FX_FS_MAX_ROI)))return FX_PTP_ARGUMENT;
         uint32_t row_bytes=source==1u?count:(w*bpp+7u)/8u;
         /* Only fixed-buffer arithmetic remains; no source/format/lease policy. */
-        if((source!=1u && source!=2u) || (source==1u?count>FX_FS_MAX_PACKET || count>FX_FS_BYTES-FX_FS_HEADER:
-           (!w || !h || w>FX_FS_MAX_ROI || h>FX_FS_MAX_ROI || (uint64_t)row_bytes*h>FX_FS_BYTES-FX_FS_HEADER)))return FX_PTP_ARGUMENT;
+        if(source==2u && (uint64_t)row_bytes*h>FX_FS_BYTES-FX_FS_HEADER)return FX_PTP_ARGUMENT;
         uint64_t next=s->id+1u;uint32_t gen=s->generation+1u;
         memset((uint8_t *)s+sizeof(s->lock),0,sizeof(*s)-sizeof(s->lock));
         s->id=next?next:1u;s->generation=gen?gen:1u;memcpy(s->nonce,in+4u,16u);
@@ -161,9 +162,11 @@ uint32_t fx_c110_frame_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uin
         uint32_t count=fx_ptp_get32(in+52u),bpp=fx_ptp_get32(in+56u);
         if(!bpp)bpp=14u;
         if(bpp!=8u && bpp!=10u && bpp!=12u && bpp!=14u && bpp!=16u)return FX_PTP_ARGUMENT;
-        uint32_t row_bytes=source==1u?count:(w*bpp+7u)/8u;
         if((source!=1u && source!=2u) || (source==1u?count>FX_FS_MAX_PACKET || count>FX_FS_BYTES-FX_FS_HEADER:
-           (!w || !h || w>FX_FS_MAX_ROI || h>FX_FS_MAX_ROI || (uint64_t)row_bytes*h>FX_FS_BYTES-FX_FS_HEADER)))
+           (!w || !h || w>FX_FS_MAX_ROI || h>FX_FS_MAX_ROI)))
+            return FX_PTP_ARGUMENT;
+        uint32_t row_bytes=source==1u?count:(w*bpp+7u)/8u;
+        if(source==2u && (uint64_t)row_bytes*h>FX_FS_BYTES-FX_FS_HEADER)
             return FX_PTP_ARGUMENT;
     } else if((op==2u || op==4u || op==6u) && out_cap<224u) {
         return FX_PTP_ARGUMENT;

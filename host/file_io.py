@@ -101,6 +101,44 @@ def atomic_new(path: Path | str, data: bytes | bytearray | memoryview) -> None:
             os.unlink(temporary)
 
 
+def replace_dir_atomic(stage: Path | str, dest: Path | str, *, overwrite: bool = False) -> None:
+    """Publish a prepared sibling staging directory to dest without losing dest on failure.
+
+    When overwrite=True and dest already exists, moves dest into a sibling backup
+    slot before renaming stage into place. If stage.rename(dest) fails, restores
+    the original dest; if restoration itself fails, keeps the backup directory intact.
+    """
+    src = Path(stage)
+    out = Path(dest)
+    if not (out.exists() or out.is_symlink()):
+        if not overwrite and sys.platform.startswith('linux'):
+            if _linux_rename_noreplace(src, out):
+                return
+        src.rename(out)
+        return
+    if not overwrite:
+        raise FileExistsError(f'output directory already exists: {out}')
+    backup_dir = Path(tempfile.mkdtemp(prefix=f'.{out.name}.backup-', dir=out.parent))
+    backup = backup_dir / out.name
+    moved = False
+    restored = False
+    try:
+        out.rename(backup)
+        moved = True
+        src.rename(out)
+    except BaseException as exc:
+        if moved and not (out.exists() or out.is_symlink()):
+            try:
+                backup.rename(out)
+                restored = True
+            except OSError as restore_exc:
+                exc.add_note(f'backup retained at {backup} after restore failure: {restore_exc}')
+        if not moved or restored:
+            shutil.rmtree(backup_dir, ignore_errors=True)
+        raise
+    shutil.rmtree(backup_dir, ignore_errors=True)
+
+
 def prepare_output_dir(
     path: Path | str,
     *,

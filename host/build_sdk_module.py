@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from file_io import replace_dir_atomic
 from pack_module import pack
 from nor_file import parse_nor
 from target_c110 import PACKAGE_SHA256, require_module_target
@@ -186,6 +187,7 @@ def main(argv=None):
             expected_app_sha = PROFILES[args.target]['sha256']
             for idx, rel in enumerate(args.nor):
                 digest = None
+                is_multi_target = bool(args.portable)
                 if args.nor_pin:
                     raw_nor = args.nor_pin[idx].resolve(strict=True).read_bytes()
                     parsed_nor = parse_nor(raw_nor)
@@ -193,12 +195,21 @@ def main(argv=None):
                         if parsed_nor.get('version', 1) < 2 or not parsed_nor.get('targets'):
                             raise ValueError('--portable --nor-pin requires a multi-target FNOR v2 file')
                     elif parsed_nor.get('target_sha256') != expected_app_sha:
-                        targets_map = parsed_nor.get('targets') or {}
-                        if expected_app_sha not in targets_map:
+                        targets_raw = parsed_nor.get('targets') or ()
+                        if isinstance(targets_raw, dict):
+                            target_shas = {k.lower() for k in targets_raw}
+                        else:
+                            target_shas = {
+                                str(t.get('target_sha256', '')).lower()
+                                for t in targets_raw if isinstance(t, dict)
+                            }
+                        if expected_app_sha.lower() not in target_shas:
                             raise ValueError(f'--nor-pin target_sha256 does not match {args.target}')
+                    if parsed_nor.get('multi_target'):
+                        is_multi_target = True
                     digest = hashlib.sha256(raw_nor).digest()
                 nor_decls.append(dict(path=rel, sha256=digest, optional=args.nor_optional,
-                                      multi_target=bool(args.portable)))
+                                      multi_target=is_multi_target))
         data = pack(elf.read_bytes(), bytes.fromhex(identity), args.required, entry_abi=2 if args.native else 1,
                     native_stack_bytes=args.native_stack_bytes, user_stack_bytes=args.user_stack_bytes,
                     nor_decls=nor_decls, optional_capabilities=args.optional)
@@ -220,7 +231,7 @@ def main(argv=None):
         row.update(sha256=hashlib.sha256(data).hexdigest(), bytes=len(data), portable=bool(args.portable))
         (stage / row['file']).write_bytes(data)
         sources = [source, *support, *libraries, *sorted(dependencies),
-                   ROOT / 'host/build_sdk_module.py', ROOT / 'host/pack_module.py', ROOT / 'host/nor_file.py',
+                   ROOT / 'host/build_sdk_module.py', ROOT / 'host/file_io.py', ROOT / 'host/pack_module.py', ROOT / 'host/nor_file.py',
                    ROOT / 'host/target_c110.py', ROOT / 'host/module_header.py', ROOT / 'host/platform_profiles.py', ROOT / 'src/memory.c']
         source_map = {}
         for f in sources:
@@ -238,11 +249,13 @@ def main(argv=None):
         if want_manifest:
             from module_manifest import build_manifest, parse_requirement_spec
             from platform_profiles import FENESTRA_VERSION
-            manifest_nor = [
-                dict(path=d['path'], sha256=d['sha256'].hex() if d['sha256'] else None,
-                     optional=bool(d['optional']), multi_target=bool(d.get('multi_target')))
-                for d in (nor_decls or [])
-            ]
+            manifest_nor = []
+            for d in (nor_decls or []):
+                item = dict(path=d['path'], optional=bool(d['optional']),
+                            multi_target=bool(d.get('multi_target')))
+                if d['sha256']:
+                    item['sha256'] = d['sha256'].hex()
+                manifest_nor.append(item)
             manifest_doc = build_manifest(
                 package_id=args.id,
                 feature_id=args.feature_id or args.id,
@@ -265,14 +278,7 @@ def main(argv=None):
             (stage / manifest_file).write_text(json.dumps(manifest_doc, indent=2) + '\n', encoding='utf-8')
             report['manifest'] = manifest_file
         (stage / 'module.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
-        if out.exists() or out.is_symlink():
-            if not args.overwrite:
-                raise FileExistsError(f'output directory already exists: {out}')
-            if out.is_symlink() or out.is_file():
-                out.unlink()
-            else:
-                shutil.rmtree(out)
-        stage.rename(out)
+        replace_dir_atomic(stage, out, overwrite=args.overwrite)
     except BaseException:
         shutil.rmtree(stage, ignore_errors=True)
         raise

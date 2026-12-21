@@ -1,6 +1,6 @@
 #include "fenestra_text_fit.h"
 static uint32_t length(const uint16_t *s) {
-    uint32_t n=0u;while(n<FX_UI_TEXT && s[n])++n;return n;
+    uint32_t n=0u;while(n<FX_UI_TEXT_V2 && s[n])++n;return n;
 }
 static FxResult fit(uint16_t *s,int32_t limit,uint32_t column,FxTextMeasure measure,void *context) {
     if(!s[0])return FX_OK;
@@ -16,7 +16,7 @@ static FxResult fit(uint16_t *s,int32_t limit,uint32_t column,FxTextMeasure meas
             if(keep && s[keep]>=0xdc00u && s[keep]<=0xdfffu &&
                s[keep-1u]>=0xd800u && s[keep-1u]<=0xdbffu)--keep;
         }
-        if(keep+3u>=FX_UI_TEXT)continue;
+        if(keep+3u>=FX_UI_TEXT_V2)continue;
         s[keep]='.';s[keep+1u]='.';s[keep+2u]='.';s[keep+3u]=0u;
         width=measure(context,column);
         if(width<0)return FX_STATE;
@@ -25,10 +25,10 @@ static FxResult fit(uint16_t *s,int32_t limit,uint32_t column,FxTextMeasure meas
     /* Extremely narrow geometry cannot even contain an ellipsis. */
     s[0]=0u;return measure(context,column)<0?FX_STATE:FX_OK;
 }
-FxResult fx_text_fit_pair(uint16_t label[FX_UI_TEXT],uint16_t value[FX_UI_TEXT],
+FxResult fx_text_fit_pair(uint16_t label[FX_UI_TEXT_V2],uint16_t value[FX_UI_TEXT_V2],
                           int32_t width,int32_t gap,FxTextMeasure measure,void *context) {
     if(!label || !value || !measure || width<=0 || gap<0 || gap>=width ||
-       length(label)==FX_UI_TEXT || length(value)==FX_UI_TEXT)return FX_ARGUMENT;
+       length(label)==FX_UI_TEXT_V2 || length(value)==FX_UI_TEXT_V2)return FX_ARGUMENT;
     int32_t left=label[0]?measure(context,0u):0;
     int32_t right=value[0]?measure(context,1u):0;
     if(left<0 || right<0)return FX_STATE;

@@ -24,6 +24,13 @@ FxResult fx_module_bus_init(FxModuleBus *b,FxIndexMemory memory) {
     }
     unlock(b);return r;
 }
+FxResult fx_module_bus_memory(FxModuleBus *b,FxIndexMemory *out) {
+    if(!b || !out)return FX_ARGUMENT;
+    if(!lock(b))return FX_BUSY;
+    FxResult r=b->endpoints.stride?FX_OK:FX_EMPTY;
+    if(r==FX_OK)*out=b->endpoints.memory;
+    unlock(b);return r;
+}
 static int running(const FxModuleEndpoint *e){return e && e->owner && e->owner->phase==FX_OWNER_RUNNING;}
 static uint32_t hash(const char *name,uint32_t version) {
     uint32_t h=2166136261u^version;

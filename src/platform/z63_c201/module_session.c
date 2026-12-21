@@ -256,7 +256,7 @@ FxResult fx_z63_session_load(FxZ63ModuleSession *s,const char *native_path,const
     if(r==FX_OK)r=map_z63_images(&s->private_space,0u);
     if(r==FX_OK) {s->image_leaf=image_leaf(s);if(!s->image_leaf)r=FX_CAPABILITY;}
     if(r==FX_OK)r=fx_z63_space_seal(&s->private_space,&s->private_root);
-    s->exec.simd_enabled=(s->stage.loader.module.required_capabilities&FX_SDK_SIMD)?1u:0u;
+    s->exec.simd_enabled=(((s->stage.loader.module.required_capabilities|s->stage.loader.module.optional_capabilities)&caps&FX_SDK_SIMD)!=0u)?1u:0u;
     if(r==FX_OK){s->phase=STAGED;s->operation=0u;r=fx_z63_exec_call(&s->exec,s->private_root,operation);}
     if(r==FX_OK && !s->exec.diagnostics.faults)s->phase=READY;else r=fail(s,r==FX_OK?FX_INTEGRITY:r);
     s->busy=0u;return r;

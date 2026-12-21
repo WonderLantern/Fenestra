@@ -168,7 +168,9 @@ def build_manifest(
         ov_opt = ov.get('optional', False)
         if not isinstance(ov_opt, bool):
             raise ValueError(f'nor_overlays.optional must be boolean: {ov!r}')
-        ov_sha = ov.get('sha256', '')
+        ov_sha = ov.get('sha256')
+        if ov_sha is None:
+            ov_sha = ''
         if not isinstance(ov_sha, str) or (ov_sha != '' and not SHA256_RE.fullmatch(ov_sha)):
             raise ValueError(f'invalid nor_overlays.sha256: {ov!r}')
         ov_mt = ov.get('multi_target', False)
@@ -179,6 +181,8 @@ def build_manifest(
             entry['multi_target'] = True
         if ov_sha:
             entry['sha256'] = ov_sha.lower()
+        else:
+            entry.pop('sha256', None)
         norm_nor.append(entry)
     if target == 'portable':
         if entry_abi != 1:
