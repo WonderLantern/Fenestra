@@ -137,19 +137,8 @@ class LinuxFileOverlayTests(unittest.TestCase):
                 published = True
                 self.assertEqual(target.read_bytes(), original[:4] + b'RAM' + original[7:-3] + b'v2\n')
                 self.assertFalse(list(ram.iterdir()))
-                # Second consecutive --ranges hot-replace over our OWN unlinked (st_nlink==0) overlay.
-                run2 = subprocess.run(command, capture_output=True, text=True, timeout=15)
-                self.assertEqual(run2.returncode, 0, run2.stdout + run2.stderr)
-                self.assertEqual(target.read_bytes(), original[:4] + b'RAM' + original[7:-3] + b'v2\n')
-                self.assertFalse(list(ram.iterdir()))
-                self.assertEqual(ref.read_bytes(), original)
-                old.seek(0)
-                self.assertEqual(old.read(), original)
-                subprocess.run(['umount', str(target)], check=True)
-                published = False
-                self.assertEqual(target.read_bytes(), original)
-
-                # Consecutive --ranges hot-replace using FNR2 (64-bit) schema.
+                # Consecutive --ranges hot-replace using FNR2 (64-bit) schema directly over
+                # the live mounted FNR1 overlay (no umount between run and run_v2!).
                 source.write_bytes(b'RAM')
                 recipe_v2 = pack(dict(schema='fenestra.range-substitution/v2', versions=versions), root)
                 self.assertEqual(recipe_v2[:4], b'FNR2')
@@ -161,9 +150,11 @@ class LinuxFileOverlayTests(unittest.TestCase):
                           str(target), digest_v2, str(ram)]
                 run_v2 = subprocess.run(cmd_v2, capture_output=True, text=True, timeout=15)
                 self.assertEqual(run_v2.returncode, 0, run_v2.stdout + run_v2.stderr)
-                published = True
                 self.assertEqual(target.read_bytes(), original[:4] + b'RAM' + original[7:-3] + b'v2\n')
                 self.assertFalse(list(ram.iterdir()))
+                self.assertEqual(ref.read_bytes(), original)
+                old.seek(0)
+                self.assertEqual(old.read(), original)
                 subprocess.run(['umount', str(target)], check=True)
                 published = False
                 self.assertEqual(target.read_bytes(), original)

@@ -87,7 +87,7 @@ Merging onto one shared card (inserted into **slot 0 `"A:"`**, exFAT or FAT32):
 
 ```text
 FENESTRA/
-  BOOT.BIN                 # Single shared FNB3+FPI1 PIE Core (326,276 B file; 323,584 B RX / 16 MiB DDR; 587 exports)
+  BOOT.BIN                 # Single shared FNB3+FPI1 PIE Core (330,372 B file; 327,680 B RX / 16 MiB DDR; 587 exports)
   PORTS/
     P_606D61.BIN           # ZR C1.10 PIE Port (124,280 B file; 122,880 B RX / 16 MiB DDR; 81 routes; 1,944 B veneer)
     P_6380DE.BIN           # Z9 C5.32 PIE Port (95,424 B file; 94,208 B RX / 16 MiB DDR; 52 routes; 1,248 B veneer)

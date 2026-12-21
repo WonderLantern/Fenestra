@@ -60,7 +60,7 @@
     {
       "path": "docs/card-payload.md",
       "bytes": 30057,
-      "sha256": "f45ddb6f0a5fd885dfba5de52097aa794da8d985b530b6f198268603df9da04f"
+      "sha256": "9916bfb8a22ddf6fdeaa148254e987cf7257b824ff65091e2e76e75132c439a0"
     },
     {
       "path": "docs/compatibility.md",
@@ -124,8 +124,8 @@
     },
     {
       "path": "docs/validation.md",
-      "bytes": 20576,
-      "sha256": "93a626d4b966a4d3c0788f4f5086a0db501720f971080cbaf9827aa5f592d616"
+      "bytes": 20814,
+      "sha256": "76f8133e66814a474126b394e8e7580f54a337b19f8ba98ac3d799b2aa9d564b"
     },
     {
       "path": "emulation/c110_menu.ld",
@@ -2369,8 +2369,8 @@
     },
     {
       "path": "tests/test_extension_runtime.c",
-      "bytes": 10968,
-      "sha256": "51475bcecdc7de0466298c16838277361d898d499f79ce42a7f83d268986998f"
+      "bytes": 11144,
+      "sha256": "993cf5d5f2749a05cb483bf6f3a8490c500f4e96586be9571410be4137cd3b1c"
     },
     {
       "path": "tests/test_file_substitution.py",
@@ -2379,8 +2379,8 @@
     },
     {
       "path": "tests/test_linux_file_overlay.py",
-      "bytes": 15419,
-      "sha256": "f35afe78584b5de0430647aa5e352158e13d1c671c1cf393f7e9b96a95c2d236"
+      "bytes": 14885,
+      "sha256": "e5b3a4f31688177fb733604d686c1c32d306f6dbcd2df8598ceb3a6a08c71954"
     },
     {
       "path": "tests/test_loader_lifecycle.py",
@@ -2504,8 +2504,8 @@
     },
     {
       "path": "tests/test_r9_fixes.py",
-      "bytes": 42696,
-      "sha256": "070e0b32eb6ffec39f3821a63a8f9ccba5ab24e30670571f2fb4ae54a3b74a58"
+      "bytes": 50097,
+      "sha256": "2b32e86112d48f286817ddd11acda0be7908106e9f43c5750e1e4e057c3fc308"
     },
     {
       "path": "tests/test_resident_runtime.c",

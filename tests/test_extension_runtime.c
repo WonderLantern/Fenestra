@@ -6,7 +6,7 @@
 #include <stdlib.h>
 static FxExtensionDomain *domain;
 static void *allocated[1024];
-static uint32_t allocation_count;
+static uint32_t allocation_count, release_count;
 static void *allocate(void *context, uint32_t bytes) {
     (void)context;
     assert(allocation_count < 1024u);
@@ -19,6 +19,7 @@ static void release(void *context, void *p) {
     (void)context;
     if (!p)
         return;
+    ++release_count;
     for (uint32_t i = 0u; i < allocation_count; ++i) {
         if (allocated[i] == p) {
             allocated[i] = 0;
@@ -218,9 +219,11 @@ int main(void) {
     assert(device.owner == caller.owner && device.stream == stream);
     assert(fx_audio_provider(&device, &caller, FX_AUDIO_CLOSE, 0, 0u, &out) == FX_OK);
     assert(!device.owner && !device.stream && device.state == FX_AUDIO_IDLE);
+    uint32_t before_stop_releases = release_count;
     assert(fx_extensions_stop(&a) == FX_OK);
     assert(fx_provider_call(domain, &b, token, 0u, 0, 0u, &out) == FX_STALE);
     assert(fx_extensions_stop(&b) == FX_OK);
+    assert(release_count >= before_stop_releases + 2u); /* logs + timer freed on stop */
     assert(atomic_load(&stream->closed));
     assert(!atomic_load(&b.tick_subscriptions));
     free(storage);
