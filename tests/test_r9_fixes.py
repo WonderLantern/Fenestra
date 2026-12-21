@@ -330,10 +330,13 @@ int main(void) {
                             '    ' + ma_stmt + '\n    __asm__', '    (void)0;\n    __asm__', 1
                         )
                         blk = blk.replace(end_anchor, tb_stmt + '\n    ' + end_anchor, 1)
+                        self.assertEqual(blk.count(ma_stmt), 1, f'{rel} mutant lost menu_attached')
+                        self.assertEqual(blk.count(tb_stmt), 1, f'{rel} mutant lost text_bank')
                         self.assertNotEqual(blk, raw_block)
                     for src_name, content in (('blk', blk), ('te', te_body)):
-                        content = content.replace('__asm__ volatile("dmb ish":::"memory");', '(void)0;')
-                        content = content.replace('__asm__ volatile("dmb ish" ::: "memory");', '(void)0;')
+                        barrier_repl = 'fx_test_attach_barrier();' if src_name == 'blk' else '(void)0;'
+                        content = content.replace('__asm__ volatile("dmb ish":::"memory");', barrier_repl)
+                        content = content.replace('__asm__ volatile("dmb ish" ::: "memory");', barrier_repl)
                         content = content.replace('*(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT', 'g_font_root')
                         content = content.replace('*(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT', 'g_attr_root')
                         content = content.replace('FX_PORT_SETUP_DESCRIPTOR', '0x1111u')
@@ -374,6 +377,15 @@ static uint8_t g_font_arr[16];
 static State g_s;
 static Page g_p;
 static _Atomic int g_seen_null_bank, g_stop, g_fail_create;
+static _Atomic int g_reader_ready, g_sample_go, g_sampled, g_seen_attached, g_ensurer_ok;
+static void fx_test_attach_barrier(void) {{
+    if (atomic_load_explicit(&g_s.menu_attached, memory_order_acquire) &&
+        !atomic_load_explicit(&g_sampled, memory_order_acquire)) {{
+        atomic_store_explicit(&g_sample_go, 1, memory_order_release);
+        while (!atomic_load_explicit(&g_sampled, memory_order_acquire))
+            sched_yield();
+    }}
+}}
 static int32_t delay_tick(void) {{ struct timespec ts={{0,100000L}}; nanosleep(&ts,NULL); return 0; }}
 static void *map_allocate(void *c, uint32_t n) {{ (void)c; return calloc(1u, n ? n : 1u); }}
 static void map_release(void *c, void *p) {{ (void)c; free(p); }}
@@ -406,11 +418,24 @@ static int run_attach(State *s, Page *p) {{
 {te_body}
 static void *reader_fn(void *arg) {{
     (void)arg;
+    atomic_store_explicit(&g_reader_ready, 1, memory_order_release);
+    while (!atomic_load_explicit(&g_sample_go, memory_order_acquire) &&
+           !atomic_load_explicit(&g_stop, memory_order_acquire))
+        sched_yield();
+    if (atomic_load_explicit(&g_s.menu_attached, memory_order_acquire)) {{
+        atomic_store_explicit(&g_seen_attached, 1, memory_order_release);
+        if (!atomic_load_explicit(&g_s.text_bank, memory_order_acquire))
+            atomic_store_explicit(&g_seen_null_bank, 1, memory_order_release);
+    }}
+    atomic_store_explicit(&g_sampled, 1, memory_order_release);
+    return NULL;
+}}
+static void *ensurer_fn(void *arg) {{
+    (void)arg;
     while (!atomic_load_explicit(&g_stop, memory_order_acquire)) {{
         if (atomic_load_explicit(&g_s.menu_attached, memory_order_acquire)) {{
-            if (!atomic_load_explicit(&g_s.text_bank, memory_order_acquire))
-                atomic_store(&g_seen_null_bank, 1);
-            (void)text_ensure(&g_s, 32u);
+            int er = text_ensure(&g_s, 32u);
+            if (er) atomic_store_explicit(&g_ensurer_ok, 1, memory_order_release);
             break;
         }}
         sched_yield();
@@ -442,15 +467,23 @@ int main(void) {{
     }}
     atomic_store(&g_p.descriptor, 0x1111u);
     atomic_store(&g_s.menu_claiming, 1u);
-    pthread_t th;
+    pthread_t th, th_ens;
     assert(pthread_create(&th, NULL, reader_fn, NULL) == 0);
+    assert(pthread_create(&th_ens, NULL, ensurer_fn, NULL) == 0);
+    while (!atomic_load_explicit(&g_reader_ready, memory_order_acquire))
+        sched_yield();
     int rc = run_attach(&g_s, &g_p);
     assert(rc == 1);
     atomic_store_explicit(&g_stop, 1, memory_order_release);
     assert(pthread_join(th, NULL) == 0);
+    assert(pthread_join(th_ens, NULL) == 0);
+    assert(atomic_load(&g_sampled) == 1 && atomic_load(&g_seen_attached) == 1);
     assert(atomic_load(&g_s.text_bank) != NULL);
     assert(atomic_load(&g_s.text_lock) == 0u);
     if (atomic_load(&g_seen_null_bank)) return 43;
+    if ({1 if mode == 'ok' else 0} && !atomic_load(&g_ensurer_ok)) {{
+        assert(text_ensure(&g_s, 32u) != 0);
+    }}
     return 0;
 }}
 """
