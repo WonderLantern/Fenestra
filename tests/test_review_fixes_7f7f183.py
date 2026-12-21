@@ -306,7 +306,9 @@ int main(void) {
     assert(fx_resident_poll(r5) == FX_IO);
     assert(g_notify_calls == 2u);
 
-    /* Case 7: stop==1 error while owner is already FX_OWNER_QUIESCED MUST terminate without FX_BUSY livelock. */
+    /* Case 7 (F-03): stop==1 error while owner is already FX_OWNER_QUIESCED escalates to
+     * stop==2 (FX_BUSY on poll 1), delivers real notify(PANIC) + fx_service_fault() on poll 2,
+     * and terminates cleanly with FX_IO without livelock or re-notification. */
     make_pkg(6u, &dm);
     platform.module_identity[0] = 6u;
     g_mode = 0;
@@ -316,10 +318,11 @@ int main(void) {
     assert(fx_resident_start(&r6, &platform, &dm, 6u, 1u, &io, host) == FX_OK);
     assert(fx_platform_stop(fx_resident_owner(r6), 0u) == FX_OK);
     fx_resident_request_stop(r6, 0u);
-    assert(fx_resident_poll(r6) == FX_IO);
+    assert(fx_resident_poll(r6) == FX_BUSY);
     assert(fx_resident_phase(r6) == FX_RESIDENT_FAULT && fx_resident_error(r6) == FX_IO);
     assert(atomic_load(&fx_resident_owner(r6)->phase) == FX_OWNER_QUIESCED && g_notify_calls == 1u);
-    assert(fx_resident_poll(r6) == FX_IO && g_notify_calls == 1u);
+    assert(fx_resident_poll(r6) == FX_IO && g_notify_calls == 2u);
+    assert(fx_resident_poll(r6) == FX_IO && g_notify_calls == 2u);
 
     /* Case 8: Direct request_stop(1u) on RUNNING resident (without prior latch) must agree on Poll 1 and Poll 2. */
     make_pkg(7u, &dm);
