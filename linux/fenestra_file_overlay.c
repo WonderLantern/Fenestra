@@ -226,17 +226,67 @@ static int compose_ranges_loaded(const uint8_t *recipe,uint32_t recipe_bytes,
     return 0;
 }
 
-static int is_file_mountpoint(const char *path,const struct stat *st) {
-    const char *slash=strrchr(path,'/');
-    if(!slash)return 0;
-    char parent[4096];
-    size_t plen=(slash==path)?1u:(size_t)(slash-path);
-    if(plen>=sizeof(parent))return 0;
-    memcpy(parent,path,plen);
-    parent[plen]='\0';
-    struct stat pst;
-    if(lstat(parent,&pst))return 0;
-    return pst.st_dev!=st->st_dev;
+static int open_noatime_fallback(const char *path,int base_flags) {
+    int fd=open(path,base_flags|O_NOATIME);
+    if(fd<0 && errno==EPERM)fd=open(path,base_flags);
+    return fd;
+}
+
+static int unescape_mountinfo(const char *src,size_t len,char *dst,size_t cap) {
+    size_t out=0u;
+    for(size_t i=0u;i<len;++i) {
+        char ch=src[i];
+        if(ch=='\\') {
+            if(i+3u>=len)return -1;
+            unsigned a=(unsigned)(src[i+1u]-'0');
+            unsigned b=(unsigned)(src[i+2u]-'0');
+            unsigned c=(unsigned)(src[i+3u]-'0');
+            if(a>3u || b>7u || c>7u)return -1;
+            ch=(char)((a<<6)|(b<<3)|c);
+            i+=3u;
+        }
+        if(out+1u>=cap){errno=ENAMETOOLONG;return -1;}
+        dst[out++]=ch;
+    }
+    dst[out]='\0';
+    return 0;
+}
+
+static int is_file_mountpoint(int target_fd,const struct stat *st) {
+    if(st->st_nlink==0){errno=ENOENT;return -1;}
+    char fd_path[64];
+    if(proc_path(fd_path,sizeof(fd_path),target_fd,""))return -1;
+    char target_canon[4096];
+    ssize_t tlen=readlink(fd_path,target_canon,sizeof(target_canon)-1u);
+    if(tlen<0)return -1;
+    if((size_t)tlen>=sizeof(target_canon)-1u){errno=ENAMETOOLONG;return -1;}
+    target_canon[tlen]='\0';
+    FILE *mi=fopen("/proc/self/mountinfo","re");
+    if(!mi)return -1;
+    char *line=NULL;
+    size_t cap=0u;
+    ssize_t n;
+    int found=0,err=0;
+    while((n=getline(&line,&cap,mi))>=0) {
+        const char *p=line;
+        /* Skip fields 1..4 (mount_id, parent_id, dev, root) to reach field 5 (mount_point). */
+        for(int f=0;f<4;++f) {
+            const char *sp=strchr(p,' ');
+            if(!sp){err=EIO;break;}
+            p=sp+1;
+        }
+        if(err)break;
+        const char *end=strchr(p,' ');
+        if(!end){err=EIO;break;}
+        char mp[4096];
+        if(unescape_mountinfo(p,(size_t)(end-p),mp,sizeof(mp))){err=errno?errno:EIO;break;}
+        if(!strcmp(mp,target_canon)){found=1;break;}
+    }
+    if(!err && ferror(mi))err=EIO;
+    free(line);
+    if(fclose(mi) && !err)err=errno;
+    if(err){errno=err;return -1;}
+    return found;
 }
 
 int main(int argc,char **argv) {
@@ -285,12 +335,14 @@ int main(int argc,char **argv) {
     const char *step="open source";
     char root_path[64],directory_path[128]="",file_path[96]="",target_path[64],name[48]="";
     struct stat original,source_stat;
-    source=open(argv[1],O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW|O_NOATIME);
+    source=open_noatime_fallback(argv[1],O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
     if(source<0 || regular(source,&source_stat))goto cleanup;
     step="open original";
-    target=open(argv[2],O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW|O_NOATIME);
+    target=open_noatime_fallback(argv[2],O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
     if(target<0 || regular(target,&original))goto cleanup;
-    int target_mounted=is_file_mountpoint(argv[2],&original);
+    step="inspect mountinfo";
+    int target_mounted=is_file_mountpoint(target,&original);
+    if(target_mounted<0)goto cleanup;
     step="open RAM directory";
     root=open(argv[4],O_PATH|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
     if(root<0 || ram_storage(root))goto cleanup;
@@ -327,7 +379,7 @@ int main(int argc,char **argv) {
         detached=1;
         target_mounted=0;
         step="reopen underlying original";
-        int under=open(argv[2],O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW|O_NOATIME);
+        int under=open_noatime_fallback(argv[2],O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
         struct stat under_stat;
         if(under<0 || regular(under,&under_stat)) {
             if(under>=0)close(under);
@@ -361,7 +413,7 @@ int main(int argc,char **argv) {
     if(target_mounted) {
         if(umount2(argv[2],MNT_DETACH))goto cleanup;
         detached=1;
-        int under=open(argv[2],O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW|O_NOATIME);
+        int under=open_noatime_fallback(argv[2],O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
         struct stat check;
         if(under<0 || regular(under,&check) || proc_path(target_path,sizeof(target_path),under,"")) {
             if(under>=0)close(under);

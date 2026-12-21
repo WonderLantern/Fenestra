@@ -132,6 +132,59 @@ class LinuxFileOverlayTests(unittest.TestCase):
                 subprocess.run(['umount', str(target)], check=True)
                 published = False
                 self.assertEqual(target.read_bytes(), original)
+
+                # Same-st_dev bind mount (with a space in its name -> mountinfo \040 escape)
+                # + live --ranges replacement (must detach prior mount instead of stacking).
+                spaced = lower / 'build with space.prop'
+                ram_seed = ram / 'seed.prop'
+                ram_seed.write_bytes(b'seed=initial\n')
+                spaced_lower = root / 'spaced-lower'
+                spaced_lower.mkdir()
+                subprocess.run(['mount', '-t', 'ramfs', '-o', 'mode=0755', 'ramfs', str(spaced_lower)], check=True)
+                try:
+                    spaced_target = spaced_lower / 'build with space.prop'
+                    spaced_target.write_bytes(original)
+                    ram_overlay = spaced_lower / 'overlay-src.prop'
+                    ram_overlay.write_bytes(b'mode=prior\n')
+                    # First bind-mount a file from the SAME ramfs mount (same st_dev!).
+                    subprocess.run(['mount', '--bind', str(ram_overlay), str(spaced_target)], check=True)
+                    try:
+                        # Confirm st_dev really matches parent (the old heuristic returned 0 here!).
+                        self.assertEqual(os.lstat(spaced_target).st_dev, os.lstat(spaced_lower).st_dev)
+                        self.assertEqual(spaced_target.read_bytes(), b'mode=prior\n')
+                        # Live --ranges replace must detect mountinfo match, detach prior overlay,
+                        # reopen underlying `original`, and apply the range recipe cleanly.
+                        cmd_live = [str(self.binary), '--ranges', '22'*32, str(source),
+                                    str(spaced_target), digest, str(ram)]
+                        live = subprocess.run(cmd_live, capture_output=True, text=True, timeout=15)
+                        self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
+                        self.assertEqual(spaced_target.read_bytes(), original[:4] + b'RAM' + original[7:-3] + b'v2\n')
+                        # Unmounting once must reveal the true `original` (not stacked `mode=prior\n`).
+                        subprocess.run(['umount', str(spaced_target)], check=True)
+                        self.assertEqual(spaced_target.read_bytes(), original)
+                    finally:
+                        subprocess.run(['umount', '-l', str(spaced_target)], capture_output=True)
+                finally:
+                    subprocess.run(['umount', '-l', str(spaced_lower)], check=True)
+                del spaced
+
+                # Verify O_NOATIME EPERM fallback for a non-owner unprivileged process.
+                os.chmod(root, 0o755)
+                os.chmod(source, 0o644)
+                probe_target = root / 'noatime-probe.prop'
+                probe_target.write_bytes(original)
+                os.chmod(probe_target, 0o644)
+                unpriv_bin = root / 'fenestra-file-overlay'
+                shutil.copy2(self.binary, unpriv_bin)
+                os.chmod(unpriv_bin, 0o755)
+                non_owner = subprocess.run(
+                    [str(unpriv_bin), str(source), str(probe_target), digest, str(ram)],
+                    user=65534, capture_output=True, text=True, timeout=15,
+                )
+                self.assertNotEqual(non_owner.returncode, 0)
+                self.assertNotIn('open source:', non_owner.stderr)
+                self.assertNotIn('open original:', non_owner.stderr)
+                self.assertIn('create private staging directory:', non_owner.stderr)
             finally:
                 old.close()
                 if published:

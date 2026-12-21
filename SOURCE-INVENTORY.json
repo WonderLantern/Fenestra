@@ -48,8 +48,8 @@
     },
     {
       "path": "docs/api-reference.md",
-      "bytes": 14943,
-      "sha256": "f461889dd1a455c6b5e9ff64d5b8177e6721bb9b8aed117fc65d503fe32e4f50"
+      "bytes": 14864,
+      "sha256": "67f3008811607bc365d018b930c6893d49c636b0db4effe9c49b961abf6a0323"
     },
     {
       "path": "docs/architecture.md",
@@ -63,8 +63,8 @@
     },
     {
       "path": "docs/compatibility.md",
-      "bytes": 8288,
-      "sha256": "5d34b34f6229fbfcadb9186c7642d62d0363bdb645755887be5d8b0f3721b4c2"
+      "bytes": 8399,
+      "sha256": "433ac3205cf486299ec037266005f28e2dca91741f3dc9cad27792660bb2d77b"
     },
     {
       "path": "docs/debugging.md",
@@ -258,8 +258,8 @@
     },
     {
       "path": "host/export_sdk.py",
-      "bytes": 7228,
-      "sha256": "f250e091ebf3e9b2c7ca1bb90ced809394f14b2090cd0c1ca1cf1ad0b7ddf391"
+      "bytes": 7240,
+      "sha256": "721fb5fab07765a19c7bb7a661354472aeac1cc880ef423d17a00bec6e980d76"
     },
     {
       "path": "host/file_io.py",
@@ -1228,8 +1228,8 @@
     },
     {
       "path": "linux/fenestra_file_overlay.c",
-      "bytes": 16763,
-      "sha256": "92bd80dbc6243c0bf39d485cf9969549d5265a5e8e8c669eaf14d6546434d732"
+      "bytes": 18548,
+      "sha256": "4faf8a46165d6a4a7d3836162d9b44c4b3e827791aa3b90ccb110bb8fba9a720"
     },
     {
       "path": "modules/demo/module.c",
@@ -2378,8 +2378,8 @@
     },
     {
       "path": "tests/test_linux_file_overlay.py",
-      "bytes": 7271,
-      "sha256": "9b210144e9c8565f1dcbde5eaa3030ad76c18c0ec255665120958ac4150d1a56"
+      "bytes": 10792,
+      "sha256": "251b1ddb54977a28c9ae319d86c2e3095033dc11409ac96aa2cc473b8d356f90"
     },
     {
       "path": "tests/test_loader_lifecycle.py",

@@ -13,6 +13,7 @@ ROOT=Path(__file__).resolve().parents[1]
 # targets/nikon-zr.json is retained for legacy host/target_c110.py callers.
 FILES=('LICENSE','EXCEPTIONS.md','NOTICE','docs/compatibility.md',
        'src/memory.c','src/stream.c','src/audio.c','src/frame_broker.c','src/hud.c',
+       'src/sha256.c','src/overlay_ranges.c','src/capture_profile.c','src/records.c','src/video_configuration.c',
        'host/build_sdk_module.py','host/file_io.py','host/module_manifest.py','host/pack_module.py','host/nor_file.py','host/module_header.py','host/symbolize_module.py',
        'host/target_c110.py','host/platform_profiles.py','targets/nikon-zr.json')
 
@@ -36,13 +37,11 @@ PUBLIC_SDK_HEADERS=(
     'include/fenestra_document_sdk.h',
     'include/fenestra_events.h',
     'include/fenestra_events_sdk.h',
-    'include/fenestra_exfat.h',
     'include/fenestra_extensions.h',
     'include/fenestra_extensions_sdk.h',
     'include/fenestra_file_sdk.h',
     'include/fenestra_frame_broker.h',
     'include/fenestra_hud.h',
-    'include/fenestra_lzss.h',
     'include/fenestra_manifest.h',
     'include/fenestra_mapping.h',
     'include/fenestra_mapping_sdk.h',
@@ -57,7 +56,6 @@ PUBLIC_SDK_HEADERS=(
     'include/fenestra_native_hook.h',
     'include/fenestra_native_mapping.h',
     'include/fenestra_native_sdk.h',
-    'include/fenestra_nef_metadata.h',
     'include/fenestra_nor.h',
     'include/fenestra_nor_cpu.h',
     'include/fenestra_nor_file.h',
