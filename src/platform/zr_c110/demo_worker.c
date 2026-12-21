@@ -801,7 +801,7 @@ static void worker(void *argument) {
         }
 #endif
         if(atomic_load_explicit(&d->stopping,memory_order_acquire)) {
-            d->wait.armed=0u;
+            d->wait.armed=0u;d->wait.resumed=0u;d->wait.timed_out=0u;
             if(d->generic && atomic_load_explicit(&d->stopped,memory_order_acquire)) {
                 FxPlatformOwner *stopped_owner=atomic_load_explicit(&d->native.platform,memory_order_acquire);
                 park(d,loop_ticket,scene_needs_poll(stopped_owner)?1u:UINT32_MAX);
@@ -857,18 +857,21 @@ static void worker(void *argument) {
                 if(!d->stop_notified) {
                     (void)fx_service_event(&d->service,FX_EVENT_STOP,0u);
                     d->stop_notified=1u;d->stop_steps=0u;d->stop_grace_deadline=clock+200u;
+                    if(!d->user_context[34] && d->exchange)
+                        memset(&d->exchange->reply,0,sizeof(FxServiceReply));
                 }
                 if(d->stop_steps<16u && clock<d->stop_grace_deadline && !d->service.fault) {
+                    uint32_t prev_seq=d->service.last_sequence;
                     ++d->stop_steps;
                     d->operation=1u;r=private_checked(d,private_operation);
-                    if(r==FX_OK && !d->public.faults && d->exchange->request.sequence) {
+                    if(r==FX_OK && !d->public.faults && d->exchange->request.sequence && d->exchange->request.sequence!=prev_seq) {
                         FxServiceReply reply;
                         d->service.time_ms=now();
                         (void)fx_service_dispatch(&d->service,&d->exchange->request,&reply);
                         fx_ram_copy(&d->exchange->reply,&reply,sizeof(reply));
                         if((reply.result==FX_OK && d->exchange->request.operation==FX_S_LIFECYCLE &&
                             d->exchange->request.arg[0]==FX_LIFE_FINISH) ||
-                           (d->exchange->request.operation==FX_S_EVENT && reply.result==FX_EMPTY))
+                           (d->exchange->request.operation==FX_S_EVENT && reply.result==FX_EMPTY && d->service.events_count==0u))
                             d->stop_notified=2u;
                         if(d->native.close_uncertain){fx_service_fault(&d->service);fail(d,FX_CLOSE);d->stop_notified=2u;}
                         else if(d->service.fault){fail(d,FX_INTEGRITY);d->stop_notified=2u;}

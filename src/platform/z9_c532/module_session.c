@@ -281,6 +281,10 @@ FxResult fx_z9_session_invoke(FxZ9ModuleSession *s,uint32_t budget,int *result) 
     else if(r!=FX_INTERRUPTED)r=fail(s,r);
     s->busy=0u;return r;
 }
+void fx_z9_session_reset_deadline(FxZ9ModuleSession *s,uint64_t deadline_ms) {
+    if(s && !s->closed && !s->busy && s->phase==READY && s->exec.continuation[34])
+        s->deadline=deadline_ms;
+}
 int fx_z9_session_pending(const FxZ9ModuleSession *s){return s && s->exec.continuation[34]!=0;}
 FxResult fx_z9_session_close(FxZ9ModuleSession *s) {
     if(!s)return FX_ARGUMENT;

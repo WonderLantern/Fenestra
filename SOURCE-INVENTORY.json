@@ -1694,13 +1694,13 @@
     },
     {
       "path": "src/platform/z63_c201/module_session.c",
-      "bytes": 17421,
-      "sha256": "76f1d8f207f9036e90025cca53370c287f22eb772935306242b5e4b96da28580"
+      "bytes": 17620,
+      "sha256": "45c193a0c011daec32b7310491c17d4579c466c550c399f599a3b76d9cf2da27"
     },
     {
       "path": "src/platform/z63_c201/module_session.h",
-      "bytes": 2962,
-      "sha256": "42c41c1422b188a0492bb5636c9598028c861e6eda9ba258cd8c47ebab07d433"
+      "bytes": 3041,
+      "sha256": "674b53d68c9ef012ebf968356b9a1b704010a0fcebceff634ec78decb3bec7c1"
     },
     {
       "path": "src/platform/z63_c201/module_stage.c",
@@ -1714,8 +1714,8 @@
     },
     {
       "path": "src/platform/z63_c201/module_worker.c",
-      "bytes": 17640,
-      "sha256": "6770c418f755d309b8262f07d340d16b1752c6365bd4f93c4c017ae701f76290"
+      "bytes": 18281,
+      "sha256": "031b13b8caa97befb01f1fc906677dc71981b11af7e9cbbd503ed5e35327242e"
     },
     {
       "path": "src/platform/z63_c201/module_worker.h",
@@ -1844,13 +1844,13 @@
     },
     {
       "path": "src/platform/z9_c532/module_session.c",
-      "bytes": 17318,
-      "sha256": "b86ebbb35472bad6f57cf3110a033ffef0920e790fc42e50c60fb894fc493f26"
+      "bytes": 17515,
+      "sha256": "1c3f9c18d45cd967616c84ad83683e201f6e6813a43108214deaeb5178d7a874"
     },
     {
       "path": "src/platform/z9_c532/module_session.h",
-      "bytes": 2934,
-      "sha256": "a0d8d8699c533142c2f538b9cf8b87d0fcf859433a01c2edbdd145c5b9ac5fd8"
+      "bytes": 3011,
+      "sha256": "68d617f989536de753df25b20a5924f1890b31c5d49e792db932c27dd82381cb"
     },
     {
       "path": "src/platform/z9_c532/module_stage.c",
@@ -1864,8 +1864,8 @@
     },
     {
       "path": "src/platform/z9_c532/module_worker.c",
-      "bytes": 17568,
-      "sha256": "132daf0ec357ccd31f521330a3f617dd1d0706af3fbe7bb05ddc270ebad5b6dd"
+      "bytes": 18208,
+      "sha256": "ec0ec004dd7f7deef6f0287c75a80f1484bf4352140171b2998bff047d4c05ee"
     },
     {
       "path": "src/platform/z9_c532/module_worker.h",
@@ -1969,8 +1969,8 @@
     },
     {
       "path": "src/platform/zr_c110/demo_worker.c",
-      "bytes": 76972,
-      "sha256": "0c7387f8415b57e5220fa9b63afac1b801e1131a55155066b88395e66df30b33"
+      "bytes": 77288,
+      "sha256": "60e79f1e3222e8c67239b667abcd0262cb9973484c4068785683ac90dc4fb1ee"
     },
     {
       "path": "src/platform/zr_c110/display.c",

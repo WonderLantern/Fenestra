@@ -112,6 +112,7 @@ static void run(void *context) {
             continue;
         }
         if(atomic_load_explicit(&w->shutdown,memory_order_acquire)) {
+            w->wait.armed=0u;w->wait.resumed=0u;w->wait.timed_out=0u;
             uint32_t cur_phase=atomic_load_explicit(&w->phase,memory_order_acquire);
             atomic_store_explicit(&w->phase,FX_Z9_WORKER_STOPPING,memory_order_release);
             uint64_t now=clock_ms();
@@ -125,8 +126,12 @@ static void run(void *context) {
                 if(!w->stop_notified) {
                     (void)fx_service_event(&w->service,FX_EVENT_STOP,0u);
                     w->stop_notified=1u;w->stop_steps=0u;w->stop_grace_deadline=now+200u;
+                    if(fx_z9_session_pending(w->session))
+                        fx_z9_session_reset_deadline(w->session,w->stop_grace_deadline);
+                    else if(w->buffers.exchange)
+                        memset(&((FxServiceExchange *)w->buffers.exchange)->reply,0,sizeof(FxServiceReply));
                 }
-                if(w->stop_steps<16u && now<w->stop_grace_deadline) {
+                if(w->stop_steps<16u && now+1u<w->stop_grace_deadline) {
                     FxServiceModule *api=w->buffers.api;
                     FxServiceExchange *exchange=w->buffers.exchange;
                     int pending_stop=fx_z9_session_pending(w->session);
@@ -138,18 +143,22 @@ static void run(void *context) {
                         api->time_ms=now;api->exchange=exchange;api->event=FX_EVENT_STOP;
                     }
                     uint32_t rem=(uint32_t)(w->stop_grace_deadline-now);
-                    uint32_t b=z9_budget_ms(w,owner);if(b>rem)b=rem?rem:1u;
+                    uint32_t b=rem>FX_MODULE_BUDGET_MAX?FX_MODULE_BUDGET_MAX:(rem?rem:1u);
+                    uint32_t prev_seq=w->service.last_sequence;
                     int stop_res=0;r=fx_z9_session_invoke(w->session,b,&stop_res);
                     if(r==FX_OK) {
                         if(stop_res){fault_worker(w,FX_INTEGRITY);continue;}
-                        FxServiceRequest req;fx_ram_copy(&req,&exchange->request,sizeof(req));FxServiceReply rep;
-                        w->service.time_ms=now;
-                        (void)fx_service_dispatch(&w->service,&req,&rep);
-                        fx_ram_copy(&exchange->reply,&rep,sizeof(rep));
-                        if((rep.result==FX_OK && req.operation==FX_S_LIFECYCLE && req.arg[0]==FX_LIFE_FINISH) ||
-                           (req.operation==FX_S_EVENT && rep.result==FX_EMPTY))
-                            w->stop_notified=2u;
-                        if(w->service.fault){fault_worker(w,FX_INTEGRITY);continue;}
+                        FxServiceRequest req;fx_ram_copy(&req,&exchange->request,sizeof(req));
+                        if(req.sequence && req.sequence!=prev_seq) {
+                            FxServiceReply rep;
+                            w->service.time_ms=now;
+                            (void)fx_service_dispatch(&w->service,&req,&rep);
+                            fx_ram_copy(&exchange->reply,&rep,sizeof(rep));
+                            if((rep.result==FX_OK && req.operation==FX_S_LIFECYCLE && req.arg[0]==FX_LIFE_FINISH) ||
+                               (req.operation==FX_S_EVENT && rep.result==FX_EMPTY && w->service.events_count==0u))
+                                w->stop_notified=2u;
+                            if(w->service.fault){fault_worker(w,FX_INTEGRITY);continue;}
+                        }
                     } else if(r!=FX_INTERRUPTED){fault_worker(w,r);continue;}
                     if(w->stop_notified<2u){(void)fx_z9_task_delay_ticks(1u);continue;}
                 } else {
