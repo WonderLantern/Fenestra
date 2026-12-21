@@ -1,0 +1,867 @@
+"""Regression and positive-control mutant tests for the 7 fix groups (Commits A1..C)."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from _native_runner import (
+    asan_exec_prefix,
+    default_tmp_root,
+    ensure_gcc_ready,
+    ensure_tsan_ready,
+    run_cmd,
+    to_runner_path,
+    tsan_exec_prefix,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _win_tool(name: str) -> str:
+    hit = shutil.which(name)
+    if hit:
+        return hit
+    cand = Path(r'D:\mingw64\bin') / (name + ('.exe' if os.name == 'nt' else ''))
+    if cand.exists():
+        return str(cand)
+    raise unittest.SkipTest(f'{name} unavailable')
+
+
+def _build_and_run(
+    testcase: unittest.TestCase,
+    folder: Path,
+    name: str,
+    sources: list[Path],
+    *,
+    tsan: bool = False,
+    cflags: list[str] | None = None,
+    expect_fail: bool = False,
+) -> subprocess.CompletedProcess:
+    exe = folder / name
+    cmd = [
+        'gcc',
+        '-std=c11',
+        '-O2' if not tsan else '-O1',
+        '-g',
+        '-Wall',
+        '-Wextra',
+        '-Werror',
+        '-I',
+        to_runner_path(ROOT / 'include'),
+        '-I',
+        to_runner_path(ROOT / 'src'),
+    ]
+    if tsan:
+        cmd += ['-fsanitize=thread', '-pthread']
+    else:
+        cmd += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-pthread']
+    if cflags:
+        cmd += cflags
+    cmd += [to_runner_path(s) for s in sources]
+    cmd += ['-o', to_runner_path(exe)]
+    comp = run_cmd(cmd, capture_output=True, text=True, timeout=180)
+    testcase.assertEqual(comp.returncode, 0, f'compile failed for {name}:\n{comp.stdout}\n{comp.stderr}')
+    prefix = tsan_exec_prefix() if tsan else asan_exec_prefix()
+    run = run_cmd([*prefix, to_runner_path(exe)], capture_output=True, text=True, timeout=120)
+    if expect_fail:
+        testcase.assertNotEqual(run.returncode, 0, f'mutant {name} unexpectedly passed!\n{run.stdout}\n{run.stderr}')
+    else:
+        testcase.assertEqual(run.returncode, 0, f'run failed for {name}:\n{run.stdout}\n{run.stderr}')
+    return run
+
+
+class R9FixesTests(unittest.TestCase):
+    def test_high2_deferred_scene_cleanup_and_worker_poll_contracts(self) -> None:
+        ensure_gcc_ready(self)
+        harness = r"""
+#include "fenestra_native_scene.h"
+#include "fenestra_native_ui.h"
+#include "fenestra_hooks.h"
+#include "fenestra_platform_native.h"
+#include "fenestra_memory.h"
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+
+static FxHookRegistry g_hooks;
+static uint32_t g_caps = FX_SCENE_CAP_PAGE | FX_SCENE_CAP_GLOBAL | FX_SCENE_CAP_IMAGE | FX_SCENE_CAP_ALPHA;
+static uint8_t g_page_a[128];
+static void *my_alloc(uint32_t bytes, uint32_t align) { (void)align; return calloc(1u, bytes ? bytes : 1u); }
+static void my_free(void *p) { free(p); }
+FxHookRegistry *fx_native_hooks(void) { return &g_hooks; }
+void fx_native_module_fault(FxPlatformOwner *o, FxResult e) { (void)o; (void)e; }
+const FxNamedBinding *fx_platform_find(const FxPlatformOwner *o, const char *name) {
+    if (!o || !o->platform || !name) return NULL;
+    for (uint32_t i = 0u; i < o->platform->count; ++i)
+        if (strcmp(o->platform->bindings[i].name, name) == 0) return &o->platform->bindings[i];
+    return NULL;
+}
+FxResult fx_platform_retain_context(FxPlatformOwner *o, FxProviderContext *ctx) {
+    ctx->next = atomic_load(&o->provider_contexts);
+    atomic_store(&o->provider_contexts, ctx);
+    return FX_OK;
+}
+FxResult fx_ui_page_slot(FxPlatformOwner *o, uint32_t ctrl, uint32_t *slot) { (void)o; *slot = ctrl == 10u ? 0u : 1u; return FX_OK; }
+FxResult fx_ui_reference(FxPlatformOwner *o, int retain) { (void)o; (void)retain; return FX_OK; }
+FxResult fx_ui_poll_message(FxPlatformOwner *o, void *out, uint32_t cap, uint32_t *bytes) { (void)o; (void)out; (void)cap; if (bytes) *bytes = 0u; return FX_OK; }
+uint32_t fx_native_display_capabilities(void) { return g_caps; }
+uint32_t fx_native_display_global_ready(void) { return 1u; }
+uint32_t fx_native_display_is_current(const FxNativeDisplay *d) { return d && atomic_load(&d->attached); }
+void *fx_native_display_current_page(uint32_t id) { return id == 10u ? g_page_a : NULL; }
+void *fx_native_display_current_page_id(uint32_t *id_out) { if (id_out) *id_out = 10u; return g_page_a; }
+FxResult fx_native_display_attach(FxNativeDisplay *d, void *page, const FxDemoScene *s) {
+    d->page = page; d->scene = s; d->global_overlay = page ? 0u : 1u;
+    atomic_store(&d->attached, 1u);
+    return FX_OK;
+}
+FxResult fx_native_display_present(FxNativeDisplay *d, const FxDemoScene *s) { (void)d; (void)s; return FX_OK; }
+void fx_native_display_detach(FxNativeDisplay *d) { atomic_store(&d->attached, 0u); d->page = NULL; }
+FxResult fx_native_display_sync_global_order(
+    uint32_t (*collect)(void *, FxNativeDisplay **, uint32_t),
+    void (*on_evict)(void *, FxNativeDisplay *), void *ctx) {
+    (void)collect; (void)on_evict; (void)ctx; return FX_OK;
+}
+FxResult fx_platform_module_transfer(FxPlatformOwner *o, uint64_t remote, void *local, uint32_t bytes, uint32_t to_remote) {
+    (void)o;
+    if (!to_remote) memcpy(local, (const void *)(uintptr_t)remote, bytes);
+    else memcpy((void *)(uintptr_t)remote, local, bytes);
+    return FX_OK;
+}
+static FxNativeSceneBudget *find_budget(FxPlatformOwner *o) {
+    for (FxProviderContext *n = atomic_load(&o->provider_contexts); n; n = n->next)
+        if (n->name && strcmp(n->name, "camera.display.scenes") == 0) return n->context;
+    return NULL;
+}
+int main(void) {
+    FxNamedBinding bindings[] = {
+        {.name = "rtos.memory.allocate", .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .address = (uintptr_t)my_alloc},
+        {.name = "rtos.memory.release", .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .address = (uintptr_t)my_free},
+    };
+    FxPlatform plat = {.abi = 1u, .bindings = bindings, .count = 2u};
+    FxPlatformOwner owner = {0};
+    owner.owner = 1u;
+    owner.platform = &plat;
+    owner.phase = FX_OWNER_RUNNING;
+    FxNativeUi ui = {0};
+    ui.owner = &owner;
+    ui.page_base = 10u;
+    atomic_store(&owner.native_ui, (uintptr_t)&ui);
+    uint64_t cookie = 0u;
+    FxNamedBinding b = {.name = "camera.display.scenes"};
+    assert(fx_native_scene_resource(NULL, FX_RESOURCE_ATTACH, &b, &owner, 1u, &cookie, NULL, NULL) == FX_OK);
+    FxSceneCommand cmd = {FX_SCENE_CLEAR, 0u, 0u, 0u, FX_SCENE_CLEAR_TRANSPARENT, 0u};
+    FxSceneSubmission sub = {FX_SCENE_ABI, sizeof(sub), 10u, 320u, 240u, 1u, (uintptr_t)&cmd};
+    FxServiceRequest q = {0}; FxServiceReply a = {0};
+    q.arg[2] = FX_SCENE_SUBMIT; q.bytes = sizeof(sub); memcpy(q.data, &sub, sizeof(sub));
+    assert(fx_native_scene_resource(NULL, FX_RESOURCE_CALL, &b, &owner, 1u, &cookie, &q, &a) == FX_OK);
+    FxNativeSceneState *st = (FxNativeSceneState *)(uintptr_t)cookie;
+    FxNativeSceneBudget *bud = find_budget(&owner);
+    assert(bud && atomic_load(&bud->active) == st && atomic_load(&st->display.attached) == 1u);
+
+    /* Case 1: deferred detach while display.readers == 1 blocks cleanup, then completes when readers == 0. */
+    atomic_store(&st->display.readers, 1u);
+    assert(fx_native_scene_resource(NULL, FX_RESOURCE_DETACH, &b, &owner, 1u, &cookie, NULL, NULL) == FX_BUSY);
+    assert(fx_native_scene_needs_poll(&owner) == 1);
+    fx_native_scene_poll(&owner);
+    assert(atomic_load(&st->display.attached) == 1u && fx_native_scene_needs_poll(&owner) == 1);
+    atomic_store(&st->display.readers, 0u);
+    fx_native_scene_poll(&owner);
+    assert(atomic_load(&st->display.attached) == 0u && atomic_load(&bud->active) == NULL);
+    assert(fx_native_scene_needs_poll(&owner) == 0);
+
+    /* Case 2: stuck budget->active with display.attached == 0 on retired scene must also clear. */
+    st->retired = 1u;
+    atomic_store(&st->display.attached, 0u);
+    atomic_store(&bud->active, st);
+    assert(fx_native_scene_needs_poll(&owner) == 1);
+    fx_native_scene_poll(&owner);
+    int bad = (atomic_load(&bud->active) != NULL || fx_native_scene_needs_poll(&owner) != 0);
+    /* Free allocated buffers explicitly so ASan leak checker stays clean. */
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        free(st->store.scene[i].data);
+        free(st->store.scene[i].commands);
+    }
+    free(st);
+    free(bud);
+    return bad ? 42 : 0;
+}
+"""
+        scene_src = (ROOT / 'src/native_scene.c').read_text(encoding='utf-8')
+        anchor = '            atomic_load_explicit(&budget->active,memory_order_acquire)==at) &&'
+        self.assertIn(anchor, scene_src)
+        mut_scene = scene_src.replace(
+            '        if((atomic_load_explicit(&at->display.attached,memory_order_acquire) ||\n'
+            '            atomic_load_explicit(&budget->active,memory_order_acquire)==at) &&',
+            '        if(atomic_load_explicit(&at->display.attached,memory_order_acquire) &&',
+            1,
+        )
+        self.assertNotEqual(mut_scene, scene_src)
+        with tempfile.TemporaryDirectory(dir=default_tmp_root(), prefix='r9-h2-') as td:
+            folder = Path(td)
+            h_path = folder / 'h.c'
+            h_path.write_text(harness, encoding='ascii')
+            _build_and_run(self, folder, 'ok', [h_path, ROOT / 'src/native_scene.c', ROOT / 'src/scene.c', ROOT / 'src/memory.c'])
+            mut_path = folder / 'mut_scene.c'
+            mut_path.write_text(mut_scene, encoding='utf-8')
+            mut_run = _build_and_run(
+                self, folder, 'mut', [h_path, mut_path, ROOT / 'src/scene.c', ROOT / 'src/memory.c'], expect_fail=True
+            )
+            self.assertEqual(mut_run.returncode, 42)
+
+        for rel in ('src/platform/z9_c532/module_worker.c', 'src/platform/z63_c201/module_worker.c'):
+            txt = (ROOT / rel).read_text(encoding='utf-8')
+            self.assertNotIn('park(w,fx_worker_wait_ticket(&w->wait),UINT32_MAX)', txt, rel)
+            self.assertIn('fx_native_scene_poll(owner);', txt, rel)
+            self.assertIn('fx_native_scene_needs_poll(owner)?1u:UINT32_MAX', txt, rel)
+        for rel in ('src/platform/z9_c532/menu.c', 'src/platform/z63_c201/menu.c'):
+            txt = (ROOT / rel).read_text(encoding='utf-8')
+            self.assertIn('fx_native_scene_needs_poll(ro)', txt, rel)
+            self.assertIn('fx_native_scene_needs_poll(&s->services[i]->platform)', txt, rel)
+        zr_txt = (ROOT / 'src/platform/zr_c110/demo_worker.c').read_text(encoding='utf-8')
+        self.assertNotIn('park(d,loop_ticket,UINT32_MAX)', zr_txt)
+
+    def test_high3_three_port_attach_text_lock_order_tsan_and_mutant(self) -> None:
+        ensure_tsan_ready(self)
+        ports = [
+            ('zr', 'src/platform/zr_c110/menu.c', 'uint64_t expected=FX_PORT_SETUP_DESCRIPTOR;', 'return 1;'),
+            ('z9', 'src/platform/z9_c532/menu.c', 'uintptr_t expected_desc = FX_PORT_SETUP_DESCRIPTOR;', 'ensure_loader_started(s);'),
+            ('z63', 'src/platform/z63_c201/menu.c', 'uintptr_t expected_desc = FX_PORT_SETUP_DESCRIPTOR;', 'ensure_loader_started(s);'),
+        ]
+        with tempfile.TemporaryDirectory(dir=default_tmp_root(), prefix='r9-h3-') as td:
+            folder = Path(td)
+            for label, rel, cas_anchor, end_anchor in ports:
+                txt = (ROOT / rel).read_text(encoding='utf-8')
+                start_anchor = '    uint32_t tlock'
+                s_idx = txt.find(start_anchor)
+                self.assertGreater(s_idx, 0, rel)
+                e_idx = txt.find(end_anchor, s_idx)
+                self.assertGreater(e_idx, s_idx, rel)
+                raw_block = txt[s_idx:e_idx + len(end_anchor)]
+                self.assertIn(cas_anchor, raw_block, rel)
+                te_match = re.search(r'static int text_ensure\(State \*s,uint32_t required\)\s*\{.*?\n\}', txt, re.S)
+                self.assertIsNotNone(te_match, rel)
+                te_body = te_match.group(0)
+                for mode in ('ok', 'rollback', 'mut_early_attach'):
+                    blk = raw_block
+                    if mode == 'mut_early_attach':
+                        if label == 'zr':
+                            blk = blk.replace(
+                                'atomic_store_explicit(&s->text_bank,bank,memory_order_release);',
+                                'atomic_store_explicit(&s->menu_attached,1u,memory_order_release);',
+                                1,
+                            )
+                        else:
+                            blk = blk.replace(
+                                'atomic_store_explicit(&s->text_bank, bank, memory_order_release);',
+                                'atomic_store_explicit(&s->menu_attached, 1u, memory_order_release);',
+                                1,
+                            )
+                        blk = blk.replace('atomic_store_explicit(&s->menu_attached, 1u, memory_order_release);', '(void)0;', 1) if label != 'zr' else blk
+                        # Keep text_bank stored after CAS failure check in mutant.
+                        blk = blk.replace(end_anchor, 'atomic_store_explicit(&s->text_bank,bank,memory_order_release);\n    ' + end_anchor, 1)
+                        self.assertNotEqual(blk, raw_block)
+                    for src_name, content in (('blk', blk), ('te', te_body)):
+                        content = content.replace('__asm__ volatile("dmb ish":::"memory");', '(void)0;')
+                        content = content.replace('__asm__ volatile("dmb ish" ::: "memory");', '(void)0;')
+                        content = content.replace('*(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT', 'g_font_root')
+                        content = content.replace('*(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT', 'g_attr_root')
+                        content = content.replace('FX_PORT_SETUP_DESCRIPTOR', '0x1111u')
+                        content = content.replace('FX_PORT_SETUP_TEMPLATE_TEXT_ID', '0u')
+                        content = content.replace('FX_PORT_SETUP_FIRST_TEXT_ID', '0u')
+                        content = content.replace('STOCK_TEXT_COUNT', '10u').replace('STOCK_LANGUAGE_COUNT', '2u').replace('CUSTOM_TEXT_COUNT', '4u')
+                        content = content.replace('TEXT_COUNT', '4u').replace('LANGUAGES', '2u').replace('TEXT', '10u')
+                        content = content.replace('font_map', 'g_font_arr').replace('attribute_roots', 'g_attr_arr')
+                        content = content.replace('fx_retained_account(fx_shared_text_account(&s->accounting),&bank->accounted,bank->bytes);', '(void)0;')
+                        content = content.replace('FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(1u)', 'delay_tick()')
+                        content = content.replace('ensure_loader_started(s);', 'return 1;')
+                        content = content.replace('fx_c110_menu_ui_ready()', '0')
+                        content = re.sub(r'\breturn;', 'return 0;', content)
+                        if src_name == 'blk':
+                            blk = content
+                        else:
+                            te_body = content
+                    code = f"""
+#define _POSIX_C_SOURCE 200809L
+#include "fenestra_native_font.h"
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <time.h>
+
+typedef struct {{
+    _Atomic uint32_t menu_attached, menu_claiming, text_lock;
+    _Atomic(FxNativeTextBank *) text_bank;
+    struct {{ _Atomic uint32_t ready; }} accounting;
+}} State;
+typedef struct {{ _Atomic uint64_t descriptor; }} Page;
+static uintptr_t g_font_root = 0xaaaau, g_attr_root = 0xbbbbu;
+static uint8_t g_attr_page[16];
+static uintptr_t g_attr_arr[2] = {{ (uintptr_t)g_attr_page, (uintptr_t)g_attr_page }};
+static uint8_t g_font_arr[16];
+static State g_s;
+static Page g_p;
+static _Atomic int g_seen_null_bank, g_stop;
+static int32_t delay_tick(void) {{ struct timespec ts={{0,100000L}}; nanosleep(&ts,NULL); return 0; }}
+static void *map_allocate(void *c, uint32_t n) {{ (void)c; return calloc(1u, n ? n : 1u); }}
+static void map_release(void *c, void *p) {{ (void)c; free(p); }}
+FxResult fx_native_text_bank_create(FxIndexMemory m, const uint8_t *f, const uintptr_t *a,
+    uint32_t st, uint32_t la, uint32_t req, uint8_t fb, uint8_t ab, FxNativeTextBank **out) {{
+    (void)m;(void)f;(void)a;(void)st;(void)la;(void)fb;(void)ab;
+    FxNativeTextBank *b = calloc(1u, sizeof(*b));
+    b->capacity = req;
+    b->fonts = calloc(1u, 16u);
+    b->attributes = calloc(1u, 16u);
+    *out = b;
+    return FX_OK;
+}}
+FxResult fx_native_text_bank_grow(FxIndexMemory m, FxNativeTextBank *old, uint32_t req, FxNativeTextBank **out) {{
+    (void)m;
+    if (!old) {{ atomic_store(&g_seen_null_bank, 1); return FX_ARGUMENT; }}
+    if (old->capacity >= req) {{ *out = old; return FX_OK; }}
+    FxNativeTextBank *b = calloc(1u, sizeof(*b));
+    b->capacity = req; b->previous = old;
+    b->fonts = calloc(1u, 16u); b->attributes = calloc(1u, 16u);
+    *out = b;
+    return FX_OK;
+}}
+static int run_attach(State *s, Page *p) {{
+    const uint8_t *font = g_font_arr; (void)font;
+    const uintptr_t *attributes = g_attr_arr; (void)attributes;
+{blk}
+}}
+{te_body}
+static void *reader_fn(void *arg) {{
+    (void)arg;
+    while (!atomic_load_explicit(&g_stop, memory_order_acquire)) {{
+        if (atomic_load_explicit(&g_s.menu_attached, memory_order_acquire)) {{
+            if (!atomic_load_explicit(&g_s.text_bank, memory_order_acquire))
+                atomic_store(&g_seen_null_bank, 1);
+            (void)text_ensure(&g_s, 32u);
+            break;
+        }}
+    }}
+    return NULL;
+}}
+int main(void) {{
+    if ({1 if mode == 'rollback' else 0}) {{
+        atomic_store(&g_p.descriptor, 0x9999u);
+        atomic_store(&g_s.menu_claiming, 1u);
+        int rc = run_attach(&g_s, &g_p);
+        assert(rc == 0);
+        assert(atomic_load(&g_s.text_bank) == NULL);
+        assert(atomic_load(&g_s.menu_attached) == 0u);
+        assert(atomic_load(&g_s.text_lock) == 0u);
+        assert(atomic_load(&g_s.menu_claiming) == 0u);
+        assert(g_font_root == 0xaaaau && g_attr_root == 0xbbbbu);
+        return 0;
+    }}
+    atomic_store(&g_p.descriptor, 0x1111u);
+    atomic_store(&g_s.menu_claiming, 1u);
+    pthread_t th;
+    assert(pthread_create(&th, NULL, reader_fn, NULL) == 0);
+    int rc = run_attach(&g_s, &g_p);
+    assert(rc == 1);
+    atomic_store_explicit(&g_stop, 1, memory_order_release);
+    assert(pthread_join(th, NULL) == 0);
+    assert(atomic_load(&g_s.text_bank) != NULL);
+    assert(atomic_load(&g_s.text_lock) == 0u);
+    if (atomic_load(&g_seen_null_bank)) return 43;
+    return 0;
+}}
+"""
+                    c_path = folder / f'{label}_{mode}.c'
+                    c_path.write_text(code, encoding='utf-8')
+                    # Note: intentionally avoid -Wshadow since extracted snippets shadow outer locals cleanly.
+                    _build_and_run(
+                        self,
+                        folder,
+                        f'{label}_{mode}',
+                        [c_path],
+                        tsan=True,
+                        expect_fail=(mode == 'mut_early_attach'),
+                    )
+
+    def test_worker_shutdown_wait_armed_stale_reply_and_deadline_reset(self) -> None:
+        ensure_gcc_ready(self)
+        with tempfile.TemporaryDirectory(dir=default_tmp_root(), prefix='r9-a2-') as td:
+            folder = Path(td)
+            for label, prefix, wrel, srel in (
+                ('z9', 'z9', 'src/platform/z9_c532/module_worker.c', 'src/platform/z9_c532/module_session.c'),
+                ('z63', 'z63', 'src/platform/z63_c201/module_worker.c', 'src/platform/z63_c201/module_session.c'),
+            ):
+                wtxt = (ROOT / wrel).read_text(encoding='utf-8')
+                stxt = (ROOT / srel).read_text(encoding='utf-8')
+                reset_m = re.search(rf'void fx_{prefix}_session_reset_deadline\(.*?\n\}}', stxt, re.S)
+                self.assertIsNotNone(reset_m, srel)
+                start = f'        if(atomic_load_explicit(&w->shutdown,memory_order_acquire)) {{'
+                s_idx = wtxt.find(start)
+                self.assertGreater(s_idx, 0, wrel)
+                e_idx = wtxt.find('            r=fx_service_stop(&w->service);', s_idx)
+                self.assertGreater(e_idx, s_idx, wrel)
+                blk = wtxt[s_idx:e_idx]
+                for mode in ('ok_wait_armed', 'ok_pending_expired', 'mut_no_reset'):
+                    b = blk
+                    if mode == 'mut_no_reset':
+                        call = f'fx_{prefix}_session_reset_deadline(w->session,w->stop_grace_deadline);'
+                        self.assertIn(call, b)
+                        b = b.replace(call, '(void)0;', 1)
+                    code = f"""
+#include "fenestra_services.h"
+#include "fenestra_memory.h"
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <string.h>
+
+#define FX_S_LIFECYCLE 0x999u
+#define FX_LIFE_FINISH 1u
+enum {{ FX_W_ACTIVE=2, FX_W_STOPPING=3, FX_W_FAULT=4, READY=2 }};
+typedef struct {{ uint32_t armed, resumed, timed_out; }} FakeWait;
+typedef struct {{ uint64_t continuation[40]; }} FakeExec;
+typedef struct {{ FakeExec exec; uint64_t deadline; uint32_t phase, busy, closed; }} FxSess;
+typedef struct {{ void *api, *exchange; }} FakeBuf;
+typedef struct {{
+    _Atomic uint32_t phase, shutdown;
+    uint32_t stop_notified, stop_steps;
+    uint64_t stop_deadline, stop_grace_deadline;
+    FakeWait wait;
+    FxSess *session;
+    FakeBuf buffers;
+    FxServiceOwner service;
+    int faulted;
+    FxResult fault_err;
+}} Worker;
+static uint64_t g_now = 1000u;
+static int g_invoke_calls = 0, g_step_mode = 0, g_saw_zero_reply = 0;
+static uint64_t clock_ms(void) {{ return g_now; }}
+static int fx_{prefix}_session_pending(const FxSess *s) {{ return s->exec.continuation[34] != 0u; }}
+static FxResult fx_{prefix}_task_delay_ticks(uint32_t t) {{ (void)t; g_now += 5u; return FX_OK; }}
+static void fault_worker(Worker *w, FxResult r) {{ w->faulted = 1; w->fault_err = r; }}
+typedef FxSess Fx{prefix.capitalize()}ModuleSession;
+{reset_m.group(0)}
+static FxResult fx_{prefix}_session_invoke(FxSess *s, uint32_t budget, int *res) {{
+    (void)budget;
+    *res = 0;
+    ++g_invoke_calls;
+    FxServiceExchange *ex = g_invoke_calls >= 1 ? NULL : NULL; (void)ex;
+    if (!s->exec.continuation[34]) s->deadline = g_now + budget;
+    if (g_now >= s->deadline) return FX_TIMEOUT;
+    s->exec.continuation[34] = 0u;
+    return FX_OK;
+}}
+static FxResult invoke_with_ex(FxSess *s, FxServiceExchange *ex, uint32_t budget, int *res) {{
+    *res = 0;
+    ++g_invoke_calls;
+    if (g_invoke_calls == 1 && g_step_mode == 1) {{
+        /* Confirm stale reply was wiped before EL0 ran on FX_EVENT_STOP. */
+        uint8_t acc = 0u;
+        for (size_t i = 0u; i < sizeof(ex->reply); ++i) acc |= ((const uint8_t *)&ex->reply)[i];
+        g_saw_zero_reply = (acc == 0u);
+        /* Leave stale exchange->request untouched (same sequence as last_sequence!). */
+        return FX_OK;
+    }}
+    if (g_invoke_calls == 2 && g_step_mode == 1) {{
+        ex->request.sequence = 2u; ex->request.generation = 1u;
+        ex->request.operation = FX_S_EVENT; ex->request.bytes = 0u;
+        return FX_OK;
+    }}
+    if (g_invoke_calls == 3 && g_step_mode == 1) {{
+        ex->request.sequence = 3u; ex->request.generation = 1u;
+        ex->request.operation = FX_S_EVENT; ex->request.bytes = 0u;
+        return FX_OK;
+    }}
+    if (!s->exec.continuation[34]) s->deadline = g_now + budget;
+    if (g_now >= s->deadline) return FX_TIMEOUT;
+    s->exec.continuation[34] = 0u;
+    return FX_OK;
+}}
+#define FX_{prefix.upper()}_WORKER_ACTIVE FX_W_ACTIVE
+#define FX_{prefix.upper()}_WORKER_STOPPING FX_W_STOPPING
+static int step_shutdown(Worker *w) {{
+    FxResult r = FX_OK;
+    (void)r;
+    for (int iter = 0; iter < 1; ++iter) {{
+{b.replace(f'fx_{prefix}_session_invoke(w->session,b,&stop_res)', 'invoke_with_ex(w->session,exchange,b,&stop_res)')}
+        }}
+    }}
+    return 0;
+}}
+int main(void) {{
+    FxServiceModule api = {{0}};
+    FxServiceExchange ex = {{0}};
+    FxSess sess = {{0}};
+    sess.phase = READY;
+    Worker w = {{0}};
+    w.phase = FX_W_ACTIVE; w.shutdown = 1u;
+    w.session = &sess;
+    w.buffers.api = &api; w.buffers.exchange = &ex;
+    fx_service_init(&w.service, 1u, 1u, FX_SDK_CAPS, (FxServiceBackend){{0}});
+    if ({1 if mode == 'ok_wait_armed' else 0}) {{
+        g_step_mode = 1;
+        /* Simulate pre-shutdown FX_S_EVENT -> FX_EMPTY (seq=1) + armed wait leaving 0xA5 reply. */
+        FxServiceRequest r1 = {{.sequence = 1u, .generation = 1u, .operation = FX_S_EVENT}};
+        FxServiceReply rep1 = {{0}};
+        assert(fx_service_dispatch(&w.service, &r1, &rep1) == FX_EMPTY);
+        ex.request = r1;
+        memset(&ex.reply, 0xa5, sizeof(ex.reply));
+        w.wait.armed = 1u; w.wait.resumed = 1u; w.wait.timed_out = 1u;
+        step_shutdown(&w);
+        assert(w.wait.armed == 0u && w.wait.resumed == 0u && w.wait.timed_out == 0u);
+        assert(g_saw_zero_reply == 1);
+        assert(!w.faulted);
+        /* Stale seq==1 must NOT prematurely finish stop_notified while FX_EVENT_STOP is queued. */
+        assert(w.stop_notified == 1u && w.service.events_count == 1u);
+        /* Second step drains FX_EVENT_STOP (events_count -> 0), third step sees FX_EMPTY -> stop_notified == 2. */
+        step_shutdown(&w);
+        assert(w.stop_notified == 1u && w.service.events_count == 0u);
+        step_shutdown(&w);
+        assert(w.stop_notified == 2u && !w.faulted);
+    }} else {{
+        g_step_mode = 2;
+        sess.exec.continuation[34] = 1u;
+        sess.deadline = g_now - 50u; /* Stale pre-shutdown deadline! */
+        step_shutdown(&w);
+        if (w.faulted) return 44;
+        assert(sess.exec.continuation[34] == 0u);
+    }}
+    return 0;
+}}
+"""
+                    # Clean unused fx_{prefix}_session_invoke warning
+                    code = code.replace(f'static FxResult fx_{prefix}_session_invoke', f'__attribute__((unused)) static FxResult fx_{prefix}_session_invoke')
+                    c_path = folder / f'{label}_{mode}.c'
+                    c_path.write_text(code, encoding='utf-8')
+                    run = _build_and_run(
+                        self,
+                        folder,
+                        f'{label}_{mode}',
+                        [c_path, ROOT / 'src/services.c', ROOT / 'src/module.c', ROOT / 'src/sha256.c', ROOT / 'src/memory.c'],
+                        expect_fail=(mode == 'mut_no_reset'),
+                    )
+                    if mode == 'mut_no_reset':
+                        self.assertEqual(run.returncode, 44)
+
+    def test_extensions_stop_frees_logs_and_timers_under_asan_tsan(self) -> None:
+        ensure_tsan_ready(self)
+        harness = r"""
+#define _POSIX_C_SOURCE 200809L
+#include "fenestra_extensions.h"
+#include "fenestra_extension_services.h"
+#include "fenestra_memory.h"
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+
+static _Atomic uint32_t g_alloc_bytes, g_free_calls;
+typedef struct { uint64_t bytes; uint64_t pad; } Hdr;
+static void *x_alloc(void *c, uint32_t n) {
+    (void)c;
+    Hdr *h = malloc(sizeof(Hdr) + n);
+    if (!h) return NULL;
+    h->bytes = n;
+    h->pad = 0u;
+    atomic_fetch_add(&g_alloc_bytes, n);
+    return h + 1;
+}
+static void x_free(void *c, void *p) {
+    (void)c;
+    if (!p) return;
+    Hdr *h = ((Hdr *)p) - 1;
+    atomic_fetch_sub(&g_alloc_bytes, (uint32_t)h->bytes);
+    atomic_fetch_add(&g_free_calls, 1u);
+    free(h);
+}
+static _Atomic int g_stop_pulse;
+static FxPlatformOwner *g_owner;
+static void *pulse_fn(void *arg) {
+    (void)arg;
+    uint64_t t = 10u;
+    while (!atomic_load_explicit(&g_stop_pulse, memory_order_acquire)) {
+        fx_extensions_pulse(g_owner, t++);
+    }
+    return NULL;
+}
+FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) { (void)o; return NULL; }
+const FxNamedBinding *fx_platform_find(const FxPlatformOwner *o, const char *n) { (void)o; (void)n; return NULL; }
+FxResult fx_platform_module_range(FxPlatformOwner *o, uint64_t a, uint32_t b, uint32_t w) { (void)o;(void)a;(void)b;(void)w; return FX_OK; }
+FxResult fx_platform_module_transfer(FxPlatformOwner *o, uint64_t r, void *l, uint32_t b, uint32_t t) { (void)o;(void)r;(void)l;(void)b;(void)t; return FX_OK; }
+int main(void) {
+    FxIndexMemory mem = {0, x_alloc, x_free};
+    FxExtensionDomain *d = fx_extensions_create(mem, 1024u * 1024u);
+    assert(d != NULL);
+    uint32_t base_bytes = atomic_load(&g_alloc_bytes);
+    FxPlatformOwner owner = {0};
+    owner.owner = 1u; owner.generation = 1u; owner.phase = FX_OWNER_RUNNING;
+    g_owner = &owner;
+    uint64_t cookie_l = 0u, cookie_t = 0u;
+    FxNamedBinding b_log = {.name = "core.logs"};
+    FxNamedBinding b_time = {.name = "core.time"};
+    assert(fx_extensions_resource(d, FX_RESOURCE_ATTACH, &b_log, &owner, 1u, &cookie_l, NULL, NULL) == FX_OK);
+    assert(fx_extensions_resource(d, FX_RESOURCE_ATTACH, &b_time, &owner, 2u, &cookie_t, NULL, NULL) == FX_OK);
+    uint32_t after_client = atomic_load(&g_alloc_bytes);
+    assert(after_client > base_bytes);
+
+    FxServiceRequest q = {0}; FxServiceReply a = {0};
+    q.arg[2] = FX_LOG_CONFIGURE; q.arg[3] = 64u;
+    assert(fx_extensions_resource(d, FX_RESOURCE_CALL, &b_log, &owner, 1u, &cookie_l, &q, &a) == FX_OK);
+    for (int i = 0; i < 8; ++i) {
+        memset(&q, 0, sizeof(q)); memset(&a, 0, sizeof(a));
+        q.arg[2] = FX_TIME_CREATE;
+        assert(fx_extensions_resource(d, FX_RESOURCE_CALL, &b_time, &owner, 2u, &cookie_t, &q, &a) == FX_OK);
+        FxTimerRequest tr = {.token = a.value[0], .deadline_ms = 50u + (uint64_t)i, .period_ms = 10u};
+        memset(&q, 0, sizeof(q)); memset(&a, 0, sizeof(a));
+        q.arg[2] = FX_TIME_ARM; q.bytes = sizeof(tr); memcpy(q.data, &tr, sizeof(tr));
+        assert(fx_extensions_resource(d, FX_RESOURCE_CALL, &b_time, &owner, 2u, &cookie_t, &q, &a) == FX_OK);
+    }
+    assert(atomic_load(&g_alloc_bytes) > after_client);
+    assert(atomic_load(&owner.tick_subscriptions) == 1u);
+
+    pthread_t th;
+    assert(pthread_create(&th, NULL, pulse_fn, NULL) == 0);
+    FxResult sr = FX_BUSY;
+    for (int i = 0; i < 1000 && sr == FX_BUSY; ++i) sr = fx_extensions_stop(&owner);
+    assert(sr == FX_OK);
+    assert(fx_extensions_stop(&owner) == FX_OK); /* idempotent */
+    atomic_store_explicit(&g_stop_pulse, 1, memory_order_release);
+    assert(pthread_join(th, NULL) == 0);
+    assert(atomic_load(&owner.tick_subscriptions) == 0u);
+    int leaked = (atomic_load(&g_alloc_bytes) != after_client);
+    fx_extensions_pulse(&owner, 9999u);
+    x_free(NULL, (void *)(uintptr_t)atomic_load(&owner.extensions));
+    x_free(NULL, d);
+    return leaked ? 45 : 0;
+}
+"""
+        ext_txt = (ROOT / 'src/extensions.c').read_text(encoding='utf-8')
+        mut_ext = ext_txt.replace(
+            '    if (old_logs)\n        release_unlocked(d, old_logs, old_log_cap * (uint32_t)sizeof(FxLogRecord));',
+            '    (void)old_logs; (void)old_log_cap;',
+            1,
+        )
+        self.assertNotEqual(mut_ext, ext_txt)
+        with tempfile.TemporaryDirectory(dir=default_tmp_root(), prefix='r9-ext-') as td:
+            folder = Path(td)
+            h = folder / 'h.c'
+            h.write_text(harness, encoding='ascii')
+            _build_and_run(self, folder, 'ext_tsan', [h, ROOT / 'src/extensions.c', ROOT / 'src/stream.c', ROOT / 'src/memory.c'], tsan=True)
+            _build_and_run(self, folder, 'ext_asan', [h, ROOT / 'src/extensions.c', ROOT / 'src/stream.c', ROOT / 'src/memory.c'], tsan=False)
+            mp = folder / 'mut_ext.c'
+            mp.write_text(mut_ext, encoding='utf-8')
+            mr = _build_and_run(self, folder, 'ext_mut', [h, mp, ROOT / 'src/stream.c', ROOT / 'src/memory.c'], tsan=True, expect_fail=True)
+            self.assertEqual(mr.returncode, 45)
+
+    def test_native_modules_ascii_dirent_and_native_files_sfn(self) -> None:
+        ensure_gcc_ready(self)
+        nm_txt = (ROOT / 'src/native_modules.c').read_text(encoding='utf-8')
+        m = re.search(r'static FxResult next_directory\(void \*ctx,FxModuleDirectoryEntry \*out\)\s*\{.*?\n\}', nm_txt, re.S)
+        self.assertIsNotNone(m)
+        nf_txt = (ROOT / 'src/native_files.inc').read_text(encoding='utf-8')
+        sfn_idx = nf_txt.find('if (!entry.name[0]) {')
+        self.assertGreater(sfn_idx, 0)
+        sfn_blk = nf_txt[sfn_idx:nf_txt.find('memcpy(a->data', sfn_idx)]
+        harness = f"""
+#include "fenestra_services.h"
+#include "fenestra_memory.h"
+#include <assert.h>
+#include <stdint.h>
+#include <string.h>
+
+typedef struct {{ int directory; }} FxNativeModules;
+static uint8_t g_raw[0x220];
+static uintptr_t function(const FxNativeModules *m, const char *n) {{ (void)m; (void)n; return 1u; }}
+static uint32_t stub_dir_next(int32_t fd, void *buf) {{ (void)fd; memcpy(buf, g_raw, sizeof(g_raw)); return 0u; }}
+static void fx_port_translate_module_dirent(void *p) {{ (void)p; }}
+static uint32_t u32(const uint8_t *p) {{ return (uint32_t)p[0] | (uint32_t)p[1]<<8 | (uint32_t)p[2]<<16 | (uint32_t)p[3]<<24; }}
+{m.group(0).replace('((uint32_t (*)(int32_t,void *))fn)', 'stub_dir_next')}
+static void put_u16(const uint16_t *s) {{
+    memset(g_raw, 0, sizeof(g_raw));
+    for (uint32_t i = 0u; s[i]; ++i) {{ g_raw[14u+2u*i] = (uint8_t)(s[i]&0xffu); g_raw[15u+2u*i] = (uint8_t)(s[i]>>8); }}
+}}
+int main(void) {{
+    FxNativeModules mod = {{0}};
+    FxModuleDirectoryEntry out = {{0}};
+    const uint16_t ascii[] = {{'F','o','o','.','w','l','m',0}};
+    put_u16(ascii);
+    assert(next_directory(&mod, &out) == FX_OK && strcmp(out.name, "foo.wlm") == 0);
+    assert(fx_service_name(out.name, FX_MODULE_FILE_BYTES, 1) == 1);
+    const uint16_t latin1[] = {{'c','a','f',0x00e9,'.','w','l','m',0}};
+    put_u16(latin1);
+    assert(next_directory(&mod, &out) == FX_OK && out.name[0] == 0);
+    const uint16_t cjk[] = {{0x6a21,0x5757,'.','w','l','m',0}};
+    put_u16(cjk);
+    assert(next_directory(&mod, &out) == FX_OK && out.name[0] == 0);
+    memset(g_raw, 0, sizeof(g_raw)); memcpy(g_raw, "OEM\\x82\\xa0.WLM", 9);
+    assert(next_directory(&mod, &out) == FX_OK && out.name[0] == 0);
+
+    /* Test native_files.inc empty-LFN SFN fallback */
+    struct {{ uint16_t name[256]; }} entry;
+    uint8_t raw[0x220];
+    memset(&entry, 0, sizeof(entry)); memset(raw, 0, sizeof(raw)); memcpy(raw, "PHOTO.JPG", 9);
+    {{ {sfn_blk} }}
+    assert(entry.name[0] == 'P' && entry.name[8] == 'G');
+    memset(&entry, 0, sizeof(entry)); memset(raw, 0, sizeof(raw)); raw[0] = 0x82u; raw[1] = 0xa0u; raw[2] = 'A';
+    {{ {sfn_blk} }}
+    assert(entry.name[0] == 0u);
+    return 0;
+}}
+"""
+        with tempfile.TemporaryDirectory(dir=default_tmp_root(), prefix='r9-nm-') as td:
+            folder = Path(td)
+            h = folder / 'h.c'
+            h.write_text(harness, encoding='utf-8')
+            _build_and_run(self, folder, 'nm_ok', [h, ROOT / 'src/services.c', ROOT / 'src/module.c', ROOT / 'src/sha256.c', ROOT / 'src/memory.c'])
+
+    def test_native_rtos_bin_sync_icache_before_mmu_protect_aarch64(self) -> None:
+        clang = _win_tool('clang')
+        objdump = _win_tool('llvm-objdump')
+        with tempfile.TemporaryDirectory(dir=default_tmp_root(), prefix='r9-rtos-') as td:
+            obj = Path(td) / 'native_rtos.o'
+            comp = subprocess.run(
+                [clang, '-target', 'aarch64-none-elf', '-ffreestanding', '-O2', '-Wall', '-Wextra', '-Werror',
+                 '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
+                 '-c', str(ROOT / 'src/native_rtos.c'), '-o', str(obj)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(comp.returncode, 0, comp.stdout + comp.stderr)
+            dis = subprocess.run([objdump, '-d', str(obj)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(dis.returncode, 0, dis.stderr)
+            txt = dis.stdout
+            self.assertIn('dc\tcvau', txt)
+            self.assertIn('ic\tialluis', txt)
+            # In FX_RTOS_BIN_PREPARE, bin_sync_icache (dc cvau / ic ialluis) must precede mmu_protect.
+            rtos_src = (ROOT / 'src/native_rtos.c').read_text(encoding='utf-8')
+            i_sync = rtos_src.find('bin_sync_icache(b->address,b->span);')
+            i_prot = rtos_src.find('fx_native_rtos_profile.mmu_protect(b->address,b->span,attr)')
+            self.assertGreater(i_sync, 0)
+            self.assertGreater(i_prot, i_sync)
+            # Also confirm in AArch64 disassembly of bin_request: dc cvau appears before the first mmu_protect blr after it?
+            # Verify via symbol-table/disassembly line order inside bin_request / fx_rtos_request.
+            self.assertLess(txt.find('dc\tcvau'), txt.find('ic\tialluis'))
+
+    def test_three_ld_scripts_defsym_limit_order(self) -> None:
+        clang = _win_tool('clang')
+        lld = _win_tool('ld.lld')
+        with tempfile.TemporaryDirectory(dir=default_tmp_root(), prefix='r9-ld-') as td:
+            t = Path(td)
+            (t / 'big.c').write_text(
+                'const char big[0x60000] = {1};\n'
+                'void fx_c110_menu_page(void) {}\n'
+                'void fx_z9_menu_page(void) {}\n'
+                'void fx_z63_menu_page(void) {}\n',
+                encoding='ascii',
+            )
+            obj = t / 'big.o'
+            subprocess.run([clang, '-target', 'aarch64-none-elf', '-ffreestanding', '-c', str(t / 'big.c'), '-o', str(obj)], check=True)
+            for ld_rel in ('emulation/c110_menu.ld', 'emulation/z9_core.ld', 'emulation/z63_core.ld'):
+                ld_path = str(ROOT / ld_rel)
+                r_def = subprocess.run([lld, '-m', 'aarch64elf', '-T', ld_path, str(obj), '-o', str(t / 'def.elf')], capture_output=True, text=True)
+                self.assertNotEqual(r_def.returncode, 0, f'{ld_rel} failed to cap embedded build at 0x401ff000')
+                r_ok = subprocess.run(
+                    [lld, '-m', 'aarch64elf', '--defsym=__fx_code_limit=0x405a0000', '-T', ld_path, str(obj), '-o', str(t / 'ok.elf')],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(r_ok.returncode, 0, f'{ld_rel} override before -T failed: {r_ok.stderr}')
+                r_bad = subprocess.run(
+                    [lld, '-m', 'aarch64elf', '-T', ld_path, '--defsym=__fx_code_limit=0x405a0000', str(obj), '-o', str(t / 'bad.elf')],
+                    capture_output=True, text=True,
+                )
+                self.assertNotEqual(r_bad.returncode, 0, f'{ld_rel} unexpectedly accepted --defsym after -T')
+
+    def test_fnr2_64bit_over_4gib_sparse_region(self) -> None:
+        ensure_gcc_ready(self)
+        harness = r"""
+#define _GNU_SOURCE
+#define _FILE_OFFSET_BITS 64
+#include "fenestra_overlay_ranges.h"
+#include "fenestra_sha256.h"
+#include <assert.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static void put32(uint8_t *p, uint32_t v) { for (int i=0;i<4;++i) p[i]=(uint8_t)(v>>(i*8)); }
+static void put64(uint8_t *p, uint64_t v) { for (int i=0;i<8;++i) p[i]=(uint8_t)(v>>(i*8)); }
+static FxResult read_fd(void *ctx, uint64_t off, void *buf, uint32_t n, uint32_t *got) {
+    ssize_t r = pread(*(int *)ctx, buf, n, (off_t)off);
+    if (r < 0) return FX_IO;
+    *got = (uint32_t)r;
+    return FX_OK;
+}
+int main(void) {
+    /* Build an FNR2 recipe patching bytes inside a 4 KiB region at offset 5 GiB (> 4 GiB!). */
+    const uint64_t region_off = UINT64_C(5) * 1024u * 1024u * 1024u;
+    const uint64_t region_len = 4096u;
+    char tmpl[] = "/tmp/fx-fnr2-XXXXXX";
+    int fd = mkstemp(tmpl);
+    assert(fd >= 0);
+    unlink(tmpl);
+    uint8_t orig[4096];
+    memset(orig, 0x11, sizeof(orig));
+    assert(pwrite(fd, orig, sizeof(orig), (off_t)region_off) == (ssize_t)sizeof(orig));
+    uint8_t patch[8] = "FENESTRA";
+    uint8_t expected_out[4096];
+    memcpy(expected_out, orig, sizeof(orig));
+    memcpy(expected_out + 100u, patch, sizeof(patch));
+    uint8_t app[32] = {0x42}, orig_sha[32], out_sha[32];
+    fx_sha256(orig, sizeof(orig), orig_sha);
+    fx_sha256(expected_out, sizeof(expected_out), out_sha);
+
+    uint64_t total = FX_RANGE_V2_HEADER_BYTES + FX_RANGE_V2_VERSION_BYTES + FX_RANGE_V2_SEGMENT_BYTES + sizeof(patch);
+    uint8_t *rec = calloc(1u, (size_t)total);
+    assert(rec);
+    memcpy(rec, "FNR2", 4u);
+    put32(rec + 4u, 2u); put64(rec + 8u, total); put32(rec + 16u, 1u); put32(rec + 20u, 0u);
+    uint8_t *v = rec + FX_RANGE_V2_HEADER_BYTES;
+    memcpy(v, app, 32u); memcpy(v + 32u, orig_sha, 32u); memcpy(v + 64u, out_sha, 32u);
+    put64(v + 96u, region_off); put64(v + 104u, region_len);
+    uint64_t tbl = FX_RANGE_V2_HEADER_BYTES + FX_RANGE_V2_VERSION_BYTES;
+    put64(v + 112u, tbl); put32(v + 120u, 1u); put32(v + 124u, 0u); put64(v + 128u, 0u);
+    uint8_t *seg = rec + tbl;
+    put64(seg, 100u); put64(seg + 8u, 108u); put64(seg + 16u, tbl + FX_RANGE_V2_SEGMENT_BYTES);
+    memcpy(rec + tbl + FX_RANGE_V2_SEGMENT_BYTES, patch, sizeof(patch));
+
+    FxOverlayRangeRegion64 r64 = {0};
+    assert(fx_overlay_ranges_region64(rec, total, app, &r64) == FX_OK);
+    assert(r64.offset == region_off && r64.bytes == region_len);
+    FxOverlayRangeOriginal64 o64 = {.bytes = r64.bytes, .offset = r64.offset};
+    memcpy(o64.application_sha256, app, 32u);
+    FxOverlayRangeIO io = {.context = &fd, .read = read_fd};
+    FxOverlayRangeView view = {0};
+    assert(fx_overlay_ranges_init_io64(&view, rec, total, &o64, &io) == FX_OK);
+    uint8_t scratch[4096];
+    FxResult vr;
+    do { vr = fx_overlay_ranges_verify_io(&view, scratch, sizeof(scratch)); } while (vr == FX_BUSY);
+    assert(vr == FX_OK);
+    uint64_t off64 = 0u, bytes64 = 0u;
+    const uint8_t *frag = NULL;
+    assert(fx_overlay_ranges_fragment64(&view, 0u, &off64, &frag, &bytes64) == FX_OK);
+    assert(off64 == 100u && bytes64 == 8u && memcmp(frag, "FENESTRA", 8u) == 0);
+    assert(pwrite(fd, frag, (size_t)bytes64, (off_t)(r64.offset + off64)) == 8);
+    uint8_t verify[4096];
+    assert(pread(fd, verify, sizeof(verify), (off_t)region_off) == (ssize_t)sizeof(verify));
+    assert(memcmp(verify, expected_out, sizeof(verify)) == 0);
+    free(rec);
+    close(fd);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(dir=default_tmp_root(), prefix='r9-fnr2-') as td:
+            folder = Path(td)
+            h = folder / 'h.c'
+            h.write_text(harness, encoding='ascii')
+            _build_and_run(self, folder, 'fnr2_5g', [h, ROOT / 'src/overlay_ranges.c', ROOT / 'src/sha256.c', ROOT / 'src/memory.c'])
+
+
+if __name__ == '__main__':
+    unittest.main()

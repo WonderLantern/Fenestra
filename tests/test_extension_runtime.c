@@ -17,6 +17,14 @@ static void *allocate(void *context, uint32_t bytes) {
 }
 static void release(void *context, void *p) {
     (void)context;
+    if (!p)
+        return;
+    for (uint32_t i = 0u; i < allocation_count; ++i) {
+        if (allocated[i] == p) {
+            allocated[i] = 0;
+            break;
+        }
+    }
     free(p);
 }
 FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) {

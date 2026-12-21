@@ -87,11 +87,11 @@ Merging onto one shared card (inserted into **slot 0 `"A:"`**, exFAT or FAT32):
 
 ```text
 FENESTRA/
-  BOOT.BIN                 # Single shared FNB3+FPI1 PIE Core (326,272 B file; 323,584 B RX / 16 MiB DDR; 586 exports)
+  BOOT.BIN                 # Single shared FNB3+FPI1 PIE Core (326,276 B file; 323,584 B RX / 16 MiB DDR; 587 exports)
   PORTS/
-    P_606D61.BIN           # ZR C1.10 PIE Port (124,272 B file; 122,880 B RX / 16 MiB DDR; 81 routes; 1,944 B veneer)
-    P_6380DE.BIN           # Z9 C5.32 PIE Port (95,416 B file; 94,208 B RX / 16 MiB DDR; 52 routes; 1,248 B veneer)
-    P_D78E4D.BIN           # Z6III C2.01 PIE Port (95,432 B file; 94,208 B RX / 16 MiB DDR; 52 routes; 1,248 B veneer)
+    P_606D61.BIN           # ZR C1.10 PIE Port (124,280 B file; 122,880 B RX / 16 MiB DDR; 81 routes; 1,944 B veneer)
+    P_6380DE.BIN           # Z9 C5.32 PIE Port (95,424 B file; 94,208 B RX / 16 MiB DDR; 52 routes; 1,248 B veneer)
+    P_D78E4D.BIN           # Z6III C2.01 PIE Port (95,440 B file; 94,208 B RX / 16 MiB DDR; 52 routes; 1,248 B veneer)
   B_606D61.FLG             # ZR C1.10 startup flag (created at activation)
   S_606D61.0 / S_606D61.1  # ZR C1.10 dual-slot startup journal
   NVM/606D61/B_<XX>.0/.1   # ZR C1.10 Card-Backed Virtual NVM A/B CRC-32 shadow blocks

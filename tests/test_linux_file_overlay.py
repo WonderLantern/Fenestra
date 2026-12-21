@@ -149,6 +149,61 @@ class LinuxFileOverlayTests(unittest.TestCase):
                 published = False
                 self.assertEqual(target.read_bytes(), original)
 
+                # Consecutive --ranges hot-replace using FNR2 (64-bit) schema.
+                source.write_bytes(b'RAM')
+                recipe_v2 = pack(dict(schema='fenestra.range-substitution/v2', versions=versions), root)
+                self.assertEqual(recipe_v2[:4], b'FNR2')
+                source_v2 = root / 'recipe-v2'
+                source_v2.write_bytes(recipe_v2)
+                source.write_bytes(recipe)
+                digest_v2 = hashlib.sha256(recipe_v2).hexdigest()
+                cmd_v2 = [str(self.binary), '--ranges', '22'*32, str(source_v2),
+                          str(target), digest_v2, str(ram)]
+                run_v2 = subprocess.run(cmd_v2, capture_output=True, text=True, timeout=15)
+                self.assertEqual(run_v2.returncode, 0, run_v2.stdout + run_v2.stderr)
+                published = True
+                self.assertEqual(target.read_bytes(), original[:4] + b'RAM' + original[7:-3] + b'v2\n')
+                self.assertFalse(list(ram.iterdir()))
+                subprocess.run(['umount', str(target)], check=True)
+                published = False
+                self.assertEqual(target.read_bytes(), original)
+
+                # Consecutive non---ranges hot-replace must take mode/uid/gid and
+                # MS_NOEXEC from the TRUE underlying file, not from the prior overlay.
+                exec_lower = root / 'exec-lower'
+                exec_lower.mkdir()
+                subprocess.run(['mount', '-t', 'ramfs', '-o', 'mode=0755', 'ramfs', str(exec_lower)], check=True)
+                try:
+                    exec_target = exec_lower / 'tool.bin'
+                    exec_target.write_bytes(original)
+                    os.chmod(exec_target, 0o755)
+                    prior_ro = exec_lower / 'prior-ro.bin'
+                    prior_ro.write_bytes(b'mode=prior-ro\n')
+                    os.chmod(prior_ro, 0o444)
+                    subprocess.run(['mount', '--bind', str(prior_ro), str(exec_target)], check=True)
+                    subprocess.run(['mount', '-o', 'remount,bind,ro,noexec', str(exec_target)], check=True)
+                    try:
+                        self.assertEqual(os.stat(exec_target).st_mode & 0o777, 0o444)
+                        rep_exec = b'#!/bin/sh\necho ok\n'
+                        exec_src = root / 'exec-src'
+                        exec_src.write_bytes(rep_exec)
+                        rep_exec_sha = hashlib.sha256(rep_exec).hexdigest()
+                        hr = subprocess.run([str(self.binary), str(exec_src), str(exec_target), rep_exec_sha, str(ram)],
+                                            capture_output=True, text=True, timeout=15)
+                        self.assertEqual(hr.returncode, 0, hr.stdout + hr.stderr)
+                        self.assertEqual(exec_target.read_bytes(), rep_exec)
+                        self.assertEqual(os.stat(exec_target).st_mode & 0o777, 0o755)
+                        mi_lines = Path('/proc/self/mountinfo').read_text(encoding='utf-8').splitlines()
+                        exec_lines = [ln for ln in mi_lines if ln.split()[4] == str(exec_target)]
+                        self.assertEqual(len(exec_lines), 1, exec_lines)
+                        self.assertNotIn('noexec', exec_lines[0].split()[5].split(','))
+                        subprocess.run(['umount', str(exec_target)], check=True)
+                        self.assertEqual(exec_target.read_bytes(), original)
+                    finally:
+                        subprocess.run(['umount', '-l', str(exec_target)], capture_output=True)
+                finally:
+                    subprocess.run(['umount', '-l', str(exec_lower)], check=True)
+
                 # Same-st_dev bind mount (with a space in its name -> mountinfo \040 escape)
                 # + live --ranges replacement (must detach prior mount instead of stacking).
                 spaced_lower = root / 'spaced-lower'
