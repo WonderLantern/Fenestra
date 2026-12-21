@@ -2504,8 +2504,8 @@
     },
     {
       "path": "tests/test_r9_fixes.py",
-      "bytes": 42508,
-      "sha256": "362f20da614ec0aad208c6c3ba3a0cbe803fd03c4a3ee91b70c68a1efe216024"
+      "bytes": 42696,
+      "sha256": "070e0b32eb6ffec39f3821a63a8f9ccba5ab24e30670571f2fb4ae54a3b74a58"
     },
     {
       "path": "tests/test_resident_runtime.c",

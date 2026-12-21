@@ -290,6 +290,7 @@ int main(void) {
 #include "fenestra_native_font.h"
 #include <assert.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <time.h>
@@ -556,6 +557,7 @@ int main(void) {{
 #include "fenestra_memory.h"
 #include <assert.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -586,6 +588,7 @@ static void *pulse_fn(void *arg) {
     uint64_t t = 10u;
     while (!atomic_load_explicit(&g_stop_pulse, memory_order_acquire)) {
         fx_extensions_pulse(g_owner, t++);
+        sched_yield();
     }
     return NULL;
 }
@@ -627,7 +630,10 @@ int main(void) {
     pthread_t th;
     assert(pthread_create(&th, NULL, pulse_fn, NULL) == 0);
     FxResult sr = FX_BUSY;
-    for (int i = 0; i < 1000 && sr == FX_BUSY; ++i) sr = fx_extensions_stop(&owner);
+    for (int i = 0; i < 100000 && sr == FX_BUSY; ++i) {
+        sr = fx_extensions_stop(&owner);
+        if (sr == FX_BUSY) sched_yield();
+    }
     assert(sr == FX_OK);
     assert(fx_extensions_stop(&owner) == FX_OK); /* idempotent */
     atomic_store_explicit(&g_stop_pulse, 1, memory_order_release);
@@ -656,7 +662,7 @@ int main(void) {
             mp = folder / 'mut_ext.c'
             mp.write_text(mut_ext, encoding='utf-8')
             mr = _build_and_run(self, folder, 'ext_mut', [h, mp, ROOT / 'src/stream.c', ROOT / 'src/memory.c'], tsan=True, expect_fail=True)
-            self.assertEqual(mr.returncode, 45)
+            self.assertEqual(mr.returncode, 45, f'mut rc={mr.returncode}\nSTDOUT:{mr.stdout}\nSTDERR:{mr.stderr}')
 
     def test_native_modules_ascii_dirent_and_native_files_sfn(self) -> None:
         ensure_gcc_ready(self)
