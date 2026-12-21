@@ -228,7 +228,10 @@ static int compose_ranges_loaded(const uint8_t *recipe,uint32_t recipe_bytes,
 
 static int open_noatime_fallback(const char *path,int base_flags) {
     int fd=open(path,base_flags|O_NOATIME);
-    if(fd<0 && errno==EPERM)fd=open(path,base_flags);
+    if(fd<0 && errno==EPERM) {
+        fd=open(path,base_flags);
+        if(fd>=0)errno=0;
+    }
     return fd;
 }
 
@@ -237,12 +240,13 @@ static int unescape_mountinfo(const char *src,size_t len,char *dst,size_t cap) {
     for(size_t i=0u;i<len;++i) {
         char ch=src[i];
         if(ch=='\\') {
-            if(i+3u>=len)return -1;
+            if(i+3u>=len){errno=EILSEQ;return -1;}
             unsigned a=(unsigned)(src[i+1u]-'0');
             unsigned b=(unsigned)(src[i+2u]-'0');
             unsigned c=(unsigned)(src[i+3u]-'0');
-            if(a>3u || b>7u || c>7u)return -1;
+            if(a>3u || b>7u || c>7u){errno=EILSEQ;return -1;}
             ch=(char)((a<<6)|(b<<3)|c);
+            if(ch=='\0'){errno=EILSEQ;return -1;}
             i+=3u;
         }
         if(out+1u>=cap){errno=ENAMETOOLONG;return -1;}
@@ -252,19 +256,23 @@ static int unescape_mountinfo(const char *src,size_t len,char *dst,size_t cap) {
     return 0;
 }
 
-static int is_file_mountpoint(int target_fd,const struct stat *st) {
-    if(st->st_nlink==0){errno=ENOENT;return -1;}
-    char fd_path[64];
-    if(proc_path(fd_path,sizeof(fd_path),target_fd,""))return -1;
-    char target_canon[4096];
-    ssize_t tlen=readlink(fd_path,target_canon,sizeof(target_canon)-1u);
-    if(tlen<0)return -1;
-    if((size_t)tlen>=sizeof(target_canon)-1u){errno=ENAMETOOLONG;return -1;}
-    target_canon[tlen]='\0';
+static int is_file_mountpoint(const char *path,const struct stat *st) {
+    /* Resolve path via realpath() instead of readlink("/proc/self/fd/N"):
+     * after publishing and unlinking staging payload, st_nlink==0 and kernel
+     * d_path() appends " (deleted)" which breaks exact mountinfo comparison. */
+    char *target_canon=realpath(path,NULL);
+    if(!target_canon)return -1;
+    struct stat lst;
+    if(lstat(target_canon,&lst)) {
+        int saved=errno;free(target_canon);errno=saved;return -1;
+    }
+    if(lst.st_dev!=st->st_dev || lst.st_ino!=st->st_ino) {
+        free(target_canon);errno=ESTALE;return -1;
+    }
     FILE *mi=fopen("/proc/self/mountinfo","re");
-    if(!mi)return -1;
-    char *line=NULL;
-    size_t cap=0u;
+    if(!mi){int saved=errno;free(target_canon);errno=saved;return -1;}
+    char *line=NULL,*mp=NULL;
+    size_t cap=0u,mp_cap=0u;
     ssize_t n;
     int found=0,err=0;
     while((n=getline(&line,&cap,mi))>=0) {
@@ -278,12 +286,19 @@ static int is_file_mountpoint(int target_fd,const struct stat *st) {
         if(err)break;
         const char *end=strchr(p,' ');
         if(!end){err=EIO;break;}
-        char mp[4096];
-        if(unescape_mountinfo(p,(size_t)(end-p),mp,sizeof(mp))){err=errno?errno:EIO;break;}
+        size_t flen=(size_t)(end-p);
+        if(flen+1u>mp_cap) {
+            char *next=realloc(mp,flen+1u);
+            if(!next){err=errno?errno:ENOMEM;break;}
+            mp=next;mp_cap=flen+1u;
+        }
+        if(unescape_mountinfo(p,flen,mp,mp_cap)){err=errno?errno:EIO;break;}
         if(!strcmp(mp,target_canon)){found=1;break;}
     }
     if(!err && ferror(mi))err=EIO;
+    free(mp);
     free(line);
+    free(target_canon);
     if(fclose(mi) && !err)err=errno;
     if(err){errno=err;return -1;}
     return found;
@@ -341,7 +356,7 @@ int main(int argc,char **argv) {
     target=open_noatime_fallback(argv[2],O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
     if(target<0 || regular(target,&original))goto cleanup;
     step="inspect mountinfo";
-    int target_mounted=is_file_mountpoint(target,&original);
+    int target_mounted=is_file_mountpoint(argv[2],&original);
     if(target_mounted<0)goto cleanup;
     step="open RAM directory";
     root=open(argv[4],O_PATH|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
@@ -373,21 +388,26 @@ int main(int argc,char **argv) {
     payload=openat(directory,"payload",access|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
     if(payload<0)goto cleanup;
     if(ranges && target_mounted) {
-        /* Live replacement in --ranges mode: detach prior overlay and reopen the true underlying file (SL-31). */
-        step="detach prior overlay";
-        if(umount2(argv[2],MNT_DETACH))goto cleanup;
-        detached=1;
-        target_mounted=0;
-        step="reopen underlying original";
-        int under=open_noatime_fallback(argv[2],O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
-        struct stat under_stat;
-        if(under<0 || regular(under,&under_stat)) {
-            if(under>=0)close(under);
-            goto cleanup;
+        /* Live replacement in --ranges mode: detach prior overlay(s) and reopen the true underlying file (SL-31). */
+        for(int layer=0;target_mounted>0;++layer) {
+            if(layer>=64){errno=ELOOP;goto cleanup;}
+            step="detach prior overlay";
+            if(umount2(argv[2],MNT_DETACH))goto cleanup;
+            detached=1;
+            step="reopen underlying original";
+            int under=open_noatime_fallback(argv[2],O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
+            struct stat under_stat;
+            if(under<0 || regular(under,&under_stat)) {
+                if(under>=0)close(under);
+                goto cleanup;
+            }
+            close(target);
+            target=under;
+            original=under_stat;
+            step="inspect mountinfo";
+            target_mounted=is_file_mountpoint(argv[2],&original);
+            if(target_mounted<0)goto cleanup;
         }
-        close(target);
-        target=under;
-        original=under_stat;
     }
     step="copy and verify replacement";
     if(ranges) {
@@ -411,16 +431,21 @@ int main(int argc,char **argv) {
     if(mount(NULL,file_path,NULL,flags,NULL))goto cleanup;
     step="publish RAM snapshot";
     if(target_mounted) {
-        if(umount2(argv[2],MNT_DETACH))goto cleanup;
-        detached=1;
-        int under=open_noatime_fallback(argv[2],O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
-        struct stat check;
-        if(under<0 || regular(under,&check) || proc_path(target_path,sizeof(target_path),under,"")) {
-            if(under>=0)close(under);
-            goto cleanup;
+        for(int layer=0;target_mounted>0;++layer) {
+            if(layer>=64){errno=ELOOP;goto cleanup;}
+            if(umount2(argv[2],MNT_DETACH))goto cleanup;
+            detached=1;
+            int under=open_noatime_fallback(argv[2],O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
+            struct stat check;
+            if(under<0 || regular(under,&check) || proc_path(target_path,sizeof(target_path),under,"")) {
+                if(under>=0)close(under);
+                goto cleanup;
+            }
+            close(target);
+            target=under;
+            target_mounted=is_file_mountpoint(argv[2],&check);
+            if(target_mounted<0)goto cleanup;
         }
-        close(target);
-        target=under;
     }
     if(mount(file_path,target_path,NULL,MS_MOVE,NULL))goto cleanup;
     file_mounted=0;

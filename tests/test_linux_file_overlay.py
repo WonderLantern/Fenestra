@@ -82,8 +82,21 @@ class LinuxFileOverlayTests(unittest.TestCase):
                 bad = subprocess.run([str(self.binary), str(source), str(target), '00'*32, str(ram)],
                                      capture_output=True, text=True, timeout=15)
                 self.assertNotEqual(bad.returncode, 0)
+                self.assertIn('copy and verify replacement: Bad message', bad.stderr)
                 self.assertEqual(target.read_bytes(), replacement)
                 self.assertEqual(sorted(p.name for p in ram.iterdir()), before)
+
+                # Consecutive hot-replace over our OWN previously published (unlinked payload,
+                # st_nlink==0) overlay! Must succeed cleanly and unmount once back to `original`.
+                rep2 = b'mode=card-v2\n'
+                source.write_bytes(rep2)
+                rep2_digest = hashlib.sha256(rep2).hexdigest()
+                hot = subprocess.run([str(self.binary), str(source), str(target), rep2_digest, str(ram)],
+                                     capture_output=True, text=True, timeout=15)
+                self.assertEqual(hot.returncode, 0, hot.stdout + hot.stderr)
+                self.assertEqual(target.read_bytes(), rep2)
+                self.assertFalse(list(ram.iterdir()))
+
                 subprocess.run(['umount', str(target)], check=True)
                 published = False
                 self.assertEqual(target.read_bytes(), original)
@@ -126,6 +139,11 @@ class LinuxFileOverlayTests(unittest.TestCase):
                 published = True
                 self.assertEqual(target.read_bytes(), original[:4] + b'RAM' + original[7:-3] + b'v2\n')
                 self.assertFalse(list(ram.iterdir()))
+                # Second consecutive --ranges hot-replace over our OWN unlinked (st_nlink==0) overlay.
+                run2 = subprocess.run(command, capture_output=True, text=True, timeout=15)
+                self.assertEqual(run2.returncode, 0, run2.stdout + run2.stderr)
+                self.assertEqual(target.read_bytes(), original[:4] + b'RAM' + original[7:-3] + b'v2\n')
+                self.assertFalse(list(ram.iterdir()))
                 self.assertEqual(ref.read_bytes(), original)
                 old.seek(0)
                 self.assertEqual(old.read(), original)
@@ -135,9 +153,6 @@ class LinuxFileOverlayTests(unittest.TestCase):
 
                 # Same-st_dev bind mount (with a space in its name -> mountinfo \040 escape)
                 # + live --ranges replacement (must detach prior mount instead of stacking).
-                spaced = lower / 'build with space.prop'
-                ram_seed = ram / 'seed.prop'
-                ram_seed.write_bytes(b'seed=initial\n')
                 spaced_lower = root / 'spaced-lower'
                 spaced_lower.mkdir()
                 subprocess.run(['mount', '-t', 'ramfs', '-o', 'mode=0755', 'ramfs', str(spaced_lower)], check=True)
@@ -166,7 +181,6 @@ class LinuxFileOverlayTests(unittest.TestCase):
                         subprocess.run(['umount', '-l', str(spaced_target)], capture_output=True)
                 finally:
                     subprocess.run(['umount', '-l', str(spaced_lower)], check=True)
-                del spaced
 
                 # Verify O_NOATIME EPERM fallback for a non-owner unprivileged process.
                 os.chmod(root, 0o755)
