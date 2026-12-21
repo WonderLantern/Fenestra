@@ -38,8 +38,8 @@
 
 _Static_assert(FX_RESIDENT_FAULT <= FX_RES_PHASE_MASK, "resident phase fits in 3 bits");
 
-static inline uint64_t pack_ctrl(uint32_t ph, uint32_t stop, uint32_t notif, uint32_t torn,
-                                 uint64_t flags, uint32_t err) {
+static uint64_t pack_ctrl(uint32_t ph, uint32_t stop, uint32_t notif, uint32_t torn,
+                          uint64_t flags, uint32_t err) {
     return ((uint64_t)err << FX_RES_ERR_SHIFT) | (flags & FX_RES_FLAGS_MASK) |
            ((uint64_t)(torn & FX_RES_LVL_MASK) << FX_RES_TORN_SHIFT) |
            ((uint64_t)(notif & FX_RES_LVL_MASK) << FX_RES_NOTIF_SHIFT) |
@@ -51,7 +51,7 @@ static inline uint32_t ctrl_stop(uint64_t c) { return (uint32_t)((c >> FX_RES_ST
 static inline uint32_t ctrl_notif(uint64_t c) { return (uint32_t)((c >> FX_RES_NOTIF_SHIFT) & FX_RES_LVL_MASK); }
 static inline uint32_t ctrl_torn(uint64_t c) { return (uint32_t)((c >> FX_RES_TORN_SHIFT) & FX_RES_LVL_MASK); }
 static inline uint32_t ctrl_error(uint64_t c) { return (uint32_t)(c >> FX_RES_ERR_SHIFT); }
-static inline uint32_t ctrl_need(uint64_t c) {
+static uint32_t ctrl_need(uint64_t c) {
     uint32_t ph = ctrl_phase(c);
     uint32_t s = ctrl_stop(c);
     if (ph == FX_RESIDENT_FAULT || s >= 2u)
@@ -59,6 +59,19 @@ static inline uint32_t ctrl_need(uint64_t c) {
     if (ph == FX_RESIDENT_STOPPING && s == 0u)
         return 1u;
     return s;
+}
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static int ctrl_cas(_Atomic uint64_t *ctrl, uint64_t *cur, uint64_t next) {
+    return atomic_compare_exchange_weak_explicit(ctrl, cur, next,
+                                                 memory_order_acq_rel, memory_order_acquire);
+}
+static uint64_t ctrl_load(_Atomic uint64_t *ctrl) {
+    return atomic_load_explicit(ctrl, memory_order_acquire);
+}
+static inline uint64_t ctrl_set_lvl(uint64_t cur, uint32_t shift, uint32_t val) {
+    return (cur & ~((uint64_t)FX_RES_LVL_MASK << shift)) | ((uint64_t)(val & FX_RES_LVL_MASK) << shift);
 }
 /* FX_RESIDENT_CTRL_END */
 
@@ -79,7 +92,7 @@ struct FxResident {
     uint32_t pulse_valid;
 };
 
-static inline FxResult poll_status(uint64_t c, FxResult step_res) {
+static FxResult poll_status(uint64_t c, FxResult step_res) {
     uint32_t ph = ctrl_phase(c);
     if (ph == FX_RESIDENT_STOPPED)
         return FX_OK;
@@ -93,16 +106,30 @@ static inline FxResult poll_status(uint64_t c, FxResult step_res) {
     return need == 0u ? FX_OK : FX_BUSY;
 }
 
+static FxResult poll_fast(uint64_t c, int *advance) {
+    uint32_t ph = ctrl_phase(c);
+    *advance = 0;
+    if (ph == FX_RESIDENT_EMPTY || ph == FX_RESIDENT_LOADING)
+        return FX_BUSY;
+    if (ph == FX_RESIDENT_STOPPED)
+        return FX_OK;
+    if (!ctrl_need(c))
+        return FX_OK;
+    if (ph == FX_RESIDENT_FAULT && ctrl_stop(c) >= 2u &&
+        ctrl_notif(c) >= 2u && ctrl_torn(c) >= 2u && ctrl_error(c) != 0u)
+        return (FxResult)ctrl_error(c);
+    *advance = 1;
+    return FX_BUSY;
+}
+
 static void ctrl_bump_level(FxResident *r, uint32_t shift, uint32_t level) {
-    uint64_t cur = atomic_load_explicit(&r->ctrl, memory_order_acquire);
+    uint64_t cur = ctrl_load(&r->ctrl);
     for (;;) {
         uint32_t ph = ctrl_phase(cur);
         uint32_t have = (uint32_t)((cur >> shift) & FX_RES_LVL_MASK);
         if (ph == FX_RESIDENT_EMPTY || ph == FX_RESIDENT_STOPPED || have >= level)
             return;
-        uint64_t next = (cur & ~((uint64_t)FX_RES_LVL_MASK << shift)) | ((uint64_t)(level & FX_RES_LVL_MASK) << shift);
-        if (atomic_compare_exchange_weak_explicit(&r->ctrl, &cur, next,
-                                                  memory_order_acq_rel, memory_order_acquire))
+        if (ctrl_cas(&r->ctrl, &cur, ctrl_set_lvl(cur, shift, level)))
             return;
     }
 }
@@ -118,34 +145,33 @@ static uint32_t wait_owner_first_error(const FxPlatformOwner *owner) {
     return first;
 }
 
+static uint32_t owner_fault_err(const FxPlatformOwner *owner) {
+    if (atomic_load_explicit(&owner->phase, memory_order_acquire) != FX_OWNER_FAULT)
+        return 0u;
+    return wait_owner_first_error(owner);
+}
+
+static void emit_on_fault(FxResident *r, FxResult err, void (*on_fault)(FxPlatformOwner *, FxResult)) {
+    if (on_fault && !(atomic_fetch_or_explicit(&r->ctrl, FX_RES_FAULT_SENT, memory_order_acq_rel) & FX_RES_FAULT_SENT))
+        on_fault(&r->owner, err);
+}
+
 static FxResult record_fault_ctrl(FxResident *r, FxResult error, uint64_t detail,
                                   int force_quiesced, int promote_loading, int *did_transition) {
     if (error == FX_OK)
         error = FX_STATE;
-    uint64_t cur = atomic_load_explicit(&r->ctrl, memory_order_acquire);
+    uint64_t cur = ctrl_load(&r->ctrl);
     for (;;) {
         uint32_t ph = ctrl_phase(cur);
         uint32_t cur_err = ctrl_error(cur);
         if (ph == FX_RESIDENT_EMPTY || ph == FX_RESIDENT_STOPPED)
             return FX_STATE;
+        uint32_t next_ph = (ph == FX_RESIDENT_LOADING && !promote_loading) ? FX_RESIDENT_LOADING : FX_RESIDENT_FAULT;
         if (cur_err != 0u) {
-            if (ph == FX_RESIDENT_LOADING && !promote_loading) {
-                if (ctrl_stop(cur) < 2u) {
-                    uint64_t next = pack_ctrl(FX_RESIDENT_LOADING, 2u, ctrl_notif(cur), ctrl_torn(cur),
-                                              cur & FX_RES_FLAGS_MASK, cur_err);
-                    if (!atomic_compare_exchange_weak_explicit(&r->ctrl, &cur, next,
-                                                              memory_order_acq_rel, memory_order_acquire))
-                        continue;
-                }
-                return (FxResult)cur_err;
-            }
-            if (ph != FX_RESIDENT_FAULT || ctrl_stop(cur) < 2u) {
-                uint64_t next = pack_ctrl(FX_RESIDENT_FAULT, 2u, ctrl_notif(cur), ctrl_torn(cur),
-                                          cur & FX_RES_FLAGS_MASK, cur_err);
-                if (!atomic_compare_exchange_weak_explicit(&r->ctrl, &cur, next,
-                                                          memory_order_acq_rel, memory_order_acquire))
+            if (ph != next_ph || ctrl_stop(cur) < 2u) {
+                if (!ctrl_cas(&r->ctrl, &cur, ctrl_set_lvl((cur & ~FX_RES_PHASE_MASK) | next_ph, FX_RES_STOP_SHIFT, 2u)))
                     continue;
-                if (did_transition && ph == FX_RESIDENT_LOADING)
+                if (did_transition && ph == FX_RESIDENT_LOADING && next_ph == FX_RESIDENT_FAULT)
                     *did_transition = 1;
             }
             return (FxResult)cur_err;
@@ -154,25 +180,21 @@ static FxResult record_fault_ctrl(FxResident *r, FxResult error, uint64_t detail
         if (owner_phase == FX_OWNER_QUIESCED && !force_quiesced)
             return FX_STATE;
         FxResult chosen = error;
+        uint32_t first = 0u;
         if (owner_phase != FX_OWNER_QUIESCED) {
             int latched = fx_owner_latch_fault(&r->owner, error);
             if (!latched && !force_quiesced)
                 return FX_STATE;
-            if (latched == 2) {
-                uint32_t first = wait_owner_first_error(&r->owner);
-                if (first)
-                    chosen = (FxResult)first;
-            }
+            if (latched == 2)
+                first = wait_owner_first_error(&r->owner);
         } else {
-            uint32_t first = atomic_load_explicit(&r->owner.first_error, memory_order_acquire);
-            if (first)
-                chosen = (FxResult)first;
+            first = atomic_load_explicit(&r->owner.first_error, memory_order_acquire);
         }
-        uint32_t next_ph = (ph == FX_RESIDENT_LOADING && !promote_loading) ? FX_RESIDENT_LOADING : FX_RESIDENT_FAULT;
+        if (first)
+            chosen = (FxResult)first;
         uint64_t next = pack_ctrl(next_ph, 2u, ctrl_notif(cur), ctrl_torn(cur),
                                   cur & FX_RES_FLAGS_MASK, (uint32_t)chosen);
-        if (atomic_compare_exchange_weak_explicit(&r->ctrl, &cur, next,
-                                                  memory_order_acq_rel, memory_order_acquire)) {
+        if (ctrl_cas(&r->ctrl, &cur, next)) {
             atomic_store_explicit(&r->detail, detail, memory_order_release);
             atomic_fetch_or_explicit(&r->ctrl, FX_RES_DETAIL_READY, memory_order_release);
             if (did_transition && next_ph == FX_RESIDENT_FAULT)
@@ -416,14 +438,13 @@ FxResult fx_resident_start(FxResident **out, const FxPlatform *platform, const F
         return fail_start(r, err, 0u);
     }
     r->owner.kind = r->exports.purpose;
-    uint64_t cur = atomic_load_explicit(&r->ctrl, memory_order_acquire);
+    uint64_t cur = ctrl_load(&r->ctrl);
     for (;;) {
         if (ctrl_phase(cur) != FX_RESIDENT_LOADING || ctrl_error(cur) != 0u)
             return fail_start(r, ctrl_error(cur) ? (FxResult)ctrl_error(cur) : FX_STATE, 0u);
         uint64_t next = pack_ctrl(FX_RESIDENT_RUNNING, ctrl_stop(cur), ctrl_notif(cur),
                                   ctrl_torn(cur), cur & FX_RES_FLAGS_MASK, 0u);
-        if (atomic_compare_exchange_weak_explicit(&r->ctrl, &cur, next,
-                                                  memory_order_acq_rel, memory_order_acquire))
+        if (ctrl_cas(&r->ctrl, &cur, next))
             return FX_OK;
     }
 }
@@ -453,16 +474,13 @@ int fx_resident_request_stop_edge(FxResident *r, uint32_t panic) {
     if (!r)
         return 0;
     uint32_t req = panic ? 2u : 1u;
-    uint64_t cur = atomic_load_explicit(&r->ctrl, memory_order_acquire);
+    uint64_t cur = ctrl_load(&r->ctrl);
     for (;;) {
         uint32_t ph = ctrl_phase(cur);
         uint32_t s = ctrl_stop(cur);
         if (ph == FX_RESIDENT_STOPPED || s >= req)
             return 0;
-        uint64_t next = pack_ctrl(ph, req, ctrl_notif(cur), ctrl_torn(cur),
-                                  cur & FX_RES_FLAGS_MASK, ctrl_error(cur));
-        if (atomic_compare_exchange_weak_explicit(&r->ctrl, &cur, next,
-                                                  memory_order_acq_rel, memory_order_acquire))
+        if (ctrl_cas(&r->ctrl, &cur, ctrl_set_lvl(cur, FX_RES_STOP_SHIFT, req)))
             return 1;
     }
 }
@@ -472,59 +490,35 @@ void fx_resident_request_stop(FxResident *r, uint32_t panic) {
 FxResult fx_resident_poll(FxResident *r) {
     if (!r)
         return FX_ARGUMENT;
-    uint64_t c = atomic_load_explicit(&r->ctrl, memory_order_acquire);
-    uint32_t ph = ctrl_phase(c);
-    if (ph == FX_RESIDENT_EMPTY || ph == FX_RESIDENT_LOADING)
-        return FX_BUSY;
-    if (ph == FX_RESIDENT_STOPPED)
-        return FX_OK;
+    int adv = 0;
+    FxResult fast = poll_fast(ctrl_load(&r->ctrl), &adv);
+    if (!adv)
+        return fast;
     sync_owner_fault(r, 0);
-    c = atomic_load_explicit(&r->ctrl, memory_order_acquire);
-    ph = ctrl_phase(c);
-    if (ph == FX_RESIDENT_EMPTY || ph == FX_RESIDENT_LOADING)
-        return FX_BUSY;
-    if (ph == FX_RESIDENT_STOPPED)
-        return FX_OK;
-    uint32_t need = ctrl_need(c);
-    if (!need)
-        return FX_OK;
-    if (ph == FX_RESIDENT_FAULT && ctrl_stop(c) >= 2u && ctrl_notif(c) >= 2u && ctrl_torn(c) >= 2u && ctrl_error(c) != 0u)
-        return (FxResult)ctrl_error(c);
+    fast = poll_fast(ctrl_load(&r->ctrl), &adv);
+    if (!adv)
+        return fast;
     uint32_t zero = 0u;
     if (!atomic_compare_exchange_strong_explicit(&r->poll_lock, &zero, 1u, memory_order_acquire,
                                                  memory_order_relaxed))
         return FX_BUSY;
     sync_owner_fault(r, 0);
-    c = atomic_load_explicit(&r->ctrl, memory_order_acquire);
+    uint64_t c = ctrl_load(&r->ctrl);
     uint32_t stop = 0u;
     for (;;) {
-        ph = ctrl_phase(c);
-        if (ph == FX_RESIDENT_STOPPED) {
+        fast = poll_fast(c, &adv);
+        if (!adv) {
             atomic_store_explicit(&r->poll_lock, 0u, memory_order_release);
-            return FX_OK;
+            return fast;
         }
-        if (ph == FX_RESIDENT_EMPTY || ph == FX_RESIDENT_LOADING) {
-            atomic_store_explicit(&r->poll_lock, 0u, memory_order_release);
-            return FX_BUSY;
-        }
+        uint32_t ph = ctrl_phase(c);
         stop = ctrl_need(c);
-        if (!stop) {
-            atomic_store_explicit(&r->poll_lock, 0u, memory_order_release);
-            return FX_OK;
-        }
-        if (ph == FX_RESIDENT_FAULT && ctrl_stop(c) >= 2u && ctrl_notif(c) >= 2u && ctrl_torn(c) >= 2u && ctrl_error(c) != 0u) {
-            FxResult err = (FxResult)ctrl_error(c);
-            atomic_store_explicit(&r->poll_lock, 0u, memory_order_release);
-            return err;
-        }
         uint32_t next_ph = (ph == FX_RESIDENT_RUNNING) ? FX_RESIDENT_STOPPING : ph;
         uint32_t next_s = ctrl_stop(c) < stop ? stop : ctrl_stop(c);
         if (next_ph == ph && next_s == ctrl_stop(c))
             break;
-        uint64_t next = pack_ctrl(next_ph, next_s, ctrl_notif(c), ctrl_torn(c),
-                                  c & FX_RES_FLAGS_MASK, ctrl_error(c));
-        if (atomic_compare_exchange_weak_explicit(&r->ctrl, &c, next,
-                                                  memory_order_acq_rel, memory_order_acquire)) {
+        uint64_t next = ctrl_set_lvl((c & ~FX_RES_PHASE_MASK) | next_ph, FX_RES_STOP_SHIFT, next_s);
+        if (ctrl_cas(&r->ctrl, &c, next)) {
             c = next;
             break;
         }
@@ -577,32 +571,27 @@ FxResult fx_resident_poll(FxResident *r) {
                 ctrl_bump_level(r, FX_RES_TORN_SHIFT, stop);
         }
     }
-    if (result == FX_OK && stop == 1u) {
-        if (atomic_load_explicit(&r->owner.phase, memory_order_acquire) != FX_OWNER_FAULT) {
-            uint64_t cur = atomic_load_explicit(&r->ctrl, memory_order_acquire);
-            while (ctrl_phase(cur) == FX_RESIDENT_STOPPING && ctrl_stop(cur) == 1u &&
-                   ctrl_notif(cur) >= 1u && ctrl_torn(cur) >= 1u && ctrl_error(cur) == 0u) {
-                uint64_t done = pack_ctrl(FX_RESIDENT_STOPPED, 1u, 1u, 1u, cur & FX_RES_FLAGS_MASK, 0u);
-                if (atomic_compare_exchange_weak_explicit(&r->ctrl, &cur, done,
-                                                          memory_order_acq_rel, memory_order_acquire))
-                    break;
+    if (result != FX_OK && result != FX_BUSY) {
+        (void)record_fault_ctrl(r, result, 0u, 1, 0, 0);
+    } else if (result == FX_OK) {
+        uint32_t ow_err = owner_fault_err(&r->owner);
+        if (stop == 1u) {
+            if (atomic_load_explicit(&r->owner.phase, memory_order_acquire) != FX_OWNER_FAULT) {
+                uint64_t cur = ctrl_load(&r->ctrl);
+                while (ctrl_phase(cur) == FX_RESIDENT_STOPPING && ctrl_stop(cur) == 1u &&
+                       ctrl_notif(cur) >= 1u && ctrl_torn(cur) >= 1u && ctrl_error(cur) == 0u) {
+                    if (ctrl_cas(&r->ctrl, &cur, pack_ctrl(FX_RESIDENT_STOPPED, 1u, 1u, 1u, cur & FX_RES_FLAGS_MASK, 0u)))
+                        break;
+                }
+            } else if (ow_err) {
+                (void)record_fault_ctrl(r, (FxResult)ow_err, 0u, 1, 0, 0);
             }
         } else {
-            uint32_t ow_err = wait_owner_first_error(&r->owner);
-            if (ow_err)
-                (void)record_fault_ctrl(r, (FxResult)ow_err, 0u, 1, 0, 0);
-        }
-    } else if (result != FX_OK && result != FX_BUSY) {
-        (void)record_fault_ctrl(r, result, 0u, 1, 0, 0);
-    } else if (result == FX_OK && stop == 2u) {
-        uint64_t cur = atomic_load_explicit(&r->ctrl, memory_order_acquire);
-        uint32_t cur_ph = ctrl_phase(cur);
-        if (cur_ph != FX_RESIDENT_STOPPED && (cur_ph != FX_RESIDENT_FAULT || ctrl_error(cur) == 0u) &&
-            ctrl_notif(cur) >= 2u && ctrl_torn(cur) >= 2u) {
-            uint32_t ow_err = atomic_load_explicit(&r->owner.phase, memory_order_acquire) == FX_OWNER_FAULT
-                                  ? wait_owner_first_error(&r->owner)
-                                  : 0u;
-            (void)record_fault_ctrl(r, ow_err ? (FxResult)ow_err : FX_STATE, 0u, 1, 0, 0);
+            uint64_t cur = ctrl_load(&r->ctrl);
+            uint32_t cur_ph = ctrl_phase(cur);
+            if (cur_ph != FX_RESIDENT_STOPPED && (cur_ph != FX_RESIDENT_FAULT || ctrl_error(cur) == 0u) &&
+                ctrl_notif(cur) >= 2u && ctrl_torn(cur) >= 2u)
+                (void)record_fault_ctrl(r, ow_err ? (FxResult)ow_err : FX_STATE, 0u, 1, 0, 0);
         }
     }
     atomic_store_explicit(&r->poll_lock, 0u, memory_order_release);
@@ -626,8 +615,7 @@ int fx_resident_step(FxResident *r, uint64_t now_ms, uint32_t period_ms, int shu
     if (phase == FX_RESIDENT_FAULT && ctrl_notif(c) >= 2u && ctrl_torn(c) >= 2u) {
         if (poll_scene)
             poll_scene(&r->owner);
-        if (on_fault && !(atomic_fetch_or_explicit(&r->ctrl, FX_RES_FAULT_SENT, memory_order_acq_rel) & FX_RES_FAULT_SENT))
-            on_fault(&r->owner, (FxResult)ctrl_error(c));
+        emit_on_fault(r, (FxResult)ctrl_error(c), on_fault);
         return 0;
     }
     int yield_tick = 0;
@@ -645,11 +633,9 @@ int fx_resident_step(FxResident *r, uint64_t now_ms, uint32_t period_ms, int shu
     FxResult status = fx_resident_poll(r);
     if (poll_scene)
         poll_scene(&r->owner);
-    if (status == FX_BUSY) {
+    if (status == FX_BUSY)
         yield_tick = 1;
-    } else if (status != FX_OK) {
-        if (on_fault && !(atomic_fetch_or_explicit(&r->ctrl, FX_RES_FAULT_SENT, memory_order_acq_rel) & FX_RES_FAULT_SENT))
-            on_fault(&r->owner, status);
-    }
+    else if (status != FX_OK)
+        emit_on_fault(r, status, on_fault);
     return yield_tick;
 }

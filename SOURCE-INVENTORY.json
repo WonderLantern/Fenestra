@@ -2164,8 +2164,8 @@
     },
     {
       "path": "src/resident.c",
-      "bytes": 31252,
-      "sha256": "95c8069b4141cfa106ee7655ed3d77794e4e05b4531ee4a741a7d8bfb117b6a8"
+      "bytes": 29101,
+      "sha256": "c3703f49c5c44b9d09a77a83d226d965ae11743be388d5a513defb63a058a133"
     },
     {
       "path": "src/resident_native.c",
