@@ -2499,8 +2499,8 @@
     },
     {
       "path": "tests/test_r8_ecosystem.py",
-      "bytes": 57925,
-      "sha256": "3f2c24a696dddd9b22c1d91720a9be8797a1e25402e41442981730f8daa10435"
+      "bytes": 58126,
+      "sha256": "30ce14b59fa85228d6453757129852ebddffc33cdf5676ebd5f3f47f732f701f"
     },
     {
       "path": "tests/test_resident_runtime.c",

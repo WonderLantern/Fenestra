@@ -688,14 +688,18 @@ int main(void) {
             # F-09 #3: verify exported SDK excludes dead internal headers and every exported header/source compiles cleanly.
             for excluded in ('include/fenestra_exfat.h', 'include/fenestra_lzss.h', 'include/fenestra_nef_metadata.h'):
                 self.assertFalse((sdk_out / excluded).exists(), f'SDK export leaked {excluded}')
-            host_clang = os.environ.get('FENESTRA_CLANG') or __import__('shutil').which('clang')
+            import os as _os
+            import shutil as _shutil
+            host_clang = _os.environ.get('FENESTRA_CLANG') or _shutil.which('clang')
             if not host_clang:
-                if os.environ.get('FENESTRA_REQUIRE_SANITIZERS') == '1':
+                if _os.environ.get('FENESTRA_REQUIRE_SANITIZERS') == '1':
                     self.fail('clang required for SDK export compile closure (FENESTRA_REQUIRE_SANITIZERS=1)')
                 self.skipTest('host clang unavailable for SDK export compile closure')
             sdk_objs = tmp_path / 'sdk-objs'
             sdk_objs.mkdir()
-            for hdr in sorted((sdk_out / 'include').glob('*.h')):
+            sdk_hdrs = sorted((sdk_out / 'include').glob('*.h'))
+            sdk_srcs = sorted((sdk_out / 'src').glob('*.c'))
+            for hdr in sdk_hdrs:
                 probe = sdk_objs / f'{hdr.stem}.c'
                 probe.write_text(f'#include "{hdr.name}"\nint fx_sdk_hdr_{hdr.stem}(void) {{ return 0; }}\n', encoding='ascii')
                 cr = subprocess.run([host_clang, '--target=aarch64-none-elf', '-mgeneral-regs-only', '-ffreestanding',
@@ -703,12 +707,13 @@ int main(void) {
                                      '-c', str(probe), '-o', str(sdk_objs / f'{hdr.stem}.o')],
                                     capture_output=True, text=True, timeout=30)
                 self.assertEqual(cr.returncode, 0, f'SDK header {hdr.name} failed:\n{cr.stderr}')
-            for src in sorted((sdk_out / 'src').glob('*.c')):
+            for src in sdk_srcs:
                 cr = subprocess.run([host_clang, '--target=aarch64-none-elf', '-mgeneral-regs-only', '-ffreestanding',
                                      '-std=c11', '-Wall', '-Wextra', '-Werror', '-I', str(sdk_out / 'include'),
                                      '-c', str(src), '-o', str(sdk_objs / f'{src.stem}.o')],
                                     capture_output=True, text=True, timeout=30)
                 self.assertEqual(cr.returncode, 0, f'SDK source {src.name} failed:\n{cr.stderr}')
+            print(f'SDK_COMPILE_OK headers={len(sdk_hdrs)} srcs={len(sdk_srcs)}')
 
             # Build a minimal portable module with manifest metadata.
             mod_c = tmp_path / 'meter.c'
