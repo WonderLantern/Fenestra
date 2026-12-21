@@ -5,6 +5,7 @@ maintenance mode, shell-tool dependency, driver replacement or firmware write.
 """
 import argparse
 import json
+import os
 import struct
 import time
 import zlib
@@ -227,7 +228,7 @@ def main():
         parser.error('read-region requires --region, nonnegative uint32 --offset and --length1..262144')
     if args.command!='read-region' and (args.region is not None or args.output is not None or args.offset!=0 or args.length!=256):
         parser.error('region arguments require read-region')
-    if args.output is not None and args.output.exists():parser.error('output already exists')
+    if args.output is not None and os.path.lexists(args.output):parser.error('output already exists')
     from ptp_transport import open_transport
     with open_transport() as transport:
         client=Client(transport);report=client.hello()

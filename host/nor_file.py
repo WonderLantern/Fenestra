@@ -33,6 +33,11 @@ assert FND1_HEADER.size == 16
 assert FND1_ENTRY.size == 168
 
 
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {'con', 'prn', 'aux', 'nul', *(f'com{i}' for i in range(1, 10)), *(f'lpt{i}' for i in range(1, 10))}
+)
+
+
 def validate_nor_relpath(path: str) -> str:
     if not isinstance(path, str):
         raise ValueError("NOR path must be a string")
@@ -45,8 +50,10 @@ def validate_nor_relpath(path: str) -> str:
         raise ValueError(f"disallowed character in .nor path: {path!r}")
     norm = path.replace("\\", "/")
     parts = norm.split("/")
-    if any(not p or p in (".", "..") or p.endswith(".") for p in parts):
-        raise ValueError(f"invalid path segment in .nor path: {path!r}")
+    for p in parts:
+        stem = p.split(".", 1)[0].rstrip(" ").lower()
+        if not p or p in (".", "..") or p[-1] in ". " or stem in _WINDOWS_RESERVED_NAMES:
+            raise ValueError(f"invalid path segment in .nor path: {path!r}")
     if len(parts[-1]) <= 4:
         raise ValueError(f"empty filename stem before .nor: {path!r}")
     return norm

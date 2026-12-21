@@ -1,6 +1,26 @@
 /* Normal original card functions only. Allows subdirectories under <boot>:\FENESTRA\
  * as well as explicit <boot>:/, A:/, or B:/ card paths up to 256-byte UTF-8 (SL-14)
  * while blocking ".." traversal, control characters, wildcards, and non-card volumes. */
+static int card_path_reserved(const char *seg, uint32_t seg_len) {
+    uint32_t stem = 0u;
+    while (stem < seg_len && seg[stem] != '.') ++stem;
+    while (stem && seg[stem - 1u] == ' ') --stem;
+    char low[5];
+    if (stem < 3u || stem > 4u) return 0;
+    for (uint32_t i = 0u; i < stem; ++i) {
+        char ch = seg[i];
+        low[i] = (ch >= 'A' && ch <= 'Z') ? (char)(ch + 32) : ch;
+    }
+    low[stem] = '\0';
+    if (stem == 3u)
+        return (low[0] == 'c' && low[1] == 'o' && low[2] == 'n') ||
+               (low[0] == 'p' && low[1] == 'r' && low[2] == 'n') ||
+               (low[0] == 'a' && low[1] == 'u' && low[2] == 'x') ||
+               (low[0] == 'n' && low[1] == 'u' && low[2] == 'l');
+    return ((low[0] == 'c' && low[1] == 'o' && low[2] == 'm') ||
+            (low[0] == 'l' && low[1] == 'p' && low[2] == 't')) &&
+           low[3] >= '1' && low[3] <= '9';
+}
 static int card_path_n(char out[280], const char *name, uint32_t name_cap) {
     if (!name || !out || !name_cap || name_cap > FX_FILE_PATH_BYTES) return 0;
     uint32_t len = 0u;
@@ -8,8 +28,6 @@ static int card_path_n(char out[280], const char *name, uint32_t name_cap) {
     if (!len || len >= name_cap) return 0;
     char boot_drv = fx_port_active_drive();
     uint32_t src = 0u, dst = 0u;
-    if (len > 3u && (name[len - 1u] == '/' || name[len - 1u] == '\\'))
-        --len;
     if (len >= 3u && name[1] == ':' && (name[2] == '/' || name[2] == '\\')) {
         char up = (name[0] >= 'a' && name[0] <= 'z') ? (char)(name[0] - 32) : name[0];
         if (up != boot_drv && up != 'A' && up != 'B') return 0;
@@ -18,8 +36,14 @@ static int card_path_n(char out[280], const char *name, uint32_t name_cap) {
         out[2] = '\\';
         src = 3u;
         dst = 3u;
+        if (len > 3u && (name[len - 1u] == '/' || name[len - 1u] == '\\') &&
+            name[len - 2u] != '/' && name[len - 2u] != '\\')
+            --len;
         if (src == len) { out[dst] = 0; return 1; }
     } else {
+        if (len > 1u && (name[len - 1u] == '/' || name[len - 1u] == '\\') &&
+            name[len - 2u] != '/' && name[len - 2u] != '\\')
+            --len;
         memcpy(out, "A:\\FENESTRA\\", 12u);
         out[0] = boot_drv;
         dst = 12u;
@@ -35,7 +59,8 @@ static int card_path_n(char out[280], const char *name, uint32_t name_cap) {
             if (!slen) return 0;
             if ((slen == 1u && name[seg_start] == '.') ||
                 (slen == 2u && name[seg_start] == '.' && name[seg_start + 1u] == '.') ||
-                name[i - 1u] == '.')
+                name[i - 1u] == '.' || name[i - 1u] == ' ' ||
+                card_path_reserved(name + seg_start, slen))
                 return 0;
             if (dst >= 279u) return 0;
             out[dst++] = '\\';
@@ -66,7 +91,8 @@ static int card_path_n(char out[280], const char *name, uint32_t name_cap) {
     uint32_t last_len = len - seg_start;
     if (!last_len || (last_len == 1u && name[seg_start] == '.') ||
         (last_len == 2u && name[seg_start] == '.' && name[seg_start + 1u] == '.') ||
-        name[len - 1u] == '.')
+        name[len - 1u] == '.' || name[len - 1u] == ' ' ||
+        card_path_reserved(name + seg_start, last_len))
         return 0;
     out[dst] = 0;
     return 1;

@@ -258,85 +258,85 @@ The following table lists native function bindings. Composite services such as `
 | `camera.card.open` | Available | Available | Available |
 | `camera.card.read` | Available | Available | Available |
 | `camera.card.rename` | Available | Available | Available |
-| `camera.card.seek64` | Available | Available |
-| `camera.card.write` | Available | Available |
-| `camera.menu.page.get` | Available | Available |
-| `camera.menu.text.get` | Available | Available |
-| `camera.sensor.cold-init` | Available | Available |
-| `camera.sensor.power` | Available | Available |
-| `camera.sensor.resource.set` | Available | Available |
-| `camera.sensor.spi.read` | Available | Available |
-| `camera.sensor.spi.write` | Available | Available |
-| `camera.ui.bounds.get` | Available | Available |
-| `camera.ui.bounds.set` | Available | Available |
-| `camera.ui.editor.delete-byte` | Available | Available |
-| `camera.ui.editor.hit` | Available | Available |
-| `camera.ui.editor.init` | Available | Available |
-| `camera.ui.editor.insert-byte` | Available | Available |
-| `camera.ui.editor.read` | Available | Available |
-| `camera.ui.text.align` | Available | Available |
-| `camera.ui.text.measure` | Available | Available |
-| `native.string.length` | Available | Not registered |
-| `rtos.context.is-irq` | Available | Available |
-| `rtos.event.clear-keep` | Available | Available |
-| `rtos.event.clear-keep-irq` | Available | Available |
-| `rtos.event.create` | Available | Available |
-| `rtos.event.delete` | Available | Available |
-| `rtos.event.set` | Available | Available |
-| `rtos.event.set-irq` | Available | Available |
-| `rtos.event.wait` | Available | Available |
-| `rtos.irq.affinity.get` | Available | Available |
-| `rtos.irq.affinity.set` | Available | Available |
-| `rtos.irq.disable` | Available | Available |
-| `rtos.irq.enable` | Available | Available |
-| `rtos.irq.limit` | Available | Available |
-| `rtos.irq.pending.clear` | Available | Available |
-| `rtos.irq.pending.is-set` | Available | Available |
-| `rtos.irq.pending.set` | Available | Available |
-| `rtos.irq.priority-levels` | Available | Available |
-| `rtos.irq.priority.get` | Available | Available |
-| `rtos.irq.priority.set` | Available | Available |
-| `rtos.irq.register` | Available | Available |
-| `rtos.irq.register-affinity` | Available | Available |
-| `rtos.irq.status` | Available | Available |
-| `rtos.irq.trigger.get` | Available | Available |
-| `rtos.irq.trigger.set` | Available | Available |
-| `rtos.irq.unregister` | Available | Available |
-| `rtos.memory.allocate` | Available | Available |
-| `rtos.memory.release` | Available | Available |
-| `rtos.mmu.attributes` | Available | Available |
-| `rtos.mmu.context.attributes` | Available | Available |
-| `rtos.mmu.context.map` | Available | Available |
-| `rtos.mmu.context.protect` | Available | Available |
-| `rtos.mmu.context.translate` | Available | Available |
-| `rtos.mmu.context.unmap` | Available | Available |
-| `rtos.mmu.context.walk` | Available | Available |
-| `rtos.mmu.invalidate` | Available | Available |
-| `rtos.mmu.invalidate-all` | Available | Available |
-| `rtos.mmu.map` | Available | Available |
-| `rtos.mmu.mapped` | Available | Available |
-| `rtos.mmu.protect` | Available | Available |
-| `rtos.mmu.translate` | Available | Available |
-| `rtos.mmu.unmap` | Available | Available |
-| `rtos.mutex.create` | Available | Available |
-| `rtos.mutex.delete` | Available | Available |
-| `rtos.mutex.lock` | Available | Available |
-| `rtos.mutex.lock-timeout` | Available | Available |
-| `rtos.mutex.try-lock` | Available | Available |
-| `rtos.mutex.unlock` | Available | Available |
-| `rtos.semaphore.create` | Available | Available |
-| `rtos.semaphore.delete` | Available | Available |
-| `rtos.semaphore.poll` | Available | Available |
-| `rtos.semaphore.signal` | Available | Available |
-| `rtos.semaphore.signal-irq` | Available | Available |
-| `rtos.semaphore.wait` | Available | Available |
-| `rtos.semaphore.wait-timeout` | Available | Available |
-| `rtos.spinlock.init` | Available | Available |
-| `rtos.spinlock.try-lock` | Available | Available |
-| `rtos.spinlock.unlock` | Available | Available |
-| `rtos.task.create` | Available | Available |
-| `rtos.task.delay` | Available | Available |
-| `rtos.task.resume` | Available | Available |
+| `camera.card.seek64` | Available | Available | Available |
+| `camera.card.write` | Available | Available | Available |
+| `camera.menu.page.get` | Available | Available | Available |
+| `camera.menu.text.get` | Available | Available | Available |
+| `camera.sensor.cold-init` | Available | Available | Not registered |
+| `camera.sensor.power` | Available | Available | Not registered |
+| `camera.sensor.resource.set` | Available | Available | Not registered |
+| `camera.sensor.spi.read` | Available | Available | Not registered |
+| `camera.sensor.spi.write` | Available | Available | Not registered |
+| `camera.ui.bounds.get` | Available | Available | Available |
+| `camera.ui.bounds.set` | Available | Available | Available |
+| `camera.ui.editor.delete-byte` | Available | Available | Available |
+| `camera.ui.editor.hit` | Available | Available | Available |
+| `camera.ui.editor.init` | Available | Available | Available |
+| `camera.ui.editor.insert-byte` | Available | Available | Available |
+| `camera.ui.editor.read` | Available | Available | Available |
+| `camera.ui.text.align` | Available | Available | Available |
+| `camera.ui.text.measure` | Available | Available | Available |
+| `native.string.length` | Available | Not registered | Not registered |
+| `rtos.context.is-irq` | Available | Available | Available |
+| `rtos.event.clear-keep` | Available | Available | Available |
+| `rtos.event.clear-keep-irq` | Available | Available | Available |
+| `rtos.event.create` | Available | Available | Available |
+| `rtos.event.delete` | Available | Available | Available |
+| `rtos.event.set` | Available | Available | Available |
+| `rtos.event.set-irq` | Available | Available | Available |
+| `rtos.event.wait` | Available | Available | Available |
+| `rtos.irq.affinity.get` | Available | Available | Available |
+| `rtos.irq.affinity.set` | Available | Available | Available |
+| `rtos.irq.disable` | Available | Available | Available |
+| `rtos.irq.enable` | Available | Available | Available |
+| `rtos.irq.limit` | Available | Available | Available |
+| `rtos.irq.pending.clear` | Available | Available | Available |
+| `rtos.irq.pending.is-set` | Available | Available | Available |
+| `rtos.irq.pending.set` | Available | Available | Available |
+| `rtos.irq.priority-levels` | Available | Available | Available |
+| `rtos.irq.priority.get` | Available | Available | Available |
+| `rtos.irq.priority.set` | Available | Available | Available |
+| `rtos.irq.register` | Available | Available | Available |
+| `rtos.irq.register-affinity` | Available | Available | Available |
+| `rtos.irq.status` | Available | Available | Available |
+| `rtos.irq.trigger.get` | Available | Available | Available |
+| `rtos.irq.trigger.set` | Available | Available | Available |
+| `rtos.irq.unregister` | Available | Available | Available |
+| `rtos.memory.allocate` | Available | Available | Available |
+| `rtos.memory.release` | Available | Available | Available |
+| `rtos.mmu.attributes` | Available | Available | Available |
+| `rtos.mmu.context.attributes` | Available | Available | Available |
+| `rtos.mmu.context.map` | Available | Available | Available |
+| `rtos.mmu.context.protect` | Available | Available | Available |
+| `rtos.mmu.context.translate` | Available | Available | Available |
+| `rtos.mmu.context.unmap` | Available | Available | Available |
+| `rtos.mmu.context.walk` | Available | Available | Available |
+| `rtos.mmu.invalidate` | Available | Available | Available |
+| `rtos.mmu.invalidate-all` | Available | Available | Available |
+| `rtos.mmu.map` | Available | Available | Available |
+| `rtos.mmu.mapped` | Available | Available | Available |
+| `rtos.mmu.protect` | Available | Available | Available |
+| `rtos.mmu.translate` | Available | Available | Available |
+| `rtos.mmu.unmap` | Available | Available | Available |
+| `rtos.mutex.create` | Available | Available | Available |
+| `rtos.mutex.delete` | Available | Available | Available |
+| `rtos.mutex.lock` | Available | Available | Available |
+| `rtos.mutex.lock-timeout` | Available | Available | Available |
+| `rtos.mutex.try-lock` | Available | Available | Available |
+| `rtos.mutex.unlock` | Available | Available | Available |
+| `rtos.semaphore.create` | Available | Available | Available |
+| `rtos.semaphore.delete` | Available | Available | Available |
+| `rtos.semaphore.poll` | Available | Available | Available |
+| `rtos.semaphore.signal` | Available | Available | Available |
+| `rtos.semaphore.signal-irq` | Available | Available | Available |
+| `rtos.semaphore.wait` | Available | Available | Available |
+| `rtos.semaphore.wait-timeout` | Available | Available | Available |
+| `rtos.spinlock.init` | Available | Available | Available |
+| `rtos.spinlock.try-lock` | Available | Available | Available |
+| `rtos.spinlock.unlock` | Available | Available | Available |
+| `rtos.task.create` | Available | Available | Available |
+| `rtos.task.delay` | Available | Available | Available |
+| `rtos.task.resume` | Available | Available | Available |
 
 ## Native firmware inputs
 

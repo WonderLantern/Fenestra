@@ -298,7 +298,6 @@ def pack(elf: bytes, firmware: bytes, capabilities: int = 0, *, entry_abi: int =
 def main():
     from target_c110 import load_profile, require_module_target
     from platform_profiles import PROFILES
-    load_profile()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("elf", type=Path)
     parser.add_argument("output", type=Path)
@@ -327,6 +326,7 @@ def main():
     except (OSError, ValueError, struct.error) as exc:
         parser.error(str(exc))
     if not args.portable and args.target == 'zr-c110':
+        load_profile()
         require_module_target(value)
     args.output.write_bytes(value)
     print(json.dumps({"path": str(args.output), "bytes": len(value),

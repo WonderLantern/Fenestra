@@ -1705,7 +1705,10 @@ static uint32_t copy_submit_materialized(FxNorRedirectRegistry *r, const FxNorCo
     uint32_t res = 3u;
     if (p->base.source(&p->base, (uintptr_t)tmp, bytes, &tmp_pa, &actual) == FX_OK &&
         actual == bytes && tmp_pa <= UINT64_MAX - bytes &&
-        xlate_contiguous(p, channel, 0u, tmp_pa, bytes)) {
+        xlate_contiguous(p, channel, 1u, tmp_pa, bytes) &&
+        xlate_contiguous(p, channel, 0u, tmp_pa, bytes) &&
+        xlate_contiguous(p, channel, 1u, dst, bytes) &&
+        xlate_contiguous(p, channel, 0u, src, bytes)) {
         uint32_t lin_desc[18];
         memset(lin_desc, 0, sizeof(lin_desc));
         nor_dc_civac_range((uintptr_t)tmp, aligned_bytes);
@@ -1985,7 +1988,7 @@ static FxResult load_external_nor(FxNorRedirectRegistry *registry, const FxNorRe
                 if (!hdr.entry_count || hdr.entry_count > FX_NOR_FILE_MAX_ENTRIES) {
                     result = FX_BOUNDS;
                 } else if (memcmp(hdr.target_sha256, owner->platform->identity, 32u)) {
-                    result = FX_CAPABILITY;
+                    target_matched = 0;
                 } else {
                     active_entries = hdr.entry_count;
                     manifest_bytes = active_entries * (uint32_t)sizeof(FxNorManifestEntry);

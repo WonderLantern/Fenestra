@@ -835,7 +835,7 @@ static FxResult input(FxPlatformOwner *s, uint32_t id, uint32_t event, uint32_t 
     ++s->event_count;fx_platform_wake(s);
     if (event == FX_INPUT_CHANGE && (c->kind == FX_UI_SWITCH || c->kind == FX_UI_CHOICE)) {
         uint32_t cmp_opts = c->option_count < FX_UI_OPTIONS ? c->option_count : FX_UI_OPTIONS;
-        int same=c->kind!=FX_UI_CHOICE || (c->option_count==view->option_count &&
+        int same=c->kind!=FX_UI_CHOICE || (c->option_count<=FX_UI_OPTIONS && c->option_count==view->option_count &&
             !memcmp(c->options,view->options,cmp_opts*sizeof(c->options[0])));
         if(same) {
             c->value = value;

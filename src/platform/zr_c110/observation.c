@@ -48,7 +48,8 @@ static int zr_verify(const uint8_t *const *payloads,uint32_t count) {
 static FxObservationIO io(FxC110Observation *s) {
     uint64_t frequency;__asm__ volatile("mrs %0,cntfrq_el0":"=r"(frequency));
     FxPtp *p=fx_c110_menu_ptp();
-    uint32_t max_r=(p?fx_ptp_payload_limit(p):FX_PTP_PAYLOAD)-16u;
+    uint32_t p_lim=p?fx_ptp_payload_limit(p):FX_PTP_PAYLOAD;
+    uint32_t max_r=p_lim>16u?p_lim-16u:0u;
     FxObservationIO result={s,clock,read_normal,frequency,s->boot,fx_c110_observation_activation(),
         atomic_load_explicit(&s->disconnect_epoch,memory_order_acquire),{0},
         zr_segments,FX_OBS_SEGMENTS,FX_OBS_IO_PARAMETERIZED|FX_OBS_IO_VERIFY_PAIR,max_r,0u,zr_verify};

@@ -41,6 +41,9 @@ static uint32_t backend(void *context,uint16_t op,const uint8_t *in,uint32_t byt
     }
     return fx_c110_demo_debug(context,op,in,bytes,out,count);
 }
+int fx_c110_ptp_quiesced(void) {
+    return fx_c110_usb_quiesced() && fx_c110_rtos_quiesced() && fx_c110_observation_quiesced();
+}
 void fx_c110_ptp_poll(FxC110Demo *demo) {
     FxPtp *p=fx_c110_menu_ptp();
     if(!p) return;
@@ -51,7 +54,14 @@ void fx_c110_ptp_poll(FxC110Demo *demo) {
         atomic_load_explicit(&p->generation,memory_order_acquire),
         fx_c110_menu_ptp_active() && atomic_load_explicit(&p->enabled,memory_order_acquire));
     if(!fx_c110_menu_ptp_active()) {
-        if(atomic_load_explicit(&p->enabled,memory_order_acquire)) fx_ptp_enable(p,0);
+        if(atomic_load_explicit(&p->enabled,memory_order_acquire)) {
+            fx_ptp_enable(p,0);
+            fx_c110_observation_cancel(FX_OBS_LOCAL_REVOKE);
+            fx_c110_usb_revoke();
+        } else if(!fx_c110_usb_quiesced() || !fx_c110_rtos_quiesced() || !fx_c110_observation_quiesced()) {
+            fx_c110_observation_cancel(FX_OBS_LOCAL_REVOKE);
+            fx_c110_usb_revoke();
+        }
         return;
     }
     (void)fx_ptp_poll(p,backend,demo);

@@ -16,6 +16,27 @@ FxResult fx_overlay_file_open(FxOverlay *store,FxOverlayActor actor,const char *
     return FX_EMPTY;
 }
 
+static int overlay_path_reserved(const char *seg,uint32_t seg_len) {
+    uint32_t stem=0u;
+    while(stem<seg_len && seg[stem]!='.')++stem;
+    while(stem && seg[stem-1u]==' ')--stem;
+    char low[5];
+    if(stem<3u || stem>4u)return 0;
+    for(uint32_t i=0u;i<stem;++i) {
+        char ch=seg[i];
+        low[i]=(ch>='A' && ch<='Z')?(char)(ch+32):ch;
+    }
+    low[stem]=0;
+    if(stem==3u)
+        return (low[0]=='c' && low[1]=='o' && low[2]=='n') ||
+               (low[0]=='p' && low[1]=='r' && low[2]=='n') ||
+               (low[0]=='a' && low[1]=='u' && low[2]=='x') ||
+               (low[0]=='n' && low[1]=='u' && low[2]=='l');
+    return ((low[0]=='c' && low[1]=='o' && low[2]=='m') ||
+            (low[0]=='l' && low[1]=='p' && low[2]=='t')) &&
+           low[3]>='1' && low[3]<='9';
+}
+
 static FxResult card_path(const char *directory,const char *name,char *path,uint32_t capacity) {
     if(!directory || !name || !*name)return FX_ARGUMENT;
     uint32_t n=0u;
@@ -36,7 +57,8 @@ static FxResult card_path(const char *directory,const char *name,char *path,uint
             if(!slen)return FX_ARGUMENT;
             if((slen==1u && name[seg_start]=='.') ||
                (slen==2u && name[seg_start]=='.' && name[seg_start+1u]=='.') ||
-               name[i-1u]=='.')
+               name[i-1u]=='.' || name[i-1u]==' ' ||
+               overlay_path_reserved(name+seg_start,slen))
                 return FX_ARGUMENT;
             path[n++]=sep;
             ++i;seg_start=i;
@@ -62,7 +84,8 @@ static FxResult card_path(const char *directory,const char *name,char *path,uint
     uint32_t last_len=i-seg_start;
     if(!last_len || (last_len==1u && name[seg_start]=='.') ||
        (last_len==2u && name[seg_start]=='.' && name[seg_start+1u]=='.') ||
-       name[i-1u]=='.')return FX_ARGUMENT;
+       name[i-1u]=='.' || name[i-1u]==' ' ||
+       overlay_path_reserved(name+seg_start,last_len))return FX_ARGUMENT;
     path[n]=0;
     return FX_OK;
 }

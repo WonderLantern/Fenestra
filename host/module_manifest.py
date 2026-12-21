@@ -46,9 +46,13 @@ def _check_non_bool_int(value, name: str, lo: int, hi: int) -> int:
 def _check_safe_rel_path(path: str, name: str) -> str:
     if not isinstance(path, str) or not path or '\\' in path or ':' in path or path.startswith('/'):
         raise ValueError(f'invalid {name}: {path!r}')
-    parts = path.split('/')
-    if any(not part or part in ('.', '..') or part.endswith('.') for part in parts):
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7f or ch in '*?"<>|' for ch in path):
         raise ValueError(f'invalid {name}: {path!r}')
+    parts = path.split('/')
+    for part in parts:
+        stem = part.split('.', 1)[0].rstrip(' ').lower()
+        if not part or part in ('.', '..') or part[-1] in '. ' or stem in _WINDOWS_RESERVED_IDS:
+            raise ValueError(f'invalid {name}: {path!r}')
     return path
 
 

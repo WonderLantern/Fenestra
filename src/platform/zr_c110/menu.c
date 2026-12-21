@@ -543,7 +543,7 @@ static FxNativePage *apps_page(State *s,uint32_t page) {
             WONDER_LABEL_ID,APPS_PREVIOUS_ID,APPS_NEXT_ID,APPS_EMPTY_ID,BACK_ID,
             APPS_UNAVAILABLE_ID,APPS_RETRY_ID)!=FX_OK)return 0;
         apps->capture_task=fx_native_ui_capture_task;
-        apps->embedded=1u;apps->account=fx_shared_ui_account(&s->accounting);s->apps=apps;fx_native_apps_account_retained(apps);
+        apps->embedded=1u;apps->account=fx_shared_ui_account(&s->accounting);atomic_store_explicit(&s->apps,apps,memory_order_release);fx_native_apps_account_retained(apps);
     }
     FxNativePage *result=fx_native_apps_page(s->apps,page);
     return result;
@@ -590,7 +590,7 @@ static uint32_t manage_modules(void *p) {
         m->file_observer=fx_capacity_file_observer(&s->capacity_registry);
         if(atomic_load_explicit(&s->accounting.ready,memory_order_acquire))
             (void)fx_module_manager_account(&m->manager,fx_account_observer(&s->accounting.indexes),fx_account_observer(&s->accounting.inspect));
-        s->management=m;
+        atomic_store_explicit(&s->management,m,memory_order_release);
         fx_retained_account(fx_shared_ui_account(&s->accounting),&s->management_accounted,(uint32_t)sizeof(*m));
     }
     if(fx_ui_dispatch_register(&s->ui_dispatch,&s->management->manager.ui)!=FX_OK ||
@@ -799,19 +799,31 @@ int fx_c110_menu_ptp_active(void) {
 int fx_port_nvm_guard_latch(void) {
     State *s=state();
     if(!s)return FX_STATE;
-    if(atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire))return FX_OK;
-    int rc=FX_OK;
+    for(uint32_t spins=0u;spins<6000u;++spins) {
+        uint32_t cur=atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire);
+        if(cur==1u)return FX_OK;
+        if(cur==2u){(void)FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(1u);continue;}
+        uint32_t zero=0u;
+        if(atomic_compare_exchange_weak_explicit(&s->nvm_guard_latched,&zero,2u,
+                memory_order_acq_rel,memory_order_acquire)) {
+            int rc=FX_OK;
 #ifdef FX_CARD_PORT_INPUTS
-    rc=fx_card_port_nvm_on_latch();
+            rc=fx_card_port_nvm_on_latch();
 #endif
-    if(rc!=FX_OK)return rc;
-    __asm__ volatile("dmb ish":::"memory");
-    atomic_store_explicit(&s->nvm_guard_latched,1u,memory_order_release);
-    return FX_OK;
+            if(rc!=FX_OK) {
+                atomic_store_explicit(&s->nvm_guard_latched,0u,memory_order_release);
+                return rc;
+            }
+            __asm__ volatile("dmb ish":::"memory");
+            atomic_store_explicit(&s->nvm_guard_latched,1u,memory_order_release);
+            return FX_OK;
+        }
+    }
+    return FX_BUSY;
 }
 int fx_port_nvm_guard_active(void) {
     State *s=state();
-    return s && atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire)!=0u;
+    return s && atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire)==1u;
 }
 int fx_c110_menu_nvm_poll(int force_all) {
     State *s=state();
@@ -824,7 +836,7 @@ int fx_c110_menu_nvm_poll(int force_all) {
         else if(!fx_c110_startup_shutting_down(&s->startup))
             refresh_startup(s);
     }
-    if(atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire))
+    if(atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire)==1u)
         return fx_card_port_nvm_poll(0u,force_all);
 #else
     (void)force_all;

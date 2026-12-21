@@ -3,7 +3,7 @@
 No fallback to native-call, arbitrary hooks, MMIO or active sensor control.
 An observed task/region token does not supply an exposure or pixel frame ID.
 """
-import argparse,hashlib,json,struct,uuid
+import argparse,hashlib,json,os,struct,uuid
 from pathlib import Path
 from ptp_observe import Observation,demand,BASE,PACKAGE,PHASES,ticket_bytes,replace_owned_receipt
 from ptp_client import BackendError
@@ -371,7 +371,7 @@ class EventTrace:
     def stop(self,ticket):return self.checked(self.query(4,self.key(ticket)),ticket)
     def release(self,ticket):self.status(ticket);demand(self.query(5,self.key(ticket))==b'','event RELEASE reply')
     def export(self,ticket,path):
-        sidecar=path.with_name(path.name+'.json');demand(not any(p.exists() or p.is_symlink() for p in (path,sidecar)),'event export already exists')
+        sidecar=path.with_name(path.name+'.json');demand(not any(os.path.lexists(p) for p in (path,sidecar)),'event export already exists')
         row=self.status(ticket);demand(row['phase_code']>=4,'event capture is not frozen');raw=bytearray()
         step=max(64,(getattr(self.observer.client,'payload_limit',1024) or 1024)-48)
         for offset in range(0,row['bytes'],step):
@@ -391,7 +391,7 @@ def main():
     p.add_argument('--templates',default='all',help='all, pixel, or comma-separated template names');p.add_argument('--allow-disconnect',action='store_true')
     p.add_argument('--wait-for-rec-start',action='store_true');a=p.parse_args()
     if a.command in ('arm','find','read') and not a.output:p.error('new --output required')
-    if a.output and (a.output.exists() or a.output.is_symlink()):p.error('output already exists')
+    if a.output and os.path.lexists(a.output):p.error('output already exists')
     if a.command in ('status','stop','read','release') and not a.ticket:p.error('--ticket required')
     if a.command=='find' and not a.nonce:p.error('--nonce required for uncertain ARM recovery')
     nonce=bytes.fromhex(a.nonce) if a.nonce else uuid.uuid4().bytes

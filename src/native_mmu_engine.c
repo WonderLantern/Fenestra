@@ -46,7 +46,10 @@ FxResult fx_native_mmu_geometry_from_regs(uint64_t tcr, uint64_t mmfr0, uint64_t
     if (!out) return FX_ARGUMENT;
     memset(out, 0, sizeof(*out));
     uint32_t t0sz = (uint32_t)(tcr & 63u);
-    if (t0sz < 16u || t0sz > 33u) return FX_CAPABILITY;
+    /* Require 4 KiB granule (TG0 == 0), TTBR0 walk enabled (EPD0 == 0),
+     * and 3/4-level range supported by our table walker (T0SZ in 16..33). */
+    if (t0sz < 16u || t0sz > 33u || ((tcr >> 14u) & 3u) != 0u || (tcr & (UINT64_C(1) << 7u)))
+        return FX_CAPABILITY;
     uint32_t va_bits = 64u - t0sz;
     static const uint32_t pa_table[7] = {32u, 36u, 40u, 42u, 44u, 48u, 48u};
     uint32_t parange = (uint32_t)(mmfr0 & 15u);
@@ -440,6 +443,19 @@ FxResult fx_native_mmu_patch_ddr_in_place(const FxNativeMmuContext *mmu,
 
     /* Fallback path 2: temporarily map one unmapped RW/XN scratch VA through FxNativeL3Pool. */
     if (!mmu || !pool || !geo || !mmu->root || (mmu->root & 4095u)) return FX_CAPABILITY;
+    uint64_t active_root = (uint64_t)mmu->root;
+#if defined(__aarch64__)
+    if (mmu->private_roots) {
+        uint64_t live_ttbr0 = 0u;
+        __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(live_ttbr0));
+        if (!live_ttbr0 || (live_ttbr0 & 4094u)) return FX_STATE;
+        uint64_t live_pa = live_ttbr0 & FX_MMU_PA_MASK;
+        if (!live_pa) return FX_STATE;
+        uint64_t *live_va = resolve_table_va(mmu, pool, live_pa, pa_to_va, pa_ctx);
+        if (!live_va) return FX_STATE;
+        active_root = (uint64_t)(uintptr_t)live_va;
+    }
+#endif
     static const uint64_t candidates[] = {
         UINT64_C(0x70000000), UINT64_C(0x70010000), UINT64_C(0x70100000),
         UINT64_C(0x74000000), UINT64_C(0x78000000), UINT64_C(0x7c000000),
@@ -447,7 +463,7 @@ FxResult fx_native_mmu_patch_ddr_in_place(const FxNativeMmuContext *mmu,
     uint64_t scratch_va = 0u;
     for (uint32_t i = 0u; i < (uint32_t)(sizeof(candidates) / sizeof(candidates[0])); ++i) {
         if (candidates[i] >= geo->va_limit) continue;
-        FxResult qr = fx_native_mmu_walk_locked(mmu, pool, geo, (uint64_t)mmu->root,
+        FxResult qr = fx_native_mmu_walk_locked(mmu, pool, geo, active_root,
                                                 candidates[i], pa_to_va, pa_ctx, NULL, NULL, NULL);
         if (qr == FX_EMPTY) {
             scratch_va = candidates[i];
@@ -457,7 +473,7 @@ FxResult fx_native_mmu_patch_ddr_in_place(const FxNativeMmuContext *mmu,
     if (!scratch_va) return FX_BUSY;
 
     uint64_t *pte = NULL;
-    FxResult er = fx_native_mmu_ensure_l3_locked(mmu, pool, geo, (uint64_t)mmu->root, scratch_va,
+    FxResult er = fx_native_mmu_ensure_l3_locked(mmu, pool, geo, active_root, scratch_va,
                                                  1, pa_to_va, pa_ctx, invalidate, &pte);
     if (er != FX_OK) return er;
 
@@ -500,12 +516,18 @@ int32_t fx_native_mmu_protect_all_roots(FxNativeMmuContext *src,
         if (tok >> 63) return (int32_t)(int64_t)tok;
     }
     view = *src;
+    uint8_t before_alloc[sizeof(src->allocated)];
+    memcpy(before_alloc, view.allocated, sizeof(before_alloc));
     /* Collect all active roots INSIDE the unified MMU lock (SL-23). */
     uint64_t roots[FX_NOR_CPU_MAX_ROOTS];
     uint32_t count = 0u;
     FxResult cr = fx_native_mmu_collect_roots_locked(src, roots, &count);
     int32_t status = (cr == FX_OK) ? 0 : -1;
     uint32_t wanted = attr & UINT32_C(0x9fffffff);
+    if (wanted & 0x20u) {
+        if (wanted & 4u) wanted &= ~0x20u;
+        else if (wanted & 8u) wanted &= ~8u;
+    }
     for (uint32_t i = 0u; i < count && !status; ++i) {
         view.root = (uintptr_t)roots[i];
         view.private_roots = 0u;
@@ -516,7 +538,11 @@ int32_t fx_native_mmu_protect_all_roots(FxNativeMmuContext *src,
         int64_t ur = fx_native_mmu_lock_leave(tok, spin_unlock, src, &view);
         if (!status && ur) status = (int32_t)ur;
     } else if (!tok) {
-        memcpy(src->allocated, view.allocated, sizeof(src->allocated));
+        for (uint32_t w = 0u; w < (uint32_t)(sizeof(src->allocated) / sizeof(src->allocated[0])); ++w) {
+            uint8_t added = (uint8_t)(view.allocated[w] & ~before_alloc[w]);
+            if (added)
+                __atomic_fetch_or(&src->allocated[w], added, __ATOMIC_RELEASE);
+        }
     }
     return status;
 }

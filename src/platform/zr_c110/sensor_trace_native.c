@@ -20,7 +20,8 @@ static FxObservationIO current(void) {
     FxC110Observation *s=fx_c110_menu_observation();uint64_t hz;
     __asm__ volatile("mrs %0,cntfrq_el0":"=r"(hz));
     FxPtp *p=fx_c110_menu_ptp();
-    uint32_t max_r=(p?fx_ptp_payload_limit(p):FX_PTP_PAYLOAD)-16u;
+    uint32_t p_lim=p?fx_ptp_payload_limit(p):FX_PTP_PAYLOAD;
+    uint32_t max_r=p_lim>16u?p_lim-16u:0u;
     FxObservationIO io={0,clock_read,read_source,hz,s?s->boot:0,fx_c110_observation_activation(),
         s?atomic_load_explicit(&s->disconnect_epoch,memory_order_acquire):0,{0},0,0u,0u,max_r,0u,0};
     memcpy(io.build,fx_c110_debug_identity,32u);return io;

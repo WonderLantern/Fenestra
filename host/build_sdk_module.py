@@ -8,9 +8,9 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-from file_io import replace_dir_atomic, rmtree_force
+from file_io import replace_dir_atomic, rmtree_force, validate_output_dir
 from pack_module import pack
-from nor_file import parse_nor
+from nor_file import parse_nor, validate_nor_relpath
 from target_c110 import PACKAGE_SHA256, require_module_target
 from platform_profiles import PORTABLE_MODULE_IDENTITY, PROFILES
 from module_header import PORTABLE_IDENTITY, validate_package
@@ -21,8 +21,10 @@ _WINDOWS_RESERVED_IDS = frozenset(
 )
 
 
-def _parse_depfile(text: str) -> list[str]:
+def _parse_depfile(text: str, *, posix_escape: bool | None = None) -> list[str]:
     """Parse Make-style .d dependency output safely across POSIX and Windows paths."""
+    if posix_escape is None:
+        posix_escape = os.name != 'nt'
     joined = text.replace('\\\r\n', ' ').replace('\\\n', ' ')
     colon = joined.find(':')
     if colon < 0:
@@ -39,7 +41,7 @@ def _parse_depfile(text: str) -> list[str]:
                 tokens.append(''.join(cur))
                 cur = []
             i += 1
-        elif ch == '\\' and i + 1 < n and body[i + 1] in ' #':
+        elif ch == '\\' and i + 1 < n and (body[i + 1] == ' ' or (posix_escape and body[i + 1] == '#')):
             cur.append(body[i + 1])
             i += 2
         elif ch == '$' and i + 1 < n and body[i + 1] == '$':
@@ -111,13 +113,12 @@ def main(argv=None):
         p.error('--timeout must be a positive integer')
     if args.native and (args.native_stack_bytes is not None or args.user_stack_bytes is not None):
         p.error('native entry uses the Loader stack; create owned RTOS tasks for resident work')
-    source, out = args.source.resolve(strict=True), args.output_dir.resolve()
+    source = args.source.resolve(strict=True)
     entry_exts = {'.c', '.cpp', '.cc'}
     support_exts = {'.c', '.cpp', '.cc', '.S', '.s'}
-    if source.suffix not in entry_exts or out == ROOT or out == out.parent or ROOT.is_relative_to(out):
+    if source.suffix not in entry_exts:
         raise ValueError('C/C++ entry source and a safe output directory required')
-    if not args.overwrite and (out.exists() or out.is_symlink()):
-        raise FileExistsError(f'output directory already exists: {out}')
+    out = validate_output_dir(args.output_dir, root=ROOT, overwrite=args.overwrite)
     support = [f.resolve(strict=True) for f in args.support]
     simd_support = [f.resolve(strict=True) for f in args.simd_support]
     if any(f.suffix not in support_exts for f in support) or any(f.suffix not in entry_exts for f in simd_support):
@@ -190,20 +191,24 @@ def main(argv=None):
                 cmd = [*asm_flags, '-MMD', '-MF', str(dep), '-MT', 'fx_module', '-c', str(path), '-o', str(destination)]
             else:
                 cmd = [*asm_flags, '-c', str(path), '-o', str(destination)]
-            subprocess.run(cmd, check=True, timeout=args.timeout)
+            dep_cwd = Path.cwd()
+            subprocess.run(cmd, cwd=dep_cwd, check=True, timeout=args.timeout)
             if dep.is_file():
                 for name in _parse_depfile(dep.read_text(encoding='utf-8')):
-                    dependency = Path(name).resolve(strict=True)
+                    cand = Path(name)
+                    dependency = (cand if cand.is_absolute() else (dep_cwd / cand)).resolve(strict=True)
                     dependencies.add(dependency)
+        link_libs = ['--start-group', *map(str, libraries), '--end-group'] if libraries else []
         subprocess.run([linker, '-m', 'aarch64elf', '-pie', '--no-dynamic-linker', '-Bsymbolic', '--gc-sections',
                         '-z', 'max-page-size=4096', '-e', 'fenestra_native_entry' if args.native else 'fenestra_module_entry',
-                        *map(str, objects), *map(str, libraries), '-o', str(elf)], check=True, timeout=args.timeout)
+                        *map(str, objects), *link_libs, '-o', str(elf)], check=True, timeout=args.timeout)
         identity = PORTABLE_MODULE_IDENTITY if args.portable else PROFILES[args.target]['module_identity']
         nor_decls = None
         if args.nor:
             nor_decls = []
             expected_app_sha = PROFILES[args.target]['sha256']
             for idx, rel in enumerate(args.nor):
+                norm_rel = validate_nor_relpath(rel)
                 digest = None
                 is_multi_target = bool(args.portable)
                 if args.nor_pin:
@@ -226,7 +231,7 @@ def main(argv=None):
                     if parsed_nor.get('multi_target'):
                         is_multi_target = True
                     digest = hashlib.sha256(raw_nor).digest()
-                nor_decls.append(dict(path=rel, sha256=digest, optional=args.nor_optional,
+                nor_decls.append(dict(path=norm_rel, sha256=digest, optional=args.nor_optional,
                                       multi_target=is_multi_target))
         data = pack(elf.read_bytes(), bytes.fromhex(identity), args.required, entry_abi=2 if args.native else 1,
                     native_stack_bytes=args.native_stack_bytes, user_stack_bytes=args.user_stack_bytes,
@@ -270,6 +275,9 @@ def main(argv=None):
         if want_manifest:
             from module_manifest import build_manifest, parse_requirement_spec
             from platform_profiles import FENESTRA_VERSION
+            feature_id = args.feature_id or args.id
+            if not args.feature_id and feature_id[0] in '_-':
+                raise ValueError('module --id starting with "_" or "-" requires an explicit --feature-id starting with [a-z0-9]')
             manifest_nor = []
             for d in (nor_decls or []):
                 item = dict(path=d['path'], optional=bool(d['optional']),
@@ -279,7 +287,7 @@ def main(argv=None):
                 manifest_nor.append(item)
             manifest_doc = build_manifest(
                 package_id=args.id,
-                feature_id=args.feature_id or args.id,
+                feature_id=feature_id,
                 version=args.version,
                 target='portable' if args.portable else args.target,
                 file_name=row['file'],

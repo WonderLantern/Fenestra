@@ -18,9 +18,11 @@ typedef struct {
     FxC110QuickWidget widgets[17u+FX_VIDEO_MAX_MODES][2],caption;
     FxC110QuickValue icons[2][17u+FX_VIDEO_MAX_MODES],captions[17u+FX_VIDEO_MAX_MODES];
     uint64_t cells[17u+FX_VIDEO_MAX_MODES][2][4],caption_cells[4];
-    uint32_t prepared,initializing,selecting,staged;
+    uint32_t prepared,initializing,staged;
+    _Atomic uint32_t selecting;
     _Atomic uint32_t pending,reinitialize;
     _Atomic uint32_t desired_mode;
+    _Atomic uintptr_t owner_task;
     uint32_t previous_mode,revision,codec,family,rate,operation;
 } FxC110CaptureQuick;
 uint64_t fx_c110_capture_quick_template(uint32_t,uint32_t);

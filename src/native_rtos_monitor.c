@@ -57,7 +57,8 @@ uint32_t fx_rtos_debug(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t *n
     if(op==2u || op==3u) {
         if(bytes<12u)return FX_PTP_ARGUMENT;
         FxPtp *ptp_cur=fx_native_rtos_profile.ptp?fx_native_rtos_profile.ptp():0;
-        uint32_t max_rw=(ptp_cur?fx_ptp_payload_limit(ptp_cur):FX_PTP_PAYLOAD)-16u;
+        uint32_t p_lim=ptp_cur?fx_ptp_payload_limit(ptp_cur):FX_PTP_PAYLOAD;
+        uint32_t max_rw=p_lim>16u?p_lim-16u:0u;
         uint64_t address=fx_ptp_get64(in);uint32_t count=fx_ptp_get32(in+8);
         if(count>max_rw || (op==2u?bytes!=12u:bytes!=12u+count))return FX_PTP_ARGUMENT;
         if(count && !probe_range(address,count,op==3u,NULL))return FX_PTP_ARGUMENT;

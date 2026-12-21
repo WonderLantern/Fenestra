@@ -323,6 +323,7 @@ class LoaderLifecycleTests(unittest.TestCase):
                 '    return g_nvm_rc;\n'
                 '}\n'
                 'void fx_c110_ptp_poll(struct FxC110Demo *d) { (void)d; }\n'
+                'int fx_c110_ptp_quiesced(void) { return 1; }\n'
                 'struct FxC110Demo *fx_c110_menu_demo(void) { return 0; }\n'
                 'FxPtp *fx_c110_menu_ptp(void) { return 0; }\n'
                 'int fx_c110_menu_ptp_active(void) { return 0; }\n'

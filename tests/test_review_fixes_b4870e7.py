@@ -646,13 +646,17 @@ static void *t_recover(void *arg) {
     fx_ptp_put32(q10, FX_RTOS_OP_RECOVER);
     while (!atomic_load_explicit(&g_go, memory_order_acquire)) {}
     uint32_t n = 0u;
-    (void)fx_rtos_request(q10, 4u, out, &n);
+    uint32_t rc = fx_rtos_request(q10, 4u, out, &n);
+    if (rc != FX_PTP_OK && rc != FX_PTP_BUSY)
+        atomic_store_explicit(&g_bad, 2, memory_order_release);
     return NULL;
 }
 static void *t_quiesce(void *arg) {
     (void)arg;
     while (!atomic_load_explicit(&g_go, memory_order_acquire)) {}
-    (void)fx_rtos_quiesced();
+    int q = fx_rtos_quiesced();
+    if (q != 0 && q != 1)
+        atomic_store_explicit(&g_bad, 3, memory_order_release);
     return NULL;
 }
 static void *t_worker(void *arg) {
@@ -1684,8 +1688,40 @@ int main(void) {{
             self.assertTrue(req_syms.get('fx_memset'), 'positive control failed: reqsimd fx_memset had 0 FP/NEON')
             self.assertTrue(req_syms.get('fx_memcpy'), 'positive control failed: reqsimd fx_memcpy had 0 FP/NEON')
 
-            # MEDIUM-1: verify real src/native_files.inc card_path_n() rejects trailing-dot segments.
+            # Check Windows junction & dangling symlink safety (no target deletion!).
+            import os as _os
+            if _os.name == 'nt':
+                j_target = d / 'j_target'
+                j_target.mkdir()
+                (j_target / 'keep.txt').write_text('keep', encoding='utf-8')
+                j_link = d / 'j_link'
+                mk = subprocess.run(['cmd', '/c', 'mklink', '/J', str(j_link), str(j_target)],
+                                    capture_output=True, text=True, timeout=15)
+                if mk.returncode == 0:
+                    with self.assertRaises(FileExistsError):
+                        file_io.prepare_output_dir(j_link, root=ROOT, overwrite=False, create=False)
+                    file_io.prepare_output_dir(j_link, root=ROOT, overwrite=True, create=False)
+                    self.assertFalse(_os.path.lexists(j_link))
+                    self.assertTrue((j_target / 'keep.txt').exists())
+                    mk2 = subprocess.run(['cmd', '/c', 'mklink', '/J', str(j_link), str(j_target)],
+                                         capture_output=True, text=True, timeout=15)
+                    self.assertEqual(mk2.returncode, 0, mk2.stdout + mk2.stderr)
+                    file_io.rmtree_force(j_link)
+                    self.assertFalse(_os.path.lexists(j_link))
+                    self.assertTrue((j_target / 'keep.txt').exists())
+
+            # MEDIUM-1: verify real src/native_files.inc card_path_n() & build_sdk_module depfile / manifest integration.
+            from build_sdk_module import _parse_depfile
+            self.assertEqual(_parse_depfile(r'fx_module: D:\#proj\a.h D:\dir\with\ space.h', posix_escape=False),
+                             [r'D:\#proj\a.h', r'D:\dir\with space.h'])
+            self.assertEqual(nor_file.validate_nor_relpath(r'foo\bar.nor'), 'foo/bar.nor')
+            for bad_nor in ('foo.nor ', 'dir /a.nor', 'CON.nor', 'NUL/a.nor', 'com1.x.nor'):
+                with self.assertRaises(ValueError, msg=bad_nor):
+                    nor_file.validate_nor_relpath(bad_nor)
+                with self.assertRaises(ValueError, msg=bad_nor):
+                    module_manifest._check_safe_rel_path(bad_nor, 'nor_overlays')
             if _wsl_ready():
+                cpr = _extract_c_function(ROOT / 'src/native_files.inc', 'static int card_path_reserved(')
                 cpn = _extract_c_function(ROOT / 'src/native_files.inc', 'static int card_path_n(')
                 cpn_harness = f"""
 #include <assert.h>
@@ -1694,13 +1730,23 @@ int main(void) {{
 #include <string.h>
 #define FX_FILE_PATH_BYTES 256u
 static char fx_port_active_drive(void) {{ return 'A'; }}
+{cpr}
 {cpn}
 int main(void) {{
     char out[280];
     assert(card_path_n(out, "a..b.txt", 64u) == 1 && strcmp(out, "A:\\\\FENESTRA\\\\a..b.txt") == 0);
     assert(card_path_n(out, "dir/x..y.bin", 64u) == 1);
+    assert(card_path_n(out, "d/", 64u) == 1 && strcmp(out, "A:\\\\FENESTRA\\\\d") == 0);
+    assert(card_path_n(out, "ab/", 64u) == 1 && strcmp(out, "A:\\\\FENESTRA\\\\ab") == 0);
+    assert(card_path_n(out, "abc/", 64u) == 1 && strcmp(out, "A:\\\\FENESTRA\\\\abc") == 0);
+    assert(card_path_n(out, "A://", 64u) == 0);
     assert(card_path_n(out, "foo./bar.txt", 64u) == 0);
     assert(card_path_n(out, "foo.", 64u) == 0);
+    assert(card_path_n(out, "foo /bar.txt", 64u) == 0);
+    assert(card_path_n(out, "foo ", 64u) == 0);
+    assert(card_path_n(out, "CON", 64u) == 0);
+    assert(card_path_n(out, "com1.txt", 64u) == 0);
+    assert(card_path_n(out, "NUL/x.bin", 64u) == 0);
     assert(card_path_n(out, "a/../b.txt", 64u) == 0);
     puts("CPN_PASS");
     return 0;

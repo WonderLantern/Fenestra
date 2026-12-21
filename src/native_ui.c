@@ -842,7 +842,7 @@ uint32_t fx_native_ui_repaint_rows(const FxNativeUi *u,const FxNativePage *page,
     if(!u || !page || !page->descriptor)return 0u;
     const FxNativeDescriptor *d=(const FxNativeDescriptor *)page->descriptor;
     if(!d->rows || !d->count || d->count>FX_NATIVE_ROWS)return 0u;
-    if(changes&FX_NATIVE_UI_STRUCTURE)return d->count>=32u?UINT32_MAX:(1u<<d->count)-1u;
+    if((changes&FX_NATIVE_UI_STRUCTURE) || d->count>32u)return d->count>=32u?UINT32_MAX:(1u<<d->count)-1u;
     const FxNativeRow *rows=(const FxNativeRow *)d->rows;uint32_t result=0u;
     for(uint32_t i=0;i<d->count && i<32u;++i) {
         uint32_t index=rows[i].word[6]-u->row_base;

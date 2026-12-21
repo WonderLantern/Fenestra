@@ -15,6 +15,7 @@ typedef struct {
     uint32_t processor,reserved3;
 } Task;
 _Static_assert(sizeof(Task)==56,"C1.10 task record");
+extern int fx_c110_ptp_quiesced(void);
 static void publish(FxC110Startup *s) {
     atomic_store(&s->desired,s->journal.desired);
     atomic_store(&s->activation,s->journal.activation);
@@ -79,7 +80,7 @@ static void worker(void *argument) {
                     }
                     if(s->stop(s->context))modules_stopped=1;
                 }
-                if(modules_stopped) {
+                if(modules_stopped && (!ptp || fx_c110_ptp_quiesced())) {
                     int cw_ok=fx_sd_cleanup_open(&s->shutdown_epoch,ep);
                     int nvm_polled=0,nvm_rc=FX_OK;
                     if(cw_ok) {

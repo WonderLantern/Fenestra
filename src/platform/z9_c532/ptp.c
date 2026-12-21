@@ -7,26 +7,8 @@
 #include "fenestra_observation.h"
 #include "z9_debug_identity.h"
 #define FN(a,t) ((t)(uintptr_t)(a))
-#define CAPS ((1u<<(FX_PTP_STATUS-1u))|(1u<<(FX_PTP_ECHO-1u))|(1u<<(FX_PTP_IDENTITY-1u))|(1u<<(FX_PTP_RTOS_MONITOR-1u))|(1u<<(FX_PTP_LINUX_BRIDGE-1u))|(1u<<(FX_PTP_OBSERVATION-1u)))
-extern FxObservation *fx_z9_menu_observation(int create);
-extern uint64_t fx_z9_menu_observation_boot(void);
+#define CAPS ((1u<<(FX_PTP_STATUS-1u))|(1u<<(FX_PTP_ECHO-1u))|(1u<<(FX_PTP_IDENTITY-1u))|(1u<<(FX_PTP_RTOS_MONITOR-1u))|(1u<<(FX_PTP_LINUX_BRIDGE-1u)))
 extern uint64_t fx_z9_menu_observation_disconnect_epoch(int bump);
-static uint64_t z9_obs_clock(void *ctx) {
-    (void)ctx;uint64_t v=0u;__asm__ volatile("mrs %0,cntpct_el0":"=r"(v));return v;
-}
-static int z9_obs_read(void *ctx,uint64_t addr,uint32_t bytes,uint8_t *out,uint64_t *par) {
-    (void)ctx;return fx_rtos_read(addr,bytes,out,par);
-}
-static FxObservationIO z9_obs_io(void) {
-    uint64_t freq=0u;__asm__ volatile("mrs %0,cntfrq_el0":"=r"(freq));
-    FxPtp *p=fx_z9_menu_ptp();
-    uint32_t max_r=(p?fx_ptp_payload_limit(p):FX_PTP_PAYLOAD)-16u;
-    FxObservationIO io={0,z9_obs_clock,z9_obs_read,freq?freq:UINT64_C(24000000),
-        fx_z9_menu_observation_boot(),1u,fx_z9_menu_observation_disconnect_epoch(0),{0},
-        0,0u,FX_OBS_IO_PARAMETERIZED,max_r,0u,0};
-    memcpy(io.build,fx_z9_debug_build,32u);
-    return io;
-}
 static void z9_ptp_disconnect(void) {
     (void)fx_z9_menu_observation_disconnect_epoch(1);
     fx_linux_revoke();
@@ -58,12 +40,7 @@ static uint32_t backend(void *context,uint16_t op,const uint8_t *in,uint32_t byt
     if(op==FX_PTP_ECHO) {memcpy(out,in,bytes);*count=bytes;return FX_PTP_OK;}
     if(op==FX_PTP_RTOS_MONITOR)return fx_rtos_debug(in,bytes,out,count);
     if(op==FX_PTP_LINUX_BRIDGE)return fx_linux_request(in,bytes,out,count);
-    if(op==FX_PTP_OBSERVATION) {
-        FxObservation *obs=fx_z9_menu_observation(1);
-        if(!obs)return FX_PTP_BUSY;
-        FxObservationIO io=z9_obs_io();
-        return fx_observation_request(obs,&io,in,bytes,out,count);
-    }
+    if(op==FX_PTP_OBSERVATION)return FX_PTP_UNSUPPORTED;
     if(op==FX_PTP_STATUS && !bytes) {
         memset(out,0,32u);fx_ptp_put32(out,532u);
         fx_ptp_put32(out+4,(uint32_t)fx_z9_menu_ptp_active());fx_ptp_put32(out+8,CAPS);
@@ -76,13 +53,13 @@ void fx_z9_ptp_poll(void) {
     int enabled=fx_z9_menu_ptp_active() && atomic_load_explicit(&p->enabled,memory_order_acquire);
     fx_linux_tick(atomic_load_explicit(&p->backend_session,memory_order_acquire),
         atomic_load_explicit(&p->generation,memory_order_acquire),enabled);
-    FxObservation *obs=fx_z9_menu_observation(0);
-    if(obs) {
-        FxObservationIO io=z9_obs_io();
-        fx_observation_step(obs,&io,enabled);
-    }
     if(!fx_z9_menu_ptp_active()) {
-        if(atomic_load_explicit(&p->enabled,memory_order_acquire))fx_ptp_enable(p,0);
+        if(atomic_load_explicit(&p->enabled,memory_order_acquire)) {
+            fx_ptp_enable(p,0);
+            fx_linux_revoke();
+        } else if(!fx_linux_quiesced() || !fx_rtos_quiesced()) {
+            fx_linux_revoke();
+        }
         return;
     }
     (void)fx_ptp_poll(p,backend,0);

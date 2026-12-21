@@ -916,9 +916,14 @@ def _extract_real_port_latches(fail_open_zr: bool = False) -> tuple[str, str]:
         body = body.replace('fx_card_port_nvm_on_latch()', 'g_on_latch()')
         body = body.replace('state()', '(&g_state)')
         body = body.replace('__asm__ volatile("dmb ish":::"memory");', 'atomic_thread_fence(memory_order_release);')
+        body = body.replace('FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(1u)', '0')
         if fail_open_zr and label == 'zr_c110':
-            assert 'if(rc!=FX_OK)return rc;' in body
-            body = body.replace('if(rc!=FX_OK)return rc;', '(void)rc; /* mutant: fail open */', 1)
+            fail_closed = ('if(rc!=FX_OK) {\n'
+                           '                atomic_store_explicit(&s->nvm_guard_latched,0u,memory_order_release);\n'
+                           '                return rc;\n'
+                           '            }')
+            assert fail_closed in body
+            body = body.replace(fail_closed, '(void)rc; /* mutant: fail open */', 1)
         defs.append(body)
         calls.append(
             f'    atomic_store(&g_state.nvm_guard_latched, 0u);\n'

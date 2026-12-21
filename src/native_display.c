@@ -388,17 +388,20 @@ static uint32_t draw_body(void *object,void *progress) {
      * Use a 1x1 touch instead of a full-screen fill because vgClear() below
      * performs the real full-surface opaque or transparent clear (P0-06, P2-1). */
     uint32_t transparent=d->scene->commands[0].scale==FX_SCENE_CLEAR_TRANSPARENT;
-    const uint16_t touch_rect[4]={0u,0u,1u,1u};
-    const uint32_t surface_size=d->width|(d->height<<16);
-    if(transparent && fx_native_display_profile.native_transparent_clear_rectangle) {
-        FN(native_transparent_clear_rectangle,void (*)(const uint16_t *,const uint32_t *,void *))
-            (touch_rect,&surface_size,0);
-        ++d->rectangles;
-    } else {
-        const struct { uint32_t type,reserved;uint64_t color; } brush={2u,0u,(d->scene->commands[0].rgb<<8)|255u};
-        FN(native_constant_paint_rectangle,void (*)(const uint16_t *,const uint32_t *,const void *,void *))
-            (touch_rect,&surface_size,&brush,0);
-        ++d->rectangles;
+    uint32_t preserve=transparent && atomic_load_explicit(&d->preserve_backdrop,memory_order_acquire);
+    if(!preserve) {
+        const uint16_t touch_rect[4]={0u,0u,1u,1u};
+        const uint32_t surface_size=d->width|(d->height<<16);
+        if(transparent && fx_native_display_profile.native_transparent_clear_rectangle) {
+            FN(native_transparent_clear_rectangle,void (*)(const uint16_t *,const uint32_t *,void *))
+                (touch_rect,&surface_size,0);
+            ++d->rectangles;
+        } else {
+            const struct { uint32_t type,reserved;uint64_t color; } brush={2u,0u,(d->scene->commands[0].rgb<<8)|255u};
+            FN(native_constant_paint_rectangle,void (*)(const uint16_t *,const uint32_t *,const void *,void *))
+                (touch_rect,&surface_size,&brush,0);
+            ++d->rectangles;
+        }
     }
     uint32_t colors[20],color_count=0u;
     for(uint32_t i=1u;!d->exact_colors && i<d->scene->count;++i) {
@@ -432,7 +435,7 @@ static uint32_t draw_body(void *object,void *progress) {
     FN(vgSetfv,void (*)(uint32_t,int32_t,const void *))(0x1121u,4,clear);
     /* Upper layers in multi-module Z-order compositing preserve lower layers'
      * pixels when submitting a transparent clear (SL-21). */
-    if(!(transparent && atomic_load_explicit(&d->preserve_backdrop,memory_order_acquire))) {
+    if(!preserve) {
         FN(vgClear,void (*)(int32_t,int32_t,int32_t,int32_t))
             (0,0,(int32_t)d->width,(int32_t)d->height);
     }
@@ -864,19 +867,19 @@ void fx_native_display_detach(FxNativeDisplay *d) {
         } else if(!d->global_overlay && fx_native_display_profile.native_transparent_clear_rectangle) {
             FN(native_transparent_clear_rectangle,void (*)(const uint16_t *,const uint32_t *,void *))(rect,&size,0);
         }
+        uint32_t obj_id=d->object_id?d->object_id:0x7fe0u;
+        if(fx_native_display_profile.gui_object_remove)
+            (void)FN(gui_object_remove,uint32_t (*)(void *,void *))(d->surface,d->object);
+        if(d->gate && fx_native_display_profile.native_menu_find_row_by_id &&
+           FN(native_menu_find_row_by_id,void *(*)(uint32_t,void *))(obj_id,d->surface)==d->object) {
+            unlock();return; /* Keep attached/pinned/global_surface/cache intact until removal is observed. */
+        }
         if(fx_native_display_profile.native_graphics_acquire && fx_native_display_profile.native_graphics_release) {
             FN(native_graphics_acquire,void (*)(void))();
             (void)fx_vg_cache_clear(&d->image_cache,vg_destroy_wrapper);
             FN(native_graphics_release,void (*)(void))();
         } else {
             (void)fx_vg_cache_clear(&d->image_cache,0);
-        }
-        uint32_t obj_id=d->object_id?d->object_id:0x7fe0u;
-        if(fx_native_display_profile.gui_object_remove)
-            (void)FN(gui_object_remove,uint32_t (*)(void *,void *))(d->surface,d->object);
-        if(d->gate && fx_native_display_profile.native_menu_find_row_by_id &&
-           FN(native_menu_find_row_by_id,void *(*)(uint32_t,void *))(obj_id,d->surface)==d->object) {
-            unlock();return; /* Keep attached/pinned/global_surface intact until removal is observed. */
         }
         d->attached=0u;
         if(d->global_overlay && r && r->global_attach_count)

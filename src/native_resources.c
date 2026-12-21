@@ -119,10 +119,14 @@ static Resources *resources(FxPlatformOwner *o) {
     Resources *s=((void *(*)(uint32_t,uint32_t))a)((uint32_t)sizeof(*s),0u);if(!s)return 0;
     memset(s,0,sizeof(*s));s->budget=(FxSlotBudget){FX_NATIVE_RESOURCE_BUDGET,sizeof(*s),sizeof(*s)};
     FxIndexMemory memory={o,resource_allocate,resource_release};
-    (void)fx_slot_pool_init(&s->buffer,memory,&s->budget,sizeof(Buffer));
-    (void)fx_slot_pool_init(&s->file,memory,&s->budget,sizeof(File));
-    (void)fx_slot_pool_init(&s->event,memory,&s->budget,sizeof(Event));
-    (void)fx_slot_pool_init(&s->mapping,memory,&s->budget,sizeof(Mapping));
+    if(fx_slot_pool_init(&s->buffer,memory,&s->budget,sizeof(Buffer))!=FX_OK ||
+       fx_slot_pool_init(&s->file,memory,&s->budget,sizeof(File))!=FX_OK ||
+       fx_slot_pool_init(&s->event,memory,&s->budget,sizeof(Event))!=FX_OK ||
+       fx_slot_pool_init(&s->mapping,memory,&s->budget,sizeof(Mapping))!=FX_OK) {
+        uintptr_t rel=native(o,"rtos.memory.release");
+        if(rel)((void (*)(void *))rel)(s);
+        return 0;
+    }
     row(o,"resource.metadata",FX_ACCOUNT_MANAGED,FX_NATIVE_RESOURCE_BUDGET,&s->metadata);
     row(o,"memory.buffers",FX_ACCOUNT_MANAGED,FX_NATIVE_BUFFER_BUDGET,&s->buffers);
     row(o,"card.streams",FX_ACCOUNT_EXTERNAL,0u,&s->files);

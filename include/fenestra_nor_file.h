@@ -89,6 +89,27 @@ _Static_assert(sizeof(FxNorDeclEntry) == FX_NOR_DECL_ENTRY_BYTES, "FND1 v1 entry
  * Allows ASCII subpaths like "patch.nor" or "mods/dcg.nor", rejects "..",
  * empty stems (".nor" / "dir/.nor"), non-zero padding after NUL,
  * leading/trailing/double slashes, drive colons, control chars, or non-.nor suffix. */
+static inline int fx_path_is_windows_reserved(const char *seg, uint32_t seg_len) {
+    uint32_t stem = 0u;
+    while (stem < seg_len && seg[stem] != '.') ++stem;
+    while (stem && seg[stem - 1u] == ' ') --stem;
+    char low[5];
+    if (stem < 3u || stem > 4u) return 0;
+    for (uint32_t i = 0u; i < stem; ++i) {
+        char ch = seg[i];
+        low[i] = (ch >= 'A' && ch <= 'Z') ? (char)(ch + 32) : ch;
+    }
+    low[stem] = '\0';
+    if (stem == 3u)
+        return (low[0] == 'c' && low[1] == 'o' && low[2] == 'n') ||
+               (low[0] == 'p' && low[1] == 'r' && low[2] == 'n') ||
+               (low[0] == 'a' && low[1] == 'u' && low[2] == 'x') ||
+               (low[0] == 'n' && low[1] == 'u' && low[2] == 'l');
+    return ((low[0] == 'c' && low[1] == 'o' && low[2] == 'm') ||
+            (low[0] == 'l' && low[1] == 'p' && low[2] == 't')) &&
+           low[3] >= '1' && low[3] <= '9';
+}
+
 static inline int fx_nor_decl_native_path_drive(char drive, const char path[FX_NOR_DECL_PATH_BYTES], char out[160]) {
     if (!path || !out || drive < 'A' || drive > 'Z') return 0;
     uint32_t len = 0u;
@@ -115,7 +136,8 @@ static inline int fx_nor_decl_native_path_drive(char drive, const char path[FX_N
             if (!seg_len) return 0;
             if ((seg_len == 1u && path[seg_start] == '.') ||
                 (seg_len == 2u && path[seg_start] == '.' && path[seg_start + 1u] == '.') ||
-                path[i - 1u] == '.')
+                path[i - 1u] == '.' || path[i - 1u] == ' ' ||
+                fx_path_is_windows_reserved(path + seg_start, seg_len))
                 return 0;
             out[12u + i] = '\\';
             seg_start = i + 1u;
@@ -124,8 +146,9 @@ static inline int fx_nor_decl_native_path_drive(char drive, const char path[FX_N
         }
     }
     uint32_t last_len = len - seg_start;
-    /* Require non-empty filename stem before ".nor" (rejects ".nor" / "dir/.nor"). */
-    if (last_len <= 4u)
+    /* Require non-empty filename stem before ".nor" (rejects ".nor" / "dir/.nor") and reject reserved device names. */
+    if (last_len <= 4u || path[len - 1u] == '.' || path[len - 1u] == ' ' ||
+        fx_path_is_windows_reserved(path + seg_start, last_len))
         return 0;
     out[12u + len] = '\0';
     return 1;

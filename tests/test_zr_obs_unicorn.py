@@ -242,12 +242,16 @@ static uint32_t check_frame_debug(void) {
     if (fx_c110_observation_request(g_in, 68u, g_out, &g_out_n) != FX_PTP_OK || g_out_n != 224u) return 44u;
     if (memcmp(g_out, "FXFC", 4u) != 0) return 45u;
 
-    /* READ with out_cap=0 must fail with FX_PTP_ARGUMENT, not copy 16 bytes! */
+    /* READ beyond s->used (0 right after ARM) must fail with FX_PTP_ARGUMENT. */
     memset(g_in, 0, 44u);
     fx_ptp_put32(g_in, FX_OBS_FRAME);
     fx_ptp_put32(g_in + 4u, 3u);
     fx_ptp_put32(g_in + 32u, 0u);
     fx_ptp_put32(g_in + 36u, 16u);
+    g_out_n = 16u;
+    if (fx_c110_observation_request(g_in, 40u, g_out, &g_out_n) != FX_PTP_ARGUMENT) return 54u;
+    /* READ with out_cap=0 must fail with FX_PTP_ARGUMENT, not copy 16 bytes! */
+    g_et.frame.used = 64u;
     g_out_n = 0u;
     if (fx_c110_observation_request(g_in, 40u, g_out, &g_out_n) != FX_PTP_ARGUMENT) return 46u;
     g_out_n = 16u;

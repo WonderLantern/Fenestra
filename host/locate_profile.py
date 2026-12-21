@@ -257,15 +257,20 @@ def locate_native_pages(data: bytes) -> dict:
                 page = 1
                 last_valid_page = 0
                 cur = pos
-                while cur + 96 <= len(data) and page < 0x7000:
+                zero_run = 0
+                while cur + 96 <= len(data) and page < 0x10000:
                     ident = _u32(data, cur)
                     if ident == 0:
                         # Allow bounded internal zero gaps only if followed by matching page IDs.
+                        zero_run += 1
+                        if zero_run > 64:
+                            break
                         gaps.append(page)
                     else:
                         k = ident & 0xffff
                         if (ident >> 16) != page or k not in (2, 3, 5):
                             break
+                        zero_run = 0
                         kinds[k] = kinds.get(k, 0) + 1
                         last_valid_page = page
                     page += 1

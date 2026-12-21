@@ -9,6 +9,7 @@ import base64
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -27,6 +28,7 @@ class LinuxBridge:
         self.pending=None
         self.call_pending=None
         self.owns_allocation=False
+        self._version=3
 
     def call(self, op, data=b''):
         identity=(op,bytes(data))
@@ -54,6 +56,7 @@ class LinuxBridge:
         if len(raw)!=48 or raw[:4]!=b'FXB1':raise ValueError('bridge schema')
         version=struct.unpack_from('<I',raw,4)[0]
         if version not in (1,2,3):raise ValueError('bridge version')
+        self._version=version
         hook,ready,address,nonce,running,completions,dropped,sequence=struct.unpack_from('<IIQQ4I',raw,8)
         return dict(version=version,hooked=hook,ready=ready,address=address,nonce=nonce,running=running,
                     completions=completions,dropped=dropped,sequence=sequence)
@@ -106,6 +109,7 @@ class LinuxBridge:
         fast_used=False
         if version>=3:
             # Prefer fast binary shared-memory staging (op=8 + stage=4) over slow 512B base64 shell chunks.
+            stage_ready=False
             try:
                 import zlib
                 alloc_raw=self.call(8,struct.pack('<II',0,len(gz)))
@@ -118,10 +122,14 @@ class LinuxBridge:
                     fin=self.call(8,struct.pack('<I',2))
                     if len(fin)!=16 or struct.unpack_from('<I',fin,12)[0]!=(zlib.crc32(gz)&0xffffffff):
                         raise ValueError('binary staging CRC32 mismatch')
-                    self.command('',stage=4)
-                    fast_used=True
-            except BackendError:
-                fast_used=False
+                    stage_ready=True
+            except (BackendError,RuntimeError,ValueError):
+                stage_ready=False
+            if stage_ready:
+                # Never fall back to stage=0 once stage=4 has been dispatched:
+                # launch_possible may already be latched and mkdir would collide.
+                self.command('',stage=4)
+                fast_used=True
         if not fast_used:
             # Refuse rootfs-backed /tmp, symlink, existing directory, absent applets.
             self.command('ok=0; while read a b c d; do '
@@ -150,7 +158,7 @@ class LinuxBridge:
 
     def exchange(self, request):
         if self.pending is not None:raise RuntimeError('resolve retained Linux request first')
-        limit=self.max_request_bytes(3)
+        limit=self.max_request_bytes(self._version)
         if len(request)>limit:raise ValueError(f'PTP Linux request limit is {limit} bytes')
         sequence=struct.unpack('<I',self.call(4,request))[0]
         self.pending=sequence
@@ -177,9 +185,11 @@ class LinuxBridge:
         if not self.owns_allocation:return
         if self.status()['nonce']!=self.nonce:
             self.owns_allocation=False
+            self._version=3
             raise RuntimeError('bridge ownership changed; foreign agent was not stopped')
         self.call(6)
         self.owns_allocation=False
+        self._version=3
 
 
 def argument_parser():
@@ -228,7 +238,7 @@ def parse_arguments(argv=None):
         if hasattr(a,'max_bytes'):transfer_limit(a.max_bytes)
         output=getattr(a,'output',None)
         if output is not None:
-            if output.exists() or output.is_symlink():raise ValueError('output already exists')
+            if os.path.lexists(output):raise ValueError('output already exists')
             if not output.parent.is_dir():raise ValueError('output parent does not exist')
         for name in ('input','stdin'):
             source=getattr(a,name,None)

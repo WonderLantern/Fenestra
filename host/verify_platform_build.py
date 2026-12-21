@@ -1,5 +1,5 @@
 """Independent image reconstruction and linked-entry checks, without a camera."""
-import argparse,hashlib,json,shutil,struct,subprocess,sys
+import argparse,hashlib,json,os,shutil,struct,subprocess,sys
 from pathlib import Path
 from file_io import resolve_source_path
 from platform_profiles import ROOT,BASE,load,target_build_descriptor
@@ -10,7 +10,7 @@ def main():
     profile,original=load(a.target,a.firmware);build=a.build.resolve(strict=True)
     desc=target_build_descriptor(a.target)
     namespace_output=a.output.with_suffix('.namespace.json')
-    if a.output.exists() or namespace_output.exists():raise ValueError('new owned verification outputs required')
+    if os.path.lexists(a.output) or os.path.lexists(namespace_output):raise ValueError('new owned verification outputs required')
     report=json.loads((build/'build.json').read_text())
     for name,digest in report['source_sha256'].items():
         path=resolve_source_path(name,ROOT,build)

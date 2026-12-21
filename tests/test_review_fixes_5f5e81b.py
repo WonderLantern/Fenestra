@@ -325,7 +325,9 @@ int main(void) {
                       (ROOT / 'src/native_display.c').read_text(encoding='utf-8'))
         self.assertIn('if(e->owner!=o)return FX_CAPABILITY;',
                       (ROOT / 'src/module_bus.c').read_text(encoding='utf-8'))
-        self.assertIn("if (len > 3u && (name[len - 1u] == '/' || name[len - 1u] == '\\\\'))",
+        self.assertIn("if (len > 3u && (name[len - 1u] == '/' || name[len - 1u] == '\\\\') &&\n            name[len - 2u] != '/' && name[len - 2u] != '\\\\')",
+                      (ROOT / 'src/native_files.inc').read_text(encoding='utf-8'))
+        self.assertIn("if (len > 1u && (name[len - 1u] == '/' || name[len - 1u] == '\\\\') &&\n            name[len - 2u] != '/' && name[len - 2u] != '\\\\')",
                       (ROOT / 'src/native_files.inc').read_text(encoding='utf-8'))
         self.assertIn('pa_in_any_window',
                       (ROOT / 'src/native_nor_redirect.c').read_text(encoding='utf-8'))

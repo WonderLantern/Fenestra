@@ -645,7 +645,7 @@ FxResult fx_nvm_virtual_clear(FxNvmVirtualStore *store, const FxNvmReplaySpec *s
             ids[id_count++] = bid;
     }
 
-    int unlink_failed = 0;
+    int unlink_failed = store->io.unlink ? 0 : 1;
     if (store->io.unlink) {
         for (uint32_t i = 0u; i < id_count; ++i) {
             for (uint32_t slot = 0u; slot < 2u; ++slot) {

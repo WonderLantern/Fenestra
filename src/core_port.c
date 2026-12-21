@@ -291,6 +291,7 @@ FxResult fx_core_port_validate(const void *data,uint32_t file_bytes,
     const uint8_t *rel=(const uint8_t *)data+port.reloc_offset;
     const uint32_t ptr_begin=(uint32_t)offsetof(FxCorePort,install);
     const uint32_t ptr_slots=3u+FX_CORE_PORT_IMPORT_COUNT;
+    _Static_assert(3u+FX_CORE_PORT_IMPORT_COUNT<=32u,"hdr_reloc_mask width");
     uint32_t hdr_reloc_mask=0u,prev=0u;
     for(uint32_t i=0u;i<port.reloc_count;++i) {
         uint32_t off;
@@ -426,6 +427,10 @@ static FxResult publish(void *context,const void *data,uint32_t bytes) {
     const FxCorePort *live=(const FxCorePort *)port_base;
     if(live->install<port_base+sizeof(FxCorePort) || live->install>port_base+hdr.rx_bytes-4u ||
        live->attach<port_base+sizeof(FxCorePort) || live->attach>port_base+hdr.rx_bytes-4u) {
+        fx_runtime_bounds.port_rx_begin=0u;
+        fx_runtime_bounds.port_rx_end=0u;
+        fx_runtime_bounds.port_rw_begin=0u;
+        fx_runtime_bounds.port_rw_end=0u;
         atomic_store_explicit((_Atomic uintptr_t *)&fx_active_port,0u,memory_order_release);
         record_boot_status(load->control_alias,FX_BOOT_STAGE_PORT_VALIDATE,FX_INTEGRITY);
         return FX_INTEGRITY;
@@ -433,6 +438,10 @@ static FxResult publish(void *context,const void *data,uint32_t bytes) {
     record_boot_status(load->control_alias,FX_BOOT_STAGE_PORT_INSTALL,FX_OK);
     result=((FxResult (*)(const FxCardPayloadBoot *))(uintptr_t)live->install)(load->boot);
     if(result!=FX_OK) {
+        fx_runtime_bounds.port_rx_begin=0u;
+        fx_runtime_bounds.port_rx_end=0u;
+        fx_runtime_bounds.port_rw_begin=0u;
+        fx_runtime_bounds.port_rw_end=0u;
         atomic_store_explicit((_Atomic uintptr_t *)&fx_active_port,0u,memory_order_release);
         record_boot_status(load->control_alias,FX_BOOT_STAGE_PORT_INSTALL,result);
         return result;

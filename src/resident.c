@@ -83,6 +83,7 @@ static FxResult record_fault(void *context, FxResult error, uint64_t detail) {
             atomic_store_explicit(&r->error, (uint32_t)error, memory_order_release);
             atomic_store_explicit(&r->stop, 2u, memory_order_release);
             atomic_store_explicit(&r->phase, FX_RESIDENT_FAULT, memory_order_release);
+            fx_platform_wake(&r->owner);
         }
     }
     return error;
@@ -224,8 +225,9 @@ FxResult fx_resident_start(FxResident **out, const FxPlatform *platform, const F
     r->exports = exp;
     if (code)
         return record_fault(r, FX_INTEGRITY, (uint64_t)(int64_t)code);
-    if (atomic_load_explicit(&r->error, memory_order_acquire))
-        return fx_resident_error(r);
+    if (atomic_load_explicit(&r->error, memory_order_acquire) ||
+        atomic_load_explicit(&r->owner.phase, memory_order_acquire) == FX_OWNER_FAULT)
+        return fx_resident_error(r) == FX_OK ? FX_STATE : fx_resident_error(r);
     r->owner.kind = r->exports.purpose;
     uint32_t loading = FX_RESIDENT_LOADING;
     if (!atomic_compare_exchange_strong_explicit(&r->phase, &loading, FX_RESIDENT_RUNNING,
@@ -265,6 +267,10 @@ FxResult fx_resident_poll(FxResident *r) {
     if (phase == FX_RESIDENT_LOADING || phase == FX_RESIDENT_EMPTY)
         return FX_BUSY;
     uint32_t stop = atomic_load_explicit(&r->stop, memory_order_acquire);
+    if (!stop && atomic_load_explicit(&r->owner.phase, memory_order_acquire) == FX_OWNER_FAULT) {
+        (void)fx_resident_request_stop_edge(r, 1u);
+        stop = atomic_load_explicit(&r->stop, memory_order_acquire);
+    }
     if (!stop)
         return fx_resident_error(r);
     uint32_t notified = atomic_load_explicit(&r->notified, memory_order_acquire);

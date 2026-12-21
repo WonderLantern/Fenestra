@@ -158,7 +158,7 @@ FxResult fx_stream_consume_bounded(FxStream *s, uint32_t max_bytes, FxStreamSpan
     if (!snapshot_geometry(s, max_bytes, &g) || !out)
         return FX_ARGUMENT;
     uint32_t zero = 0u;
-    if (!atomic_compare_exchange_strong_explicit(&s->consumer, &zero, 1u, memory_order_acquire,
+    if (!atomic_compare_exchange_strong_explicit(&s->consumer, &zero, 1u, memory_order_seq_cst,
                                                  memory_order_relaxed))
         return FX_BUSY;
     uint64_t r = atomic_load_explicit(&s->read, memory_order_relaxed),

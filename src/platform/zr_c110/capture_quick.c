@@ -20,6 +20,20 @@ extern uint64_t fx_c110_original_capture_quick_commit(void);
 extern uint64_t fx_c110_original_capture_deferred(const uint32_t *,const uint32_t *,uint32_t);
 extern int fx_c110_menu_modules_active(void);
 
+static uintptr_t quick_task(void) {
+#if defined(__aarch64__)
+    uintptr_t context=0u,again=0u;
+    __asm__ volatile("mrs %0,tpidr_el1":"=r"(context));
+    if(!context || (context&7u) ||
+       context<UINT64_C(0xa00000000) || context>UINT64_C(0xa40000000)-0x58u)return 0u;
+    if(*(const volatile uint32_t *)(context+0x50u))return 0u;
+    uintptr_t task=*(const volatile uintptr_t *)context;
+    __asm__ volatile("mrs %0,tpidr_el1":"=r"(again));
+    return (again==context && task)?task:0u;
+#else
+    return 1u;
+#endif
+}
 static int lock(FxC110CaptureMenu *s) {
     uint32_t zero=0u;return atomic_compare_exchange_strong(&s->gate,&zero,UINT32_C(0x80000000));
 }
@@ -177,10 +191,13 @@ uint64_t fx_c110_capture_quick_commit(void) {
     uint32_t index=U16(CURSOR);
     if(index>=17u+added(s)) {fault(s,FX_INTEGRITY);unlock(s);return 0u;}
     uint32_t target=stock(s,index),mode=index<added(s)?s->hooks.profiles[index].mode_id:0u;
-    begin(s,mode);q->selecting=1u;q->staged=0u;
+    uintptr_t task=quick_task();
+    begin(s,mode);atomic_store_explicit(&q->owner_task,task,memory_order_release);
+    atomic_store_explicit(&q->selecting,1u,memory_order_release);q->staged=0u;
     U16(CURSOR)=(uint16_t)target;
     uint64_t result=fx_c110_original_capture_quick_commit();
-    U16(CURSOR)=(uint16_t)index;q->selecting=0u;
+    U16(CURSOR)=(uint16_t)index;atomic_store_explicit(&q->selecting,0u,memory_order_release);
+    atomic_store_explicit(&q->owner_task,0u,memory_order_release);
     if(!q->staged)fault(s,FX_IO);
     else if(q->previous_mode!=mode)atomic_store_explicit(&q->pending,1u,memory_order_release);
     unlock(s);return result;
@@ -192,7 +209,10 @@ uint64_t fx_c110_capture_deferred(const uint32_t *keys,const uint32_t *values,ui
     for(uint32_t i=0;i<count;++i)if(parameter(keys[i]))changes=1;
     if(!changes)return fx_c110_original_capture_deferred(keys,values,count);
     FxC110CaptureQuick *q=&s->quick;
-    int nested=q->selecting && atomic_load(&s->gate)==UINT32_C(0x80000000);
+    uintptr_t cur_task=quick_task();
+    int nested=atomic_load_explicit(&q->selecting,memory_order_acquire) &&
+        atomic_load_explicit(&s->gate,memory_order_acquire)==UINT32_C(0x80000000) &&
+        cur_task && atomic_load_explicit(&q->owner_task,memory_order_acquire)==cur_task;
     if(!nested && !atomic_load(&s->hooks.mode))return fx_c110_original_capture_deferred(keys,values,count);
     if(!nested && !lock(s))return 0u;
     if(!nested && !atomic_load(&q->pending))begin(s,0u);

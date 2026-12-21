@@ -3,7 +3,7 @@
 Native packet bytes and packed-image rows retain their original layout.
 No CFA, bit order, linear primary/auxiliary or integration ID is guessed.
 """
-import argparse,hashlib,json,struct,uuid
+import argparse,hashlib,json,os,struct,uuid
 from pathlib import Path
 from ptp_observe import Observation,demand,ticket_bytes,PHASES,replace_owned_receipt
 from ptp_client import BackendError
@@ -288,7 +288,7 @@ class FrameSample:
     def release(self,ticket):self.status(ticket);demand(self.query(5,self.key(ticket))==b'','frame RELEASE response')
     def export(self,ticket,path):
         path=Path(path);sidecar=path.with_name(path.name+'.json');payload=path.with_name(path.name+'.payload')
-        demand(not any(p.exists() or p.is_symlink() for p in (path,sidecar,payload)),'frame export exists')
+        demand(not any(os.path.lexists(p) for p in (path,sidecar,payload)),'frame export exists')
         row=self.status(ticket);unchecked=row.get('unchecked_debug',False)
         demand(unchecked or row['phase_code']>=4,'frame copy is not frozen');data=bytearray()
         step=max(64,(getattr(self.observer.client,'payload_limit',1024) or 1024)-48)
@@ -315,7 +315,7 @@ def main():
     p.add_argument('--count',type=int,default=64);p.add_argument('--roi',type=int,nargs=4);p.add_argument('--duration-ms',type=int,default=30000)
     p.add_argument('--allow-disconnect',action='store_true');p.add_argument('--wait-for-rec-start',action='store_true');p.add_argument('--require-lease',action='store_true');a=p.parse_args()
     if a.command in ('arm','find','read') and not a.output:p.error('new --output required')
-    if a.output and (a.output.exists() or a.output.is_symlink()):p.error('output exists')
+    if a.output and os.path.lexists(a.output):p.error('output exists')
     if a.command in ('status','stop','read','release','first-fault','copy-diagnostics') and not a.ticket:p.error('--ticket required')
     if a.command=='find' and not a.nonce:p.error('--nonce required')
     ticket=json.loads(a.ticket.read_text()) if a.ticket else None;nonce=bytes.fromhex(a.nonce) if a.nonce else uuid.uuid4().bytes

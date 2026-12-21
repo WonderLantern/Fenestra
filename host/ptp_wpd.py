@@ -7,6 +7,7 @@ The COM contract is locally tested; actual camera transfers require qualificatio
 import ctypes as c
 import os
 from pathlib import Path
+import tempfile
 from ptp_contract import MAX_FRAME,check_profile,identify,nikon_interface,validate_transfer
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -26,7 +27,9 @@ class WpdPtp:
         import comtypes.client
         import comtypes.gen
         self.com=comtypes;self.client=comtypes.client;self.device=None
-        generated=ROOT/'build/comtypes_gen';generated.mkdir(parents=True,exist_ok=True)
+        gen_env=os.environ.get('FENESTRA_COMTYPES_GEN')
+        generated=Path(gen_env) if gen_env else Path(tempfile.gettempdir())/'fenestra-comtypes-gen'
+        generated.mkdir(parents=True,exist_ok=True)
         self.client.gen_dir=str(generated);comtypes.gen.__path__=[str(generated)]
         self.client.GetModule(str(Path(os.environ['SystemRoot'])/'System32/PortableDeviceApi.dll'))
         self.client.GetModule(str(Path(os.environ['SystemRoot'])/'System32/PortableDeviceTypes.dll'))
@@ -67,7 +70,12 @@ class WpdPtp:
         if not matches:raise RuntimeError('no Nikon WPD device found')
         if serial is not None:
             needle=str(serial).strip().lower()
-            found=[m for m in matches if needle in m.lower()]
+            def _matches_serial(path: str) -> bool:
+                parts=[seg.strip().lower() for seg in path.split('#') if seg.strip()]
+                # Match the exact USB/WPD instance serial token (e.g. \\?\usb#vid_..&pid_..#<serial>#{guid}),
+                # never arbitrary substrings of VID/PID or longer serial numbers.
+                return bool(needle) and any(seg==needle for seg in parts[2:-1] or parts)
+            found=[m for m in matches if _matches_serial(m)]
             if len(found)!=1:
                 raise RuntimeError(f'expected one Nikon WPD device matching serial {serial!r} (found {len(found)} of {len(matches)})')
             return found[0]

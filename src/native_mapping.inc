@@ -1,6 +1,9 @@
 /* Stable owner storage backs the interval list. A partial failure keeps its
  * claim until RECLAIM. The registry lock also serializes shared pool bitmaps
- * used by selected-root views; original writers still need caller exclusion. */
+ * used by selected-root views; original writers still need caller exclusion.
+ * check_unmapped/owned release the MMU spinlock before mutate() re-acquires it
+ * (brief TOCTOU window); MAP rollback verifies p_at == pa + off so concurrent
+ * external mappings are never unmapped on failure. */
 #include "fenestra_mmu_context.h"
 #include "fenestra_native_mmu.h"
 #if defined(__aarch64__)
@@ -55,12 +58,12 @@ static void mapping_view(const MappingBackend *b,FxNativeMmuContext *view) {
      * is not installed in TTBR; physical_root is never used for these calls. */
 }
 static void mapping_commit(const MappingBackend *b,const FxNativeMmuContext *before,const FxNativeMmuContext *view) {
-    /* Only OR newly allocated table bits back so concurrent MMU writers or
-     * NOR overlay splits are never clobbered. */
+    /* Only OR newly allocated table bits back atomically so concurrent MMU
+     * writers or NOR overlay splits are never clobbered. */
     FxNativeMmuContext *source=(void *)b->state;
     for(uint32_t k=0u;k<sizeof(source->allocated);++k) {
         uint8_t added=(uint8_t)(view->allocated[k]&~before->allocated[k]);
-        if(added)source->allocated[k]|=added;
+        if(added)__atomic_fetch_or(&source->allocated[k],added,__ATOMIC_RELEASE);
     }
 }
 static int32_t mapping_translate(const MappingBackend *b,uint64_t va,uint64_t *pa) {
@@ -111,12 +114,83 @@ static int32_t mapping_mutate(const MappingBackend *b,uint32_t op,uint64_t va,ui
             if(fx_native_mmu_collect_roots_locked(src,roots,&rcount)!=FX_OK) {
                 code=-1;
             } else {
-                for(uint32_t i=0u;i<rcount && !code;++i) {
+                uint32_t saved_attr[FX_NOR_CPU_MAX_ROOTS];
+                uint8_t uniform_attr[FX_NOR_CPU_MAX_ROOTS];
+                memset(saved_attr,0,sizeof(saved_attr));
+                memset(uniform_attr,0,sizeof(uniform_attr));
+                if(op==FX_MAPPING_PROTECT) {
+                    uintptr_t attr_fn=native(b->owner,"rtos.mmu.context.attributes");
+                    if(!attr_fn) {
+                        code=-1;
+                    } else {
+                        for(uint32_t i=0u;i<rcount && !code;++i) {
+                            view.root=(uintptr_t)roots[i];
+                            view.private_roots=0u;
+                            view.pages=fx_native_mmu_view_pages(src);
+                            int32_t ar=((int32_t (*)(void *,uint64_t,uint32_t *,int32_t))attr_fn)(&view,va,&saved_attr[i],-1);
+                            if(ar){code=ar;break;}
+                            uniform_attr[i]=1u;
+                            for(uint64_t off=4096u;off<bytes;off+=4096u) {
+                                uint32_t pa_attr=0u;
+                                ar=((int32_t (*)(void *,uint64_t,uint32_t *,int32_t))attr_fn)(&view,va+off,&pa_attr,-1);
+                                if(ar){code=ar;break;}
+                                if(pa_attr!=saved_attr[i]){uniform_attr[i]=0u;code=-1;break;}
+                            }
+                        }
+                    }
+                }
+                uint32_t touched_roots=0u;
+                for(uint32_t i=0u;i<rcount && (op==FX_MAPPING_RECLAIM || !code);++i) {
                     view.root=(uintptr_t)roots[i];
                     view.private_roots=0u;
                     view.pages=fx_native_mmu_view_pages(src);
-                    int32_t step=mapping_mutate_one(b->owner,&view,op,va,bytes,pa,attributes);
-                    if(step && !(op==FX_MAPPING_RECLAIM && step==-26))code=step;
+                    if(op==FX_MAPPING_RECLAIM) {
+                        /* Walk mapped pages per root instead of calling unmap once
+                         * so an unmapped leading page (-26) never skips mapped tail pages. */
+                        uintptr_t tr=native(b->owner,"rtos.mmu.context.translate");
+                        int32_t root_err=0;
+                        for(uint64_t off=0u;off<bytes && !root_err;) {
+                            uint64_t p_at=0u;
+                            int32_t qr=((int32_t (*)(void *,uint64_t,uint64_t *,int32_t))tr)(&view,va+off,&p_at,-1);
+                            if(qr==-26){off+=4096u;continue;}
+                            if(qr){root_err=qr;break;}
+                            uint64_t run=4096u;
+                            while(off+run<bytes) {
+                                uint64_t next_p=0u;
+                                int32_t nq=((int32_t (*)(void *,uint64_t,uint64_t *,int32_t))tr)(&view,va+off+run,&next_p,-1);
+                                if(nq==-26)break;
+                                if(nq){root_err=nq;break;}
+                                run+=4096u;
+                            }
+                            if(root_err)break;
+                            int32_t step=mapping_mutate_one(b->owner,&view,op,va+off,run,0u,0u);
+                            if(step && step!=-26)root_err=step;
+                            off+=run;
+                        }
+                        if(root_err && !code)code=root_err;
+                    } else {
+                        touched_roots=i+1u;
+                        int32_t step=mapping_mutate_one(b->owner,&view,op,va,bytes,pa,attributes);
+                        if(step)code=step;
+                    }
+                }
+                if(code && op!=FX_MAPPING_RECLAIM) {
+                    uintptr_t tr=native(b->owner,"rtos.mmu.context.translate");
+                    for(uint32_t j=0u;j<touched_roots;++j) {
+                        view.root=(uintptr_t)roots[j];
+                        view.private_roots=0u;
+                        view.pages=fx_native_mmu_view_pages(src);
+                        if(op==FX_MAPPING_MAP) {
+                            for(uint64_t off=0u;off<bytes;off+=4096u) {
+                                uint64_t p_at=0u;
+                                if(((int32_t (*)(void *,uint64_t,uint64_t *,int32_t))tr)(&view,va+off,&p_at,-1)==0 &&
+                                   p_at==pa+off)
+                                    (void)mapping_mutate_one(b->owner,&view,FX_MAPPING_RECLAIM,va+off,4096u,0u,0u);
+                            }
+                        } else if(op==FX_MAPPING_PROTECT && uniform_attr[j]) {
+                            (void)mapping_mutate_one(b->owner,&view,FX_MAPPING_PROTECT,va,bytes,0u,saved_attr[j]);
+                        }
+                    }
                 }
             }
         } else {
@@ -159,48 +233,92 @@ static FxResult mapping_hold(Resources *s,Mapping *m) {
     return retain_object(&s->mapping,m->token,s->mappings,m->bytes);
 }
 static FxResult mapping_check_unmapped(const MappingBackend *b,uint64_t va,uint64_t bytes,FxServiceReply *a) {
+    FxNativeMmuContext *source=(void *)b->state;
+    uint64_t tok=0u;
+    uintptr_t spin_try=0u,spin_unlock=0u;
+#if defined(__aarch64__)
+    if(b->root) {
+        spin_try=native(b->owner,"rtos.spinlock.try-lock");
+        spin_unlock=native(b->owner,"rtos.spinlock.unlock");
+        if(spin_try && spin_unlock) {
+            tok=fx_native_mmu_lock_enter((int32_t (*)(void *))spin_try,source,NULL);
+            if(tok>>63)return mapping_error(a,(int32_t)(int64_t)tok);
+        }
+    }
+#endif
+    FxResult res=FX_OK;
     if(b->root==FX_MAPPING_ROOT_ALL) {
         uint64_t roots[FX_NOR_CPU_MAX_ROOTS];uint32_t rcount=0u;
-        FxResult cr=fx_native_mmu_collect_roots_locked((const FxNativeMmuContext *)b->state,roots,&rcount);
-        if(cr!=FX_OK)return cr;
-        for(uint32_t i=0u;i<rcount;++i) {
+        FxResult cr=fx_native_mmu_collect_roots_locked(source,roots,&rcount);
+        if(cr!=FX_OK)res=cr;
+        for(uint32_t i=0u;res==FX_OK && i<rcount;++i) {
             MappingBackend rb=*b;rb.table=(uintptr_t)roots[i];rb.root=1u;
             for(uint64_t offset=0u;offset<bytes;offset+=4096u) {
                 uint64_t pa=0u;int32_t code=mapping_translate(&rb,va+offset,&pa);
-                if(!code)return FX_BUSY;
-                if(code!=-26)return mapping_error(a,code);
+                if(!code){res=FX_BUSY;break;}
+                if(code!=-26){res=mapping_error(a,code);break;}
             }
         }
-        return FX_OK;
+    } else {
+        for(uint64_t offset=0u;offset<bytes;offset+=4096u) {
+            uint64_t pa=0u;int32_t code=mapping_translate(b,va+offset,&pa);
+            if(!code){res=FX_BUSY;break;}
+            if(code!=-26){res=mapping_error(a,code);break;}
+        }
     }
-    for(uint64_t offset=0u;offset<bytes;offset+=4096u) {
-        uint64_t pa=0u;int32_t code=mapping_translate(b,va+offset,&pa);
-        if(!code)return FX_BUSY;
-        if(code!=-26)return mapping_error(a,code);
+#if defined(__aarch64__)
+    if(tok && spin_unlock) {
+        int64_t ur=fx_native_mmu_lock_leave(tok,(int32_t (*)(void *))spin_unlock,source,NULL);
+        if(res==FX_OK && ur)res=mapping_error(a,(int32_t)ur);
     }
-    return FX_OK;
+#else
+    (void)tok;(void)spin_try;(void)spin_unlock;
+#endif
+    return res;
 }
 static FxResult mapping_check_owned(const MappingBackend *b,const Mapping *m,uint32_t op,FxServiceReply *a) {
+    FxNativeMmuContext *source=(void *)b->state;
+    uint64_t tok=0u;
+    uintptr_t spin_try=0u,spin_unlock=0u;
+#if defined(__aarch64__)
+    if(b->root) {
+        spin_try=native(b->owner,"rtos.spinlock.try-lock");
+        spin_unlock=native(b->owner,"rtos.spinlock.unlock");
+        if(spin_try && spin_unlock) {
+            tok=fx_native_mmu_lock_enter((int32_t (*)(void *))spin_try,source,NULL);
+            if(tok>>63)return mapping_error(a,(int32_t)(int64_t)tok);
+        }
+    }
+#endif
+    FxResult res=FX_OK;
     if(b->root==FX_MAPPING_ROOT_ALL) {
         uint64_t roots[FX_NOR_CPU_MAX_ROOTS];uint32_t rcount=0u;
-        FxResult cr=fx_native_mmu_collect_roots_locked((const FxNativeMmuContext *)b->state,roots,&rcount);
-        if(cr!=FX_OK)return cr;
-        for(uint32_t i=0u;i<rcount;++i) {
+        FxResult cr=fx_native_mmu_collect_roots_locked(source,roots,&rcount);
+        if(cr!=FX_OK)res=cr;
+        for(uint32_t i=0u;res==FX_OK && i<rcount;++i) {
             MappingBackend rb=*b;rb.table=(uintptr_t)roots[i];rb.root=1u;
             for(uint64_t offset=0u;offset<m->bytes;offset+=4096u) {
                 uint64_t pa=0u;int32_t code=mapping_translate(&rb,m->address+offset,&pa);
-                if(!code && pa!=m->physical+offset)return FX_INTEGRITY;
-                if(code && (code!=-26 || op==FX_MAPPING_PROTECT))return mapping_error(a,code);
+                if(!code && pa!=m->physical+offset){res=FX_INTEGRITY;break;}
+                if(code && (code!=-26 || op==FX_MAPPING_PROTECT)){res=mapping_error(a,code);break;}
             }
         }
-        return FX_OK;
+    } else {
+        for(uint64_t offset=0u;offset<m->bytes;offset+=4096u) {
+            uint64_t pa=0u;int32_t code=mapping_translate(b,m->address+offset,&pa);
+            if(!code && pa!=m->physical+offset){res=FX_INTEGRITY;break;}
+            if(code && (code!=-26 || op==FX_MAPPING_PROTECT)){res=mapping_error(a,code);break;}
+        }
     }
-    for(uint64_t offset=0u;offset<m->bytes;offset+=4096u) {
-        uint64_t pa=0u;int32_t code=mapping_translate(b,m->address+offset,&pa);
-        if(!code && pa!=m->physical+offset)return FX_INTEGRITY;
-        if(code && (code!=-26 || op==FX_MAPPING_PROTECT))return mapping_error(a,code);
+#if defined(__aarch64__)
+    if(tok && spin_unlock) {
+        int64_t ur=fx_native_mmu_lock_leave(tok,(int32_t (*)(void *))spin_unlock,source,NULL);
+        if(res==FX_OK && ur)res=mapping_error(a,(int32_t)ur);
     }
-    return FX_OK;
+#else
+    (void)tok;(void)spin_try;(void)spin_unlock;
+#endif
+    return res;
 }
 static FxResult mapping_locked(FxPlatformOwner *o,Resources *s,uint32_t op,uint32_t root,uint64_t writer_lock,const FxMappingRequest *r,FxServiceReply *a,FxNativeMappingRegistry *registry,Mapping *reserved,uint64_t handle,Mapping **completed) {
     uintptr_t invalidate=native(o,"rtos.mmu.invalidate");if(!invalidate || !native(o,"rtos.mmu.translate"))return FX_CAPABILITY;

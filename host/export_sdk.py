@@ -2,9 +2,10 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
-from file_io import replace_dir_atomic, rmtree_force
+from file_io import replace_dir_atomic, rmtree_force, validate_output_dir
 from platform_profiles import FENESTRA_RELEASE, FENESTRA_VERSION
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -88,10 +89,7 @@ PUBLIC_SDK_HEADERS=(
 )
 
 def export(output,*,overwrite=False):
-    output=Path(output).resolve()
-    if output==ROOT or output==output.parent or ROOT.is_relative_to(output):
-        raise ValueError('refusing unsafe SDK output directory')
-    if not overwrite and (output.exists() or output.is_symlink()):raise ValueError('SDK output must be a new directory')
+    output=validate_output_dir(output,root=ROOT,overwrite=overwrite)
     names=set(FILES) | set(PUBLIC_SDK_HEADERS)
     contents={name:(ROOT/name).read_bytes() for name in sorted(names)}
     contents['build_module.py']=b'import sys\nfrom pathlib import Path\nsys.path.insert(0,str(Path(__file__).resolve().parent/"host"))\nfrom build_sdk_module import main\nif __name__=="__main__":main()\n'
@@ -124,7 +122,7 @@ def export(output,*,overwrite=False):
             path=stage/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
         manifest={'schema':'fenestra.sdk/v1','version':FENESTRA_VERSION,'files':[{'path':name,'bytes':len(data),'sha256':hashlib.sha256(data).hexdigest()} for name,data in sorted(contents.items())]}
         (stage/'SDK-INVENTORY.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8')
-        if not overwrite and (output.exists() or output.is_symlink()):
+        if not overwrite and os.path.lexists(output):
             raise ValueError('SDK output must be a new directory')
         replace_dir_atomic(stage, output, overwrite=overwrite)
     except BaseException:

@@ -287,6 +287,7 @@ static FxNativeUi *make_view(Page *page) {
     /* GUI writers serialize reservations. Font/text readers only see immutable
      * bucket links and an acquire-published view; no history-wide lookup. */
     uint32_t first=text>>10,last=(end-1u)>>10;
+    _Static_assert(FX_NATIVE_UI_TEXTS+2u<=1024u,"text_routes span fits two buckets");
     for(uint32_t bucket=first;bucket<=last;++bucket) {
         TextRoute *route=&page->text_routes[bucket-first];route->page=page;
         route->next=(void *)atomic_load_explicit(&s->text_routes[bucket],memory_order_acquire);

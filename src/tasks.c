@@ -50,7 +50,7 @@ static void ensure_default_context(FxTaskDomain *d) {
         memset(&d->contexts[0],0,sizeof(d->contexts[0]));
         memcpy(d->contexts[0].name,"original.ui",12u);
         d->contexts[0].registered=1u;
-        d->context_count=1u;
+        __atomic_store_n(&d->context_count,1u,__ATOMIC_RELEASE);
     }
     uintptr_t legacy_task=atomic_load_explicit(&d->task,memory_order_acquire);
     if(legacy_task && !atomic_load_explicit(&d->contexts[0].task,memory_order_acquire))
@@ -126,12 +126,14 @@ FxResult fx_tasks_register_context(FxTaskDomain *d,const char *name,uintptr_t ta
         }
     }
     if(d->context_count>=FX_TASK_MAX_CONTEXTS){leave(d);return FX_BUDGET;}
-    FxTaskContextSlot *slot=&d->contexts[d->context_count++];
+    uint32_t new_idx=d->context_count;
+    FxTaskContextSlot *slot=&d->contexts[new_idx];
     memset(slot,0,sizeof(*slot));
     uint32_t len=0u;while(name[len])++len;
     memcpy(slot->name,name,len+1u);
     atomic_store_explicit(&slot->task,task,memory_order_release);
     slot->registered=1u;
+    __atomic_store_n(&d->context_count,new_idx+1u,__ATOMIC_RELEASE);
     leave(d);return FX_OK;
 }
 int fx_tasks_pending(const FxTaskDomain *d) {
@@ -140,7 +142,8 @@ int fx_tasks_pending(const FxTaskDomain *d) {
 }
 int fx_tasks_pending_context(const FxTaskDomain *d,const char *name) {
     if(!d || !name)return 0;
-    for(uint32_t i=0u;i<d->context_count && i<FX_TASK_MAX_CONTEXTS;++i)
+    uint32_t count=__atomic_load_n(&d->context_count,__ATOMIC_ACQUIRE);
+    for(uint32_t i=0u;i<count && i<FX_TASK_MAX_CONTEXTS;++i)
         if(d->contexts[i].registered && ctx_name_eq(d->contexts[i].name,name))
             return atomic_load_explicit(&d->contexts[i].head,memory_order_acquire)!=0u;
     return ctx_name_eq(name,"original.ui")?fx_tasks_pending(d):0;
@@ -210,7 +213,9 @@ static FxResult poll_slot(FxTaskDomain *d,uint32_t ctx_index,uintptr_t task) {
         fx_platform_invoke_native(owner,&j->binding,&j->call,j->call_bytes,j->values):FX_STATE;
     j->result=r;
     uint32_t completed=atomic_load_explicit(&d->completed,memory_order_relaxed);
-    if(completed!=UINT32_MAX)atomic_store_explicit(&d->completed,completed+1u,memory_order_relaxed);
+    while(completed!=UINT32_MAX &&
+          !atomic_compare_exchange_weak_explicit(&d->completed,&completed,completed+1u,
+              memory_order_relaxed,memory_order_relaxed)) {}
     atomic_store_explicit(&j->state,FX_TASK_DONE,memory_order_release);
     atomic_store_explicit(&ctx->running,0u,memory_order_release);
     if(ctx_index==0u)atomic_store_explicit(&d->running,0u,memory_order_release);

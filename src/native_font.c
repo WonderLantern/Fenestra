@@ -70,8 +70,13 @@ void fx_native_font_enter(FxNativeFont *s, const FxNativeFontProfile *p,
     /* The native engine and its font contexts live for the camera session.
      * Keep the fallback context alive while native layouts can reference it. */
     if (s->engine != engine) {
+        if (s->saved_valid && s->active && s->engine)
+            s->error = ((uint32_t (*)(uintptr_t, uintptr_t, uint32_t))p->select_font)(s->engine, s->saved, 3u);
         s->engine = engine;
         s->face = 0u;
+        s->saved = 0u;
+        s->saved_valid = 0u;
+        s->active = 0u;
     }
     if (!s->face)
         s->face = ((uintptr_t (*)(uintptr_t, uint32_t, uintptr_t, uint32_t))p->open_font)(

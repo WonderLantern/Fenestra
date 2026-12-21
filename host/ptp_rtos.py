@@ -8,6 +8,7 @@ native code.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import struct
 import time
@@ -250,7 +251,7 @@ def main():
     if a.command=='bin-free' and a.slot is None:p.error('bin-free requires --slot')
     if not 0<=a.timeout_ms<1<<32:p.error('uint32 timeout required; 0 waits without a host deadline')
     if a.command=='write' and not a.hex:p.error('write requires --hex')
-    if a.output and (a.output.exists() or a.output.is_symlink()):p.error('output already exists')
+    if a.output and os.path.lexists(a.output):p.error('output already exists')
     if a.output and a.command not in ('read','dump'):p.error('--output requires read/dump')
     if a.command=='dump' and a.output is None:p.error('dump requires --output')
     if a.command in ('read','dump'):

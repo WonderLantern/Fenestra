@@ -132,7 +132,7 @@ FxResult fx_c110_display_refresh_page(void *context,FxResult (*prepare)(void *,v
         if(count>64u)result=FX_BOUNDS;
         else {
             for(uint32_t i=0;i<count;++i) {
-                if(!(changed&FX_NATIVE_UI_STRUCTURE) && (i>=32u || !(changed&(1u<<i))))continue;
+                if(!(changed&FX_NATIVE_UI_STRUCTURE) && changed!=UINT32_MAX && (i>=32u || !(changed&(1u<<i))))continue;
                 FxResult row=update_menu_text_locked(page,rows[i*11u+6u],rows[i*11u],0);
                 if(row!=FX_OK)result=row;
             }

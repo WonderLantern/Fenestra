@@ -23,9 +23,10 @@ static FxResult platform_owner(FxC110Services *s,FxPlatformOwner **out) {
         if(r==FX_OK)p->capacity=fx_native_capacity_registry();
         if(r==FX_OK && s->accounting){p->accounting=&s->accounting->state;p->accounting->shared=fx_native_shared_accounts();}
         if(r==FX_OK && s->worker_wait)r=fx_worker_wait_bind(p,s->worker_wait);
-        if(r==FX_OK)r=fx_ui_dispatch_register(fx_native_ui_dispatch_domain(),p);
         if(r==FX_OK && s->module)r=fx_platform_bind_module(p,s->module,s->module_image,s->module->bytes);
+        if(r==FX_OK)r=fx_ui_dispatch_register(fx_native_ui_dispatch_domain(),p);
         if(r!=FX_OK) {
+            if(p->nor_auto_cookie) (void)fx_platform_stop(p,0);
             /* Retain p if global .nor auto-apply left an uncertain cookie. */
             if(!p->nor_auto_cookie) {
                 ((void (*)(void *))(uintptr_t)UINT64_C(0x40f410c4))(p);
@@ -98,8 +99,9 @@ FxResult fx_c110_module_read(const char *file,uint8_t *data,uint32_t capacity,ui
     FxFileObserver observer=file_observer();FxCapacityClaim claim=fx_file_observe_open(observer,fd);
     if((uint32_t)fd==UINT32_C(0x80000010))return FX_EMPTY;
     if(fd<0)return FX_IO;
-    uint32_t r=0;
+    uint32_t r=0,calls=0u;
     while(*bytes<capacity) {
+        if(++calls>FX_READ_CALL_LIMIT*64u){r=1u;break;}
         uint32_t done=0,n=capacity-*bytes;
         r=FN(UINT64_C(0x402e8a0c),uint32_t (*)(int32_t,void *,uint32_t,uint32_t *))(fd,data+*bytes,n,&done);
         if(r || done>n) {r=1u;break;}

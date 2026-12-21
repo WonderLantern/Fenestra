@@ -178,6 +178,8 @@ static uint32_t norm_protect_mode(uint32_t a) {
 static int32_t ctx_op_one(uint32_t op,FxNativeMmuContext *src,uintptr_t root,
                           uintptr_t va,uint64_t len,uint64_t pa,uint32_t a,uint32_t *attr_io) {
     FxNativeMmuContext view=*src;
+    uint32_t before[5];
+    memcpy(before,src->allocated,sizeof(before));
     view.root=root;view.private_roots=0u;view.pages=fx_native_mmu_view_pages(src);
     uint32_t mode=(op==MMU_OP_PROTECT)?norm_protect_mode(a):(a&UINT32_C(0x9fffffff));
     uint32_t dev=(a>>30u)&1u;
@@ -206,7 +208,8 @@ static int32_t ctx_op_one(uint32_t op,FxNativeMmuContext *src,uintptr_t root,
             _Static_assert(sizeof(view.allocated)==sizeof(after),"allocated bitmap size");
             _Static_assert((offsetof(FxNativeMmuContext,allocated)%4u)==0u,"allocated bitmap alignment");
             for(uint32_t k=0u;k<5u;++k) {
-                if(after[k])__atomic_fetch_or((uint32_t *)(void *)&src->allocated[k*4u],after[k],__ATOMIC_RELEASE);
+                uint32_t added=after[k]&~before[k];
+                if(added)__atomic_fetch_or((uint32_t *)(void *)&src->allocated[k*4u],added,__ATOMIC_RELEASE);
             }
         }
     }
@@ -368,14 +371,16 @@ static FxResult ensure_ddr_common(uintptr_t address,uint32_t bytes,uint32_t exec
     }
     if(ddr_pages==total_pages)return src_data?FX_BUSY:FX_OK;
     if(ddr_pages==0u)return migrate_span(address,bytes,executable,src_data,src_bytes,copy_existing);
-    /* Mixed span: migrate ONLY non-DDR pages so already-DDR pages are never wiped. */
+    /* Mixed span: refuse direct src_data write so copy_at() falls back to
+     * per-page alias writes without wiping XIP pages. */
+    if(src_data)return FX_BUSY;
     for(uint32_t off=0u;off<bytes;off+=FX_BOOT_PAGE) {
         uint64_t r=boot_probe(address+off,FX_TRANSLATE_EL1_READ);
         if(!(r&1u) && is_ddr_pa(r&PHYS_MASK))continue;
-        FxResult mr=migrate_span(address+off,FX_BOOT_PAGE,executable,0,0u,src_data?0:copy_existing);
+        FxResult mr=migrate_span(address+off,FX_BOOT_PAGE,executable,0,0u,copy_existing);
         if(mr!=FX_OK)return mr;
     }
-    return src_data?FX_BUSY:FX_OK;
+    return FX_OK;
 }
 
 FxResult fx_card_boot_ensure_ddr(uintptr_t address,uint32_t bytes,uint32_t executable) {

@@ -411,7 +411,7 @@ def inspect_zplugin(
 
 def _atomic_write_verified(out_path: Path, payload: bytes, verify_fn) -> dict:
     dest = Path(out_path)
-    if dest.exists() or dest.is_symlink():
+    if os.path.lexists(dest):
         raise FileExistsError(f'destination already exists: {dest}')
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_str = tempfile.mkstemp(prefix=f'.{dest.name}.', dir=dest.parent)

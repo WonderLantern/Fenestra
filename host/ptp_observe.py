@@ -125,15 +125,17 @@ class Observation:
         names=('normal_ram_read','video_pool_read','configuration_snapshot','offline_observation',
                'software_submit_trace','real_rec_events','frame_completion_and_lease','roi_sample')
         from platform_profiles import PROFILES as PLATFORM_PROFILES
-        ddr_min, ddr_max = PLATFORM_PROFILES['zr-c110'].get('ddr_range', (0xa00000000, 0xa40000000))
-        self.description=dict(schema='FXOV/1',base_sha256=BASE,package_base_sha256=PACKAGE,
+        ddr_min, ddr_max = PLATFORM_PROFILES['zr-c110'].get('ddr_range', (0xa00000000, 0xa40000000)) if is_zr_fixed else (None, None)
+        base_sha = raw[64:96].hex()
+        pkg_sha = raw[128:160].hex()
+        self.description=dict(schema='FXOV/1',base_sha256=base_sha,package_base_sha256=pkg_sha,
             build_identity=build,build_identity_kind='source-and-build-configuration/v1',
             boot_epoch=boot,activation_epoch=activation,available={n:bool(caps&(1<<i)) for i,n in enumerate(names)},
             readonly=True,chunk_bytes=chunk,budget_bytes=budget,maximum_duration_ms=duration,
             maximum_hz=hz,maximum_records=records,maximum_captures_per_boot=jobs,template=template,
             record_bytes=record_size,retained_captures=1,internal_flash_persistence=False,
-            normal_ram_physical_range=[hex(ddr_min),hex(ddr_max)],
-            video_pool_identity_range=[hex(POOL_START),hex(POOL_END)],
+            normal_ram_physical_range=[hex(ddr_min),hex(ddr_max)] if ddr_min is not None else None,
+            video_pool_identity_range=[hex(POOL_START),hex(POOL_END)] if is_zr_fixed else None,
             reboot_loses_records=True)
         return self.description
 
@@ -246,7 +248,7 @@ def main():
     args=parser.parse_args()
     if args.command in ('arm','snapshot','find','probe64','read') and args.output is None:
         parser.error('new --output required; arm nonce is retained before transmission')
-    if args.output and (args.output.exists() or args.output.is_symlink()):parser.error('--output already exists')
+    if args.output and os.path.lexists(args.output):parser.error('--output already exists')
     if args.command in ('status','stop','read','release') and args.ticket is None:parser.error('--ticket required')
     if args.command=='find' and not args.nonce:parser.error('find requires retained --nonce')
     try:nonce=bytes.fromhex(args.nonce) if args.nonce else uuid.uuid4().bytes

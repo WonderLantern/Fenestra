@@ -224,6 +224,7 @@ class NvmGuardTests(unittest.TestCase):
             body = body.replace('fx_card_port_nvm_on_latch()', 'g_on_latch()')
             body = body.replace('state()', '(&g_state)')
             body = body.replace('__asm__ volatile("dmb ish":::"memory");', 'atomic_thread_fence(memory_order_release);')
+            body = body.replace('FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(1u)', '0')
             bodies.append((label, body))
 
         code = (

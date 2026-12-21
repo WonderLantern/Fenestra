@@ -66,12 +66,15 @@ static void step(FxFrameSample *s,const FxObservationIO *io) {
     uint32_t row_bytes=s->source==FX_FS_PACKET?s->count:(s->width*bpp+7u)/8u;
     uint64_t first=c.data+(s->source==FX_FS_PACKET?s->offset:(uint64_t)s->y*c.stride+(uint64_t)s->x*bpp/8u);
     uint32_t used=FX_FS_HEADER;
-    for(uint32_t row=0;row<rows;++row)for(uint32_t at=0;at<row_bytes;) {
+    int read_failed=0;
+    for(uint32_t row=0;row<rows && !read_failed;++row)for(uint32_t at=0;at<row_bytes;) {
         uint32_t n=row_bytes-at;if(n>1008u)n=1008u;
         if(n>FX_FS_BYTES-used)n=FX_FS_BYTES-used;
         if(!n)break;
-        (void)read(first+(uint64_t)row*c.stride+at,n,s->data+used);used+=n;at+=n;
+        if(!read(first+(uint64_t)row*c.stride+at,n,s->data+used)){read_failed=1;break;}
+        used+=n;at+=n;
     }
+    if(read_failed){finish(s,FX_OBS_SOURCE_ERROR);atomic_store(&s->input_state,0u);return;}
     uint8_t *p=s->data;memset(p,0,FX_FS_HEADER);memcpy(p,"FXFB",4u);
     fx_ptp_put32(p+4,1u);fx_ptp_put32(p+8,FX_FS_HEADER);fx_ptp_put32(p+12,used);
     fx_ptp_put64(p+16,s->id);fx_ptp_put64(p+24,s->boot);fx_ptp_put64(p+32,s->activation);
@@ -143,10 +146,11 @@ static uint32_t request(FxFrameSample *s,const uint8_t *in,uint32_t bytes,uint8_
     if(op==3u && bytes==36u) {
         uint32_t at=fx_ptp_get32(in+28u),count=fx_ptp_get32(in+32u);
         FxPtp *ptp_cur=fx_c110_menu_ptp();
-        uint32_t max_r=(ptp_cur?fx_ptp_payload_limit(ptp_cur):FX_PTP_PAYLOAD)-16u;
+        uint32_t p_lim=ptp_cur?fx_ptp_payload_limit(ptp_cur):FX_PTP_PAYLOAD;
+        uint32_t max_r=p_lim>16u?p_lim-16u:0u;
         if(!out_cap)return FX_PTP_ARGUMENT;
         if(max_r>out_cap)max_r=out_cap;
-        if(!count || count>max_r || at>FX_FS_BYTES || count>FX_FS_BYTES-at)return FX_PTP_ARGUMENT;
+        if(!count || count>max_r || at>s->used || count>s->used-at)return FX_PTP_ARGUMENT;
         memcpy(out,s->data+at,count);*n=count;return FX_PTP_OK;
     }
     return FX_PTP_UNSUPPORTED;

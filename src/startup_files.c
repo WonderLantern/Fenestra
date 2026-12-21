@@ -12,8 +12,10 @@ static FxResult read_record(void *context,uint32_t id,uint8_t *data,uint32_t cap
     if((uint32_t)fd==p->missing)return FX_EMPTY;
     if(fd<0)return FX_IO;
     FxResult result=FX_OK;
+    uint32_t calls=0u;
     /* Short successful reads are legal, including on the original backend. */
     while(*bytes<capacity) {
+        if(++calls>FX_READ_CALL_LIMIT*64u){result=FX_IO;break;}
         uint32_t done=0,room=capacity-*bytes;
         uint32_t r=p->read(fd,data+*bytes,room,&done);
         if(r || done>room){atomic_store(&s->native_error,r);result=r?FX_IO:FX_INTEGRITY;break;}

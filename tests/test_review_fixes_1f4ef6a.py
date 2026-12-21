@@ -575,7 +575,7 @@ int main(void) {
         self.assertNotIn('__asm__ volatile("dmb ish":::"memory");\n    __asm__ volatile("dmb ish":::"memory");', zr_menu)
         # NVM latch must fail closed on ANY non-OK return (never ignore FX_BUSY).
         for txt in (zr_menu, z9_menu, z63_menu):
-            self.assertIn('if(rc!=FX_OK)return rc;', txt)
+            self.assertIn('if(rc!=FX_OK) {\n                atomic_store_explicit(&s->nvm_guard_latched,0u,memory_order_release);\n                return rc;\n            }', txt)
             self.assertIn('if (!offsets || !pool)', txt.replace('if(!offsets || !pool)', 'if (!offsets || !pool)'))
         # Z9/Z63 startup_stop retries FX_BUSY instead of ignoring return value.
         self.assertIn('nvm_rc=fx_card_port_nvm_poll(0u, 1);', z9_menu)

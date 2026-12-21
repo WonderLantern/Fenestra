@@ -11,7 +11,7 @@ import uuid
 from build_card_fenestra import build_core as build_card_core, build_port as build_card_port
 from build_card_loader import CONTROL, LOADER, build as build_loader
 from card_payload import ADDRESS, CAPACITY, PIE_MAX_BYTES
-from file_io import atomic_new, prepare_output_dir, replace_dir_atomic, rmtree_force, sha
+from file_io import atomic_new, prepare_output_dir, replace_dir_atomic, rmtree_force, sha, validate_output_dir
 from platform_profiles import (
     FENESTRA_VERSION,
     PROFILES,
@@ -105,13 +105,7 @@ def build_dist(
     for target in targets_firmwares:
         if target not in PROFILES:
             raise ValueError(f'unknown target {target!r}')
-    out = prepare_output_dir(output, root=ROOT, overwrite=False, create=False) if not overwrite else (
-        prepare_output_dir(output, root=ROOT, overwrite=False, create=False)
-        if not (Path(output).resolve().exists() or Path(output).resolve().is_symlink())
-        else Path(output).resolve()
-    )
-    if out == ROOT.resolve() or out == out.parent or ROOT.resolve().is_relative_to(out) or out == ROOT.resolve() / 'build':
-        raise ValueError(f'refusing unsafe output directory: {out}')
+    out = validate_output_dir(output, root=ROOT, overwrite=overwrite)
 
     out.parent.mkdir(parents=True, exist_ok=True)
     staging = out.parent / f'.{out.name}.staging-{os.getpid()}-{uuid.uuid4().hex[:8]}'

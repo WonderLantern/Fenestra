@@ -3,7 +3,7 @@
 No sensor/native-call fallback exists. A trace is software input/return data,
 not physical bus ACK, REC, frame identity, ADC precision or DGO activation.
 """
-import argparse,hashlib,json,struct,uuid
+import argparse,hashlib,json,os,struct,uuid
 from pathlib import Path
 from ptp_observe import Observation,demand,ticket_bytes,replace_owned_receipt,PHASES,BASE,PACKAGE
 
@@ -115,7 +115,7 @@ class SensorTrace:
 
     def export(self,ticket,path):
         sidecar=path.with_name(path.name+'.json')
-        demand(not any(p.exists() or p.is_symlink() for p in (path,sidecar)),'trace output or sidecar already exists')
+        demand(not any(os.path.lexists(p) for p in (path,sidecar)),'trace output or sidecar already exists')
         row=self.status(ticket);demand(row['phase_code']>=4 and not row['inflight'],'trace capture has not frozen')
         data=bytearray()
         step=max(64,(getattr(self.observer.client,'payload_limit',1024) or 1024)-48)
@@ -136,7 +136,7 @@ def main():
     p.add_argument('--ticket',type=Path);p.add_argument('--output',type=Path);p.add_argument('--nonce');p.add_argument('--expected-build')
     p.add_argument('--duration-ms',type=int,default=30000);p.add_argument('--maximum',type=int,default=128);p.add_argument('--allow-disconnect',action='store_true');a=p.parse_args()
     if a.command in ('arm','find','read') and not a.output:p.error('new --output required; ARM nonce must survive an uncertain response')
-    if a.output and (a.output.exists() or a.output.is_symlink()):p.error('output already exists')
+    if a.output and os.path.lexists(a.output):p.error('output already exists')
     if a.command in ('status','stop','read','release') and not a.ticket:p.error('--ticket required')
     if a.command=='find' and not a.nonce:p.error('FIND needs retained --nonce')
     nonce=bytes.fromhex(a.nonce) if a.nonce else uuid.uuid4().bytes

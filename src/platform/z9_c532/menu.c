@@ -181,19 +181,31 @@ int fx_z9_menu_ptp_active(void) {
 int fx_port_nvm_guard_latch(void) {
     State *s=state();
     if(!s)return FX_STATE;
-    if(atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire))return FX_OK;
-    int rc=FX_OK;
+    for(uint32_t spins=0u;spins<6000u;++spins) {
+        uint32_t cur=atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire);
+        if(cur==1u)return FX_OK;
+        if(cur==2u){(void)FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(1u);continue;}
+        uint32_t zero=0u;
+        if(atomic_compare_exchange_weak_explicit(&s->nvm_guard_latched,&zero,2u,
+                memory_order_acq_rel,memory_order_acquire)) {
+            int rc=FX_OK;
 #ifdef FX_CARD_PORT_INPUTS
-    rc=fx_card_port_nvm_on_latch();
+            rc=fx_card_port_nvm_on_latch();
 #endif
-    if(rc!=FX_OK)return rc;
-    __asm__ volatile("dmb ish":::"memory");
-    atomic_store_explicit(&s->nvm_guard_latched,1u,memory_order_release);
-    return FX_OK;
+            if(rc!=FX_OK) {
+                atomic_store_explicit(&s->nvm_guard_latched,0u,memory_order_release);
+                return rc;
+            }
+            __asm__ volatile("dmb ish":::"memory");
+            atomic_store_explicit(&s->nvm_guard_latched,1u,memory_order_release);
+            return FX_OK;
+        }
+    }
+    return FX_BUSY;
 }
 int fx_port_nvm_guard_active(void) {
     State *s=state();
-    return s && atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire)!=0u;
+    return s && atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire)==1u;
 }
 void fx_native_module_fault(FxPlatformOwner *owner,FxResult error) {
     if(error==FX_OK)error=FX_INTEGRITY;
@@ -334,7 +346,7 @@ FxResult fx_native_ui_flush_owner(FxPlatformOwner *owner) {
         uint32_t repaint_rows=fx_native_ui_repaint_rows(ui,page,changed);
         for(uint32_t i=0;i<d->count && repaint;++i) {
             uint32_t row_id=rows[i].word[6];int enabled=1;
-            if(!(changed&FX_NATIVE_UI_STRUCTURE) && (i>=32u || !(repaint_rows&(1u<<i))))continue;
+            if(!(changed&FX_NATIVE_UI_STRUCTURE) && repaint_rows!=UINT32_MAX && (i>=32u || !(repaint_rows&(1u<<i))))continue;
             uint32_t value_id=fx_native_ui_value(ui,row_id,&enabled);
             if(fx_native_ui_trace(ui,8u,row_id,fx_native_text_prepare(&ui_text_profile,page,row_id,rows[i].word[0],value_id,enabled,ui))!=FX_OK) {
                 repaint=0;continue;
@@ -563,7 +575,7 @@ static FxNativePage *apps_page(State *s,uint32_t page) {
         if(fx_native_apps_init(apps,&profile,callbacks,s,allocate,apps_count,apps_entry,apps_action,
             TEXT+1u,TEXT+21u,TEXT+22u,TEXT+5u,TEXT+4u,TEXT+24u,TEXT+25u)!=FX_OK)return 0;
         apps->capture_task=fx_native_ui_capture_task;
-        apps->embedded=1u;apps->account=fx_shared_ui_account(&s->accounting);s->apps=apps;fx_native_apps_account_retained(apps);
+        apps->embedded=1u;apps->account=fx_shared_ui_account(&s->accounting);atomic_store_explicit(&s->apps,apps,memory_order_release);fx_native_apps_account_retained(apps);
     }
     FxNativePage *result=fx_native_apps_page(s->apps,page);
     return result;
@@ -646,8 +658,9 @@ static FxResult module_read(void *context, const char *file, uint8_t *out, uint3
     FxCapacityClaim claim=fx_file_observe_open(directory->observer,fd);
     if (fd < 0)
         return FX_IO;
-    uint32_t error = 0;
+    uint32_t error = 0, calls = 0u;
     while (*bytes < capacity) {
+        if (++calls > FX_READ_CALL_LIMIT * 64u) { error = 1; break; }
         uint32_t done = 0, room = capacity - *bytes;
         error = FN(FX_PORT_CARD_READ, uint32_t (*)(int32_t, void *, uint32_t, uint32_t *))(fd, out + *bytes, room,
                                                                                     &done);
@@ -728,11 +741,14 @@ static void load_once(State *s) {
     } else {
         for (uint32_t i = 0; i < inventory.count && !fx_startup_service_shutting_down(&s->startup); ++i) {
             FxDiscoveredModule *entry = &inventory.entries[i];
-            atomic_store_explicit(&s->modules,i+1u,memory_order_release);
-            if (!entry->enabled)
+            if (!entry->enabled) {
+                atomic_store_explicit(&s->modules,i+1u,memory_order_release);
                 continue;
-            if (entry->required & ~FX_SDK_CAPS)
+            }
+            if (entry->required & ~FX_SDK_CAPS) {
+                atomic_store_explicit(&s->modules,i+1u,memory_order_release);
                 continue;
+            }
             int nvm_rc=fx_port_nvm_guard_latch();
             if(nvm_rc!=FX_OK) {
                 atomic_store(&s->error,(uint32_t)nvm_rc);
@@ -743,12 +759,13 @@ static void load_once(State *s) {
                 FxResidentHost host=fx_native_resident_host(platform);host.context=s;host.prepare_owner=resident_owner_ready;
                 FxResult mod_r=fx_resident_start(&s->residents[i],platform,entry,i+1u,1u,&io,host);
                 if(s->residents[i])s->owners[i]=fx_resident_owner(s->residents[i]);
+                atomic_store_explicit(&s->modules,i+1u,memory_order_release);
                 if(mod_r!=FX_OK && s->residents[i])fx_resident_request_stop(s->residents[i],1u);
                 continue;
             }
             FxExecLayout layout;
             FxResult mod_r=fx_z9_session_layout_stacks(entry->bytes,entry->image_bytes,entry->stacks,&layout);
-            if(mod_r!=FX_OK)continue;
+            if(mod_r!=FX_OK){atomic_store_explicit(&s->modules,i+1u,memory_order_release);continue;}
             uint32_t bytes = fx_z9_worker_bytes(), session_bytes = layout.bytes + 4096u;
             void *w = allocate(bytes), *session = allocate(session_bytes);
             FxZ9Services *services = allocate((uint32_t)sizeof(*services));
@@ -758,6 +775,7 @@ static void load_once(State *s) {
                 if(w)index_release(0,w);
                 if(session)index_release(0,session);
                 if(services)index_release(0,services);
+                atomic_store_explicit(&s->modules,i+1u,memory_order_release);
                 continue;
             }
             memset(w, 0, bytes);
@@ -775,12 +793,14 @@ static void load_once(State *s) {
             if(mod_r==FX_OK)fx_account_owner_bind(&services->platform);
             if(mod_r==FX_OK)mod_r=fx_ui_dispatch_register(&s->ui_dispatch,&services->platform);
             if (mod_r != FX_OK) {
+                atomic_store_explicit(&s->modules,i+1u,memory_order_release);
                 fx_native_module_fault(&services->platform, mod_r);
                 continue;
             }
             mod_r = fx_z9_worker_start(w, bytes, session, session_bytes, entry, i + 1u, 1u, caps,
                                    (FxServiceBackend){services, fx_z9_service_call, fx_z9_service_stop},
                                    &s->workers[i]);
+            atomic_store_explicit(&s->modules,i+1u,memory_order_release);
             if(mod_r!=FX_OK) {
                 fx_native_module_fault(&services->platform, mod_r);
                 continue;
@@ -838,8 +858,10 @@ static FxResult startup_stop(void *context, uint32_t ep) {
         return FX_BUSY;
     if(s->management)fx_module_manager_shutdown(&s->management->manager);
     fx_ptp_enable(&s->ptp,0);
+    FxObservation *obs=fx_z9_menu_observation(0);
+    if(obs)fx_observation_cancel(obs,FX_OBS_LOCAL_REVOKE);
     fx_linux_revoke();
-    int pending=!fx_rtos_quiesced() || !fx_linux_quiesced();
+    int pending=!fx_rtos_quiesced() || !fx_linux_quiesced() || (obs && !fx_observation_quiesced(obs));
     for(uint32_t i=0;i<atomic_load(&s->modules);++i) {
         if(s->residents[i]) {
             fx_resident_request_stop(s->residents[i],0u);
@@ -853,7 +875,7 @@ static FxResult startup_stop(void *context, uint32_t ep) {
     }
     if(pending)return FX_BUSY;
 #ifdef FX_CARD_PORT_INPUTS
-    if(atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire)) {
+    if(atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire)==1u) {
         if(!fx_sd_cleanup_open(&s->startup.shutdown_epoch,ep))
             return FX_TIMEOUT;
         int nvm_rc=FX_BUSY;
@@ -903,7 +925,7 @@ static void loader(void *context) {
             if(fx_card_port_nvm_clear()==FX_BUSY)
                 atomic_store_explicit(&s->clear_nvm_requested,1u,memory_order_release);
         }
-        if(atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire)) {
+        if(atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire)==1u) {
             uint32_t sd_ep=atomic_load_explicit(&s->startup.shutdown_epoch,memory_order_acquire);
             if(!fx_sd_is_active_word(sd_ep) && (!sd_ep || card_mounted))
                 (void)fx_card_port_nvm_poll(0u, 0);
@@ -988,7 +1010,7 @@ static uint32_t usb_toggle(void *p) {
     (void)p;State *s=state();if(!s || !fx_z9_menu_ptp_active())return 1u;
     int next=!atomic_load(&s->ptp.enabled);
     fx_ptp_enable(&s->ptp,next);
-    if(!next)fx_linux_revoke();
+    if(!next){FxObservation *obs=fx_z9_menu_observation(0);if(obs)fx_observation_cancel(obs,FX_OBS_LOCAL_REVOKE);fx_linux_revoke();}
     refresh_core(s);return 1u;
 }
 #ifdef FX_CARD_PORT_INPUTS
@@ -1028,7 +1050,7 @@ static uint32_t manage_modules(void *p) {
         m->file_observer=fx_capacity_file_observer(&s->capacity_registry);
         if(atomic_load_explicit(&s->accounting.ready,memory_order_acquire))
             (void)fx_module_manager_account(&m->manager,fx_account_observer(&s->accounting.indexes),fx_account_observer(&s->accounting.inspect));
-        s->management=m;
+        atomic_store_explicit(&s->management,m,memory_order_release);
         fx_retained_account(fx_shared_ui_account(&s->accounting),&s->management_accounted,(uint32_t)sizeof(*m));
     }
     if(fx_ui_dispatch_register(&s->ui_dispatch,&s->management->manager.ui)!=FX_OK ||
@@ -1041,7 +1063,7 @@ static void ensure_loader_started(State *s) {
     if (!atomic_compare_exchange_strong_explicit(&s->loader_started, &zero, 1u,
             memory_order_acq_rel, memory_order_acquire))
         return;
-    void *stack=allocate(65536u+16u);s->task_stack=stack;
+    void *stack=allocate(65536u+16u);atomic_store_explicit(&s->task_stack,stack,memory_order_release);
     if(stack && atomic_load_explicit(&s->accounting.ready,memory_order_acquire))
         fx_retained_account(fx_shared_loader_account(&s->accounting),&s->stack_accounted,65536u+16u);
     FxResult started=stack?fx_z9_task_start(&s->task,loader,s,

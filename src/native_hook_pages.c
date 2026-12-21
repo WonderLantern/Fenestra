@@ -11,6 +11,12 @@ static uintptr_t hook_function(FxPlatformOwner *o,const char *name) {
     const FxNamedBinding *b=fx_platform_find(o,name);
     return b && b->kind==FX_BIND_FUNCTION && b->abi==FX_CALL_U64_8?(uintptr_t)b->address:0u;
 }
+static void hook_commit_alloc(FxNativeMmuContext *source,const uint8_t *before,const FxNativeMmuContext *view) {
+    for(uint32_t w=0u;w<(uint32_t)sizeof(source->allocated);++w) {
+        uint8_t added=(uint8_t)(view->allocated[w]&~before[w]);
+        if(added)__atomic_fetch_or(&source->allocated[w],added,__ATOMIC_RELEASE);
+    }
+}
 FxResult fx_native_hook_page(FxPlatformOwner *o,uint8_t *code,FxHookCell *cells,uint32_t *retained) {
     *retained=0u;
     const FxNamedBinding *binding=fx_platform_find(o,"rtos.mmu.context");
@@ -32,6 +38,8 @@ FxResult fx_native_hook_page(FxPlatformOwner *o,uint8_t *code,FxHookCell *cells,
     if(spin_try && spin_unlock)tok=fx_native_mmu_lock_enter((int32_t (*)(void *))spin_try,source,&view);
 #endif
     view=*source;
+    uint8_t before_alloc[sizeof(source->allocated)];
+    memcpy(before_alloc,view.allocated,sizeof(before_alloc));
     result=(tok>>63)?FX_IO:fx_native_mmu_collect_roots_locked(source,roots,&count);
     if(result==FX_OK) {
         result=FX_STATE;
@@ -64,11 +72,11 @@ FxResult fx_native_hook_page(FxPlatformOwner *o,uint8_t *code,FxHookCell *cells,
         int64_t ur=fx_native_mmu_lock_leave(tok,(int32_t (*)(void *))spin_unlock,source,&view);
         if(result==FX_OK && ur)result=FX_IO;
     } else if(!tok) {
-        memcpy(source->allocated,view.allocated,sizeof(source->allocated));
+        hook_commit_alloc(source,before_alloc,&view);
     }
 #else
     (void)spin_try;(void)spin_unlock;(void)tok;
-    memcpy(source->allocated,view.allocated,sizeof(source->allocated));
+    hook_commit_alloc(source,before_alloc,&view);
 #endif
     if(result!=FX_OK) {
         if(changed)goto rollback;
@@ -83,6 +91,7 @@ FxResult fx_native_hook_page(FxPlatformOwner *o,uint8_t *code,FxHookCell *cells,
     if(spin_try && spin_unlock)tok=fx_native_mmu_lock_enter((int32_t (*)(void *))spin_try,source,&view);
 #endif
     view=*source;
+    memcpy(before_alloc,view.allocated,sizeof(before_alloc));
     result=(tok>>63)?FX_IO:FX_OK;
     if(result==FX_OK) {
         uint64_t live_roots[FX_NOR_CPU_MAX_ROOTS];uint32_t live_count=0u;
@@ -107,10 +116,10 @@ FxResult fx_native_hook_page(FxPlatformOwner *o,uint8_t *code,FxHookCell *cells,
         int64_t ur=fx_native_mmu_lock_leave(tok,(int32_t (*)(void *))spin_unlock,source,&view);
         if(result==FX_OK && ur)result=FX_IO;
     } else if(!tok) {
-        memcpy(source->allocated,view.allocated,sizeof(source->allocated));
+        hook_commit_alloc(source,before_alloc,&view);
     }
 #else
-    memcpy(source->allocated,view.allocated,sizeof(source->allocated));
+    hook_commit_alloc(source,before_alloc,&view);
 #endif
     if(result!=FX_OK)goto rollback;
     ((void (*)(void))invalidate)();goto done;
@@ -120,6 +129,7 @@ rollback:
     if(spin_try && spin_unlock)tok=fx_native_mmu_lock_enter((int32_t (*)(void *))spin_try,source,&view);
 #endif
     view=*source;
+    memcpy(before_alloc,view.allocated,sizeof(before_alloc));
     for(uint32_t i=0u;i<changed;++i) {
         view.root=(uintptr_t)roots[i];view.private_roots=0u;view.pages=fx_native_mmu_view_pages(source);
         int32_t status=(tok>>63)?(int32_t)(int64_t)tok:((int32_t (*)(void *,uint64_t,uint64_t,uint32_t,uint32_t,int32_t))protect)(
@@ -129,9 +139,9 @@ rollback:
     }
 #if defined(__aarch64__)
     if(tok && !(tok>>63)){int64_t ur=fx_native_mmu_lock_leave(tok,(int32_t (*)(void *))spin_unlock,source,&view);if(ur)*retained=1u;}
-    else if(!tok)memcpy(source->allocated,view.allocated,sizeof(source->allocated));
+    else if(!tok)hook_commit_alloc(source,before_alloc,&view);
 #else
-    memcpy(source->allocated,view.allocated,sizeof(source->allocated));
+    hook_commit_alloc(source,before_alloc,&view);
 #endif
     ((void (*)(void))invalidate)();
 done:

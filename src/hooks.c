@@ -161,7 +161,7 @@ uint64_t fx_hook_invoke(uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t e,u
 #if defined(__aarch64__)
 extern void fx_hook_gate_enter(void);
 __asm__(".text\n.align 4\n.global fx_hook_gate_enter\nfx_hook_gate_enter:\n"
-        "stp x16,x30,[sp,#-16]!\nbl fx_hook_invoke\n"
+        "bti c\nstp x16,x30,[sp,#-16]!\nbl fx_hook_invoke\n"
         "ldr x30,[sp,#8]\nadd sp,sp,#16\nret\n");
 void fx_hook_page_encode(uint8_t *page,FxHookCell *cells) {
     for(uint32_t i=0;i<FX_HOOK_GATES_PER_PAGE;++i) {
@@ -272,7 +272,7 @@ static FxResult install(Hook *s) {
         if(fn->kind!=FX_BIND_FUNCTION || (s->code_req.target_offset&3u)){drop_policy(s);return FX_BOUNDS;}
         uintptr_t target_addr=(uintptr_t)(fn->address+s->code_req.target_offset);
         int64_t diff=(int64_t)s->entry-(int64_t)target_addr;
-        if((diff&3)!=0 || diff<-(INT64_C(1)<<27) || diff>=((INT64_C(1)<<27)-4)){drop_policy(s);return FX_BOUNDS;}
+        if((diff&3)!=0 || diff<-(INT64_C(1)<<27) || diff>((INT64_C(1)<<27)-4)){drop_policy(s);return FX_BOUNDS;}
         uint32_t branch_insn=0x14000000u|((uint32_t)(diff>>2)&0x03ffffffu);
         s->original=u->expected;
         atomic_store_explicit(&s->accept,1u,memory_order_release);

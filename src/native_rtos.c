@@ -10,9 +10,11 @@
  * op=5/7/9/11, and fx_rtos_revoke() refuse or skip while any tag is set so
  * phase/closed/rejected can never tear or be clobbered by a stale writer. */
 #define RTOS_PHASE_MASK UINT32_C(0xff)
-#define RTOS_TAG_MASK UINT32_C(0x300)
+#define RTOS_TAG_BIN UINT32_C(0x400)
+#define RTOS_TAG_MASK UINT32_C(0x700)
 #define RTOS_PHASE_CLOSING (FX_RTOS_REVOKED | UINT32_C(0x100))
 #define RTOS_PHASE_REJECTING (FX_RTOS_REVOKED | UINT32_C(0x200))
+#define RTOS_PHASE_STARTING (FX_RTOS_QUEUED | UINT32_C(0x200))
 #define RTOS_PHASE_EXPIRED_CLOSING (FX_RTOS_EXPIRED | UINT32_C(0x100))
 #define RTOS_PHASE_RECOVERING (FX_RTOS_IDLE | UINT32_C(0x100))
 void fx_rtos_worker_step(FxRtos *s) {
@@ -29,10 +31,26 @@ void fx_rtos_worker_step(FxRtos *s) {
             atomic_store_explicit(&s->phase,FX_RTOS_REVOKED,memory_order_release);
         }
     } else {
-        /* Set worker_busy BEFORE transitioning QUEUED -> RUNNING so revoke()+RECOVER
-         * cannot observe worker_busy==0 between the CAS and native invocation (H-08). */
+        /* Claim QUEUED -> RTOS_PHASE_STARTING first so IDLE/DONE/REVOKED never
+         * pulse worker_busy=1 every 10 ms; set worker_busy=1 before publishing
+         * FX_RTOS_RUNNING so revoke()+op=10 cannot observe worker_busy==0. */
+        if(!atomic_compare_exchange_strong_explicit(&s->phase,&expected,RTOS_PHASE_STARTING,
+                memory_order_acq_rel,memory_order_acquire))
+            return;
+        if(atomic_load_explicit(&s->closed,memory_order_acquire) ||
+           (p && !atomic_load_explicit(&p->enabled,memory_order_acquire))) {
+            uint32_t st=RTOS_PHASE_STARTING;
+            if(atomic_compare_exchange_strong_explicit(&s->phase,&st,RTOS_PHASE_CLOSING,
+                    memory_order_acq_rel,memory_order_acquire)) {
+                atomic_store_explicit(&s->rejected,0u,memory_order_release);
+                atomic_store_explicit(&s->closed,1u,memory_order_release);
+                atomic_store_explicit(&s->phase,FX_RTOS_REVOKED,memory_order_release);
+            }
+            return;
+        }
         atomic_store_explicit(&s->worker_busy,1u,memory_order_release);
-        if(!atomic_compare_exchange_strong_explicit(&s->phase,&expected,FX_RTOS_RUNNING,
+        uint32_t starting=RTOS_PHASE_STARTING;
+        if(!atomic_compare_exchange_strong_explicit(&s->phase,&starting,FX_RTOS_RUNNING,
                 memory_order_acq_rel,memory_order_acquire)) {
             atomic_store_explicit(&s->worker_busy,0u,memory_order_release);
             return;
@@ -95,7 +113,7 @@ static void worker(void *argument) {
 void fx_rtos_revoke(void) {
     FxRtos *s=fx_native_rtos_profile.state();if(!s)return;
     uint32_t phase=atomic_load_explicit(&s->phase,memory_order_acquire);
-    while(phase==FX_RTOS_QUEUED || phase==FX_RTOS_RUNNING) {
+    while(phase==FX_RTOS_QUEUED || phase==FX_RTOS_RUNNING || phase==RTOS_PHASE_STARTING) {
         if(atomic_compare_exchange_weak_explicit(&s->phase,&phase,RTOS_PHASE_CLOSING,
                 memory_order_acq_rel,memory_order_acquire)) {
             atomic_store_explicit(&s->rejected,0u,memory_order_release);
@@ -122,11 +140,11 @@ int fx_rtos_quiesced(void) {
            !atomic_load_explicit(&s->worker_busy,memory_order_acquire);
 }
 uint32_t fx_rtos_vprintf(const char *format,const void *ap,uintptr_t caller_sp) {
-    FxRtos *s=fx_native_rtos_profile.state();if(!s || !s->task)return 0;
+    FxRtos *s=fx_native_rtos_profile.state();if(!s || __atomic_load_n(&s->task,__ATOMIC_ACQUIRE)<=0)return 0;
     /* Stack ownership avoids capturing other native tasks or changing their
      * output selection. IRQ-stack output is not attributed to this command. */
     if(caller_sp<(uintptr_t)s->stack || caller_sp>=(uintptr_t)(s->stack+sizeof(s->stack)))return 0;
-    uint32_t phase=atomic_load_explicit(&s->phase,memory_order_acquire);
+    uint32_t phase=atomic_load_explicit(&s->phase,memory_order_acquire)&RTOS_PHASE_MASK;
     if(phase!=FX_RTOS_RUNNING && phase!=FX_RTOS_EXPIRED && phase!=FX_RTOS_REVOKED)return 0;
     char text[512];memset(text,0,sizeof(text));
     (void)fx_native_rtos_profile.format
@@ -189,30 +207,33 @@ static uint32_t bin_request(FxRtos *s,uint32_t phase,const uint8_t *in,uint32_t 
     if(sub==FX_RTOS_BIN_ALLOC) {
         if(bytes!=4u)return FX_PTP_ARGUMENT;
         if(atomic_load_explicit(&s->closed,memory_order_acquire) ||
-           (phase&RTOS_TAG_MASK) ||
-           (phase&RTOS_PHASE_MASK)==FX_RTOS_REVOKED || (phase&RTOS_PHASE_MASK)==FX_RTOS_EXPIRED)return FX_PTP_BUSY;
+           (phase!=FX_RTOS_IDLE && phase!=FX_RTOS_DONE))return FX_PTP_BUSY;
+        uint32_t expected=phase;
+        if(!atomic_compare_exchange_strong_explicit(&s->phase,&expected,phase|RTOS_TAG_BIN,
+                memory_order_acq_rel,memory_order_acquire))return FX_PTP_BUSY;
+        uint32_t rc=FX_PTP_OK;
         uint32_t req=fx_ptp_get32(in);
-        if(!req || req>FX_RTOS_BIN_MAX_BYTES)return FX_PTP_ARGUMENT;
+        if(!req || req>FX_RTOS_BIN_MAX_BYTES){rc=FX_PTP_ARGUMENT;goto bin_done;}
         uint32_t slot=FX_RTOS_BIN_SLOTS;
         for(uint32_t i=0u;i<FX_RTOS_BIN_SLOTS;++i)
             if(s->binaries[i].state==FX_RTOS_BIN_EMPTY){slot=i;break;}
-        if(slot==FX_RTOS_BIN_SLOTS)return FX_PTP_BUSY;
+        if(slot==FX_RTOS_BIN_SLOTS){rc=FX_PTP_BUSY;goto bin_done;}
         uint32_t span=(req+4095u)&~4095u;
         void *raw=fx_native_rtos_profile.allocate(span+4096u,0u);
-        if(!raw)return FX_PTP_BUSY;
+        if(!raw){rc=FX_PTP_BUSY;goto bin_done;}
         if((uintptr_t)raw>UINTPTR_MAX-4095u) {
-            fx_native_rtos_profile.release(raw);return FX_PTP_UNSUPPORTED;
+            fx_native_rtos_profile.release(raw);rc=FX_PTP_UNSUPPORTED;goto bin_done;
         }
         uintptr_t aligned=((uintptr_t)raw+4095u)&~(uintptr_t)4095u;
         uint32_t orig_attr=0u;
         if(fx_native_rtos_profile.mmu_attributes((uint64_t)aligned,&orig_attr)!=0 || (orig_attr&1u)) {
-            fx_native_rtos_profile.release(raw);return FX_PTP_UNSUPPORTED;
+            fx_native_rtos_profile.release(raw);rc=FX_PTP_UNSUPPORTED;goto bin_done;
         }
         for(uint32_t off=4096u;off<span;off+=4096u) {
             uint32_t page_attr=0u;
             if(fx_native_rtos_profile.mmu_attributes((uint64_t)aligned+off,&page_attr)!=0 ||
                (page_attr&UINT32_C(0x9fffffff))!=(orig_attr&UINT32_C(0x9fffffff))) {
-                fx_native_rtos_profile.release(raw);return FX_PTP_UNSUPPORTED;
+                fx_native_rtos_profile.release(raw);rc=FX_PTP_UNSUPPORTED;goto bin_done;
             }
         }
         memset((void *)aligned,0,span);
@@ -220,7 +241,10 @@ static uint32_t bin_request(FxRtos *s,uint32_t phase,const uint8_t *in,uint32_t 
         b->raw=raw;b->address=(uint64_t)aligned;b->span=span;b->bytes=req;
         b->orig_attr=orig_attr;b->state=FX_RTOS_BIN_RW;
         fx_ptp_put32(out,slot);fx_ptp_put32(out+4u,span);fx_ptp_put64(out+8u,b->address);
-        *n=16u;return FX_PTP_OK;
+        *n=16u;
+    bin_done:
+        atomic_store_explicit(&s->phase,phase,memory_order_release);
+        return rc;
     }
     if(sub==FX_RTOS_BIN_PREPARE) {
         if(bytes!=12u)return FX_PTP_ARGUMENT;
@@ -229,10 +253,14 @@ static uint32_t bin_request(FxRtos *s,uint32_t phase,const uint8_t *in,uint32_t 
         if(atomic_load_explicit(&s->closed,memory_order_acquire) ||
            (phase!=FX_RTOS_IDLE && phase!=FX_RTOS_DONE))
             return FX_PTP_BUSY;
+        uint32_t expected=phase;
+        if(!atomic_compare_exchange_strong_explicit(&s->phase,&expected,phase|RTOS_TAG_BIN,
+                memory_order_acq_rel,memory_order_acquire))return FX_PTP_BUSY;
+        uint32_t rc=FX_PTP_OK;
         FxRtosBinary *b=&s->binaries[slot];
-        if(b->state==FX_RTOS_BIN_EMPTY)return FX_PTP_ARGUMENT;
+        if(b->state==FX_RTOS_BIN_EMPTY){rc=FX_PTP_ARGUMENT;goto prep_done;}
         uint32_t actual_crc=bin_crc32((const uint8_t *)(uintptr_t)b->address,b->bytes);
-        if((flags&1u) && actual_crc!=want_crc)return FX_PTP_ARGUMENT;
+        if((flags&1u) && actual_crc!=want_crc){rc=FX_PTP_ARGUMENT;goto prep_done;}
         uint32_t perm=(flags&2u)?2u:3u; /* bit 1: RWX (2); default: RX (3) */
         uint32_t attr=(b->orig_attr&UINT32_C(0x9ffffffc))|perm|UINT32_C(0x20000000);
         if(fx_native_rtos_profile.mmu_protect(b->address,b->span,attr)!=0) {
@@ -240,13 +268,16 @@ static uint32_t bin_request(FxRtos *s,uint32_t phase,const uint8_t *in,uint32_t 
              * FREE must restore orig_attr across all roots before release(). */
             b->state=FX_RTOS_BIN_DIRTY;
             fx_native_rtos_profile.mmu_invalidate();
-            return FX_PTP_UNSUPPORTED;
+            rc=FX_PTP_UNSUPPORTED;goto prep_done;
         }
         fx_native_rtos_profile.mmu_invalidate();
         bin_sync_icache(b->address,b->span);
         b->state=FX_RTOS_BIN_RX;
         fx_ptp_put64(out,b->address);fx_ptp_put32(out+8u,b->bytes);fx_ptp_put32(out+12u,actual_crc);
-        *n=16u;return FX_PTP_OK;
+        *n=16u;
+    prep_done:
+        atomic_store_explicit(&s->phase,phase,memory_order_release);
+        return rc;
     }
     if(sub==FX_RTOS_BIN_FREE) {
         if(bytes!=4u)return FX_PTP_ARGUMENT;
@@ -256,20 +287,28 @@ static uint32_t bin_request(FxRtos *s,uint32_t phase,const uint8_t *in,uint32_t 
         if(atomic_load_explicit(&s->closed,memory_order_acquire) ||
            (phase!=FX_RTOS_IDLE && phase!=FX_RTOS_DONE))
             return FX_PTP_BUSY;
+        uint32_t expected=phase;
+        if(!atomic_compare_exchange_strong_explicit(&s->phase,&expected,phase|RTOS_TAG_BIN,
+                memory_order_acq_rel,memory_order_acquire))return FX_PTP_BUSY;
+        uint32_t rc=FX_PTP_OK;
         FxRtosBinary *b=&s->binaries[slot];
-        if(b->state==FX_RTOS_BIN_EMPTY)return FX_PTP_ARGUMENT;
+        if(b->state==FX_RTOS_BIN_EMPTY){rc=FX_PTP_ARGUMENT;goto free_done;}
         if(b->state==FX_RTOS_BIN_RX || b->state==FX_RTOS_BIN_DIRTY) {
             uint32_t restore=(b->orig_attr&UINT32_C(0x9fffffff))|UINT32_C(0x20000000);
             if(fx_native_rtos_profile.mmu_protect(b->address,b->span,restore)!=0) {
                 b->state=FX_RTOS_BIN_DIRTY;
                 fx_native_rtos_profile.mmu_invalidate();
-                return FX_PTP_UNSUPPORTED; /* Retain slot rather than returning RX pages to heap. */
+                rc=FX_PTP_UNSUPPORTED; /* Retain slot rather than returning RX pages to heap. */
+                goto free_done;
             }
             fx_native_rtos_profile.mmu_invalidate();
         }
         fx_native_rtos_profile.release(b->raw);
         memset(b,0,sizeof(*b));
-        *n=0u;return FX_PTP_OK;
+        *n=0u;
+    free_done:
+        atomic_store_explicit(&s->phase,phase,memory_order_release);
+        return rc;
     }
     return FX_PTP_UNSUPPORTED;
 }
@@ -282,7 +321,7 @@ uint32_t fx_rtos_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t 
         uint32_t pub_phase=phase&RTOS_PHASE_MASK;
         memset(out,0,64u);memcpy(out,"FXS1",4u);fx_ptp_put32(out+4,1u);
         fx_ptp_put32(out+8,3u);fx_ptp_put32(out+12,pub_phase);fx_ptp_put32(out+16,s->job);
-        fx_ptp_put32(out+20,(uint32_t)s->task);
+        fx_ptp_put32(out+20,(uint32_t)__atomic_load_n(&s->task,__ATOMIC_ACQUIRE));
         /* result is read only after release/acquire completion. */
         if(pub_phase==FX_RTOS_DONE)fx_ptp_put64(out+24,s->result);
         fx_ptp_put32(out+32,atomic_load_explicit(&s->output_bytes,memory_order_acquire));
@@ -301,8 +340,11 @@ uint32_t fx_rtos_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t 
     }
     if(op==7u) {
         if(bytes!=4u || fx_ptp_get32(in)!=s->job)return FX_PTP_ARGUMENT;
-        if(phase!=FX_RTOS_DONE || atomic_load(&s->closed))return FX_PTP_BUSY;
-        atomic_store_explicit(&s->phase,FX_RTOS_IDLE,memory_order_release);*n=0;return FX_PTP_OK;
+        uint32_t expected=FX_RTOS_DONE;
+        if(atomic_load_explicit(&s->closed,memory_order_acquire) ||
+           !atomic_compare_exchange_strong_explicit(&s->phase,&expected,FX_RTOS_IDLE,
+                memory_order_acq_rel,memory_order_acquire))return FX_PTP_BUSY;
+        *n=0;return FX_PTP_OK;
     }
     if(op==8u) {
         if(bytes!=4u || !s->job || fx_ptp_get32(in)!=s->job)return FX_PTP_ARGUMENT;
@@ -350,11 +392,19 @@ uint32_t fx_rtos_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t 
         s->address=address;s->ext_call=frame;
         s->session=atomic_load_explicit(&p->backend_session,memory_order_acquire);
         s->generation=atomic_load_explicit(&p->generation,memory_order_acquire);
-        if(!s->task) {
+        if(__atomic_load_n(&s->task,__ATOMIC_ACQUIRE)<=0) {
             FxRtosNativeTask task={0,0,(uintptr_t)s,(uintptr_t)worker,28,0,sizeof(s->stack),(uintptr_t)s->stack,1,UINT32_MAX};
-            s->task=fx_native_rtos_profile.create(&task);
-            if(s->task<=0 || fx_native_rtos_profile.resume(s->task)!=0) {
-                atomic_store(&s->closed,1u);return FX_PTP_UNSUPPORTED;
+            int32_t tid=fx_native_rtos_profile.create(&task);
+            if(tid<=0) {
+                __atomic_store_n(&s->task,0,__ATOMIC_RELEASE);
+                atomic_store_explicit(&s->closed,1u,memory_order_release);
+                return FX_PTP_UNSUPPORTED;
+            }
+            __atomic_store_n(&s->task,tid,__ATOMIC_RELEASE);
+            if(fx_native_rtos_profile.resume(tid)!=0) {
+                __atomic_store_n(&s->task,0,__ATOMIC_RELEASE);
+                atomic_store_explicit(&s->closed,1u,memory_order_release);
+                return FX_PTP_UNSUPPORTED;
             }
         }
         s->kind=2u;s->timeout_ms=timeout;s->result=0;s->deadline=0;
@@ -382,11 +432,19 @@ uint32_t fx_rtos_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t 
     if(!p || !atomic_load_explicit(&p->enabled,memory_order_acquire))return FX_PTP_CLOSED;
     s->session=atomic_load_explicit(&p->backend_session,memory_order_acquire);
     s->generation=atomic_load_explicit(&p->generation,memory_order_acquire);
-    if(!s->task) {
+    if(__atomic_load_n(&s->task,__ATOMIC_ACQUIRE)<=0) {
         FxRtosNativeTask task={0,0,(uintptr_t)s,(uintptr_t)worker,28,0,sizeof(s->stack),(uintptr_t)s->stack,1,UINT32_MAX};
-        s->task=fx_native_rtos_profile.create(&task);
-        if(s->task<=0 || fx_native_rtos_profile.resume(s->task)!=0) {
-            atomic_store(&s->closed,1u);return FX_PTP_UNSUPPORTED;
+        int32_t tid=fx_native_rtos_profile.create(&task);
+        if(tid<=0) {
+            __atomic_store_n(&s->task,0,__ATOMIC_RELEASE);
+            atomic_store_explicit(&s->closed,1u,memory_order_release);
+            return FX_PTP_UNSUPPORTED;
+        }
+        __atomic_store_n(&s->task,tid,__ATOMIC_RELEASE);
+        if(fx_native_rtos_profile.resume(tid)!=0) {
+            __atomic_store_n(&s->task,0,__ATOMIC_RELEASE);
+            atomic_store_explicit(&s->closed,1u,memory_order_release);
+            return FX_PTP_UNSUPPORTED;
         }
     }
     s->kind=kind;s->timeout_ms=timeout;s->result=0;

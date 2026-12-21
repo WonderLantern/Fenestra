@@ -242,7 +242,34 @@ FxResult fx_hud_upsert(FxHudDocument *doc, const FxHudWidget *widget) {
             layout_changed = 1;
     }
     doc->widgets[idx] = *widget;
-    doc->widgets[idx].label[FX_HUD_LABEL_MAX - 1u] = '\0';
+    {
+        uint32_t nul_at = FX_HUD_LABEL_MAX - 1u;
+        for (uint32_t i = 0u; i + 1u < FX_HUD_LABEL_MAX; ++i) {
+            if (doc->widgets[idx].label[i] == '\0') {
+                nul_at = i;
+                break;
+            }
+        }
+        uint32_t end = nul_at;
+        for (;;) {
+            /* Drop any lone trailing UTF-8 lead bytes before checking continuation bytes. */
+            while (end && ((uint8_t)doc->widgets[idx].label[end - 1u] >= 0xc0u))
+                --end;
+            if (!end || ((uint8_t)doc->widgets[idx].label[end - 1u] & 0xc0u) != 0x80u)
+                break;
+            uint32_t lead = end - 1u;
+            while (lead && ((uint8_t)doc->widgets[idx].label[lead] & 0xc0u) == 0x80u)
+                --lead;
+            uint8_t fb = (uint8_t)doc->widgets[idx].label[lead];
+            uint32_t want = (fb >= 0xf0u && fb <= 0xf4u) ? 4u :
+                            (fb >= 0xe0u && fb <= 0xefu) ? 3u :
+                            (fb >= 0xc2u && fb <= 0xdfu) ? 2u : 0u;
+            if (want && end - lead == want)
+                break;
+            end = lead;
+        }
+        doc->widgets[idx].label[end] = '\0';
+    }
     if (layout_changed) {
         ++doc->layout_revision;
         reconcile_active_targets(doc);

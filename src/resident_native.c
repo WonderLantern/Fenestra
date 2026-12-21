@@ -56,11 +56,14 @@ FxResult fx_native_resident_protect(void *context, FxPlatformOwner *o, uint8_t *
     uintptr_t delay = function(o->platform, "rtos.task.delay");
     if (!delay)
         return FX_CAPABILITY;
+    uint32_t spins = 0u;
     for (;;) {
         uint32_t zero = 0u;
         if (atomic_compare_exchange_strong_explicit(&registry->lock, &zero, 1u, memory_order_acquire,
                                                     memory_order_relaxed))
             break;
+        if (++spins >= 10000u)
+            return FX_BUSY;
         /* Loader task only, no owner/GUI/stock lock held. Yield to the writer
          * instead of turning benign publication contention into Panic. */
         if (((int32_t (*)(uint32_t))delay)(1u))
@@ -149,14 +152,14 @@ FxResult fx_native_resident_protect(void *context, FxPlatformOwner *o, uint8_t *
         } else if (!tok) {
             for (uint32_t k = 0u; k < sizeof(source->allocated); ++k) {
                 uint8_t added = (uint8_t)(view.allocated[k] & ~before_alloc[k]);
-                if (added) source->allocated[k] |= added;
+                if (added) __atomic_fetch_or(&source->allocated[k], added, __ATOMIC_RELEASE);
             }
         }
 #else
         (void)spin_try; (void)spin_unlock; (void)tok;
         for (uint32_t k = 0u; k < sizeof(source->allocated); ++k) {
             uint8_t added = (uint8_t)(view.allocated[k] & ~before_alloc[k]);
-            if (added) source->allocated[k] |= added;
+            if (added) __atomic_fetch_or(&source->allocated[k], added, __ATOMIC_RELEASE);
         }
 #endif
         if (page_err != FX_OK)
