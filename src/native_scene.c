@@ -316,6 +316,11 @@ static FxResult prepare_storage(FxNativeSceneState *s,uint32_t count,uint32_t da
 static void restore_gate(FxNativeSceneState *s,uint64_t disabled,uint64_t enabled) {
     (void)atomic_compare_exchange_strong_explicit(&s->gate,&disabled,enabled,memory_order_release,memory_order_relaxed);
 }
+static void release_active(FxNativeSceneState *s) {
+    FxNativeSceneState *expected=s;
+    (void)atomic_compare_exchange_strong_explicit(&s->budget->active,&expected,0,
+        memory_order_release,memory_order_relaxed);
+}
 static FxResult submit(FxNativeSceneState *s,const FxServiceRequest *q,FxServiceReply *a) {
     if((q->bytes!=sizeof(FxSceneSubmission) && q->bytes!=sizeof(FxSceneImageSubmission)) || q->arg[3])return FX_ARGUMENT;
     FxSceneSubmission request;memcpy(&request,q->data,sizeof(request));
@@ -325,7 +330,6 @@ static FxResult submit(FxNativeSceneState *s,const FxServiceRequest *q,FxService
        request.width>FX_SCENE_EXTENT || request.height>FX_SCENE_EXTENT)return FX_BOUNDS;
     FxSceneImageSubmission images={0};
     if(q->bytes==sizeof(images)) {
-        if(!(fx_native_display_capabilities()&(FX_SCENE_CAP_IMAGE|FX_SCENE_CAP_TEXT_UTF8)))return FX_CAPABILITY;
         memcpy(&images,q->data,sizeof(images));
         if(images.reserved || request.abi!=FX_SCENE_ABI)return FX_ARGUMENT;
         if(!images.data_bytes || images.data_bytes>FX_SCENE_DATA_BYTES)return FX_BOUNDS;
@@ -369,45 +373,53 @@ static FxResult submit(FxNativeSceneState *s,const FxServiceRequest *q,FxService
         }
     }
     uint64_t old=atomic_load_explicit(&s->gate,memory_order_acquire),disabled=old&~UINT64_C(1);
-    if(old>=UINT64_MAX-2u){if(claimed_active){FxNativeSceneState *exp=s;(void)atomic_compare_exchange_strong_explicit(&s->budget->active,&exp,0,memory_order_release,memory_order_relaxed);}return FX_BUDGET;}
-    if(!atomic_compare_exchange_strong_explicit(&s->gate,&old,disabled,memory_order_seq_cst,memory_order_seq_cst)){if(claimed_active){FxNativeSceneState *exp=s;(void)atomic_compare_exchange_strong_explicit(&s->budget->active,&exp,0,memory_order_release,memory_order_relaxed);}return FX_BUSY;}
-    if(atomic_load_explicit(&s->display.readers,memory_order_seq_cst)){restore_gate(s,disabled,old);if(claimed_active){FxNativeSceneState *exp=s;(void)atomic_compare_exchange_strong_explicit(&s->budget->active,&exp,0,memory_order_release,memory_order_relaxed);}return FX_BUSY;}
+    if(old>=UINT64_MAX-2u){if(claimed_active)release_active(s);return FX_BUDGET;}
+    if(!atomic_compare_exchange_strong_explicit(&s->gate,&old,disabled,memory_order_seq_cst,memory_order_seq_cst)){if(claimed_active)release_active(s);return FX_BUSY;}
+    if(atomic_load_explicit(&s->display.readers,memory_order_seq_cst)){restore_gate(s,disabled,old);if(claimed_active)release_active(s);return FX_BUSY;}
     result=prepare_storage(s,request.count,images.data_bytes);
-    if(result!=FX_OK){restore_gate(s,disabled,old);if(claimed_active){FxNativeSceneState *exp=s;(void)atomic_compare_exchange_strong_explicit(&s->budget->active,&exp,0,memory_order_release,memory_order_relaxed);}return result;}
+    if(result!=FX_OK){restore_gate(s,disabled,old);if(claimed_active)release_active(s);return result;}
     if(images.data_bytes)result=fx_scene_stage_images(&s->store,s->owner,&images);
     else result=fx_scene_stage(&s->store,s->owner,&request);
-    if(result!=FX_OK){restore_gate(s,disabled,old);if(claimed_active){FxNativeSceneState *exp=s;(void)atomic_compare_exchange_strong_explicit(&s->budget->active,&exp,0,memory_order_release,memory_order_relaxed);}return result;}
+    if(result==FX_OK && images.data_bytes) {
+        /* Require FX_SCENE_CAP_IMAGE specifically when FX_SCENE_IMAGE is present
+         * so profiles without vgCreateImage cannot dereference NULL; FX_SCENE_TEXT_UTF8
+         * retains its portable OpenVG fallback when draw_utf8_text is unbound. */
+        uint32_t caps=fx_native_display_capabilities();
+        const FxScene *staged=fx_scene_candidate(&s->store);
+        for(uint32_t i=0u;staged && i<staged->count;++i) {
+            if(staged->commands[i].kind==FX_SCENE_IMAGE && !(caps&FX_SCENE_CAP_IMAGE)) {
+                s->store.ready=0u;
+                result=FX_CAPABILITY;break;
+            }
+        }
+    }
+    if(result!=FX_OK){restore_gate(s,disabled,old);if(claimed_active)release_active(s);return result;}
     int detached=0;
     if(s->display.attached && (s->display.page!=native_page || !fx_native_display_is_current(&s->display))) {
         fx_native_display_detach(&s->display);
         if(s->display.attached) {
             restore_gate(s,disabled,old);
-            if(claimed_active){FxNativeSceneState *exp=s;(void)atomic_compare_exchange_strong_explicit(&s->budget->active,&exp,0,memory_order_release,memory_order_relaxed);}
+            if(claimed_active)release_active(s);
             return FX_BUSY;
         }
         detached=1;
         layer_unregister(s);
     }
+    if(page==FX_SCENE_GLOBAL_PAGE)release_active(s);
     if(page==FX_SCENE_GLOBAL_PAGE) {
         result=layer_register(s);
-        if(result!=FX_OK){if(!detached)restore_gate(s,disabled,old);return result;}
+        if(result!=FX_OK){if(!detached)restore_gate(s,disabled,old);if(claimed_active || detached)release_active(s);return result;}
     } else {
         layer_unregister(s);
         s->display.object_id=0x7fe0u;
     }
-    result=publish(s,page);if(result!=FX_OK){if(page==FX_SCENE_GLOBAL_PAGE)layer_unregister(s);if(!detached)restore_gate(s,disabled,old);if(claimed_active){FxNativeSceneState *exp=s;(void)atomic_compare_exchange_strong_explicit(&s->budget->active,&exp,0,memory_order_release,memory_order_relaxed);}return result;}
+    result=publish(s,page);if(result!=FX_OK){if(page==FX_SCENE_GLOBAL_PAGE)layer_unregister(s);if(!detached)restore_gate(s,disabled,old);if(claimed_active || detached)release_active(s);return result;}
     const FxScene *candidate=fx_scene_candidate(&s->store);
-    if(page==FX_SCENE_GLOBAL_PAGE) {
-        FxNativeSceneState *expected=0;
-        (void)atomic_compare_exchange_strong_explicit(&s->budget->active,&expected,s,
-            memory_order_release,memory_order_relaxed);
-    }
     int was_attached=s->display.attached!=0u;
     if(!s->display.attached)result=fx_native_display_attach(&s->display,native_page,candidate);
     if(result!=FX_OK) {
         if(page==FX_SCENE_GLOBAL_PAGE)layer_unregister(s);
-        FxNativeSceneState *expected_active=s;
-        (void)atomic_compare_exchange_strong_explicit(&s->budget->active,&expected_active,0,memory_order_release,memory_order_relaxed);
+        release_active(s);
         return result;
     }
     if(page==FX_SCENE_GLOBAL_PAGE && !was_attached && s->display.attached) {

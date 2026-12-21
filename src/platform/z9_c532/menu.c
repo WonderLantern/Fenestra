@@ -33,6 +33,7 @@ extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
 #include "fenestra_shared_accounts.h"
 #include "fenestra_native_namespace.h"
 #include "fenestra_load_sequence.h"
+#include "fenestra_worker_wait.h"
 #include "fenestra_startup_service.h"
 #include "fenestra_startup_files.h"
 #include "ptp.h"
@@ -94,6 +95,7 @@ typedef struct {
     FxCapacityRegistry capacity_registry;FxNativeCapacityDomains capacity_domains;
     FxNativeApps apps_storage;
     _Atomic uint32_t boot_settled, task_start_error, loader_started;
+    FxWorkerWait loader_wait;
 
 } State;
 static FxNativePage *stock(uint32_t group, uint32_t id) {
@@ -691,8 +693,14 @@ static FxResult load_poll(void *context) {
     }
     return phase==FX_Z9_WORKER_ACTIVE || phase==FX_Z9_WORKER_FINISHED?FX_OK:FX_STATE;
 }
+/* Thin wrapper keeps resident owners isolated from fx_schedule_resource(). */
+static void resident_wake(void *context) { fx_worker_wait_signal(context); }
 static FxResult resident_owner_ready(void *context,FxPlatformOwner *owner) {
     State *s=context;owner->capacity=&s->capacity_registry;
+    if(s->loader_wait.initialized) {
+        owner->wake_context=&s->loader_wait;
+        atomic_store_explicit(&owner->wake_callback,(uintptr_t)resident_wake,memory_order_release);
+    }
     return fx_ui_dispatch_register(&s->ui_dispatch,owner);
 }
 static void load_once(State *s) {
@@ -704,6 +712,12 @@ static void load_once(State *s) {
             fx_account_observer(fx_shared_account_row(&s->accounting.state,"debug.linux.metadata")));
         if(ui_space_ready(s)==FX_OK)(void)fx_platform_capacity_init(&s->capacity_registry,&s->capacity_domains,(FxIndexMemory){0,map_allocate,map_release},
             fx_account_observer(fx_shared_account_row(&s->accounting.state,"capacity.metadata")),&s->ui_space);
+        /* Initialize loader_wait strictly after capacity_registry so its RTOS event
+         * flag is always accounted under rtos.events (never leaked at early boot). */
+        if(!s->loader_wait.initialized) {
+            (void)fx_worker_wait_init(&s->loader_wait,fx_platform_target(),10u);
+            s->loader_wait.event_capacity=fx_capacity_find(&s->capacity_registry,"rtos.events");
+        }
         s->hooks.page_observer=fx_account_observer(&s->accounting.pages);s->hooks.owner_account=fx_account_hook_storage;
         s->ui_dispatch.tasks.owner_account=fx_account_task_storage;
         /* Snapshot still-live immutable generations only, after Activate.
@@ -864,9 +878,11 @@ static FxResult startup_stop(void *context, uint32_t ep) {
     int pending=!fx_rtos_quiesced() || !fx_linux_quiesced() || (obs && !fx_observation_quiesced(obs));
     for(uint32_t i=0;i<atomic_load(&s->modules);++i) {
         if(s->residents[i]) {
-            fx_resident_request_stop(s->residents[i],0u);
-            (void)fx_resident_poll(s->residents[i]);
-            if(fx_resident_phase(s->residents[i])!=FX_RESIDENT_STOPPED)pending=1;
+            FxResident *res=s->residents[i];
+            fx_resident_request_stop(res,0u);
+            FxResult pr=fx_resident_poll(res);
+            uint32_t rph=fx_resident_phase(res);
+            if(pr==FX_BUSY || (rph!=FX_RESIDENT_STOPPED && rph!=FX_RESIDENT_FAULT))pending=1;
             continue;
         }
         if(!s->workers[i])continue;
@@ -902,6 +918,7 @@ static void loader(void *context) {
     State *s = context;
     uint32_t last_ptp_exec = 0u, ptp_hot = 0u, last_sd_ep = 0u;
     for (;;) {
+        uint64_t loop_ticket = fx_worker_wait_ticket(&s->loader_wait);
 #ifdef FX_CARD_PORT_INPUTS
         int card_mounted = fx_card_port_card_mounted();
 #else
@@ -983,7 +1000,11 @@ static void loader(void *context) {
         } else {
             ptp_hot = 0u;
         }
-        (void)fx_z9_task_delay_ticks(delay);
+        if(s->loader_wait.initialized) {
+            uint32_t expired=0u;
+            if(fx_worker_wait_step(&s->loader_wait,loop_ticket,delay,&expired)!=FX_OK)
+                (void)fx_z9_task_delay_ticks(delay);
+        } else (void)fx_z9_task_delay_ticks(delay);
     }
 }
 static uint32_t enable_toggle(void *p) {

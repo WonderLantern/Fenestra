@@ -190,6 +190,8 @@ class ReviewFixes5eb2977Tests(unittest.TestCase):
 static FxRtos g_rtos;
 static FxPtp g_ptp;
 static int32_t g_create_rc = -5;
+static int32_t g_resume_rc = 0;
+static uint32_t g_create_calls = 0u;
 static uint32_t g_fmt_calls = 0u;
 static FxRtos *get_rtos(void) { return &g_rtos; }
 static FxPtp *get_ptp(void) { return &g_ptp; }
@@ -199,8 +201,8 @@ static int32_t fmt_stub(char *out, uint64_t cap, const char *fmt, const void *ap
     if (cap > 2u) { out[0] = fmt[0]; out[1] = 0; }
     return 1;
 }
-static int32_t create_stub(const FxRtosNativeTask *t) { (void)t; return g_create_rc; }
-static int32_t resume_stub(int32_t id) { (void)id; return 0; }
+static int32_t create_stub(const FxRtosNativeTask *t) { (void)t; ++g_create_calls; return g_create_rc; }
+static int32_t resume_stub(int32_t id) { (void)id; return g_resume_rc; }
 static int32_t delay_stub(uint32_t ms) { (void)ms; return 0; }
 static void *alloc_stub(uint32_t n, uint32_t a) { (void)n; (void)a; return NULL; }
 static void rel_stub(void *p) { (void)p; }
@@ -260,7 +262,7 @@ int main(void) {
     atomic_store(&g_rtos.phase, FX_RTOS_REVOKED);
     assert(fx_rtos_request(ack, 8u, out, &n) == FX_PTP_BUSY);
 
-    /* create() returning negative must clear s->task to 0. */
+    /* create() returning negative must clear s->task to 0 and stay quiesced (closed==0). */
     g_rtos.task = 0;
     atomic_store(&g_rtos.closed, 0u);
     atomic_store(&g_rtos.phase, FX_RTOS_IDLE);
@@ -268,7 +270,34 @@ int main(void) {
     fx_ptp_put32(run, 5u); fx_ptp_put32(run + 4, 0u); fx_ptp_put32(run + 8, 100u);
     run[12] = 'a';
     assert(fx_rtos_request(run, 13u, out, &n) == FX_PTP_UNSUPPORTED);
-    assert(g_rtos.task == 0 && atomic_load(&g_rtos.closed) == 1u);
+    assert(g_rtos.task == 0 && atomic_load(&g_rtos.closed) == 0u && fx_rtos_quiesced() == 1);
+
+    /* op=8 rejects transient phase tags with FX_PTP_BUSY. */
+    g_rtos.job = 9u;
+    uint8_t cancel[8];
+    fx_ptp_put32(cancel, 8u); fx_ptp_put32(cancel + 4, 9u);
+    atomic_store(&g_rtos.phase, FX_RTOS_IDLE | 0x400u);
+    assert(fx_rtos_request(cancel, 8u, out, &n) == FX_PTP_BUSY);
+
+    /* resume() failing preserves negative task handle, stays quiesced, and blocks s->stack reuse. */
+    g_create_rc = 42;
+    g_resume_rc = -9;
+    g_create_calls = 0u;
+    g_rtos.task = 0;
+    atomic_store(&g_rtos.closed, 0u);
+    atomic_store(&g_rtos.rejected, 0u);
+    atomic_store(&g_rtos.phase, FX_RTOS_IDLE);
+    assert(fx_rtos_request(run, 13u, out, &n) == FX_PTP_UNSUPPORTED);
+    assert(g_rtos.task == -42 && g_create_calls == 1u);
+    assert(atomic_load(&g_rtos.phase) == FX_RTOS_IDLE && atomic_load(&g_rtos.rejected) == 0u);
+    assert(fx_rtos_quiesced() == 1);
+    assert(fx_rtos_vprintf("x", NULL, (uintptr_t)g_rtos.stack) == 0u);
+    /* Without op=10 recovery, op=5 returns FX_PTP_UNSUPPORTED (not BUSY) and op=9 BIN_FREE stays usable. */
+    assert(fx_rtos_request(run, 13u, out, &n) == FX_PTP_UNSUPPORTED);
+    assert(g_create_calls == 1u && g_rtos.task == -42 && fx_rtos_quiesced() == 1);
+    uint8_t bf[12];
+    fx_ptp_put32(bf, 9u); fx_ptp_put32(bf + 4, FX_RTOS_BIN_FREE); fx_ptp_put32(bf + 8, 0u);
+    assert(fx_rtos_request(bf, 12u, out, &n) != FX_PTP_BUSY);
     puts("RTOS_5EB_OK");
     return 0;
 }
@@ -297,8 +326,10 @@ static FxPtp g_ptp;
 static FxLinuxBridge *get_lin(void) { return &g_lin; }
 static FxPtp *get_ptp(void) { return &g_ptp; }
 static uint32_t orig_rx(uint32_t op, const uint8_t *p) { (void)op; (void)p; return 0u; }
-static uint8_t *alloc_s(uint32_t n) { (void)n; return NULL; }
-static void rel_s(void *p) { (void)p; }
+static uint8_t g_stage_pool[65536];
+static uint32_t g_stage_allocs = 0u, g_stage_releases = 0u;
+static uint8_t *alloc_s(uint32_t n) { (void)n; ++g_stage_allocs; return n <= sizeof(g_stage_pool) ? g_stage_pool : NULL; }
+static void rel_s(void *p) { (void)p; ++g_stage_releases; }
 static int32_t off_s(const void *p) { (void)p; return -1; }
 static int32_t try_s(void *p) { (void)p; return -1; }
 static int32_t unl_s(void *p) { (void)p; return 0; }
@@ -306,7 +337,7 @@ static int32_t enq_s(uintptr_t a, const void *b, uint32_t c) { (void)a; (void)b;
 static int32_t not_s(uintptr_t a) { (void)a; return 0; }
 static volatile uint8_t g_ready = 0u;
 static volatile uint32_t g_psize = 0x100000u;
-static volatile uint64_t g_paddr = 0x80000000u;
+static volatile uint64_t g_paddr = 0u;
 static volatile uintptr_t g_q = 0u;
 static _Atomic uintptr_t g_cb = 0u;
 const FxNativeLinuxProfile fx_native_linux_profile = {
@@ -372,6 +403,49 @@ int main(void) {
     assert(fx_hud_upsert(&doc, &w) == FX_OK);
     assert(strcmp(doc.widgets[3].label, "a") == 0);
 
+    /* Orphan continuation byte after valid ASCII/UTF-8 must NOT erase valid prefix (7f7f183). */
+    memset(&w, 0, sizeof(w));
+    w.id = 5u; w.kind = FX_HUD_LABEL; w.w = 100u; w.h = 30u; w.layer = 0u;
+    w.flags = FX_HUD_FLAG_VISIBLE;
+    w.label[0] = 'a'; w.label[1] = (char)0x80; w.label[2] = '\0';
+    assert(fx_hud_upsert(&doc, &w) == FX_OK);
+    assert(strcmp(doc.widgets[4].label, "a") == 0);
+
+    memset(&w, 0, sizeof(w));
+    w.id = 6u; w.kind = FX_HUD_LABEL; w.w = 100u; w.h = 30u; w.layer = 0u;
+    w.flags = FX_HUD_FLAG_VISIBLE;
+    memcpy(w.label, "\xe4\xb8\xad\x80", 5u);
+    assert(fx_hud_upsert(&doc, &w) == FX_OK);
+    assert(strcmp(doc.widgets[5].label, "\xe4\xb8\xad") == 0);
+
+    memset(&w, 0, sizeof(w));
+    w.id = 7u; w.kind = FX_HUD_LABEL; w.w = 100u; w.h = 30u; w.layer = 0u;
+    w.flags = FX_HUD_FLAG_VISIBLE;
+    memcpy(w.label, "\xc3", 2u);
+    assert(fx_hud_upsert(&doc, &w) == FX_OK);
+    assert(strcmp(doc.widgets[6].label, "") == 0);
+
+    memset(&w, 0, sizeof(w));
+    w.id = 8u; w.kind = FX_HUD_LABEL; w.w = 100u; w.h = 30u; w.layer = 0u;
+    w.flags = FX_HUD_FLAG_VISIBLE;
+    memcpy(w.label, "\xe4\xb8\xad\xe4\xb8", 6u);
+    assert(fx_hud_upsert(&doc, &w) == FX_OK);
+    assert(strcmp(doc.widgets[7].label, "\xe4\xb8\xad") == 0);
+
+    memset(&w, 0, sizeof(w));
+    w.id = 9u; w.kind = FX_HUD_LABEL; w.w = 100u; w.h = 30u; w.layer = 0u;
+    w.flags = FX_HUD_FLAG_VISIBLE;
+    memcpy(w.label, "\xc0\xaf", 3u);
+    assert(fx_hud_upsert(&doc, &w) == FX_OK);
+    assert(strcmp(doc.widgets[8].label, "") == 0);
+
+    memset(&w, 0, sizeof(w));
+    w.id = 10u; w.kind = FX_HUD_LABEL; w.w = 100u; w.h = 30u; w.layer = 0u;
+    w.flags = FX_HUD_FLAG_VISIBLE;
+    memcpy(w.label, "\xed\xa0\x80", 4u);
+    assert(fx_hud_upsert(&doc, &w) == FX_OK);
+    assert(strcmp(doc.widgets[9].label, "") == 0);
+
     /* MMU geometry rejects TG0 != 0 and EPD0 != 0. */
     FxNativeMmuGeometry g;
     assert(fx_native_mmu_geometry_from_regs(25u, 2u, 0xffu, &g) == FX_OK);
@@ -399,6 +473,61 @@ int main(void) {
     atomic_store(&g_lin.log_lock, 1u);
     assert(fx_linux_request(s1, 13u, out, &out_n) == FX_PTP_OK && out_n == 4u && fake_stage[0] == 0x55u);
     atomic_store(&g_lin.log_lock, 0u);
+
+    /* op=6 -> op=1(new_nonce) must reclaim stage_raw and succeed in the same session. */
+    memset(&g_lin, 0, sizeof(g_lin));
+    fx_ptp_init(&g_ptp);
+    fx_ptp_enable(&g_ptp, 1);
+    g_ready = 1u;
+    g_paddr = 0x80000000u;
+    g_psize = 0x100000u;
+    g_cb = (uintptr_t)orig_rx;
+    g_lin.hooked = 1u;
+    g_lin.shared = fake_shared;
+    g_stage_allocs = g_stage_releases = 0u;
+    uint8_t cmd1[12], cmd6[4];
+    fx_ptp_put32(cmd6, 6u);
+    fx_ptp_put32(cmd1, 1u); fx_ptp_put64(cmd1 + 4u, UINT64_C(0x1122334455667788));
+    g_lin.stage_raw = g_stage_pool;
+    g_lin.stage_buf = g_stage_pool;
+    g_lin.stage_cap = 128u;
+    g_lin.stage_bytes = 128u;
+    atomic_store(&g_lin.launch_possible, 0u);
+    atomic_store((_Atomic uint32_t *)(fake_shared + FX_LINUX_STATUS_OFF + 32u), 0u);
+    assert(fx_linux_request(cmd6, 4u, out, &out_n) == FX_PTP_OK);
+    assert(g_lin.stage_raw == NULL && g_stage_releases == 1u && fx_linux_quiesced() == 1);
+    /* Second bootstrap op=1 with new nonce actually executes and succeeds! */
+    assert(fx_linux_request(cmd1, 12u, out, &out_n) == FX_PTP_OK);
+    assert(g_lin.nonce == UINT64_C(0x1122334455667788));
+
+    /* Session change via fx_linux_tick() also reclaims stage_raw. */
+    g_lin.stage_raw = g_stage_pool;
+    g_lin.stage_buf = g_stage_pool;
+    g_lin.stage_cap = 128u;
+    g_lin.stage_bytes = 128u;
+    g_lin.session = 1u;
+    g_lin.generation = 1u;
+    atomic_store((_Atomic uint32_t *)(fake_shared + 72), 0u);
+    fx_linux_tick(2u, 1u, 1);
+    assert(g_lin.stage_raw == NULL && g_stage_releases == 2u && fx_linux_quiesced() == 1);
+
+    /* Positive control: while agent is live (launch_possible==1, agent==1), op=6 keeps stage_raw
+     * and op=1(new_nonce) returns FX_PTP_BUSY. Once agent exits (2u), op=1 reclaims stage_raw and returns OK. */
+    g_lin.stage_raw = g_stage_pool;
+    g_lin.stage_buf = g_stage_pool;
+    g_lin.stage_cap = 128u;
+    g_lin.stage_bytes = 128u;
+    atomic_store(&g_lin.launch_possible, 1u);
+    atomic_store((_Atomic uint32_t *)(fake_shared + FX_LINUX_STATUS_OFF + 32u), 1u);
+    assert(fx_linux_request(cmd6, 4u, out, &out_n) == FX_PTP_OK);
+    assert(g_lin.stage_raw == g_stage_pool && g_stage_releases == 2u && fx_linux_quiesced() == 0);
+    fx_ptp_put64(cmd1 + 4u, UINT64_C(0x2233445566778899));
+    assert(fx_linux_request(cmd1, 12u, out, &out_n) == FX_PTP_BUSY);
+    assert(g_lin.stage_raw == g_stage_pool && g_stage_releases == 2u);
+    atomic_store((_Atomic uint32_t *)(fake_shared + FX_LINUX_STATUS_OFF + 32u), 2u);
+    assert(fx_linux_request(cmd1, 12u, out, &out_n) == FX_PTP_OK);
+    assert(g_lin.stage_raw == NULL && g_stage_releases == 3u && fx_linux_quiesced() == 1);
+    assert(g_lin.nonce == UINT64_C(0x2233445566778899));
     puts("MISC_5EB_OK");
     return 0;
 }

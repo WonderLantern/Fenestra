@@ -291,7 +291,7 @@ FxResult fx_core_port_validate(const void *data,uint32_t file_bytes,
     const uint8_t *rel=(const uint8_t *)data+port.reloc_offset;
     const uint32_t ptr_begin=(uint32_t)offsetof(FxCorePort,install);
     const uint32_t ptr_slots=3u+FX_CORE_PORT_IMPORT_COUNT;
-    _Static_assert(3u+FX_CORE_PORT_IMPORT_COUNT<=32u,"hdr_reloc_mask width");
+    _Static_assert(3u+FX_CORE_PORT_IMPORT_COUNT<32u,"hdr_reloc_mask width");
     uint32_t hdr_reloc_mask=0u,prev=0u;
     for(uint32_t i=0u;i<port.reloc_count;++i) {
         uint32_t off;

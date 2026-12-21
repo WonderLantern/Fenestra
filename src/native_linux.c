@@ -209,18 +209,23 @@ static int send_command(const uint8_t *command,uint32_t bytes) {
     uintptr_t block=*(volatile uintptr_t *)(queue+8u);
     if(block<POOL || block>=fx_native_linux_profile.queue_block_end)return 0;
     void *lock=(void *)(block+0x30u);
-    uint8_t *input=fx_native_linux_profile.allocate(bytes+4u);
+    /* Round TX packet allocation to a 64 B cache-line multiple to minimize
+     * false sharing with adjacent RX DMA lines; true isolation still depends
+     * on the native POOL allocator's base alignment (unverified on host). */
+    uint32_t raw_len=bytes+4u,alloc_len=(raw_len+63u)&~63u;
+    uint8_t *input=fx_native_linux_profile.allocate(alloc_len);
     if(!input)return 0;
     FxLinuxBridge *s=fx_native_linux_profile.state();
-    FxTransferClaim owned=fx_transfers_begin(s?&s->transfers:0,(uintptr_t)input,bytes+4u);
+    FxTransferClaim owned=fx_transfers_begin(s?&s->transfers:0,(uintptr_t)input,alloc_len);
     memcpy(input,"sh ",3u);memcpy(input+3u,command,bytes);input[bytes+3u]=0;
+    if(alloc_len>raw_len)memset(input+raw_len,0,alloc_len-raw_len);
     int32_t offset=fx_native_linux_profile.offset(input);
     if(offset<0 || fx_native_linux_profile.try_lock(lock)!=0) {
         fx_native_linux_profile.release(input);if(s)fx_transfers_cancel(&s->transfers,&owned);return 0;
     }
     uint8_t message[36];memset(message,0,sizeof(message));
     /* No reply requested: sequence is not entered in the native wait queue. */
-    message[6]=3u;fx_ptp_put32(message+8,(uint32_t)offset);clean(input,bytes+4u);
+    message[6]=3u;fx_ptp_put32(message+8,(uint32_t)offset);clean(input,alloc_len);
     int32_t result=fx_native_linux_profile.enqueue(queue,message,0u);
     if(result==0)(void)fx_native_linux_profile.notify(queue);
     (void)fx_native_linux_profile.unlock(lock);
@@ -228,12 +233,15 @@ static int send_command(const uint8_t *command,uint32_t bytes) {
     /* Once queued, LaMainApp owns input and frees it through original op4. */
     return result==0;
 }
+static void reclaim_stage_if_quiesced(FxLinuxBridge *s);
 void fx_linux_tick(uint64_t session,uint32_t generation,int enabled) {
     FxLinuxBridge *s=fx_native_linux_profile.state();if(!s)return;
     if(s->shared && (!enabled || s->generation!=generation || s->session!=session)) {
         atomic_store_explicit((_Atomic uint32_t *)(s->shared+72),1u,memory_order_release);
         clean(s->shared+64,64u);
     }
+    if(s->shared && atomic_load_explicit((_Atomic uint32_t *)(s->shared+72),memory_order_acquire))
+        reclaim_stage_if_quiesced(s);
     if(!enabled)return;
     if(!s->shared){s->generation=generation;s->session=session;return;}
     if(s->generation!=generation || s->session!=session)return;
@@ -246,6 +254,21 @@ static int agent_quiesced(FxLinuxBridge *s) {
     uint32_t agent=atomic_load_explicit((_Atomic uint32_t *)(s->shared+FX_LINUX_STATUS_OFF+32u),memory_order_acquire);
     return agent==2u || (agent==0u && !atomic_load_explicit(&s->launch_possible,memory_order_seq_cst));
 }
+static void reclaim_stage_if_quiesced(FxLinuxBridge *s) {
+    if(!__atomic_load_n(&s->stage_raw,__ATOMIC_SEQ_CST))return;
+    uint32_t zero=0u;
+    if(!atomic_compare_exchange_strong_explicit(&s->command_running,&zero,2u,
+            memory_order_seq_cst,memory_order_seq_cst))return;
+    uint8_t *raw=__atomic_load_n(&s->stage_raw,__ATOMIC_ACQUIRE);
+    if(raw && agent_quiesced(s)) {
+        uint32_t old_span=((s->stage_cap+4095u)&~4095u)+4096u;
+        fx_native_linux_profile.release(raw);
+        fx_allocation_observe(s->observer,old_span,FX_ALLOC_FREE_PENDING);
+        __atomic_store_n(&s->stage_raw,0,__ATOMIC_SEQ_CST);
+        s->stage_buf=0;s->stage_cap=0u;s->stage_bytes=0u;
+    }
+    atomic_store_explicit(&s->command_running,0u,memory_order_seq_cst);
+}
 void fx_linux_revoke(void) {
     fx_rtos_revoke();
     FxLinuxBridge *s=fx_native_linux_profile.state();if(!s)return;
@@ -253,21 +276,7 @@ void fx_linux_revoke(void) {
         atomic_store_explicit((_Atomic uint32_t *)(s->shared+72),1u,memory_order_seq_cst);
         clean(s->shared+64,64u);
     }
-    if(__atomic_load_n(&s->stage_raw,__ATOMIC_SEQ_CST)) {
-        uint32_t zero=0u;
-        if(atomic_compare_exchange_strong_explicit(&s->command_running,&zero,2u,
-                memory_order_seq_cst,memory_order_seq_cst)) {
-            uint8_t *raw=__atomic_load_n(&s->stage_raw,__ATOMIC_ACQUIRE);
-            if(raw && agent_quiesced(s)) {
-                uint32_t old_span=((s->stage_cap+4095u)&~4095u)+4096u;
-                fx_native_linux_profile.release(raw);
-                fx_allocation_observe(s->observer,old_span,FX_ALLOC_FREE_PENDING);
-                __atomic_store_n(&s->stage_raw,0,__ATOMIC_SEQ_CST);
-                s->stage_buf=0;s->stage_cap=0u;s->stage_bytes=0u;
-            }
-            atomic_store_explicit(&s->command_running,0u,memory_order_seq_cst);
-        }
-    }
+    reclaim_stage_if_quiesced(s);
 }
 uint32_t fx_linux_ready(void) {
     FxLinuxBridge *s=fx_native_linux_profile.state();if(!s || !s->shared)return 0;
@@ -299,6 +308,8 @@ uint32_t fx_linux_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t
             invalidate(s->shared+FX_LINUX_STATUS_OFF,64u);
             if(s->nonce==nonce && !atomic_load((_Atomic uint32_t *)(s->shared+72))){*n=0;return FX_PTP_OK;}
             /* Never recycle memory while a former Linux process may map it. */
+            if(atomic_load_explicit((_Atomic uint32_t *)(s->shared+72),memory_order_seq_cst))
+                reclaim_stage_if_quiesced(s);
             if(!fx_linux_quiesced())return FX_PTP_BUSY;
         } else {
             /* A failed native span remains owned, but never gets replaced by
@@ -465,7 +476,11 @@ uint32_t fx_linux_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t
     }
     if(op==6u) {
         if(bytes)return FX_PTP_ARGUMENT;
-        if(s->shared){atomic_store((_Atomic uint32_t *)(s->shared+72),1u);clean(s->shared+64,64u);}
+        if(s->shared){
+            atomic_store_explicit((_Atomic uint32_t *)(s->shared+72),1u,memory_order_seq_cst);
+            clean(s->shared+64,64u);
+            reclaim_stage_if_quiesced(s);
+        }
         *n=0;return FX_PTP_OK;
     }
     return FX_PTP_UNSUPPORTED;

@@ -603,8 +603,16 @@ static FxResult load_poll(void *context) {
 static FxResult resident_read(void *context,const char *file,uint8_t *data,uint32_t capacity,uint32_t *bytes) {
     (void)context;return fx_c110_module_read(file,data,capacity,bytes);
 }
+/* Thin wrapper prevents resident owners from passing fx_schedule_resource()'s
+ * wake_callback == fx_worker_wait_signal authentication on the shared controller wait. */
+static void resident_wake(void *context) { fx_worker_wait_signal(context); }
 static FxResult resident_owner_ready(void *context,FxPlatformOwner *owner) {
-    (void)context;owner->capacity=fx_native_capacity_registry();
+    FxC110Demo *d=context;
+    owner->capacity=fx_native_capacity_registry();
+    if(d && d->wait.initialized) {
+        owner->wake_context=&d->wait;
+        atomic_store_explicit(&owner->wake_callback,(uintptr_t)resident_wake,memory_order_release);
+    }
     return fx_ui_dispatch_register(fx_native_ui_dispatch_domain(),owner);
 }
 static FxResult prepare_and_latch_catalog(FxC110Demo *d,FxModuleInventory *catalog) {
@@ -643,7 +651,7 @@ static void launch_children(FxC110Demo *d,FxModuleInventory *catalog) {
         if(e->required&~FX_SDK_CAPS){atomic_store_explicit(&d->child_count,i+1u,memory_order_release);continue;}
         if(e->entry_abi==FX_MODULE_ENTRY_NATIVE) {
             const FxPlatform *platform=fx_platform_target();FxResidentHost host=fx_native_resident_host(platform);
-            host.prepare_owner=resident_owner_ready;FxModuleDirectory io={.read=resident_read};
+            host.context=d;host.prepare_owner=resident_owner_ready;FxModuleDirectory io={.read=resident_read};
             r=fx_resident_start(&d->residents[i],platform,e,i+1u,1u,&io,host);
             atomic_store_explicit(&d->child_count,i+1u,memory_order_release);
             if(r!=FX_OK && d->residents[i])fx_resident_request_stop(d->residents[i],1u);
@@ -796,7 +804,12 @@ static void worker(void *argument) {
             display_restore(d);
             int children_stopped=1;
             for(uint32_t i=0;i<atomic_load_explicit(&d->child_count,memory_order_acquire);++i)
-                if(d->residents && d->residents[i]){if(fx_resident_phase(d->residents[i])!=FX_RESIDENT_STOPPED)children_stopped=0;}
+                if(d->residents && d->residents[i]){
+                    FxResident *res=d->residents[i];
+                    FxResult pr=fx_resident_poll(res);
+                    uint32_t rph=fx_resident_phase(res);
+                    if(pr==FX_BUSY || (rph!=FX_RESIDENT_STOPPED && rph!=FX_RESIDENT_FAULT))children_stopped=0;
+                }
                 else if(d->children && !fx_c110_demo_shutdown(atomic_load_explicit(&d->children[i],memory_order_acquire)))children_stopped=0;
             int services_stopped=!d->generic || d->service.stop_state==FX_SERVICE_STOP_DONE ||
                 (fx_c110_demo_phase(d)==PANICKED && d->service.stop_state!=FX_SERVICE_STOP_FAULT_PENDING);
@@ -1038,8 +1051,9 @@ static void worker(void *argument) {
         if(atomic_load_explicit(&d->public.phase,memory_order_acquire)==PANICKED) {
             atomic_fetch_add_explicit(&d->panic.idle_ticks,1u,memory_order_relaxed);
         }
-        /* Original task-delay primitive, never a busy loop in the GUI task. */
-        (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(33u);
+        /* Event-backed sleep when initialized so shutdown/fault wakes promptly. */
+        if(d->wait.initialized)park(d,loop_ticket,33u);
+        else (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(33u);
     }
 }
 static FxResult start_module(FxSettings *settings,FxC110Demo **out,void *page,void *text_page,uint32_t selection,
@@ -1121,7 +1135,14 @@ static FxResult start_module(FxSettings *settings,FxC110Demo **out,void *page,vo
         (void)fx_module_load_buffer_account(&d->load_buffer,&d->accounting.source);
         d->native.accounting=&d->accounting;
     }
-    else {FxAccountRow *source=controller_account("module.inspect");if(source)(void)fx_module_load_buffer_account(&d->load_buffer,source);}
+    else {
+        FxAccountRow *source=controller_account("module.inspect");
+        if(source)(void)fx_module_load_buffer_account(&d->load_buffer,source);
+#ifdef FX_PLATFORM_PROFILE
+        (void)fx_worker_wait_init(&d->wait,fx_platform_target(),33u);
+        d->wait.event_capacity=fx_capacity_find(fx_native_capacity_registry(),"rtos.events");
+#endif
+    }
     d->public.magic=0x46584431u;d->public.version=1u;
     /* C1.10 kernel record from its own normal task factory (40f4210c).
      * The stack is explicitly owned; no existing task or saved frame is used. */
@@ -1153,7 +1174,7 @@ void fx_c110_demo_fault_owner(FxC110Demo *d,FxPlatformOwner *owner,FxResult erro
     uint32_t count=atomic_load_explicit(&d->child_count,memory_order_acquire);
     for(uint32_t i=0u;i<count;++i) {
         if(d->residents && d->residents[i] && fx_resident_owner(d->residents[i])==owner) {
-            if(fx_resident_request_stop_edge(d->residents[i],1u))
+            if(fx_resident_request_stop_edge(d->residents[i],1u) || latched==1)
                 fx_worker_wait_signal(&d->wait);
             return;
         }

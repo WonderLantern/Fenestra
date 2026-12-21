@@ -250,23 +250,34 @@ FxResult fx_hud_upsert(FxHudDocument *doc, const FxHudWidget *widget) {
                 break;
             }
         }
-        uint32_t end = nul_at;
-        for (;;) {
-            /* Drop any lone trailing UTF-8 lead bytes before checking continuation bytes. */
-            while (end && ((uint8_t)doc->widgets[idx].label[end - 1u] >= 0xc0u))
-                --end;
-            if (!end || ((uint8_t)doc->widgets[idx].label[end - 1u] & 0xc0u) != 0x80u)
-                break;
-            uint32_t lead = end - 1u;
-            while (lead && ((uint8_t)doc->widgets[idx].label[lead] & 0xc0u) == 0x80u)
-                --lead;
-            uint8_t fb = (uint8_t)doc->widgets[idx].label[lead];
+        /* Keep the longest valid UTF-8 prefix without stripping valid bytes
+         * that precede an orphan continuation byte (e.g. "a\x80" -> "a"). */
+        uint32_t end = 0u;
+        while (end < nul_at) {
+            uint8_t fb = (uint8_t)doc->widgets[idx].label[end];
+            if (fb < 0x80u) {
+                ++end;
+                continue;
+            }
             uint32_t want = (fb >= 0xf0u && fb <= 0xf4u) ? 4u :
                             (fb >= 0xe0u && fb <= 0xefu) ? 3u :
                             (fb >= 0xc2u && fb <= 0xdfu) ? 2u : 0u;
-            if (want && end - lead == want)
+            if (!want || want > nul_at - end)
                 break;
-            end = lead;
+            int ok = 1;
+            uint32_t cp = fb & (want == 2u ? 0x1fu : want == 3u ? 0x0fu : 0x07u);
+            for (uint32_t k = 1u; k < want; ++k) {
+                uint8_t cb = (uint8_t)doc->widgets[idx].label[end + k];
+                if ((cb & 0xc0u) != 0x80u) {
+                    ok = 0;
+                    break;
+                }
+                cp = (cp << 6) | (cb & 0x3fu);
+            }
+            uint32_t min_cp = (want == 2u) ? 0x80u : (want == 3u) ? 0x800u : 0x10000u;
+            if (!ok || cp < min_cp || cp > 0x10ffffu || (cp >= 0xd800u && cp <= 0xdfffu))
+                break;
+            end += want;
         }
         doc->widgets[idx].label[end] = '\0';
     }

@@ -1472,7 +1472,7 @@ int main(void) {{
                 if str(p).endswith('a_fail.txt'):
                     raise PermissionError('simulated lock')
                 return real_unlink(p, *args, **kwargs)
-            with mock.patch.object(file_io.shutil.os, 'unlink', side_effect=_selective_unlink):
+            with mock.patch.object(file_io.os, 'unlink', side_effect=_selective_unlink):
                 file_io.rmtree_force(ign_tree, ignore_errors=True)
             self.assertTrue((ign_tree / 'a_fail.txt').exists())
             self.assertFalse((ign_tree / 'z_ok.txt').exists())
@@ -1708,6 +1708,58 @@ int main(void) {{
                     self.assertEqual(mk2.returncode, 0, mk2.stdout + mk2.stderr)
                     file_io.rmtree_force(j_link)
                     self.assertFalse(_os.path.lexists(j_link))
+                    self.assertTrue((j_target / 'keep.txt').exists())
+
+                    # replace_dir_atomic(stage, junction, overwrite=True) must leave zero .backup-* dirs!
+                    mk3 = subprocess.run(['cmd', '/c', 'mklink', '/J', str(j_link), str(j_target)],
+                                         capture_output=True, text=True, timeout=15)
+                    self.assertEqual(mk3.returncode, 0, mk3.stdout + mk3.stderr)
+                    stage_dir = d / 'j_stage'
+                    stage_dir.mkdir()
+                    (stage_dir / 'new.txt').write_text('new', encoding='utf-8')
+                    file_io.replace_dir_atomic(stage_dir, j_link, overwrite=True)
+                    self.assertTrue(j_link.is_dir())
+                    self.assertFalse(file_io._is_link_or_junction(str(j_link)))
+                    self.assertEqual((j_link / 'new.txt').read_text(encoding='utf-8'), 'new')
+                    self.assertTrue((j_target / 'keep.txt').exists())
+                    self.assertEqual([p.name for p in d.iterdir() if '.j_link.backup-' in p.name], [])
+
+                    # Nested junction inside a regular directory must be removed via rmdir (never unlink).
+                    parent = d / 'j_parent'
+                    parent.mkdir()
+                    nested = parent / 'nested_link'
+                    mk4 = subprocess.run(['cmd', '/c', 'mklink', '/J', str(nested), str(j_target)],
+                                         capture_output=True, text=True, timeout=15)
+                    self.assertEqual(mk4.returncode, 0, mk4.stdout + mk4.stderr)
+                    file_io.rmtree_force(parent)
+                    self.assertFalse(_os.path.lexists(parent))
+                    self.assertTrue((j_target / 'keep.txt').exists())
+
+                    # Positive control: rmdir error on a Windows junction must propagate instead of calling unlink().
+                    j_link2 = d / 'j_link2'
+                    mk5 = subprocess.run(['cmd', '/c', 'mklink', '/J', str(j_link2), str(j_target)],
+                                         capture_output=True, text=True, timeout=15)
+                    self.assertEqual(mk5.returncode, 0, mk5.stdout + mk5.stderr)
+                    with mock.patch.object(file_io.os, 'rmdir', side_effect=PermissionError('locked')), \
+                         mock.patch.object(Path, 'unlink', side_effect=AssertionError('must not unlink junction')):
+                        with self.assertRaises(PermissionError):
+                            file_io._unlink_link_or_file(j_link2)
+                    # Nested junction inside rmtree_force must propagate under ignore_errors=False
+                    # and leave target intact under ignore_errors=True without calling unlink().
+                    nest_err = d / 'j_nest_err'
+                    nest_err.mkdir()
+                    nest_sub = nest_err / 'j'
+                    mk6 = subprocess.run(['cmd', '/c', 'mklink', '/J', str(nest_sub), str(j_target)],
+                                         capture_output=True, text=True, timeout=15)
+                    self.assertEqual(mk6.returncode, 0, mk6.stdout + mk6.stderr)
+                    with mock.patch.object(file_io.os, 'rmdir', side_effect=PermissionError('locked')), \
+                         mock.patch.object(Path, 'unlink', side_effect=AssertionError('must not unlink junction')):
+                        with self.assertRaises(PermissionError):
+                            file_io.rmtree_force(nest_err, ignore_errors=False)
+                        file_io.rmtree_force(nest_err, ignore_errors=True)
+                    self.assertTrue((j_target / 'keep.txt').exists())
+                    file_io.rmtree_force(nest_err)
+                    file_io.rmtree_force(j_link2)
                     self.assertTrue((j_target / 'keep.txt').exists())
 
             # MEDIUM-1: verify real src/native_files.inc card_path_n() & build_sdk_module depfile / manifest integration.

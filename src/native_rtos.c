@@ -312,6 +312,25 @@ static uint32_t bin_request(FxRtos *s,uint32_t phase,const uint8_t *in,uint32_t 
     }
     return FX_PTP_UNSUPPORTED;
 }
+static uint32_t ensure_worker_task(FxRtos *s) {
+    int32_t cur=__atomic_load_n(&s->task,__ATOMIC_ACQUIRE);
+    if(cur>0)return FX_PTP_OK;
+    if(cur<0)return FX_PTP_UNSUPPORTED; /* Prior resume() failed; suspended task may still reference s->stack. */
+    FxRtosNativeTask task={0,0,(uintptr_t)s,(uintptr_t)worker,28,0,sizeof(s->stack),(uintptr_t)s->stack,1,UINT32_MAX};
+    int32_t tid=fx_native_rtos_profile.create(&task);
+    if(tid<=0) {
+        __atomic_store_n(&s->task,0,__ATOMIC_RELEASE);
+        return FX_PTP_UNSUPPORTED;
+    }
+    __atomic_store_n(&s->task,tid,__ATOMIC_RELEASE);
+    if(fx_native_rtos_profile.resume(tid)!=0) {
+        /* Keep negative handle only: forbids reusing s->stack while keeping
+         * phase==IDLE, fx_rtos_quiesced()==1, and op=9 binary cleanup usable. */
+        __atomic_store_n(&s->task,-tid,__ATOMIC_RELEASE);
+        return FX_PTP_UNSUPPORTED;
+    }
+    return FX_PTP_OK;
+}
 uint32_t fx_rtos_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t *n) {
     FxRtos *s=fx_native_rtos_profile.state();if(!s || bytes<4u)return FX_PTP_ARGUMENT;
     uint32_t op=fx_ptp_get32(in);in+=4u;bytes-=4u;
@@ -348,6 +367,7 @@ uint32_t fx_rtos_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t 
     }
     if(op==8u) {
         if(bytes!=4u || !s->job || fx_ptp_get32(in)!=s->job)return FX_PTP_ARGUMENT;
+        if(phase&RTOS_TAG_MASK)return FX_PTP_BUSY;
         fx_rtos_revoke();*n=0;return FX_PTP_OK;
     }
     if(op==9u)return bin_request(s,phase,in,bytes,out,n);
@@ -392,21 +412,8 @@ uint32_t fx_rtos_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t 
         s->address=address;s->ext_call=frame;
         s->session=atomic_load_explicit(&p->backend_session,memory_order_acquire);
         s->generation=atomic_load_explicit(&p->generation,memory_order_acquire);
-        if(__atomic_load_n(&s->task,__ATOMIC_ACQUIRE)<=0) {
-            FxRtosNativeTask task={0,0,(uintptr_t)s,(uintptr_t)worker,28,0,sizeof(s->stack),(uintptr_t)s->stack,1,UINT32_MAX};
-            int32_t tid=fx_native_rtos_profile.create(&task);
-            if(tid<=0) {
-                __atomic_store_n(&s->task,0,__ATOMIC_RELEASE);
-                atomic_store_explicit(&s->closed,1u,memory_order_release);
-                return FX_PTP_UNSUPPORTED;
-            }
-            __atomic_store_n(&s->task,tid,__ATOMIC_RELEASE);
-            if(fx_native_rtos_profile.resume(tid)!=0) {
-                __atomic_store_n(&s->task,0,__ATOMIC_RELEASE);
-                atomic_store_explicit(&s->closed,1u,memory_order_release);
-                return FX_PTP_UNSUPPORTED;
-            }
-        }
+        uint32_t task_rc=ensure_worker_task(s);
+        if(task_rc!=FX_PTP_OK)return task_rc;
         s->kind=2u;s->timeout_ms=timeout;s->result=0;s->deadline=0;
         atomic_store(&s->output_bytes,0u);atomic_store(&s->dropped,0u);
         if(++s->job==0u)++s->job;
@@ -432,21 +439,8 @@ uint32_t fx_rtos_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t 
     if(!p || !atomic_load_explicit(&p->enabled,memory_order_acquire))return FX_PTP_CLOSED;
     s->session=atomic_load_explicit(&p->backend_session,memory_order_acquire);
     s->generation=atomic_load_explicit(&p->generation,memory_order_acquire);
-    if(__atomic_load_n(&s->task,__ATOMIC_ACQUIRE)<=0) {
-        FxRtosNativeTask task={0,0,(uintptr_t)s,(uintptr_t)worker,28,0,sizeof(s->stack),(uintptr_t)s->stack,1,UINT32_MAX};
-        int32_t tid=fx_native_rtos_profile.create(&task);
-        if(tid<=0) {
-            __atomic_store_n(&s->task,0,__ATOMIC_RELEASE);
-            atomic_store_explicit(&s->closed,1u,memory_order_release);
-            return FX_PTP_UNSUPPORTED;
-        }
-        __atomic_store_n(&s->task,tid,__ATOMIC_RELEASE);
-        if(fx_native_rtos_profile.resume(tid)!=0) {
-            __atomic_store_n(&s->task,0,__ATOMIC_RELEASE);
-            atomic_store_explicit(&s->closed,1u,memory_order_release);
-            return FX_PTP_UNSUPPORTED;
-        }
-    }
+    uint32_t task_rc=ensure_worker_task(s);
+    if(task_rc!=FX_PTP_OK)return task_rc;
     s->kind=kind;s->timeout_ms=timeout;s->result=0;
     s->deadline=0; /* Timeout is metadata, never an automatic cancellation policy. */
     atomic_store(&s->output_bytes,0u);atomic_store(&s->dropped,0u);

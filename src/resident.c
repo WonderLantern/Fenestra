@@ -13,7 +13,7 @@ struct FxResident {
     uint8_t *image;
     _Atomic uint32_t phase, error, stop, request_lock, poll_lock, fault_claim;
     uint64_t detail;
-    _Atomic uint32_t notified;
+    _Atomic uint32_t notified, torn_down;
 };
 static FxResult dispatch(void *context, const FxServiceRequest *q, FxServiceReply *a) {
     FxResident *r = context;
@@ -71,22 +71,68 @@ static FxResult request(void *context, const FxServiceRequest *q, FxServiceReply
     atomic_store_explicit(&r->request_lock, 0u, memory_order_release);
     return result;
 }
-static FxResult record_fault(void *context, FxResult error, uint64_t detail) {
-    FxResident *r = context;
+static FxResult record_fault_ex(FxResident *r, FxResult error, uint64_t detail, int wake) {
     if (error == FX_OK)
         return FX_ARGUMENT;
+    if (atomic_load_explicit(&r->owner.phase, memory_order_acquire) == FX_OWNER_QUIESCED)
+        return FX_STATE;
     uint32_t zero = 0u;
     if (atomic_compare_exchange_strong_explicit(&r->fault_claim, &zero, 1u, memory_order_acq_rel,
                                                 memory_order_relaxed)) {
-        if (fx_owner_latch_fault(&r->owner, error)) {
-            r->detail = detail;
-            atomic_store_explicit(&r->error, (uint32_t)error, memory_order_release);
-            atomic_store_explicit(&r->stop, 2u, memory_order_release);
-            atomic_store_explicit(&r->phase, FX_RESIDENT_FAULT, memory_order_release);
-            fx_platform_wake(&r->owner);
+        int latched = fx_owner_latch_fault(&r->owner, error);
+        if (!latched) {
+            atomic_store_explicit(&r->fault_claim, 0u, memory_order_release);
+            return FX_STATE;
         }
+        FxResult recorded = error;
+        if (latched == 2) {
+            uint32_t first = atomic_load_explicit(&r->owner.first_error, memory_order_acquire);
+            if (first)
+                recorded = (FxResult)first;
+        } else {
+            r->detail = detail;
+        }
+        atomic_store_explicit(&r->error, (uint32_t)recorded, memory_order_release);
+        atomic_store_explicit(&r->stop, 2u, memory_order_release);
+        atomic_store_explicit(&r->phase, FX_RESIDENT_FAULT, memory_order_release);
+        if (wake)
+            fx_platform_wake(&r->owner);
+        return recorded;
     }
     return error;
+}
+static FxResult record_fault(void *context, FxResult error, uint64_t detail) {
+    return record_fault_ex(context, error, detail, 1);
+}
+static void sync_owner_fault(FxResident *r, int wake) {
+    if (atomic_load_explicit(&r->owner.phase, memory_order_acquire) != FX_OWNER_FAULT)
+        return;
+    uint32_t stop = atomic_load_explicit(&r->stop, memory_order_acquire);
+    if (stop >= 2u && atomic_load_explicit(&r->error, memory_order_acquire))
+        return;
+    uint32_t first = atomic_load_explicit(&r->owner.first_error, memory_order_acquire);
+    for (uint32_t spin = 0u; spin < 64u && !first; ++spin) {
+#if defined(__aarch64__)
+        __asm__ volatile("yield" ::: "memory");
+#endif
+        first = atomic_load_explicit(&r->owner.first_error, memory_order_acquire);
+    }
+    (void)record_fault_ex(r, first ? (FxResult)first : FX_STATE, 0u, wake);
+}
+static FxResult fail_start(FxResident *r, FxResult error, uint64_t detail) {
+    FxResult out = record_fault_ex(r, error, detail, 1);
+    /* If owner was already FX_OWNER_QUIESCED (record_fault returned FX_STATE),
+     * never leave r->phase stuck in FX_RESIDENT_LOADING. */
+    uint32_t loading = FX_RESIDENT_LOADING;
+    if (atomic_compare_exchange_strong_explicit(&r->phase, &loading, FX_RESIDENT_FAULT,
+                                                memory_order_release, memory_order_acquire)) {
+        uint32_t zero_err = 0u;
+        (void)atomic_compare_exchange_strong_explicit(&r->error, &zero_err,
+                                                    (uint32_t)(error == FX_OK ? FX_STATE : error),
+                                                    memory_order_release, memory_order_relaxed);
+        (void)fx_resident_request_stop_edge(r, 1u);
+    }
+    return out;
 }
 
 static FxResult publish(void *context, const FxProviderDeclaration *p, uint64_t *token) {
@@ -193,7 +239,7 @@ FxResult fx_resident_start(FxResident **out, const FxPlatform *platform, const F
     if (result == FX_OK && r->module.init_array_count)
         result = fx_module_run_init_array(&r->module, r->image);
     if (result != FX_OK)
-        return record_fault(r, result, 0u);
+        return fail_start(r, result, 0u);
     r->bootstrap = (FxNativeBootstrap){.abi = FX_RESIDENT_ABI,
                                        .bytes = sizeof(FxNativeBootstrap),
                                        .owner = owner,
@@ -220,14 +266,20 @@ FxResult fx_resident_start(FxResident **out, const FxPlatform *platform, const F
         exp.bytes < FX_NATIVE_EXPORTS_V1_BYTES || exp.bytes > sizeof(FxNativeExports) ||
         exp.purpose < FX_MODULE_APP || exp.purpose > FX_MODULE_SERVICE ||
         (exp.flags & FX_NATIVE_EXPORTS_FLAG_MANDATORY_MASK) != 0u) {
-        return record_fault(r, FX_INTEGRITY, (uint64_t)(int64_t)code);
+        return fail_start(r, FX_INTEGRITY, (uint64_t)(int64_t)code);
     }
     r->exports = exp;
     if (code)
-        return record_fault(r, FX_INTEGRITY, (uint64_t)(int64_t)code);
+        return fail_start(r, FX_INTEGRITY, (uint64_t)(int64_t)code);
     if (atomic_load_explicit(&r->error, memory_order_acquire) ||
-        atomic_load_explicit(&r->owner.phase, memory_order_acquire) == FX_OWNER_FAULT)
-        return fx_resident_error(r) == FX_OK ? FX_STATE : fx_resident_error(r);
+        atomic_load_explicit(&r->owner.phase, memory_order_acquire) == FX_OWNER_FAULT) {
+        FxResult err = fx_resident_error(r);
+        if (err == FX_OK) {
+            uint32_t first = atomic_load_explicit(&r->owner.first_error, memory_order_acquire);
+            err = first ? (FxResult)first : FX_STATE;
+        }
+        return fail_start(r, err, 0u);
+    }
     r->owner.kind = r->exports.purpose;
     uint32_t loading = FX_RESIDENT_LOADING;
     if (!atomic_compare_exchange_strong_explicit(&r->phase, &loading, FX_RESIDENT_RUNNING,
@@ -266,21 +318,22 @@ FxResult fx_resident_poll(FxResident *r) {
     uint32_t phase = fx_resident_phase(r);
     if (phase == FX_RESIDENT_LOADING || phase == FX_RESIDENT_EMPTY)
         return FX_BUSY;
+    sync_owner_fault(r, 0);
     uint32_t stop = atomic_load_explicit(&r->stop, memory_order_acquire);
-    if (!stop && atomic_load_explicit(&r->owner.phase, memory_order_acquire) == FX_OWNER_FAULT) {
-        (void)fx_resident_request_stop_edge(r, 1u);
-        stop = atomic_load_explicit(&r->stop, memory_order_acquire);
-    }
+    phase = fx_resident_phase(r);
     if (!stop)
         return fx_resident_error(r);
     uint32_t notified = atomic_load_explicit(&r->notified, memory_order_acquire);
-    if ((phase == FX_RESIDENT_STOPPED || phase == FX_RESIDENT_FAULT) && notified >= stop)
+    uint32_t torn_down = atomic_load_explicit(&r->torn_down, memory_order_acquire);
+    if ((phase == FX_RESIDENT_STOPPED || phase == FX_RESIDENT_FAULT) && notified >= stop && torn_down >= stop)
         return fx_resident_error(r);
     uint32_t zero = 0u;
     if (!atomic_compare_exchange_strong_explicit(&r->poll_lock, &zero, 1u, memory_order_acquire,
                                                  memory_order_relaxed))
         return FX_BUSY;
+    sync_owner_fault(r, 0);
     phase = fx_resident_phase(r);
+    stop = atomic_load_explicit(&r->stop, memory_order_acquire);
     if (phase == FX_RESIDENT_LOADING || phase == FX_RESIDENT_EMPTY) {
         atomic_store_explicit(&r->poll_lock, 0u, memory_order_release);
         return FX_BUSY;
@@ -296,8 +349,15 @@ FxResult fx_resident_poll(FxResident *r) {
     notified = atomic_load_explicit(&r->notified, memory_order_acquire);
     if (notified < stop && r->exports.notify)
         notify_res = r->exports.notify(r->exports.context, stop == 2u ? FX_RESIDENT_PANIC : FX_RESIDENT_SHUTDOWN);
-    if (notify_res == FX_OK)
+    if (notify_res == FX_OK || (stop == 2u && notify_res != FX_BUSY)) {
         atomic_store_explicit(&r->notified, stop, memory_order_release);
+        if (stop == 2u && notify_res != FX_OK) {
+            (void)record_fault_ex(r, notify_res, 0u, 0);
+            uint32_t zero_err = 0u;
+            (void)atomic_compare_exchange_strong_explicit(&r->error, &zero_err, (uint32_t)notify_res,
+                                                        memory_order_release, memory_order_relaxed);
+        }
+    }
     /* On PANIC (stop==2), always tear down service/platform resources even if
      * notify() returned a non-BUSY error (P0-14a). */
     FxResult result = notify_res;
@@ -313,8 +373,10 @@ FxResult fx_resident_poll(FxResident *r) {
             fx_service_fault(&r->service);
             if (r->service.stop_state == FX_SERVICE_STOP_FAULT_PENDING)
                 stop_res = FX_BUSY;
-            else
+            else {
                 stop_res = fx_platform_stop(&r->owner, 1u);
+                sync_owner_fault(r, 0);
+            }
         } else {
             stop_res = fx_service_stop(&r->service);
         }
@@ -323,17 +385,32 @@ FxResult fx_resident_poll(FxResident *r) {
             result = stop_res;
         else if (stop_res == FX_BUSY)
             result = FX_BUSY;
-        if (stop == 2u && stop_res == FX_OK && notify_res != FX_OK)
-            atomic_store_explicit(&r->notified, stop, memory_order_release);
+        if (stop == 2u && stop_res != FX_BUSY)
+            atomic_store_explicit(&r->torn_down, stop, memory_order_release);
+        else if (stop == 1u && stop_res == FX_OK)
+            atomic_store_explicit(&r->torn_down, stop, memory_order_release);
     }
     if (result == FX_OK && stop == 1u) {
         uint32_t stopping = FX_RESIDENT_STOPPING;
         (void)atomic_compare_exchange_strong_explicit(&r->phase, &stopping, FX_RESIDENT_STOPPED,
                                                       memory_order_release, memory_order_acquire);
     } else if (result != FX_OK && result != FX_BUSY) {
-        (void)record_fault(r, result, 0u);
+        (void)record_fault_ex(r, result, 0u, 0);
+        if (stop == 1u && atomic_load_explicit(&r->stop, memory_order_acquire) < 2u) {
+            uint32_t zero_err = 0u;
+            (void)atomic_compare_exchange_strong_explicit(&r->error, &zero_err, (uint32_t)result,
+                                                        memory_order_release, memory_order_relaxed);
+            atomic_store_explicit(&r->phase, FX_RESIDENT_FAULT, memory_order_release);
+            atomic_store_explicit(&r->notified, stop, memory_order_release);
+            atomic_store_explicit(&r->torn_down, stop, memory_order_release);
+        }
     }
     atomic_store_explicit(&r->poll_lock, 0u, memory_order_release);
+    uint32_t cur_stop = atomic_load_explicit(&r->stop, memory_order_acquire);
+    uint32_t cur_notified = atomic_load_explicit(&r->notified, memory_order_acquire);
+    uint32_t cur_torn = atomic_load_explicit(&r->torn_down, memory_order_acquire);
+    if (result == FX_BUSY || cur_notified < cur_stop || cur_torn < cur_stop)
+        return FX_BUSY;
     FxResult first = fx_resident_error(r);
     return first == FX_OK ? result : first;
 }

@@ -4,7 +4,6 @@ import errno
 import hashlib
 import os
 from pathlib import Path
-import shutil
 import stat
 import sys
 import tempfile
@@ -122,19 +121,16 @@ def _is_link_or_junction(p: str) -> bool:
 
 def _unlink_link_or_file(target: Path) -> None:
     if os.name == 'nt' and _is_link_or_junction(str(target)):
-        try:
-            st = os.lstat(target)
-            attrs = getattr(st, 'st_file_attributes', 0)
-            if (attrs & getattr(stat, 'FILE_ATTRIBUTE_DIRECTORY', 0x10)) or stat.S_ISDIR(st.st_mode):
-                os.rmdir(target)
-                return
-        except OSError:
-            pass
+        st = os.lstat(target)
+        attrs = getattr(st, 'st_file_attributes', 0)
+        if (attrs & getattr(stat, 'FILE_ATTRIBUTE_DIRECTORY', 0x10)) or stat.S_ISDIR(st.st_mode):
+            os.rmdir(target)
+            return
     target.unlink()
 
 
 def rmtree_force(path: Path | str, *, ignore_errors: bool = False) -> None:
-    """Remove a directory tree without following symlinks or chmodding outside target."""
+    """Remove a directory tree without following symlinks/junctions or chmodding outside target."""
     target = Path(path)
     if not os.path.lexists(target):
         return
@@ -158,28 +154,47 @@ def rmtree_force(path: Path | str, *, ignore_errors: bool = False) -> None:
         except OSError:
             pass
 
-    # Iterative non-symlink/non-junction unlock handles arbitrary-depth 0o000/0o300/read-only trees.
-    stack = [str(target)]
+    # Post-order iterative removal: Python 3.11's shutil.rmtree calls os.unlink()
+    # on nested Windows junctions, failing with PermissionError and leaking backups.
+    stack: list[tuple[str, bool]] = [(str(target), False)]
     while stack:
-        cur = stack.pop()
+        cur, visited = stack.pop()
         if _is_link_or_junction(cur):
+            try:
+                _unlink_link_or_file(Path(cur))
+            except OSError:
+                if not ignore_errors:
+                    raise
+            continue
+        if visited:
+            try:
+                os.rmdir(cur)
+            except OSError:
+                if not ignore_errors:
+                    raise
             continue
         _chmod_safe(cur, dir_mode)
+        stack.append((cur, True))
         try:
             with os.scandir(cur) as it:
-                for entry in it:
-                    try:
-                        if entry.is_symlink() or _is_link_or_junction(entry.path):
-                            continue
-                        if entry.is_dir(follow_symlinks=False):
-                            stack.append(entry.path)
-                        else:
-                            _chmod_safe(entry.path, file_mode)
-                    except OSError:
-                        pass
+                entries = list(it)
         except OSError:
-            pass
-    shutil.rmtree(target, ignore_errors=ignore_errors)
+            if not ignore_errors:
+                raise
+            continue
+        for entry in entries:
+            ep = entry.path
+            try:
+                if entry.is_symlink() or _is_link_or_junction(ep):
+                    _unlink_link_or_file(Path(ep))
+                elif entry.is_dir(follow_symlinks=False):
+                    stack.append((ep, False))
+                else:
+                    _chmod_safe(ep, file_mode)
+                    Path(ep).unlink()
+            except OSError:
+                if not ignore_errors:
+                    raise
 
 
 def replace_dir_atomic(stage: Path | str, dest: Path | str, *, overwrite: bool = False) -> None:
