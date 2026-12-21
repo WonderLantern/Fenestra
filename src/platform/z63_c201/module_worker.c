@@ -160,7 +160,10 @@ static void run(void *context) {
             if(r==FX_OK) {
                 (void)fx_z63_session_close(w->session);
                 atomic_store_explicit(&w->phase,FX_Z63_WORKER_QUIESCED,memory_order_release);
-                for(;;)park(w,fx_worker_wait_ticket(&w->wait),UINT32_MAX);
+                for(;;) {
+                    fx_native_scene_poll(owner);
+                    park(w,fx_worker_wait_ticket(&w->wait),fx_native_scene_needs_poll(owner)?1u:UINT32_MAX);
+                }
             }
             if(r!=FX_BUSY)fault_worker(w,r);
             else if(fx_z63_task_delay_ticks(1u)!=FX_OK)fault_worker(w,FX_IO);

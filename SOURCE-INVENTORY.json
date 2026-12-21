@@ -1519,8 +1519,8 @@
     },
     {
       "path": "src/native_scene.c",
-      "bytes": 26599,
-      "sha256": "cd5d10ed511f122ac2fd22cbbb1b40dd3866f895c34e8f2c973c53f0f95004cd"
+      "bytes": 26679,
+      "sha256": "02a473e26f24063437e54eb7f01e2577cb231de4ba85f0e68e09445dcbd87f51"
     },
     {
       "path": "src/native_tasks.c",
@@ -1684,8 +1684,8 @@
     },
     {
       "path": "src/platform/z63_c201/menu.c",
-      "bytes": 83224,
-      "sha256": "5e7513a63c169837bcfbd8c5fc4b639b4f9da4aa076aafed5152c5c470ea3c11"
+      "bytes": 83975,
+      "sha256": "e39dd62e70b49109abf21928623cad44ca97e7ca03d9912288f6df0f57ab6fa6"
     },
     {
       "path": "src/platform/z63_c201/menu_data.h",
@@ -1714,8 +1714,8 @@
     },
     {
       "path": "src/platform/z63_c201/module_worker.c",
-      "bytes": 17513,
-      "sha256": "26a1c818712e8968bf817c3de287879b0a24c7867f50214b8b315c573d0bee56"
+      "bytes": 17640,
+      "sha256": "6770c418f755d309b8262f07d340d16b1752c6365bd4f93c4c017ae701f76290"
     },
     {
       "path": "src/platform/z63_c201/module_worker.h",
@@ -1834,8 +1834,8 @@
     },
     {
       "path": "src/platform/z9_c532/menu.c",
-      "bytes": 82901,
-      "sha256": "0d1afdc425bbf01320a7258a9ae61685198fcc2f627f9a47e60a9517d855678c"
+      "bytes": 83652,
+      "sha256": "f081c55e30397865b8075a3abc6c3a3a038f03a35b575fc41d2bcf544d36311f"
     },
     {
       "path": "src/platform/z9_c532/menu_data.h",
@@ -1864,8 +1864,8 @@
     },
     {
       "path": "src/platform/z9_c532/module_worker.c",
-      "bytes": 17441,
-      "sha256": "3d6e59ccb6b828b4e46ceaa0564c31655ad2390c8d831f3b4fac7eededd529e1"
+      "bytes": 17568,
+      "sha256": "132daf0ec357ccd31f521330a3f617dd1d0706af3fbe7bb05ddc270ebad5b6dd"
     },
     {
       "path": "src/platform/z9_c532/module_worker.h",
@@ -1969,8 +1969,8 @@
     },
     {
       "path": "src/platform/zr_c110/demo_worker.c",
-      "bytes": 76540,
-      "sha256": "f467039b0e0fc7c7017d9fc07ef3c67622e8f6bb0b9544440c701394cf7a18cd"
+      "bytes": 76972,
+      "sha256": "0c7387f8415b57e5220fa9b63afac1b801e1131a55155066b88395e66df30b33"
     },
     {
       "path": "src/platform/zr_c110/display.c",
@@ -2019,8 +2019,8 @@
     },
     {
       "path": "src/platform/zr_c110/menu.c",
-      "bytes": 80210,
-      "sha256": "18a741d01f2555e9f68b8a10e73a17f76a5b20c217e260228d7efe762d3a830b"
+      "bytes": 80704,
+      "sha256": "8af463e03755cafa6f98f1d18439236141392165cf54edf9dba9a1680b02a0bf"
     },
     {
       "path": "src/platform/zr_c110/observation.c",

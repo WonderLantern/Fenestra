@@ -918,13 +918,18 @@ static FxResult startup_stop(void *context, uint32_t ep) {
             FxResident *res=s->residents[i];
             fx_resident_request_stop(res,0u);
             FxResult pr=fx_resident_poll(res);
-            fx_native_scene_poll(fx_resident_owner(res));
+            FxPlatformOwner *ro=fx_resident_owner(res);
+            fx_native_scene_poll(ro);
             uint32_t rph=fx_resident_phase(res);
-            if(pr==FX_BUSY || (rph!=FX_RESIDENT_STOPPED && rph!=FX_RESIDENT_FAULT))pending=1;
+            if(pr==FX_BUSY || fx_native_scene_needs_poll(ro) || (rph!=FX_RESIDENT_STOPPED && rph!=FX_RESIDENT_FAULT))pending=1;
             continue;
         }
         if(!s->workers[i])continue;
         fx_z63_worker_shutdown(s->workers[i]);
+        if(s->services && s->services[i]) {
+            fx_native_scene_poll(&s->services[i]->platform);
+            if(fx_native_scene_needs_poll(&s->services[i]->platform))pending=1;
+        }
         if(!fx_z63_worker_quiesced(s->workers[i]))pending=1;
     }
     if(pending)return FX_BUSY;
@@ -1261,11 +1266,17 @@ static void try_install_menu(void) {
     s->setup.rows = (uintptr_t)s->rows;
     s->setup.events = (uintptr_t)s->events;
     s->setup.count = (uint16_t)(FX_PORT_SETUP_STOCK_ROW_COUNT + 2u);
+    uint32_t tlock = 0u;
+    if (!atomic_compare_exchange_strong_explicit(&s->text_lock, &tlock, 1u, memory_order_acquire, memory_order_relaxed)) {
+        atomic_store_explicit(&s->menu_claiming, 0u, memory_order_release);
+        return;
+    }
     FxNativeTextBank *bank=0;
     if(fx_native_text_bank_create((FxIndexMemory){0,map_allocate,map_release},font,attributes,TEXT,
         LANGUAGES,TEXT+TEXT_COUNT,font[FX_PORT_SETUP_TEMPLATE_TEXT_ID],
         ((const uint8_t *)attributes[1])[FX_PORT_SETUP_FIRST_TEXT_ID],&bank)!=FX_OK) {
-        atomic_store(&s->menu_claiming, 0u);
+        atomic_store_explicit(&s->text_lock, 0u, memory_order_release);
+        atomic_store_explicit(&s->menu_claiming, 0u, memory_order_release);
         return;
     }
     uintptr_t prev_font_root = *(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT;
@@ -1274,21 +1285,23 @@ static void try_install_menu(void) {
     *(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT = (uintptr_t)bank->fonts;
     *(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT = (uintptr_t)bank->attributes;
     __asm__ volatile("dmb ish" ::: "memory");
-    atomic_store_explicit(&s->menu_attached, 1u, memory_order_release);
-    __asm__ volatile("dmb ish" ::: "memory");
+    atomic_store_explicit(&s->text_bank, bank, memory_order_release);
     uintptr_t expected_desc = FX_PORT_SETUP_DESCRIPTOR;
     if (!atomic_compare_exchange_strong_explicit((_Atomic uintptr_t *)&p->descriptor, &expected_desc, (uintptr_t)s,
             memory_order_release, memory_order_acquire)) {
-        atomic_store_explicit(&s->menu_attached, 0u, memory_order_release);
+        atomic_store_explicit(&s->text_bank, 0, memory_order_release);
         *(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT = prev_font_root;
         *(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT = prev_attr_root;
         __asm__ volatile("dmb ish" ::: "memory");
         /* Retain bank intentionally: root pointers were already published above;
          * releasing without a global GUI quiesce barrier would risk UAF. */
+        atomic_store_explicit(&s->text_lock, 0u, memory_order_release);
         atomic_store_explicit(&s->menu_claiming, 0u, memory_order_release);
         return;
     }
-    atomic_store_explicit(&s->text_bank,bank,memory_order_seq_cst);
+    atomic_store_explicit(&s->menu_attached, 1u, memory_order_release);
+    __asm__ volatile("dmb ish" ::: "memory");
+    atomic_store_explicit(&s->text_lock, 0u, memory_order_release);
     if(atomic_load_explicit(&s->accounting.ready,memory_order_acquire))
         fx_retained_account(fx_shared_text_account(&s->accounting),&bank->accounted,bank->bytes);
     ensure_loader_started(s);

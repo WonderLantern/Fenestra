@@ -802,7 +802,11 @@ static void worker(void *argument) {
 #endif
         if(atomic_load_explicit(&d->stopping,memory_order_acquire)) {
             d->wait.armed=0u;
-            if(d->generic && atomic_load_explicit(&d->stopped,memory_order_acquire)){park(d,loop_ticket,UINT32_MAX);continue;}
+            if(d->generic && atomic_load_explicit(&d->stopped,memory_order_acquire)) {
+                FxPlatformOwner *stopped_owner=atomic_load_explicit(&d->native.platform,memory_order_acquire);
+                park(d,loop_ticket,scene_needs_poll(stopped_owner)?1u:UINT32_MAX);
+                continue;
+            }
             if(!d->generic)fx_c110_usb_revoke();
             atomic_store(&d->public.command,0u);
             if(atomic_load_explicit(&d->stopping,memory_order_acquire)==2u) {
@@ -813,7 +817,8 @@ static void worker(void *argument) {
                 display_restore(d);
                 if(d->generic && d->service.stop_state!=FX_SERVICE_STOP_FAULT_PENDING) {
                     atomic_store_explicit(&d->stopped,1u,memory_order_release);
-                    park(d,loop_ticket,UINT32_MAX);
+                    FxPlatformOwner *stopped_owner=atomic_load_explicit(&d->native.platform,memory_order_acquire);
+                    park(d,loop_ticket,scene_needs_poll(stopped_owner)?1u:UINT32_MAX);
                 } else (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(33u);
                 continue;
             }
@@ -835,6 +840,7 @@ static void worker(void *argument) {
                         if(fx_resident_poll(res)==FX_BUSY)children_stopped=0;
 #ifdef FX_NATIVE_SCENE
                         fx_c110_scene_poll(fx_resident_owner(res));
+                        if(scene_needs_poll(fx_resident_owner(res)))children_stopped=0;
 #endif
                     }
                     uint32_t rph=fx_resident_phase(res);

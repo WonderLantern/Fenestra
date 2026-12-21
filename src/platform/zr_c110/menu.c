@@ -1128,31 +1128,42 @@ static int attach(void) {
     s->wonder_rows[0]=s->wonder_back;s->wonder_events[0]=s->wonder_back_event;
     s->wonder_descriptor.count=1u;
 #endif
+    uint32_t tlock=0u;
+    if(!atomic_compare_exchange_strong_explicit(&s->text_lock,&tlock,1u,memory_order_acquire,memory_order_relaxed)) {
+        atomic_store_explicit(&s->menu_claiming,0u,memory_order_release);
+        return 0;
+    }
     FxNativeTextBank *bank=0;
     if(fx_native_text_bank_create((FxIndexMemory){0,map_allocate,map_release},font_map,attribute_roots,
         STOCK_TEXT_COUNT,STOCK_LANGUAGE_COUNT,STOCK_TEXT_COUNT+CUSTOM_TEXT_COUNT,font_map[FX_PORT_SETUP_TEMPLATE_TEXT_ID],
-        ((const uint8_t *)attribute_roots[1])[FX_PORT_SETUP_FIRST_TEXT_ID],&bank)!=FX_OK){atomic_store(&s->menu_claiming,0u);return 0;}
+        ((const uint8_t *)attribute_roots[1])[FX_PORT_SETUP_FIRST_TEXT_ID],&bank)!=FX_OK) {
+        atomic_store_explicit(&s->text_lock,0u,memory_order_release);
+        atomic_store_explicit(&s->menu_claiming,0u,memory_order_release);
+        return 0;
+    }
     uintptr_t prev_font_root=*(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT;
     uintptr_t prev_attr_root=*(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT;
     __asm__ volatile("dmb ish":::"memory");
     *(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT=(uintptr_t)bank->fonts;
     *(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT=(uintptr_t)bank->attributes;
     __asm__ volatile("dmb ish":::"memory");
-    atomic_store_explicit(&s->menu_attached,1u,memory_order_release);
-    __asm__ volatile("dmb ish":::"memory");
+    atomic_store_explicit(&s->text_bank,bank,memory_order_release);
     uint64_t expected=FX_PORT_SETUP_DESCRIPTOR;
     if(!atomic_compare_exchange_strong_explicit((_Atomic uint64_t *)&p->descriptor,&expected,(uintptr_t)s,
         memory_order_release,memory_order_acquire)) {
-        atomic_store_explicit(&s->menu_attached,0u,memory_order_release);
+        atomic_store_explicit(&s->text_bank,0,memory_order_release);
         *(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT=prev_font_root;
         *(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT=prev_attr_root;
         __asm__ volatile("dmb ish":::"memory");
         /* Retain bank intentionally: root pointers were already published above;
          * releasing without a global GUI quiesce barrier would risk UAF. */
+        atomic_store_explicit(&s->text_lock,0u,memory_order_release);
         atomic_store_explicit(&s->menu_claiming,0u,memory_order_release);
         return fx_c110_menu_ui_ready();
     }
-    atomic_store_explicit(&s->text_bank,bank,memory_order_seq_cst);
+    atomic_store_explicit(&s->menu_attached,1u,memory_order_release);
+    __asm__ volatile("dmb ish":::"memory");
+    atomic_store_explicit(&s->text_lock,0u,memory_order_release);
 #ifdef FX_PLATFORM_PROFILE
     if(atomic_load_explicit(&s->accounting.ready,memory_order_acquire))
         fx_retained_account(fx_shared_text_account(&s->accounting),&bank->accounted,bank->bytes);

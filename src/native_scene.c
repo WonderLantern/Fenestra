@@ -264,7 +264,8 @@ void fx_native_scene_poll(FxPlatformOwner *owner) {
     if(!owner || !owner->owner || owner->owner>FX_MODULE_OWNER_LIMIT)return;
     FxNativeSceneBudget *budget=scene_budget(owner);if(!budget)return;
     for(FxNativeSceneState *at=atomic_load_explicit(&budget->head,memory_order_acquire);at;at=at->next) {
-        if(atomic_load_explicit(&at->display.attached,memory_order_acquire) &&
+        if((atomic_load_explicit(&at->display.attached,memory_order_acquire) ||
+            atomic_load_explicit(&budget->active,memory_order_acquire)==at) &&
            (at->retired || !(atomic_load_explicit(&at->gate,memory_order_acquire)&1u) ||
             !fx_native_display_is_current(&at->display))) {
             (void)hide(at);
