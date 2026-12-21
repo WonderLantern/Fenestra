@@ -168,17 +168,22 @@ int main(void) {
                 m = re.search(r'static int text_ensure\(State \*s,uint32_t required\)\s*\{.*?\n\}', txt, re.S)
                 self.assertIsNotNone(m, rel)
                 raw_body = m.group(0)
-                for is_mutant in (False, True):
+                for mode in ('ok', 'mut_cas', 'mut_inlock'):
                     body = raw_body
                     body = body.replace('__asm__ volatile("dmb ish":::"memory");', '(void)0;')
                     body = body.replace('FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(1u)', 'test_tick_delay()')
                     body = body.replace('*(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT=', 'g_font_root=')
                     body = body.replace('*(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT=', 'g_attr_root=')
                     body = body.replace('fx_retained_account(fx_shared_text_account(&s->accounting),&bank->accounted,bank->bytes);', '(void)0;')
-                    if is_mutant:
+                    if mode == 'mut_cas':
                         old_cas = 'if(atomic_compare_exchange_strong_explicit(&s->text_lock,&expected,1u,memory_order_acquire,memory_order_relaxed))'
                         self.assertIn(old_cas, body)
                         body = body.replace(old_cas, '(void)expected; if(1)', 1)
+                    elif mode == 'mut_inlock':
+                        old_chk = 'if(!atomic_load_explicit(&s->menu_attached,memory_order_acquire))'
+                        self.assertEqual(body.count(old_chk), 1, f'{rel} expected 1 in-lock menu_attached check')
+                        body = body.replace(old_chk, 'if(0)', 1)
+                    is_mutant = mode != 'ok'
                     code = f"""
 #define _POSIX_C_SOURCE 200809L
 #include "fenestra_native_font.h"
@@ -199,10 +204,12 @@ typedef struct {{
 }} State;
 static uintptr_t g_font_root, g_attr_root;
 static State g_state;
-static _Atomic int g_waiter_entered;
+static _Atomic int g_waiter_entered, g_waiter_ticks;
 static int32_t test_tick_delay(void) {{
-    if (atomic_load_explicit(&g_state.menu_attached, memory_order_acquire) == 1u)
+    if (atomic_load_explicit(&g_state.menu_attached, memory_order_acquire) == 1u) {{
         atomic_store_explicit(&g_waiter_entered, 1, memory_order_release);
+        atomic_fetch_add_explicit(&g_waiter_ticks, 1, memory_order_relaxed);
+    }}
     struct timespec ts = {{0, 1000000L}};
     nanosleep(&ts, NULL);
     return 0;
@@ -266,6 +273,7 @@ int main(void) {{
     assert(text_ensure(&g_state, 700u) == 0 && atomic_load(&g_state.text_lock) == 0u);
     /* L-01: cover the IN-LOCK menu_attached re-check (detached while waiting for text_lock). */
     atomic_store_explicit(&g_waiter_entered, 0, memory_order_release);
+    atomic_store_explicit(&g_waiter_ticks, 0, memory_order_release);
     atomic_store(&g_state.menu_attached, 1u);
     atomic_store(&g_state.text_lock, 1u);
     pthread_t waiter;
@@ -278,12 +286,13 @@ int main(void) {{
     atomic_store_explicit(&g_state.menu_attached, 0u, memory_order_release);
     atomic_store_explicit(&g_state.text_lock, 0u, memory_order_release);
     assert(pthread_join(waiter, NULL) == 0);
+    assert(atomic_load(&g_waiter_ticks) < 400);
     assert(atomic_load(&g_state.text_lock) == 0u);
     puts("B7_OK");
     return 0;
 }}
 """
-                    tag = f'b7_{label}_{"mut" if is_mutant else "ok"}'
+                    tag = f'b7_{label}_{mode}'
                     hp = folder / f'{tag}.c'
                     hp.write_text(code, encoding='utf-8', newline='\n')
                     exe = folder / tag

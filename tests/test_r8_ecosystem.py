@@ -15,7 +15,6 @@ sys.path.insert(0, str(ROOT / 'host'))
 
 import build_card_loader
 import build_dist
-import card_payload
 import export_sdk
 import module_manifest
 import platform_profiles
@@ -695,7 +694,7 @@ int main(void) {
             import shutil as _shutil
             host_clang = _os.environ.get('FENESTRA_CLANG') or _shutil.which('clang')
             if not host_clang:
-                if _os.environ.get('FENESTRA_REQUIRE_SANITIZERS') == '1':
+                if require_sanitizers():
                     self.fail('clang required for SDK export compile closure (FENESTRA_REQUIRE_SANITIZERS=1)')
                 self.skipTest('host clang unavailable for SDK export compile closure')
             sdk_objs = tmp_path / 'sdk-objs'

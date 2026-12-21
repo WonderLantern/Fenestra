@@ -2164,8 +2164,8 @@
     },
     {
       "path": "src/resident.c",
-      "bytes": 25868,
-      "sha256": "9db0ddd1714f0f4242f292f951054585200abfd4a7d1d68600157f0b78f378a9"
+      "bytes": 31252,
+      "sha256": "95c8069b4141cfa106ee7655ed3d77794e4e05b4531ee4a741a7d8bfb117b6a8"
     },
     {
       "path": "src/resident_native.c",
@@ -2399,13 +2399,13 @@
     },
     {
       "path": "tests/test_model_resident_wake.py",
-      "bytes": 37843,
-      "sha256": "0e75df63b320b3d02c9cfee128266173c1386ed4475c5156979988cab060a994"
+      "bytes": 44473,
+      "sha256": "393b9d244bcec2e096d098b229c93b35b30fe320ee458ba11c86531ae36e0b97"
     },
     {
       "path": "tests/test_model_segments_and_text_lock.py",
-      "bytes": 14919,
-      "sha256": "160d97acaae335928f89d59ef22ee1b13a49458f6fccb49e477ca25a90ea5271"
+      "bytes": 15509,
+      "sha256": "679556663f2f7d0343bed7dd8e869340997e0f970ff3e794978edf052533d8e1"
     },
     {
       "path": "tests/test_multi_camera_card.py",
@@ -2499,8 +2499,8 @@
     },
     {
       "path": "tests/test_r8_ecosystem.py",
-      "bytes": 58295,
-      "sha256": "dbd7602c1fdad5855e95180de5210a0fba2cbc0dd31bd0c490a09f64733b96c4"
+      "bytes": 58242,
+      "sha256": "484bc4e12d8cbc0827f00f9f7e5a8b3036722a75639b11e248512fb00ff8276c"
     },
     {
       "path": "tests/test_resident_runtime.c",
@@ -2514,8 +2514,8 @@
     },
     {
       "path": "tests/test_review_fixes_5eb2977.py",
-      "bytes": 31193,
-      "sha256": "88264ad4b2b85841daa7e5493b6e7dfb4b10a232689cf909d376003dee440c0a"
+      "bytes": 31176,
+      "sha256": "18033a18ac3b349638113ea6ecc17cb35917d131e3ae9f8c7b39987e84027488"
     },
     {
       "path": "tests/test_review_fixes_5f5e81b.py",
@@ -2529,8 +2529,8 @@
     },
     {
       "path": "tests/test_review_fixes_b4870e7.py",
-      "bytes": 115808,
-      "sha256": "09aae1d04b44d3c17a0d2594559439ed8816cd14c15fa0eebb23057109c1cbe1"
+      "bytes": 116168,
+      "sha256": "d7720f470be244dd7bfd24d3f59ee4dc48363a90278c460632947fa0af7456f3"
     },
     {
       "path": "tests/test_review_fixes_e033e54.py",

@@ -1070,6 +1070,8 @@ int main(void) {{
         z63_fn = _extract_c_function(ROOT / 'src/platform/z63_c201/menu.c', 'void fx_native_module_fault(')
         zr_obs_fn = _extract_c_function(ROOT / 'src/platform/zr_c110/demo_worker.c', 'void fx_c110_demo_observer_fault(')
         zr_fault_fn = _extract_c_function(ROOT / 'src/platform/zr_c110/demo_worker.c', 'void fx_c110_demo_fault_owner(')
+        res_src = (ROOT / 'src/resident.c').read_text(encoding='utf-8')
+        ctrl_block = res_src.split('/* FX_RESIDENT_CTRL_BEGIN */', 1)[1].split('/* FX_RESIDENT_CTRL_END */', 1)[0]
         res_edge_fn = _extract_c_function(ROOT / 'src/resident.c', 'int fx_resident_request_stop_edge(')
         res_stop_fn = _extract_c_function(ROOT / 'src/resident.c', 'void fx_resident_request_stop(')
         harness = f"""
@@ -1082,7 +1084,9 @@ int main(void) {{
 #include <stdio.h>
 #include <string.h>
 
-typedef struct {{ _Atomic uint32_t stop; uint32_t stopped; FxPlatformOwner owner; }} FxResident;
+enum {{ FX_RESIDENT_EMPTY, FX_RESIDENT_LOADING, FX_RESIDENT_RUNNING, FX_RESIDENT_STOPPING, FX_RESIDENT_STOPPED, FX_RESIDENT_FAULT }};
+{ctrl_block}
+typedef struct {{ _Atomic uint64_t ctrl; FxPlatformOwner owner; }} FxResident;
 typedef struct {{ uint32_t shutdown; }} FxZ9ModuleWorker;
 typedef struct {{ uint32_t shutdown; }} FxZ63ModuleWorker;
 enum {{ QUEUED, LOADING, ACTIVE, PLAYING, FINISHED, PANICKED }};
@@ -1238,15 +1242,15 @@ int main(void) {{
     /* Exercise real src/resident.c edge helper directly: NULL, 0->1, 1->2, 2->2. */
     assert(fx_resident_request_stop_edge(NULL, 1u) == 0);
     FxResident edge_r = {{0}};
-    assert(fx_resident_request_stop_edge(&edge_r, 0u) == 1 && atomic_load(&edge_r.stop) == 1u);
+    assert(fx_resident_request_stop_edge(&edge_r, 0u) == 1 && ctrl_stop(atomic_load(&edge_r.ctrl)) == 1u);
     assert(fx_resident_request_stop_edge(&edge_r, 0u) == 0);
-    assert(fx_resident_request_stop_edge(&edge_r, 1u) == 1 && atomic_load(&edge_r.stop) == 2u);
+    assert(fx_resident_request_stop_edge(&edge_r, 1u) == 1 && ctrl_stop(atomic_load(&edge_r.ctrl)) == 2u);
     assert(fx_resident_request_stop_edge(&edge_r, 1u) == 0);
     fx_resident_request_stop(&edge_r, 1u);
-    assert(atomic_load(&edge_r.stop) == 2u);
+    assert(ctrl_stop(atomic_load(&edge_r.ctrl)) == 2u);
     /* Resident child via two-step hooks chain MUST stop and wake parent controller wait ONCE. */
     hooks_two_step_zr(&zr_ctrl, &zr_res.owner, FX_INTEGRITY);
-    assert(atomic_load(&zr_res.stop) == 2u && atomic_load(&zr_ctrl.wait.signals) == 1u);
+    assert(ctrl_stop(atomic_load(&zr_res.ctrl)) == 2u && atomic_load(&zr_ctrl.wait.signals) == 1u);
     /* Repeat fault on already-stopped resident MUST NOT bump parent wait signals again (MEDIUM-1). */
     hooks_two_step_zr(&zr_ctrl, &zr_res.owner, FX_TIMEOUT);
     assert(atomic_load(&zr_ctrl.wait.signals) == 1u);

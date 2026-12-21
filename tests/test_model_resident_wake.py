@@ -2,8 +2,9 @@
 
 Directly links real production src/resident.c, src/platform.c, src/native_resources.c,
 src/native_scene.c, src/worker_wait.c, src/extensions.c, etc., under ASan/UBSan and
-multi-threaded TSan (>= 3 real pthread_create threads), plus 6 real-source positive-control
-mutants verifying the harness catches A1, A2, B1, H-01, and R3-H01 regressions.
+multi-threaded TSan, includes an exhaustive white-box state-space sweep (#include
+"resident.c", zero mock structs or strict-aliasing UB) across all ctrl tuples, and
+runs 8 real-source positive-control mutants covering A1/A2/B1/F-01/F-03/F-04/H-01.
 """
 from __future__ import annotations
 
@@ -38,6 +39,7 @@ M1_HARNESS = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static FxHookRegistry g_hooks;
 FxHookRegistry *fx_native_hooks(void) { return &g_hooks; }
@@ -190,6 +192,21 @@ static FxResult notify_cb(void *ctx, uint32_t ev) {
     atomic_fetch_add(&g_notify_calls, 1u);
     return (FxResult)atomic_load(&g_notify_rc);
 }
+static _Atomic uint32_t g_f01_entered = 0u, g_f01_stop_poller = 0u, g_f01_busy_polls = 0u;
+static FxResident *g_f01_slot = NULL;
+static void *f01_poller(void *arg) {
+    (void)arg;
+    while (!atomic_load_explicit(&g_f01_stop_poller, memory_order_acquire)) {
+        FxResident *p = __atomic_load_n(&g_f01_slot, __ATOMIC_ACQUIRE);
+        if (p) {
+            FxResult pr = fx_resident_poll(p);
+            assert(pr == FX_BUSY || pr == FX_IO);
+            if (pr == FX_BUSY)
+                atomic_fetch_add_explicit(&g_f01_busy_polls, 1u, memory_order_release);
+        }
+    }
+    return NULL;
+}
 static int entry_cb(void *ctx, uintptr_t addr, const FxNativeBootstrap *api, FxNativeExports *out) {
     (void)ctx; (void)addr;
     g_saved_api = api;
@@ -230,6 +247,14 @@ static int entry_cb(void *ctx, uintptr_t addr, const FxNativeBootstrap *api, FxN
     } else if (g_entry_mode == 5) {
         atomic_store_explicit(&g_entered_owner->phase, FX_OWNER_FAULT, memory_order_release);
         atomic_store_explicit(&g_entered_owner->first_error, 0u, memory_order_release);
+    } else if (g_entry_mode == 6) {
+        assert(api->fault(api->context, FX_IO, 0x1234u) == FX_IO);
+        atomic_store_explicit(&g_f01_entered, 1u, memory_order_release);
+        for (int w = 0; w < 200 && atomic_load_explicit(&g_f01_busy_polls, memory_order_acquire) == 0u; ++w) {
+            struct timespec ts = {0, 1000000L};
+            nanosleep(&ts, NULL);
+        }
+        assert(atomic_load_explicit(&g_f01_busy_polls, memory_order_acquire) > 0u);
     }
     return 0;
 }
@@ -290,7 +315,10 @@ static void *mt_fault(void *arg) {
     (void)arg;
     while (!atomic_load(&g_mt_go)) {}
     for (int i = 0; i < 100; ++i) {
-        if (i == 25 && g_saved_api) (void)g_saved_api->fault(g_saved_api->context, FX_IO, 0xbeefu);
+        if (i == 25 && g_saved_api) {
+            FxResult fr = g_saved_api->fault(g_saved_api->context, FX_IO, 0xbeefu);
+            assert(fr == FX_IO || fr == FX_TIMEOUT || fr == FX_STATE);
+        }
         if (i == 50) fx_resident_request_stop(g_mt_res, 1u);
         uint64_t d = fx_resident_detail(g_mt_res);
         assert(d == 0u || d == 0xbeefu);
@@ -304,7 +332,10 @@ static void *mt_obs(void *arg) {
     (void)arg;
     while (!atomic_load(&g_mt_go)) {}
     for (int i = 0; i < 100; ++i) {
-        if (i == 25) (void)fx_owner_latch_fault(fx_resident_owner(g_mt_res), FX_TIMEOUT);
+        if (i == 25) {
+            int lr = fx_owner_latch_fault(fx_resident_owner(g_mt_res), FX_TIMEOUT);
+            assert(lr == 0 || lr == 1 || lr == 2);
+        }
         uint64_t d = fx_resident_detail(g_mt_res);
         assert(d == 0u || d == 0xbeefu);
         uint32_t ph = fx_resident_phase(g_mt_res);
@@ -449,101 +480,29 @@ int main(void) {
     atomic_store_explicit(&fx_resident_owner(r_f05)->first_error, (uint32_t)FX_IO, memory_order_release);
     assert(fx_resident_poll(r_f05) == FX_IO && fx_resident_error(r_f05) == FX_IO);
 
-    /* H-01: simulate preemption right between state=FAULT CAS and stop=2 edge update.
-     * Even when stop==1, notified==1, torn_down==1, FAULT must require stop level 2:
-     * escalate stop to 2, deliver real notify(PANIC), and only then settle FX_IO
-     * (fx_resident_step returns 0 once synchronously settled; poll returns FX_BUSY if busy). */
+    /* F-01: concurrent poll() directly against *out DURING entry() after api->fault()
+     * must stay FX_BUSY until r->exports is published (proving zero TSan race and real
+     * notify(PANIC) after fx_resident_start() returns). */
+    g_entry_mode = 6;
     make_pkg(11u, &dm); g_platform.module_identity[0] = 11u;
     atomic_store(&g_notify_rc, FX_OK);
     atomic_store(&g_notify_calls, 0u);
-    FxResident *r_h01 = NULL;
-    assert(fx_resident_start(&r_h01, &g_platform, &dm, 11u, 1u, &g_io, g_host) == FX_OK);
-    fx_resident_request_stop(r_h01, 0u);
-    assert(fx_resident_poll(r_h01) == FX_OK && atomic_load(&g_notify_calls) == 1u);
-    /* Inject state=(FX_RESIDENT_FAULT, FX_IO) with stop==1, notified==1, torn_down==1
-     * (exact window where thread B won state CAS before raising stop=2). */
-    struct H01Hack {
-        FxPlatformOwner owner; FxServiceOwner service; FxNativeBootstrap bootstrap;
-        FxNativeExports exports; FxResidentHost host; FxModule module;
-        FxDiscoveredModule entry; void *allocation; uint8_t *image;
-        _Atomic uint64_t state; _Atomic uint32_t stop, request_lock, poll_lock;
-        _Atomic uint64_t detail; _Atomic uint32_t detail_ready, notified, torn_down;
-    };
-    struct H01Hack *hh = (struct H01Hack *)r_h01;
-    atomic_store_explicit(&hh->notified, 1u, memory_order_release);
-    atomic_store_explicit(&hh->torn_down, 1u, memory_order_release);
-    atomic_store_explicit(&hh->stop, 1u, memory_order_release);
-    atomic_store_explicit(&hh->detail, 555u, memory_order_release);
-    atomic_store_explicit(&hh->detail_ready, 1u, memory_order_release);
-    atomic_store_explicit(&hh->state, ((uint64_t)(uint32_t)FX_IO << 32) | (uint64_t)FX_RESIDENT_FAULT, memory_order_release);
-    assert(fx_resident_detail(r_h01) == 555u);
-    assert(fx_resident_step(r_h01, 2000u, 33u, 1, fx_platform_pulse, fx_native_scene_poll, on_fault_noop) == 0);
-    assert(atomic_load(&g_notify_calls) == 2u);
-    assert(atomic_load(&hh->stop) == 2u && atomic_load(&hh->notified) == 2u && atomic_load(&hh->torn_down) == 2u);
-    assert(fx_resident_poll(r_h01) == FX_IO && atomic_load(&g_notify_calls) == 2u);
-
-    /* R3-H01 Case A: state=(FAULT, FX_IO) with stop==0, notified==0, torn_down==0 on QUIESCED owner.
-     * fx_resident_poll() must NOT short-circuit on !stop; it must escalate stop->2, notify(PANIC), and settle FX_IO. */
-    g_entry_mode = 0;
-    make_pkg(12u, &dm); g_platform.module_identity[0] = 12u;
-    atomic_store(&g_notify_rc, FX_OK);
-    atomic_store(&g_notify_calls, 0u);
-    FxResident *r_r3a = NULL;
-    assert(fx_resident_start(&r_r3a, &g_platform, &dm, 12u, 1u, &g_io, g_host) == FX_OK);
-    assert(fx_platform_stop(fx_resident_owner(r_r3a), 0u) == FX_OK);
-    struct H01Hack *ha = (struct H01Hack *)r_r3a;
-    atomic_store_explicit(&ha->notified, 0u, memory_order_release);
-    atomic_store_explicit(&ha->torn_down, 0u, memory_order_release);
-    atomic_store_explicit(&ha->stop, 0u, memory_order_release);
-    atomic_store_explicit(&ha->detail, 777u, memory_order_release);
-    atomic_store_explicit(&ha->detail_ready, 1u, memory_order_release);
-    atomic_store_explicit(&ha->state, ((uint64_t)(uint32_t)FX_IO << 32) | (uint64_t)FX_RESIDENT_FAULT, memory_order_release);
-    assert(fx_resident_poll(r_r3a) == FX_IO);
-    assert(atomic_load(&g_notify_calls) == 1u);
-    assert(atomic_load(&ha->stop) == 2u && atomic_load(&ha->notified) == 2u && atomic_load(&ha->torn_down) == 2u);
-    assert(fx_resident_detail(r_r3a) == 777u);
-    assert(fx_resident_poll(r_r3a) == FX_IO && atomic_load(&g_notify_calls) == 1u);
-
-    /* R3-H01 Case B: state=(FAULT, FX_IO) with stop==0 on owner.phase==FX_OWNER_FAULT, first_error==0. */
-    g_entry_mode = 2;
-    make_pkg(13u, &dm); g_platform.module_identity[0] = 13u;
     atomic_store(&g_dev_stop_rc, FX_OK);
-    atomic_store(&g_notify_calls, 0u);
-    FxResident *r_r3b = NULL;
-    assert(fx_resident_start(&r_r3b, &g_platform, &dm, 13u, 1u, &g_io, g_host) == FX_OK);
-    atomic_store_explicit(&fx_resident_owner(r_r3b)->phase, FX_OWNER_FAULT, memory_order_release);
-    atomic_store_explicit(&fx_resident_owner(r_r3b)->first_error, 0u, memory_order_release);
-    struct H01Hack *hb = (struct H01Hack *)r_r3b;
-    atomic_store_explicit(&hb->notified, 0u, memory_order_release);
-    atomic_store_explicit(&hb->torn_down, 0u, memory_order_release);
-    atomic_store_explicit(&hb->stop, 0u, memory_order_release);
-    atomic_store_explicit(&hb->detail, 888u, memory_order_release);
-    atomic_store_explicit(&hb->detail_ready, 1u, memory_order_release);
-    atomic_store_explicit(&hb->state, ((uint64_t)(uint32_t)FX_IO << 32) | (uint64_t)FX_RESIDENT_FAULT, memory_order_release);
-    assert(fx_resident_poll(r_r3b) == FX_IO);
-    assert(atomic_load(&g_notify_calls) == 1u);
-    assert(atomic_load(&hb->stop) == 2u && atomic_load(&hb->notified) == 2u && atomic_load(&hb->torn_down) == 2u);
-    assert(fx_resident_detail(r_r3b) == 888u);
-    assert(fx_resident_poll(r_r3b) == FX_IO && atomic_load(&g_notify_calls) == 1u);
-
-    /* R3-H01 Case C: stop==0 + busy device teardown must return FX_BUSY until teardown finishes. */
-    g_entry_mode = 2;
-    make_pkg(14u, &dm); g_platform.module_identity[0] = 14u;
-    atomic_store(&g_dev_stop_rc, FX_BUSY);
-    atomic_store(&g_notify_calls, 0u);
-    FxResident *r_r3c = NULL;
-    assert(fx_resident_start(&r_r3c, &g_platform, &dm, 14u, 1u, &g_io, g_host) == FX_OK);
-    struct H01Hack *hc = (struct H01Hack *)r_r3c;
-    atomic_store_explicit(&hc->notified, 0u, memory_order_release);
-    atomic_store_explicit(&hc->torn_down, 0u, memory_order_release);
-    atomic_store_explicit(&hc->stop, 0u, memory_order_release);
-    atomic_store_explicit(&hc->state, ((uint64_t)(uint32_t)FX_IO << 32) | (uint64_t)FX_RESIDENT_FAULT, memory_order_release);
-    assert(fx_resident_poll(r_r3c) == FX_BUSY);
-    assert(atomic_load(&g_notify_calls) == 1u);
-    assert(atomic_load(&hc->stop) == 2u && atomic_load(&hc->notified) == 2u && atomic_load(&hc->torn_down) == 0u);
-    atomic_store(&g_dev_stop_rc, FX_OK);
-    assert(fx_resident_poll(r_r3c) == FX_IO);
-    assert(atomic_load(&g_notify_calls) == 1u && atomic_load(&hc->torn_down) == 2u);
+    atomic_store(&g_f01_entered, 0u);
+    atomic_store(&g_f01_stop_poller, 0u);
+    atomic_store(&g_f01_busy_polls, 0u);
+    __atomic_store_n(&g_f01_slot, NULL, __ATOMIC_RELEASE);
+    pthread_t fp;
+    assert(pthread_create(&fp, NULL, f01_poller, NULL) == 0);
+    FxResult sr_f01 = fx_resident_start(&g_f01_slot, &g_platform, &dm, 11u, 1u, &g_io, g_host);
+    atomic_store_explicit(&g_f01_stop_poller, 1u, memory_order_release);
+    assert(pthread_join(fp, NULL) == 0);
+    FxResident *r_f01 = __atomic_load_n(&g_f01_slot, __ATOMIC_ACQUIRE);
+    assert(atomic_load(&g_f01_entered) == 1u && atomic_load(&g_f01_busy_polls) > 0u);
+    assert(sr_f01 == FX_IO && fx_resident_phase(r_f01) == FX_RESIDENT_FAULT);
+    assert(fx_resident_error(r_f01) == FX_IO && fx_resident_detail(r_f01) == 0x1234u);
+    assert(fx_resident_poll(r_f01) == FX_IO && atomic_load(&g_notify_calls) == 1u);
+    assert(fx_resident_poll(r_f01) == FX_IO && atomic_load(&g_notify_calls) == 1u);
 
     /* B1: fx_resident_step() cleans up scene attachment and layer slot after PANIC */
     fx_native_scene_layers_reset();
@@ -556,7 +515,7 @@ int main(void) {
     FxNativeSceneState *sc = snap.layers[0];
     assert(atomic_load(&sc->display.attached) == 1u);
     fx_resident_request_stop(r7, 1u);
-    (void)fx_resident_step(r7, 2000u, 33u, 0, fx_platform_pulse, fx_native_scene_poll, on_fault_noop);
+    assert(fx_resident_step(r7, 2000u, 33u, 0, fx_platform_pulse, fx_native_scene_poll, on_fault_noop) == 0);
     assert(fx_native_scene_layers_snapshot(&snap) == FX_OK);
     assert(atomic_load(&sc->display.attached) == 0u && snap.count == 0u);
 
@@ -584,6 +543,158 @@ int main(void) {
 """
 
 
+EXHAUSTIVE_HARNESS = r"""
+#define _POSIX_C_SOURCE 200809L
+#include "resident.c"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) { (void)o; return NULL; }
+static _Atomic uint32_t g_ex_notif = 0u, g_ex_on_fault = 0u;
+static FxResult ex_notify(void *ctx, uint32_t ev) {
+    (void)ctx; (void)ev;
+    atomic_fetch_add(&g_ex_notif, 1u);
+    return FX_OK;
+}
+static FxResult ex_disp(void *ctx, const FxServiceRequest *q, FxServiceReply *a) {
+    (void)ctx; (void)q; (void)a; return FX_OK;
+}
+static FxResult ex_stop(void *ctx, uint32_t panic) {
+    return fx_platform_stop(&((FxResident *)ctx)->owner, panic);
+}
+static void ex_on_fault(FxPlatformOwner *o, FxResult e) {
+    (void)o; (void)e;
+    atomic_fetch_add(&g_ex_on_fault, 1u);
+}
+static void init_res(FxResident *r, FxPlatform *pl, uint32_t ph, uint32_t s, uint32_t n, uint32_t t,
+                     uint32_t ow_mode, uint32_t err) {
+    memset(r, 0, sizeof(*r));
+    assert(fx_platform_init(&r->owner, pl, 1u, 1u, FX_SDK_CAPS) == FX_OK);
+    fx_service_init(&r->service, 1u, 1u, FX_SDK_CAPS, (FxServiceBackend){r, ex_disp, ex_stop});
+    r->exports.abi = FX_RESIDENT_ABI;
+    r->exports.bytes = sizeof(FxNativeExports);
+    r->exports.purpose = FX_MODULE_SERVICE;
+    r->exports.notify = ex_notify;
+    if (ow_mode == 1u) atomic_store(&r->owner.phase, FX_OWNER_QUIESCED);
+    else if (ow_mode == 2u) { atomic_store(&r->owner.phase, FX_OWNER_FAULT); atomic_store(&r->owner.first_error, 0u); }
+    else if (ow_mode == 3u) { atomic_store(&r->owner.phase, FX_OWNER_FAULT); atomic_store(&r->owner.first_error, (uint32_t)FX_TIMEOUT); }
+    atomic_store(&g_ex_notif, 0u);
+    atomic_store(&g_ex_on_fault, 0u);
+    atomic_store(&r->ctrl, pack_ctrl(ph, s, n, t, 0u, err));
+}
+int main(void) {
+    static const FxResult step_vals[3] = {FX_OK, FX_BUSY, FX_IO};
+    static const uint32_t err_vals[2] = {0u, (uint32_t)FX_IO};
+    FxNamedBinding ex_b = {.name = "ex.noop", .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uintptr_t)ex_notify};
+    FxPlatform pl = {.abi = FX_PLATFORM_ABI, .bindings = &ex_b, .count = 1u, .model = "ex", .firmware = "t"};
+    FxResident r;
+
+    /* 1. Exhaustive poll_status() truth table: 6*3*3*3*3*2 = 972 tuples. */
+    for (uint32_t ph = 0u; ph <= FX_RESIDENT_FAULT; ++ph)
+      for (uint32_t s = 0u; s <= 2u; ++s)
+        for (uint32_t n = 0u; n <= 2u; ++n)
+          for (uint32_t t = 0u; t <= 2u; ++t)
+            for (uint32_t sr = 0u; sr < 3u; ++sr)
+              for (uint32_t ei = 0u; ei < 2u; ++ei) {
+                uint64_t c = pack_ctrl(ph, s, n, t, 0u, err_vals[ei]);
+                FxResult out = poll_status(c, step_vals[sr]);
+                if (ph == FX_RESIDENT_STOPPED) assert(out == FX_OK);
+                else if (ph == FX_RESIDENT_EMPTY || ph == FX_RESIDENT_LOADING) assert(out == FX_BUSY);
+                else if (ph == FX_RESIDENT_STOPPING) assert(out == FX_BUSY);
+                else if (ph == FX_RESIDENT_FAULT) {
+                    if (step_vals[sr] == FX_BUSY || n < 2u || t < 2u) assert(out == FX_BUSY);
+                    else assert(out == (FxResult)err_vals[ei]);
+                } else { /* RUNNING */
+                    if (s == 0u && step_vals[sr] != FX_BUSY) assert(out == FX_OK);
+                    else assert(out == FX_BUSY);
+                }
+              }
+
+    /* 2. Exhaustive ctrl state x action sweep: 6*3*3*3*4*2 = 1296 states. */
+    uint32_t states = 0u;
+    for (uint32_t ph = 0u; ph <= FX_RESIDENT_FAULT; ++ph)
+      for (uint32_t s = 0u; s <= 2u; ++s)
+        for (uint32_t n = 0u; n <= 2u; ++n)
+          for (uint32_t t = 0u; t <= 2u; ++t)
+            for (uint32_t ow = 0u; ow <= 3u; ++ow)
+              for (uint32_t ei = 0u; ei < 2u; ++ei) {
+                uint32_t err = err_vals[ei];
+                ++states;
+
+                /* Action A: request_stop_edge(0/1) monotonicity & STOPPED immutability */
+                for (uint32_t panic = 0u; panic <= 1u; ++panic) {
+                    init_res(&r, &pl, ph, s, n, t, ow, err);
+                    uint64_t before = atomic_load(&r.ctrl);
+                    int edge = fx_resident_request_stop_edge(&r, panic);
+                    uint64_t after = atomic_load(&r.ctrl);
+                    if (ph == FX_RESIDENT_STOPPED) { assert(edge == 0 && after == before); }
+                    else { assert(ctrl_stop(after) >= s && ctrl_stop(after) >= (panic ? 2u : 1u)); }
+                }
+
+                /* Action B: record_fault_ctrl(FX_IO, 0, 0, 0, 0) isolation & immutability */
+                init_res(&r, &pl, ph, s, n, t, ow, err);
+                uint64_t b0 = atomic_load(&r.ctrl);
+                FxResult rf = record_fault_ctrl(&r, FX_IO, 99u, 0, 0, 0);
+                uint64_t a0 = atomic_load(&r.ctrl);
+                if (ph == FX_RESIDENT_EMPTY || ph == FX_RESIDENT_STOPPED) { assert(rf == FX_STATE && a0 == b0); }
+                else if (ph == FX_RESIDENT_LOADING) { assert(ctrl_phase(a0) == FX_RESIDENT_LOADING); }
+                if (err != 0u && ph != FX_RESIDENT_EMPTY && ph != FX_RESIDENT_STOPPED) {
+                    assert(rf == (FxResult)err && ctrl_error(a0) == err);
+                }
+
+                /* Action C: fx_resident_poll() full invariant + settlement check */
+                init_res(&r, &pl, ph, s, n, t, ow, err);
+                FxResult pr = fx_resident_poll(&r);
+                uint64_t pc = atomic_load(&r.ctrl);
+                uint32_t pph = ctrl_phase(pc);
+                if (ph == FX_RESIDENT_EMPTY || ph == FX_RESIDENT_LOADING) {
+                    assert(pr == FX_BUSY && atomic_load(&g_ex_notif) == 0u && pph == ph);
+                } else if (ph == FX_RESIDENT_STOPPED) {
+                    assert(pr == FX_OK && atomic_load(&g_ex_notif) == 0u && pph == FX_RESIDENT_STOPPED);
+                } else if (ph == FX_RESIDENT_FAULT) {
+                    if (!(ctrl_stop(pc) == 2u && ctrl_notif(pc) == 2u && ctrl_torn(pc) == 2u &&
+                          pr != FX_OK && pr != FX_BUSY && pr == (FxResult)ctrl_error(pc))) {
+                        fprintf(stderr, "FAULT_FAIL in=(%u,%u,%u,%u,ow=%u,err=%u) out=(%u,%u,%u,%u,err=%u) pr=%d n=%u\n",
+                                ph, s, n, t, ow, err, pph, ctrl_stop(pc), ctrl_notif(pc), ctrl_torn(pc),
+                                ctrl_error(pc), (int)pr, atomic_load(&g_ex_notif));
+                        return 2;
+                    }
+                    uint32_t n1 = atomic_load(&g_ex_notif);
+                    assert(fx_resident_poll(&r) == pr && atomic_load(&g_ex_notif) == n1);
+                    if (n < 2u) assert(n1 == 1u); else assert(n1 == 0u);
+                } else if (ph == FX_RESIDENT_STOPPING && s == 1u && ow == 2u && err == 0u) {
+                    /* F-03: preempted owner.first_error==0 during stop==1 MUST return FX_BUSY, never FX_STATE. */
+                    if (!(pr == FX_BUSY && ctrl_error(pc) == 0u && pph == FX_RESIDENT_STOPPING)) {
+                        fprintf(stderr, "F03_FAIL in=(%u,%u,%u,%u,ow=%u,err=%u) out=(%u,%u,%u,%u,err=%u) pr=%d\n",
+                                ph, s, n, t, ow, err, pph, ctrl_stop(pc), ctrl_notif(pc), ctrl_torn(pc),
+                                ctrl_error(pc), (int)pr);
+                        return 3;
+                    }
+                } else if (ph == FX_RESIDENT_STOPPING && ow == 0u && err == 0u) {
+                    if (!(pr != FX_OK || pph == FX_RESIDENT_STOPPED)) {
+                        fprintf(stderr, "STOPPING_OK in=(%u,%u,%u,%u,ow=%u,err=%u) out=(%u,%u,%u,%u,err=%u) pr=%d\n",
+                                ph, s, n, t, ow, err, pph, ctrl_stop(pc), ctrl_notif(pc), ctrl_torn(pc),
+                                ctrl_error(pc), (int)pr);
+                        return 4;
+                    }
+                }
+
+                /* Action D: fx_resident_step() on_fault fires at most once (and once on settled FAULT). */
+                init_res(&r, &pl, ph, s, n, t, ow, err);
+                (void)fx_resident_step(&r, 1000u, 33u, 0, NULL, NULL, ex_on_fault);
+                (void)fx_resident_step(&r, 1010u, 33u, 0, NULL, NULL, ex_on_fault);
+                assert(atomic_load(&g_ex_on_fault) <= 1u);
+                if (ph == FX_RESIDENT_FAULT && n == 2u && t == 2u) assert(atomic_load(&g_ex_on_fault) == 1u);
+                if (ph == FX_RESIDENT_EMPTY || ph == FX_RESIDENT_LOADING || ph == FX_RESIDENT_STOPPED)
+                    assert(atomic_load(&g_ex_on_fault) == 0u);
+              }
+    printf("EXHAUSTIVE_OK states=%u\n", states);
+    return 0;
+}
+"""
+
+
 def _m1_sources(root: Path, overrides: dict[str, Path] | None = None) -> list[Path]:
     rels = [
         'src/resident.c', 'src/worker_wait.c', 'src/capacity.c',
@@ -597,10 +708,19 @@ def _m1_sources(root: Path, overrides: dict[str, Path] | None = None) -> list[Pa
     return [ov.get(r, root / r) for r in rels]
 
 
+def _ex_sources(root: Path) -> list[Path]:
+    return [root / r for r in (
+        'src/platform.c', 'src/binding_store.c', 'src/services.c',
+        'src/accounting.c', 'src/native_call.c', 'src/slot_pool.c',
+        'src/module.c', 'src/extensions.c', 'src/stream.c',
+        'src/module_bus.c', 'src/sha256.c', 'src/memory.c',
+    )]
+
+
 def _build_run(folder: Path, name: str, inc_overrides: list[Path], srcs: list[Path], mode: str,
-               include_default: bool = True):
+               include_default: bool = True, harness_text: str = M1_HARNESS):
     hp = folder / f'{name}.c'
-    hp.write_text(M1_HARNESS, encoding='utf-8', newline='\n')
+    hp.write_text(harness_text, encoding='utf-8', newline='\n')
     exe = folder / name
     san = ['-fsanitize=thread'] if mode == 'tsan' else ['-fsanitize=address,undefined']
     incs = [*inc_overrides, *((ROOT / 'include',) if include_default else ()), ROOT / 'src']
@@ -621,6 +741,33 @@ def _build_run(folder: Path, name: str, inc_overrides: list[Path], srcs: list[Pa
 class ModelResidentWakeTests(unittest.TestCase):
     def setUp(self) -> None:
         ensure_tsan_ready(self)
+
+    def test_m1_exhaustive_ctrl_state_space(self) -> None:
+        with tempfile.TemporaryDirectory(prefix='fx-m1-ex-', dir=TMP_ROOT) as td:
+            folder = Path(td)
+            for mode in ('asan', 'tsan'):
+                res = _build_run(folder, f'ex_{mode}', [], _ex_sources(ROOT), mode, harness_text=EXHAUSTIVE_HARNESS)
+                self.assertEqual(res.returncode, 0, f'Exhaustive {mode} failed:\n{res.stdout}\n{res.stderr}')
+                self.assertIn('EXHAUSTIVE_OK states=1296', res.stdout)
+
+            res_txt = (ROOT / 'src/resident.c').read_text(encoding='utf-8')
+            muts = [
+                ('mut_ctrl_need', '    if (ph == FX_RESIDENT_FAULT || s >= 2u)\n        return 2u;',
+                 '    if (s >= 2u)\n        return 2u;'),
+                ('mut_loading_barrier', '        uint32_t next_ph = (ph == FX_RESIDENT_LOADING && !promote_loading) ? FX_RESIDENT_LOADING : FX_RESIDENT_FAULT;',
+                 '        (void)promote_loading;\n        uint32_t next_ph = FX_RESIDENT_FAULT;'),
+                ('mut_stopped_order', '    if (ph == FX_RESIDENT_STOPPED)\n        return FX_OK;\n    if (ph == FX_RESIDENT_EMPTY || ph == FX_RESIDENT_LOADING)\n        return FX_BUSY;\n    uint32_t need = ctrl_need(c);\n    if (step_res == FX_BUSY || ctrl_notif(c) < need || ctrl_torn(c) < need)\n        return FX_BUSY;',
+                 '    if (ph == FX_RESIDENT_EMPTY || ph == FX_RESIDENT_LOADING)\n        return FX_BUSY;\n    uint32_t need = ctrl_need(c);\n    if (step_res == FX_BUSY || ctrl_notif(c) < need || ctrl_torn(c) < need)\n        return FX_BUSY;\n    if (ph == FX_RESIDENT_STOPPED)\n        return FX_OK;'),
+                ('mut_f03_poison', '        } else {\n            uint32_t ow_err = wait_owner_first_error(&r->owner);\n            if (ow_err)\n                (void)record_fault_ctrl(r, (FxResult)ow_err, 0u, 1, 0, 0);\n        }',
+                 '        } else {\n            uint32_t ow_err = wait_owner_first_error(&r->owner);\n            (void)record_fault_ctrl(r, ow_err ? (FxResult)ow_err : FX_STATE, 0u, 1, 0, 0);\n        }'),
+            ]
+            for name, old, new in muts:
+                self.assertIn(old, res_txt, name)
+                mut_src = folder / f'{name}.c'
+                mut_src.write_text(res_txt.replace(old, new, 1), encoding='utf-8', newline='\n')
+                m_harness = EXHAUSTIVE_HARNESS.replace('#include "resident.c"', f'#include "{to_runner_path(mut_src)}"', 1)
+                mr = _build_run(folder, f'ex_{name}', [], _ex_sources(ROOT), 'asan', harness_text=m_harness)
+                self.assertNotEqual(mr.returncode, 0, f'{name} unexpectedly passed exhaustive check!')
 
     def test_m1_green_and_positive_control_mutants(self) -> None:
         with tempfile.TemporaryDirectory(prefix='fx-m1-', dir=TMP_ROOT) as td:
@@ -657,8 +804,6 @@ class ModelResidentWakeTests(unittest.TestCase):
             self.assertNotEqual(r3.returncode, 0, 'Mutant 3 (skip scene poll) unexpectedly passed!')
 
             # Mutant 4: restore latched==2 first_error poisoning in fenestra_platform.h.
-            # Copy the full include/ dir so quoted #include "fenestra_platform.h" inside
-            # sibling headers resolves to the mutated copy instead of ROOT/include.
             import shutil
             inc_mut = folder / 'inc_mut'
             shutil.copytree(ROOT / 'include', inc_mut)
@@ -671,22 +816,6 @@ class ModelResidentWakeTests(unittest.TestCase):
             )
             r4 = _build_run(folder, 'm1_mut_latch', [inc_mut], _m1_sources(ROOT), 'asan', include_default=False)
             self.assertNotEqual(r4.returncode, 0, 'Mutant 4 (latch==2 poison) unexpectedly passed!')
-
-            # Mutant 5 (H-01): drop FAULT -> stop level 2 escalation in required_stop_level()
-            old_req = 'return (phase == FX_RESIDENT_FAULT || stop >= 2u) ? 2u : stop;'
-            self.assertIn(old_req, res_txt)
-            m_res3 = folder / 'resident_mut_h01.c'
-            m_res3.write_text(res_txt.replace(old_req, '(void)phase; return stop;', 1), encoding='utf-8', newline='\n')
-            r5 = _build_run(folder, 'm1_mut_h01', [], _m1_sources(ROOT, {'src/resident.c': m_res3}), 'asan')
-            self.assertNotEqual(r5.returncode, 0, 'Mutant 5 (H-01 FAULT stop==1 shortcut) unexpectedly passed!')
-
-            # Mutant 6 (R3-H01): re-insert if (!stop) short-circuit before required_stop_level()
-            old_need = '    if (!need)\n        return (FxResult)state_error(st);'
-            self.assertIn(old_need, res_txt)
-            m_res4 = folder / 'resident_mut_r3h01.c'
-            m_res4.write_text(res_txt.replace(old_need, '    (void)need;\n    if (!stop)\n        return (FxResult)state_error(st);', 1), encoding='utf-8', newline='\n')
-            r6 = _build_run(folder, 'm1_mut_r3h01', [], _m1_sources(ROOT, {'src/resident.c': m_res4}), 'asan')
-            self.assertNotEqual(r6.returncode, 0, 'Mutant 6 (R3-H01 !stop short-circuit) unexpectedly passed!')
 
 
 if __name__ == '__main__':
