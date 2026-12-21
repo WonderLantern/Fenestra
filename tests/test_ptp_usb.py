@@ -131,6 +131,29 @@ class UsbTests(unittest.TestCase):
             with self.assertRaises(ValueError):t.read(0xf001,(),64)
             with self.assertRaises(ValueError):t.write(0x95e1,(),b'x')
             self.assertEqual(len(self.device.writes),n)
+    def test_standard_read_is_whitelisted_and_write_free(self):
+        with UsbPtp() as t:
+            self.device.vendor_data=b'card'
+            self.assertEqual(t.standard(0x1004),b'card')
+            self.assertEqual(t.standard(0x1008,(7,),maximum=64),b'card')
+            self.assertEqual(self.opcodes(),[0x1001,0x1002,0x1004,0x1008])
+            n=len(self.device.writes)
+            for call in (dict(opcode=0x1009,payload=b'x'),dict(opcode=0x1009,payload=b''),
+                         dict(opcode=0x1001),dict(opcode=0x1006),dict(opcode=0x101c),
+                         dict(opcode=0x95e1),dict(opcode=0x1009,maximum=0),
+                         dict(opcode=0x1009,maximum=4*1024*1024*1024),dict(opcode=0x1009,maximum=True),
+                         dict(opcode=0x1009,params=(1,)*6),dict(opcode=0x1009,params=(-1,)),
+                         dict(opcode=0x1009,params=(1.0,))):
+                with self.subTest(call=call),self.assertRaises(ValueError):t.standard(**call)
+            self.assertEqual(len(self.device.writes),n)
+    def test_standard_read_bounds_and_closed_session(self):
+        with UsbPtp() as t:
+            self.device.vendor_data=b'x'*65
+            with self.assertRaises(ValueError):t.standard(0x1009,(1,),maximum=64)
+            self.assertTrue(t.tainted)
+            with self.assertRaises(RuntimeError):t.standard(0x1004)
+        t=UsbPtp()
+        with self.assertRaises(RuntimeError):t.standard(0x1004)
 
 
 if __name__=='__main__':unittest.main()

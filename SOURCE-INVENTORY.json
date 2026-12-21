@@ -419,13 +419,13 @@
     },
     {
       "path": "host/ptp_usb.py",
-      "bytes": 10917,
-      "sha256": "d30bd39a808602918b6f314d2e5a8384e2d00ce2d952018cbdeb9a7f6e891262"
+      "bytes": 11917,
+      "sha256": "cb14c3008d5cba5290ce81466da5e8c6d407084ed04702259d500075d789a7c1"
     },
     {
       "path": "host/ptp_wpd.py",
-      "bytes": 9265,
-      "sha256": "da484760edea30fc41b1832afc4840ac83527212ac04a92c58329e8930ec5bf2"
+      "bytes": 11668,
+      "sha256": "b5a0b6772a97e2afff7d1ef5353c78440def49c6a04a3caac7e037939cedc83f"
     },
     {
       "path": "host/range_substitution.py",
@@ -1099,8 +1099,8 @@
     },
     {
       "path": "include/fenestra_startup.h",
-      "bytes": 2273,
-      "sha256": "3fec5bbca9759fd9e8849d5878bc4625846724672b9f1a118eb1f0f7f98bf5d6"
+      "bytes": 2452,
+      "sha256": "393ac397185f773af3a0c1456ccff7387463d39beb0b033250f9ebf0e8e02107"
     },
     {
       "path": "include/fenestra_startup_files.h",
@@ -1544,8 +1544,8 @@
     },
     {
       "path": "src/native_ui_dispatch.c",
-      "bytes": 2595,
-      "sha256": "7e0db54e8571c60892ee8cba93c14da9980155c930f946525dfb253049271178"
+      "bytes": 2912,
+      "sha256": "443b2fd6aac949cf963c6a0f09d6992e7c2783ec74c9badd86abdd625383e5b9"
     },
     {
       "path": "src/native_ui_editor.c",
@@ -2439,8 +2439,8 @@
     },
     {
       "path": "tests/test_ptp_client.py",
-      "bytes": 4090,
-      "sha256": "f44124a4734b4ecb5f9a7f1224d9edc5c92e05250fe787ac0708dc0327ff3048"
+      "bytes": 5745,
+      "sha256": "9a91bbe19658bf4789d00d368cb0ca9a08d6fc33f0f8143bda33a0589a0b8fc2"
     },
     {
       "path": "tests/test_ptp_control.py",
@@ -2459,8 +2459,8 @@
     },
     {
       "path": "tests/test_ptp_usb.py",
-      "bytes": 7120,
-      "sha256": "f42ed2ae4ae95c71eb01f857a3f84159ca4a0c66c188d5c363e8eba9ffbb4c33"
+      "bytes": 8587,
+      "sha256": "6000cc2e00b5d0137fcabc807e1cd6af6788a015445b7b3c4bd0f2e8863c7e2f"
     },
     {
       "path": "tests/test_r8_ecosystem.py",

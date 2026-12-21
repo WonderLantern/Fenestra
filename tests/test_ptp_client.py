@@ -56,8 +56,9 @@ class ClientTests(unittest.TestCase):
 @unittest.skipUnless(sys.platform=='win32','Windows COM contract')
 class WpdLocalTests(unittest.TestCase):
     def setUp(self):
-        from ptp_wpd import WpdPtp
+        from ptp_wpd import COMMON,WpdPtp
         self.w=WpdPtp()
+        self.common=COMMON
     def test_typed_parameters_without_opening_camera(self):
         values=self.w.operation(13,0x95e2,(1,2,3,4,1056))
         self.assertEqual(values.GetUnsignedIntegerValue(c.byref(self.w.key(1001))),0x95e2)
@@ -73,6 +74,25 @@ class WpdLocalTests(unittest.TestCase):
     def test_non_fenestra_operation_rejected_before_transport(self):
         with self.assertRaises(ValueError):self.w.operation(13,0x9440,())
         with self.assertRaises(ValueError):self.w.operation(13,0x95e2,(1,)*6)
+    def test_standard_read_is_whitelisted_and_write_free_before_transport(self):
+        # Validation happens before any WPD call, so a closed device proves nothing is sent.
+        for opcode,payload,maximum,params in [(0x1009,b'x',4096,()),(0x1009,b'',4096,()),
+                (0x1001,None,4096,()),(0x1006,None,4096,()),(0x101c,None,4096,()),(0x95e1,None,4096,()),
+                (0x1009,None,0,()),(0x1009,None,4*1024*1024*1024,()),(0x1009,None,True,()),
+                (0x1009,None,4096,(1,)*6),(0x1009,None,4096,(-1,)),(0x1009,None,4096,(1.0,))]:
+            with self.subTest(opcode=opcode,payload=payload,maximum=maximum,params=params):
+                with self.assertRaises(ValueError):self.w.standard(opcode,params,payload,maximum)
+        with self.assertRaises(RuntimeError):self.w.standard(0x1004)
+        self.assertIsNone(self.w.device)
+    def test_standard_request_encodes_opcode_and_params(self):
+        values=self.w._mtp_request(13,0x1008,(1,2,3,4,5))
+        self.assertEqual(values.GetUnsignedIntegerValue(c.byref(self.w.key(1001))),0x1008)
+        self.assertEqual(values.GetUnsignedIntegerValue(c.byref(self.w.key(1002,self.common))),13)
+        collection=values.GetIPortableDevicePropVariantCollectionValue(c.byref(self.w.key(1002)))
+        count=c.c_ulong();collection.GetCount(c.byref(count));self.assertEqual(count.value,5)
+        with self.assertRaises(ValueError):self.w._mtp_request(13,0x1008,(1,)*6)
+        with self.assertRaises(ValueError):self.w._mtp_request(13,0x1008,(1.0,))
+        with self.assertRaises(ValueError):self.w._mtp_request(13,0x1008,(-1,))
 
 
 if __name__=='__main__':unittest.main()

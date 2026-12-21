@@ -11,6 +11,9 @@ from ptp_client import PtpError
 from ptp_contract import check_profile,identify,validate_transfer
 
 HEADER=struct.Struct('<IHHI')
+# Standard PTP read-only operations; nothing here carries a payload or mutates the camera.
+STANDARD_READ_OPS=frozenset((0x1004,0x1005,0x1007,0x1008,0x1009,0x101b))
+MAX_STANDARD_OBJECT=4*1024*1024*1024-1
 
 
 def device_info(raw):
@@ -183,6 +186,18 @@ class UsbPtp:
 
     def read(self,opcode,params,maximum):return self.transfer(opcode,params,None,maximum)
     def write(self,opcode,params,payload):self.transfer(opcode,params,payload,0)
+    def standard(self,opcode,params=(),payload=None,maximum=4096):
+        if opcode not in STANDARD_READ_OPS or payload is not None:
+            raise ValueError('only bounded standard PTP read operations are allowed')
+        if not self.opened or self.tainted:
+            raise RuntimeError('PTP session not open')
+        if type(maximum) is not int or not 1<=maximum<=MAX_STANDARD_OBJECT:
+            raise ValueError('standard PTP read maximum differs')
+        if len(params)>5 or any(type(n) is not int or not 0<=n<1<<32 for n in params):
+            raise ValueError('standard PTP parameters differ')
+        if self.tid==0xfffffffe:raise RuntimeError('PTP transaction IDs exhausted; reopen')
+        self.tid+=1
+        return self._exchange(opcode,tuple(params),None,maximum,self.tid)
     def close(self):
         try:
             if self.opened and not self.tainted:

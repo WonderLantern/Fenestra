@@ -25,6 +25,9 @@ void fx_native_ui_refresh_owner(FxPlatformOwner *owner) {
 uint32_t fx_native_ui_poll_native(void *flags) {
     uint32_t result=((uint32_t (*)(void *))fx_native_ui_dispatch_profile.poll)(flags);
     FxNativeUiDispatch *d=fx_native_ui_dispatch_domain();
+    /* Pure pass-through until Fenestra has captured the native UI task: never
+     * touch the task context or the current page on a stock-owned loop. */
+    if(!d || !atomic_load_explicit(&d->task,memory_order_acquire))return result;
     if(ui_task(d) && fx_native_apps_pending(fx_native_apps_domain()))(void)fx_native_apps_flush_native();
 #ifdef FX_NATIVE_TASKS
     if(d && fx_tasks_pending(&d->tasks)) {
@@ -39,6 +42,7 @@ uint32_t fx_native_ui_poll_native(void *flags) {
 uint32_t fx_native_ui_wait_native(void) {
     uint32_t result=((uint32_t (*)(void))fx_native_ui_dispatch_profile.next_wait)();
     FxNativeUiDispatch *d=fx_native_ui_dispatch_domain();
+    if(!d || !atomic_load_explicit(&d->task,memory_order_acquire))return result;
     if(ui_task(d) && fx_native_apps_pending(fx_native_apps_domain()) && result>fx_native_ui_dispatch_profile.interval_ms)
         result=fx_native_ui_dispatch_profile.interval_ms;
 #ifdef FX_NATIVE_TASKS
