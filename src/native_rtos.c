@@ -282,6 +282,9 @@ static uint32_t bin_request(FxRtos *s,uint32_t phase,const uint8_t *in,uint32_t 
         if((flags&1u) && actual_crc!=want_crc){rc=FX_PTP_ARGUMENT;goto prep_done;}
         uint32_t perm=(flags&2u)?2u:3u; /* bit 1: RWX (2); default: RX (3) */
         uint32_t attr=(b->orig_attr&UINT32_C(0x9ffffffc))|perm|UINT32_C(0x20000000);
+        /* Clean D-cache to PoU and invalidate I-cache BEFORE dropping write
+         * permission to RX so dc cvau never traps on restricted/XO mappings. */
+        bin_sync_icache(b->address,b->span);
         if(fx_native_rtos_profile.mmu_protect(b->address,b->span,attr)!=0) {
             /* Mark dirty so callers do not execute a half-protected slot and
              * FREE must restore orig_attr across all roots before release(). */
@@ -290,7 +293,6 @@ static uint32_t bin_request(FxRtos *s,uint32_t phase,const uint8_t *in,uint32_t 
             rc=FX_PTP_UNSUPPORTED;goto prep_done;
         }
         fx_native_rtos_profile.mmu_invalidate();
-        bin_sync_icache(b->address,b->span);
         b->state=FX_RTOS_BIN_RX;
         fx_ptp_put64(out,b->address);fx_ptp_put32(out+8u,b->bytes);fx_ptp_put32(out+12u,actual_crc);
         *n=16u;

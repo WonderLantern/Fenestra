@@ -129,8 +129,8 @@
     },
     {
       "path": "emulation/c110_menu.ld",
-      "bytes": 792,
-      "sha256": "d5840fec03cf6a5c3f6cc7bdc0f951e64786fe92e35956fa269a4a401fd0cbe5"
+      "bytes": 886,
+      "sha256": "1b758a9f185d57204c42b519262811150cdf817fc3d889d93cdec84316d2a8f8"
     },
     {
       "path": "emulation/c110_menu_image.py",
@@ -149,13 +149,13 @@
     },
     {
       "path": "emulation/z63_core.ld",
-      "bytes": 567,
-      "sha256": "63993b4551ca802e01e39b1aff7d24cb8e0dade00b53d3ae9615a7f568b14c33"
+      "bytes": 661,
+      "sha256": "aefebd013c0f66e4996c886032eb98679b8c5e43ddaf3a84968731faeb9ea193"
     },
     {
       "path": "emulation/z9_core.ld",
-      "bytes": 563,
-      "sha256": "1205447edc758decfefbfe81e8d6069766644801d083613ee96bb53829764747"
+      "bytes": 657,
+      "sha256": "faf96793a4840abef949a73d347c5f0f8268926bea5c27faf366a687b30b0325"
     },
     {
       "path": "examples/card_payload/return.S",
@@ -179,8 +179,8 @@
     },
     {
       "path": "host/build_c110_menu.py",
-      "bytes": 38104,
-      "sha256": "87a43a51c08adce4c6b70ffc1ca9da9810033f5a0be4d94f1de3d1c0629b4be1"
+      "bytes": 38149,
+      "sha256": "163ddaeabbaf2c2d31fc472b8b09fc85276857bcf071cfc353ddba7864e491e4"
     },
     {
       "path": "host/build_card_fenestra.py",
@@ -214,13 +214,13 @@
     },
     {
       "path": "host/build_z63_core.py",
-      "bytes": 16699,
-      "sha256": "3822fd4cb79c101f8894ac0c9e588e59a26356d305f56a7c890b0737193fcf14"
+      "bytes": 16748,
+      "sha256": "1365abbfcfd9277919c8709fbd68f2ce5f20c35d8710931981d9b4fea1bf8887"
     },
     {
       "path": "host/build_z9_core.py",
-      "bytes": 15516,
-      "sha256": "4a466bad705f369fb5fde1bea6dadeac5cb2ad5bc0ce3356efd1fed15d154355"
+      "bytes": 15569,
+      "sha256": "368f5455f87ed22adf685a77722bdfc51dbcea25614026541e36b4d584caae61"
     },
     {
       "path": "host/c110_capture_trampolines.py",
@@ -1434,8 +1434,8 @@
     },
     {
       "path": "src/native_files.inc",
-      "bytes": 15134,
-      "sha256": "a5381211daac537ae19e24b129c17aab7932f2d4f9626012dd7abb63492ea51f"
+      "bytes": 15631,
+      "sha256": "57c486d438865633113e315388c4d69ab2725e8c283b74bcfd05b610cab77ed8"
     },
     {
       "path": "src/native_font.c",
@@ -1504,8 +1504,8 @@
     },
     {
       "path": "src/native_rtos.c",
-      "bytes": 26253,
-      "sha256": "93190dfc000d885324431a627a8f31cd01905064787394952623b6d73f4d4078"
+      "bytes": 26411,
+      "sha256": "b72e7574811ed02e4a046c4a60020d41bc4ff74f7447eafa18782b5741e2f497"
     },
     {
       "path": "src/native_rtos_monitor.c",
@@ -2379,8 +2379,8 @@
     },
     {
       "path": "tests/test_linux_file_overlay.py",
-      "bytes": 11843,
-      "sha256": "f4b58d6081aca83a4a1d6709791bf3be8efbc5ad64b1e4cf119f96f04b87b8e1"
+      "bytes": 11766,
+      "sha256": "d8b3732a6b4076247c1c523c79db81bb4e3ffa62144beb9d2032cd90c8024d97"
     },
     {
       "path": "tests/test_loader_lifecycle.py",
@@ -2499,8 +2499,8 @@
     },
     {
       "path": "tests/test_r8_ecosystem.py",
-      "bytes": 58242,
-      "sha256": "484bc4e12d8cbc0827f00f9f7e5a8b3036722a75639b11e248512fb00ff8276c"
+      "bytes": 57942,
+      "sha256": "4d12c53a935dd980d8358cfee6817e4a42ed2d6cea1ab0b145791223e2c9740b"
     },
     {
       "path": "tests/test_resident_runtime.c",

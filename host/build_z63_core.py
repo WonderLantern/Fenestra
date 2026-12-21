@@ -176,9 +176,11 @@ def build(firmware, output, *, card_port_inputs=False, overwrite=False, timeout=
     obj_rsp = out / 'objects.rsp'
     obj_rsp.write_text('\n'.join('"' + Path(o).as_posix() + '"' for o in objects) + '\n', encoding='utf-8')
     run([
-        ld, '-m', 'aarch64elf', '-T', 'emulation/z63_core.ld', '--gc-sections',
+        ld, '-m', 'aarch64elf',
+        *(['--defsym=__fx_code_limit=0x405a0000'] if card_port_inputs else []),
+        '-T', 'emulation/z63_core.ld', '--gc-sections',
         *([
-            '--undefined=fx_z63_card_port_attach', '--defsym=__fx_code_limit=0x405a0000',
+            '--undefined=fx_z63_card_port_attach',
             '--defsym=fx_card_nor_cpu_profile=0', '--defsym=fx_core_image_bounds=0',
             '--defsym=fx_card_port_wait_boot=0', '--defsym=fx_card_port_notify_shutdown=0',
             '--defsym=fx_card_port_cancel_shutdown=0',

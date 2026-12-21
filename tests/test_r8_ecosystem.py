@@ -34,9 +34,7 @@ def _compiler() -> str:
 
 def _compile_and_run(test_case: unittest.TestCase, prefix: str, sources: list[str], fixture_c: str) -> None:
     cc = _compiler()
-    build = ROOT / 'build'
-    build.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=prefix, dir=build) as tmp:
+    with tempfile.TemporaryDirectory(prefix=prefix) as tmp:
         folder = Path(tmp)
         src = folder / 'fixture.c'
         src.write_text('#define _CRT_SECURE_NO_WARNINGS\n' + fixture_c, encoding='ascii')
@@ -621,9 +619,7 @@ int main(void) {
 
     def test_build12_embedded_failure_cleans_partial_output(self):
         """BUILD-12: failed embedded build removes partial staging directory instead of leaving stale files."""
-        build = ROOT / 'build'
-        build.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='r8-build12-', dir=build) as tmp:
+        with tempfile.TemporaryDirectory(prefix='r8-build12-') as tmp:
             out = Path(tmp) / 'embedded-zr-c110'
             fw_dummy = Path(tmp) / 'dummy.bin'
             fw_dummy.write_bytes(b'fw')
@@ -671,9 +667,7 @@ int main(void) {
 
     def test_sdk01_export_sdk_and_portable_preflight_with_manifest(self):
         """SDK-01 + ROAD-01 + ROAD-04: export_sdk bundles new libs and portable build preflights all targets + emits manifest."""
-        build = ROOT / 'build'
-        build.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='r8-sdk01-', dir=build) as tmp:
+        with tempfile.TemporaryDirectory(prefix='r8-sdk01-') as tmp:
             tmp_path = Path(tmp)
             sdk_out = tmp_path / 'sdk'
             export_sdk.export(sdk_out)
@@ -862,8 +856,6 @@ int main(void) {
     def test_compat_loader_handoff_core_port_and_day0_profile(self):
         """COMPAT-01 / COMPAT-03: FxCardPayloadBoot v2 runtime layout/drive negotiation, v1 prefix compat, and Day-0 ddr_range."""
         cc = _compiler()
-        build = ROOT / 'build'
-        build.mkdir(exist_ok=True)
         fixture = r'''
 #include <assert.h>
 #include <stdatomic.h>
@@ -986,7 +978,7 @@ int main(void) {
     return 0;
 }
 '''
-        with tempfile.TemporaryDirectory(prefix='compat-handoff-', dir=build) as tmp:
+        with tempfile.TemporaryDirectory(prefix='compat-handoff-') as tmp:
             folder = Path(tmp)
             src = folder / 'fixture.c'
             src.write_text('#define _CRT_SECURE_NO_WARNINGS\n' + fixture, encoding='ascii')

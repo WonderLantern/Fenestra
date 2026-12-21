@@ -7,6 +7,7 @@ SECTIONS {
     .data : { *(.data*) }
     .bss : { *(.bss*) *(COMMON) }
     __fx_core_code_end = .;
+    /* ld.lld resolves PROVIDE in CLI order: --defsym=__fx_code_limit=... must precede -T. */
     PROVIDE(__fx_code_limit = 0x401ff000);
     ASSERT(. <= __fx_code_limit, "Z9 original RX padding exhausted")
     ASSERT(SIZEOF(.data) == 0, "Core must not contain writable static data")

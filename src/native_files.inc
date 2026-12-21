@@ -250,9 +250,21 @@ static FxResult extended_file_call(FxPlatformOwner *o, Resources *s, const FxSer
         for (uint32_t i = 0u; i < 255u; ++i)
             entry.name[i] = (uint16_t)((uint16_t)raw[14u + 2u * i] | (uint16_t)raw[15u + 2u * i] << 8);
         entry.name[255] = 0u;
-        if (!entry.name[0])
-            for (uint32_t i = 0u; i < 13u && raw[i]; ++i)
-                entry.name[i] = raw[i];
+        if (!entry.name[0]) {
+            /* Keep empty-LFN SFN fallback strictly ASCII, matching card_safe_format.c,
+             * so OEM codepage bytes (>=0x80) are never zero-extended as Latin-1. */
+            int sfn_ok = 1;
+            uint32_t sfn_len = 0u;
+            for (; sfn_len < 13u && raw[sfn_len]; ++sfn_len) {
+                if (raw[sfn_len] < 0x20u || raw[sfn_len] >= 0x7fu) {
+                    sfn_ok = 0;
+                    break;
+                }
+            }
+            if (sfn_ok)
+                for (uint32_t i = 0u; i < sfn_len; ++i)
+                    entry.name[i] = raw[i];
+        }
         memcpy(a->data, &entry, sizeof(entry));
         a->bytes = sizeof(entry);
         return FX_OK;

@@ -18,9 +18,7 @@ from range_substitution import pack
 class LinuxFileOverlayTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        build = ROOT / 'build'
-        build.mkdir(exist_ok=True)
-        cls.temporary = tempfile.TemporaryDirectory(dir=build, prefix='linux-overlay-')
+        cls.temporary = tempfile.TemporaryDirectory(prefix='linux-overlay-')
         cls.binary = Path(cls.temporary.name) / 'fenestra-file-overlay'
         compiler = shutil.which('cc') or shutil.which('clang')
         subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',

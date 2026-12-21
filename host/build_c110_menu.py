@@ -224,7 +224,9 @@ def main():
     elf=out / "menu.elf"
     obj_rsp=out / "objects.rsp"
     obj_rsp.write_text("\n".join('"' + Path(o).as_posix() + '"' for o in objects) + "\n", encoding="utf-8")
-    run([linker,"-m","aarch64elf","-T","emulation/c110_menu.ld","--gc-sections",
+    run([linker,"-m","aarch64elf",
+         *(['--defsym=__fx_code_limit=0x405a0000'] if args.card_port_inputs else []),
+         "-T","emulation/c110_menu.ld","--gc-sections",
          "--undefined=fx_c110_menu_page",
          "--undefined=fx_c110_rtos_printf","--undefined=fx_native_rtos_metadata",
          "--undefined=fx_c110_menu_layout","--undefined=fx_c110_system_dispatch",
@@ -253,7 +255,6 @@ def main():
          *(['--undefined=fx_c110_capture_menu_metadata'] if capture else []),
          *(['--undefined=fx_c110_file_test_metadata'] if args.native_file_test_backend else []),
          *(['--undefined=fx_c110_card_port_attach',
-            '--defsym=__fx_code_limit=0x405a0000',
             '--defsym=fx_card_nor_cpu_profile=0',
             '--defsym=fx_core_image_bounds=0',
             '--defsym=fx_card_port_wait_boot=0',
