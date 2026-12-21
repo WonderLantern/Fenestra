@@ -1240,6 +1240,8 @@ int main(void) {{
     hooks_two_step_zr(&zr_ctrl, &zr_el0_owner, FX_TIMEOUT);
     assert(atomic_load(&zr_child.wait.signals) == 1u);
     /* Exercise real src/resident.c edge helper directly: NULL, 0->1, 1->2, 2->2. */
+    (void)pack_ctrl;
+    (void)ctrl_need;
     assert(fx_resident_request_stop_edge(NULL, 1u) == 0);
     FxResident edge_r = {{0}};
     assert(fx_resident_request_stop_edge(&edge_r, 0u) == 1 && ctrl_stop(atomic_load(&edge_r.ctrl)) == 1u);

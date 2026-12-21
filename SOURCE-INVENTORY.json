@@ -2164,8 +2164,8 @@
     },
     {
       "path": "src/resident.c",
-      "bytes": 29101,
-      "sha256": "c3703f49c5c44b9d09a77a83d226d965ae11743be388d5a513defb63a058a133"
+      "bytes": 28947,
+      "sha256": "4b46f1a39cc2b59955053137fbe94a2b11eb51c151ade3828c49261f86af6d1c"
     },
     {
       "path": "src/resident_native.c",
@@ -2399,8 +2399,8 @@
     },
     {
       "path": "tests/test_model_resident_wake.py",
-      "bytes": 44473,
-      "sha256": "393b9d244bcec2e096d098b229c93b35b30fe320ee458ba11c86531ae36e0b97"
+      "bytes": 44394,
+      "sha256": "dcc396f410920c5a53bf0f28bcb70a9008018ee3065ef8215163b4b5cf4ce032"
     },
     {
       "path": "tests/test_model_segments_and_text_lock.py",
@@ -2529,8 +2529,8 @@
     },
     {
       "path": "tests/test_review_fixes_b4870e7.py",
-      "bytes": 116168,
-      "sha256": "d7720f470be244dd7bfd24d3f59ee4dc48363a90278c460632947fa0af7456f3"
+      "bytes": 116210,
+      "sha256": "07c21a388bd12b3877b8fc87458145b76d6fb84629ce5602a95dded3cd4caf4a"
     },
     {
       "path": "tests/test_review_fixes_e033e54.py",

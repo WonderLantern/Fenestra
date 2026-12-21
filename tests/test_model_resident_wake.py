@@ -758,8 +758,8 @@ class ModelResidentWakeTests(unittest.TestCase):
                  '        (void)promote_loading;\n        uint32_t next_ph = FX_RESIDENT_FAULT;'),
                 ('mut_stopped_order', '    if (ph == FX_RESIDENT_STOPPED)\n        return FX_OK;\n    if (ph == FX_RESIDENT_EMPTY || ph == FX_RESIDENT_LOADING)\n        return FX_BUSY;\n    uint32_t need = ctrl_need(c);\n    if (step_res == FX_BUSY || ctrl_notif(c) < need || ctrl_torn(c) < need)\n        return FX_BUSY;',
                  '    if (ph == FX_RESIDENT_EMPTY || ph == FX_RESIDENT_LOADING)\n        return FX_BUSY;\n    uint32_t need = ctrl_need(c);\n    if (step_res == FX_BUSY || ctrl_notif(c) < need || ctrl_torn(c) < need)\n        return FX_BUSY;\n    if (ph == FX_RESIDENT_STOPPED)\n        return FX_OK;'),
-                ('mut_f03_poison', '        } else {\n            uint32_t ow_err = wait_owner_first_error(&r->owner);\n            if (ow_err)\n                (void)record_fault_ctrl(r, (FxResult)ow_err, 0u, 1, 0, 0);\n        }',
-                 '        } else {\n            uint32_t ow_err = wait_owner_first_error(&r->owner);\n            (void)record_fault_ctrl(r, ow_err ? (FxResult)ow_err : FX_STATE, 0u, 1, 0, 0);\n        }'),
+                ('mut_f03_poison', '            } else if (ow_err) {\n                (void)record_fault_ctrl(r, (FxResult)ow_err, 0u, 1, 0, 0);\n            }',
+                 '            } else {\n                (void)record_fault_ctrl(r, ow_err ? (FxResult)ow_err : FX_STATE, 0u, 1, 0, 0);\n            }'),
             ]
             for name, old, new in muts:
                 self.assertIn(old, res_txt, name)
@@ -796,10 +796,10 @@ class ModelResidentWakeTests(unittest.TestCase):
             self.assertNotEqual(r2.returncode, 0, 'Mutant 2 (unthrottled pulse) unexpectedly passed!')
 
             # Mutant 3: skip poll_scene() inside resident.c fx_resident_step()
-            old_s = '    if (poll_scene)\n        poll_scene(&r->owner);\n    if (status == FX_BUSY) {'
+            old_s = '    if (poll_scene)\n        poll_scene(&r->owner);\n    if (status == FX_BUSY)\n        yield_tick = 1;'
             self.assertIn(old_s, res_txt)
             m_res2 = folder / 'resident_mut_scene.c'
-            m_res2.write_text(res_txt.replace(old_s, '    if (0 && poll_scene)\n        poll_scene(&r->owner);\n    if (status == FX_BUSY) {', 1), encoding='utf-8', newline='\n')
+            m_res2.write_text(res_txt.replace(old_s, '    if (0 && poll_scene)\n        poll_scene(&r->owner);\n    if (status == FX_BUSY)\n        yield_tick = 1;', 1), encoding='utf-8', newline='\n')
             r3 = _build_run(folder, 'm1_mut_scene', [], _m1_sources(ROOT, {'src/resident.c': m_res2}), 'asan')
             self.assertNotEqual(r3.returncode, 0, 'Mutant 3 (skip scene poll) unexpectedly passed!')
 
