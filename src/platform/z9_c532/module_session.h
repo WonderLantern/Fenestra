@@ -39,7 +39,7 @@ FxResult fx_z9_session_load(FxZ9ModuleSession *,const char *native_path,const ch
  * Backend services/rendering run only after a completed return, on original
  * tables, after validating/copying fixed exchange storage. */
 FxResult fx_z9_session_invoke(FxZ9ModuleSession *,uint32_t budget_ms,int *module_result);
-void fx_z9_session_reset_deadline(FxZ9ModuleSession *,uint64_t deadline_ms);
+FxResult fx_z9_session_invoke_grace(FxZ9ModuleSession *,uint64_t deadline_ms,int *module_result);
 int fx_z9_session_pending(const FxZ9ModuleSession *);
 FxResult fx_z9_session_close(FxZ9ModuleSession *);
 const FxZ9ExecDiagnostics *fx_z9_session_diagnostics(const FxZ9ModuleSession *);

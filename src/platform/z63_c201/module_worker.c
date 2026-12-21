@@ -126,12 +126,10 @@ static void run(void *context) {
                 if(!w->stop_notified) {
                     (void)fx_service_event(&w->service,FX_EVENT_STOP,0u);
                     w->stop_notified=1u;w->stop_steps=0u;w->stop_grace_deadline=now+200u;
-                    if(fx_z63_session_pending(w->session))
-                        fx_z63_session_reset_deadline(w->session,w->stop_grace_deadline);
-                    else if(w->buffers.exchange)
+                    if(!fx_z63_session_pending(w->session) && w->buffers.exchange)
                         memset(&((FxServiceExchange *)w->buffers.exchange)->reply,0,sizeof(FxServiceReply));
                 }
-                if(w->stop_steps<16u && now+1u<w->stop_grace_deadline) {
+                if(w->stop_steps<16u && now<w->stop_grace_deadline) {
                     FxServiceModule *api=w->buffers.api;
                     FxServiceExchange *exchange=w->buffers.exchange;
                     int pending_stop=fx_z63_session_pending(w->session);
@@ -142,10 +140,8 @@ static void run(void *context) {
                         api->generation=w->service.generation;api->capabilities=w->service.capabilities;
                         api->time_ms=now;api->exchange=exchange;api->event=FX_EVENT_STOP;
                     }
-                    uint32_t rem=(uint32_t)(w->stop_grace_deadline-now);
-                    uint32_t b=rem>FX_MODULE_BUDGET_MAX?FX_MODULE_BUDGET_MAX:(rem?rem:1u);
                     uint32_t prev_seq=w->service.last_sequence;
-                    int stop_res=0;r=fx_z63_session_invoke(w->session,b,&stop_res);
+                    int stop_res=0;r=fx_z63_session_invoke_grace(w->session,w->stop_grace_deadline,&stop_res);
                     if(r==FX_OK) {
                         if(stop_res){fault_worker(w,FX_INTEGRITY);continue;}
                         FxServiceRequest req;fx_ram_copy(&req,&exchange->request,sizeof(req));
@@ -159,7 +155,8 @@ static void run(void *context) {
                                 w->stop_notified=2u;
                             if(w->service.fault){fault_worker(w,FX_INTEGRITY);continue;}
                         }
-                    } else if(r!=FX_INTERRUPTED){fault_worker(w,r);continue;}
+                    } else if(r==FX_TIMEOUT){w->stop_notified=2u;}
+                    else if(r!=FX_INTERRUPTED){fault_worker(w,r);continue;}
                     if(w->stop_notified<2u){(void)fx_z63_task_delay_ticks(1u);continue;}
                 } else {
                     w->stop_notified=2u;

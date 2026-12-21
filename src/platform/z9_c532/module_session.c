@@ -261,29 +261,34 @@ FxResult fx_z9_session_load(FxZ9ModuleSession *s,const char *native_path,const c
     if(r==FX_OK && !s->exec.diagnostics.faults)s->phase=READY;else r=fail(s,r==FX_OK?FX_INTEGRITY:r);
     s->busy=0u;return r;
 }
-FxResult fx_z9_session_invoke(FxZ9ModuleSession *s,uint32_t budget,int *result) {
-    if(!s || !result || !budget || budget>FX_MODULE_BUDGET_MAX)return FX_ARGUMENT;
+static FxResult session_invoke_ex(FxZ9ModuleSession *s,uint32_t budget,uint64_t grace_deadline,int has_grace,int *result) {
+    if(!s || !result || (!has_grace && (!budget || budget>FX_MODULE_BUDGET_MAX)))return FX_ARGUMENT;
     *result=0;if(s->closed || s->busy || s->phase!=READY)return FX_STATE;
     if(!worker_stack(s))return fail(s,FX_CAPABILITY);
     const FxModuleServices *api=(const FxModuleServices *)s->api;
     if(api->abi!=FX_ABI || api->bytes<sizeof(*api) || api->bytes>4096u || api->context || api->log)return fail(s,FX_ARGUMENT);
-    uint64_t clock=now();if(clock==UINT64_MAX || clock>UINT64_MAX-budget)return fail(s,FX_CAPABILITY);
+    uint64_t clock=now();if(clock==UINT64_MAX || (!has_grace && clock>UINT64_MAX-budget))return fail(s,FX_CAPABILITY);
+    if(has_grace && clock>=grace_deadline)return FX_TIMEOUT;
     s->busy=1u;FxResult r=FX_OK;
     if(!s->exec.continuation[34]) {
         r=fx_execution_resume(&s->stage.loader.runtime,clock);
         if(r==FX_OK)r=fx_acquire(&s->stage.loader.runtime,s->stage.loader.runtime.generation,clock,&s->lease);
-        s->deadline=clock+budget;
+        s->deadline=has_grace?grace_deadline:clock+budget;
+    } else if(has_grace) {
+        s->deadline=grace_deadline;
     }
     s->operation=1u;
     if(r==FX_OK)r=fx_z9_exec_call(&s->exec,s->private_root,operation);
     if(r==FX_OK && s->exec.diagnostics.faults)r=FX_INTEGRITY;
     if(r==FX_OK)*result=s->module_result;
-    else if(r!=FX_INTERRUPTED)r=fail(s,r);
+    else if(r!=FX_INTERRUPTED && !(has_grace && r==FX_TIMEOUT))r=fail(s,r);
     s->busy=0u;return r;
 }
-void fx_z9_session_reset_deadline(FxZ9ModuleSession *s,uint64_t deadline_ms) {
-    if(s && !s->closed && !s->busy && s->phase==READY && s->exec.continuation[34])
-        s->deadline=deadline_ms;
+FxResult fx_z9_session_invoke(FxZ9ModuleSession *s,uint32_t budget,int *result) {
+    return session_invoke_ex(s,budget,0u,0,result);
+}
+FxResult fx_z9_session_invoke_grace(FxZ9ModuleSession *s,uint64_t deadline_ms,int *result) {
+    return session_invoke_ex(s,0u,deadline_ms,1,result);
 }
 int fx_z9_session_pending(const FxZ9ModuleSession *s){return s && s->exec.continuation[34]!=0;}
 FxResult fx_z9_session_close(FxZ9ModuleSession *s) {
