@@ -207,45 +207,20 @@ int main(void) {
     assert(g_linux.stage_raw == NULL && fx_linux_quiesced() == 1);
     assert(atomic_load(&row->used) == base_used && atomic_load(&row->retained) == base_ret);
 
-    /* F-08: even if command_running==1 during reclaim and shared+72==0, op=1 must reject
-     * starting a new nonce while stage_raw is still non-NULL. */
-    fx_ptp_put32(in, 8u); fx_ptp_put32(in + 4, 0u); fx_ptp_put32(in + 8, 4096u);
-    assert(fx_linux_request(in, 12u, out, &n) == FX_PTP_OK);
-    assert(g_linux.stage_raw != NULL);
-    atomic_store_explicit(&g_linux.command_running, 1u, memory_order_seq_cst);
-    fx_ptp_put32(in, 1u); fx_ptp_put64(in + 4, UINT64_C(0x4444));
-    assert(fx_linux_request(in, 12u, out, &n) == FX_PTP_BUSY);
-    atomic_store_explicit(&g_linux.command_running, 0u, memory_order_seq_cst);
-    assert(fx_linux_request(in, 12u, out, &n) == FX_PTP_OK);
-    assert(g_linux.stage_raw == NULL && fx_linux_quiesced() == 1);
-    assert(atomic_load(&row->used) == base_used && atomic_load(&row->retained) == base_ret);
-
-    /* B5 path 3: RTOS_PHASE_STARTING (via worker_step) + !p->enabled must quiesce cleanly. */
-    memset(&g_rtos, 0, sizeof(g_rtos));
-    g_create_rc = 7;
-    atomic_store(&g_ptp.enabled, 1u);
-    fx_ptp_put32(in, 5u); fx_ptp_put32(in + 4, 0u); fx_ptp_put32(in + 8, 100u);
-    memcpy(in + 12, "hi", 2u);
-    assert(fx_rtos_request(in, 14u, out, &n) == FX_PTP_OK);
-    assert(atomic_load(&g_rtos.phase) == FX_RTOS_QUEUED);
-    atomic_store(&g_ptp.enabled, 0u);
-    fx_rtos_worker_step(&g_rtos);
-    assert(atomic_load(&g_rtos.phase) == FX_RTOS_REVOKED &&
-           atomic_load(&g_rtos.rejected) == 1u &&
-           atomic_load(&g_rtos.closed) == 0u &&
-           fx_rtos_quiesced() == 1);
-
-    /* A5-rtos: op=11 (CALL_EXT) with ensure_worker_task() failure must not dirty ext_call/session/generation. */
+    /* A5-rtos: op=11 (CALL_EXT) with exact 576 B packet (12 B header + 560 B frame) reaching
+     * ensure_worker_task() failure must not dirty ext_call/session/generation. */
     memset(&g_rtos, 0, sizeof(g_rtos));
     atomic_store(&g_ptp.enabled, 1u);
     g_create_rc = -9;
-    uint8_t ext_in[128] = {0};
-    fx_ptp_put32(ext_in, 11u);
-    fx_ptp_put32(ext_in + 4, 0u);
-    fx_ptp_put32(ext_in + 8, 100u);
-    fx_ptp_put64(ext_in + 12, UINT64_C(0x40100000));
-    assert(fx_rtos_request(ext_in, 12u + 560u, out, &n) != FX_PTP_OK);
-    assert(g_rtos.session == 0u && g_rtos.generation == 0u);
+    uint8_t ext_in[600] = {0};
+    fx_ptp_put32(ext_in, FX_RTOS_OP_CALL_EXT);
+    fx_ptp_put64(ext_in + 4u, UINT64_C(0x40100000));
+    fx_ptp_put32(ext_in + 12u, 100u);
+    FxNativeCallFrame ef = {0};
+    ef.abi = 1u; ef.bytes = sizeof(ef);
+    memcpy(ext_in + 16u, &ef, sizeof(ef));
+    assert(fx_rtos_request(ext_in, 16u + (uint32_t)sizeof(ef), out, &n) == FX_PTP_UNSUPPORTED);
+    assert(g_rtos.address == 0u && g_rtos.session == 0u && g_rtos.generation == 0u);
     g_create_rc = 7;
 
     puts("M2_MODEL_OK");
@@ -339,28 +314,140 @@ class ModelDebugBridgesTests(unittest.TestCase):
             r3 = _build_run(folder, 'm2_mut_a4', _m2_sources({'src/native_linux.c': m_lx}))
             self.assertNotEqual(r3.returncode, 0, 'Mutant 3 (A4 retained leak) unexpectedly passed!')
 
-            # Mutant 4: B5 path 3 regression - worker_step skips !p->enabled pre-native revoke
-            old_b5_ws = 'if(phase==FX_RTOS_QUEUED && !p->enabled && !was_closed)'
-            if old_b5_ws in rtos_txt:
-                m_rtos3 = folder / 'native_rtos_mut_b5_ws.c'
-                m_rtos3.write_text(rtos_txt.replace(old_b5_ws, 'if(0)', 1), encoding='utf-8', newline='\n')
-                r4 = _build_run(folder, 'm2_mut_b5_ws', _m2_sources({'src/native_rtos.c': m_rtos3}))
-                self.assertNotEqual(r4.returncode, 0, 'Mutant 4 (B5 worker_step) unexpectedly passed!')
+            # Mutant 4 (H-02): B5 path 3 - deterministically flip p->enabled=0 AFTER QUEUED->RTOS_PHASE_STARTING
+            # so src/native_rtos.c:46-61 is genuinely executed, then mutate L46-47 -> if(0) and prove failure!
+            start_anchor = (
+                '        if(atomic_load_explicit(&s->closed,memory_order_acquire) ||\n'
+                '           (p && !atomic_load_explicit(&p->enabled,memory_order_acquire))) {'
+            )
+            self.assertIn(start_anchor, rtos_txt)
+            # First run green on L46-61 (deterministic injection of p->enabled=0 right after CAS to STARTING).
+            m_rtos_s_ok = folder / 'native_rtos_starting_ok.c'
+            m_rtos_s_ok.write_text(
+                rtos_txt.replace(
+                    start_anchor,
+                    '        if(p)atomic_store_explicit(&p->enabled,0u,memory_order_release);\n' + start_anchor,
+                    1,
+                ),
+                encoding='utf-8', newline='\n',
+            )
+            starting_harness = M2_HARNESS.replace(
+                '    puts("M2_MODEL_OK");',
+                '    memset(&g_rtos, 0, sizeof(g_rtos)); g_create_rc = 7; fx_ptp_enable(&g_ptp, 1);\n'
+                '    fx_ptp_put32(in, 5u); fx_ptp_put32(in + 4, 0u); fx_ptp_put32(in + 8, 100u);\n'
+                '    memcpy(in + 12, "hi", 2u);\n'
+                '    assert(fx_rtos_request(in, 14u, out, &n) == FX_PTP_OK);\n'
+                '    fx_rtos_worker_step(&g_rtos);\n'
+                '    assert(atomic_load(&g_rtos.phase) == FX_RTOS_REVOKED && atomic_load(&g_rtos.rejected) == 1u &&\n'
+                '           atomic_load(&g_rtos.closed) == 0u && fx_rtos_quiesced() == 1);\n'
+                '    puts("M2_MODEL_OK");',
+                1,
+            )
+            hp_s = folder / 'm2_starting.c'
+            hp_s.write_text(starting_harness, encoding='utf-8', newline='\n')
+            for tag, rt_src, expect_ok in (
+                ('m2_starting_ok', m_rtos_s_ok, True),
+                ('m2_mut_b5_starting', None, False),
+            ):
+                if rt_src is None:
+                    rt_src = folder / 'native_rtos_mut_b5_starting.c'
+                    rt_src.write_text(
+                        m_rtos_s_ok.read_text(encoding='utf-8').replace(start_anchor, '        if(0) {', 1),
+                        encoding='utf-8', newline='\n',
+                    )
+                exe_s = folder / tag
+                srcs_s = _m2_sources({'src/native_rtos.c': rt_src})
+                run_cmd([
+                    'gcc', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-pthread',
+                    '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-DFX_UNIVERSAL_CORE=1',
+                    '-I', to_runner_path(ROOT / 'include'), '-I', to_runner_path(ROOT / 'src'),
+                    to_runner_path(hp_s), *(to_runner_path(s) for s in srcs_s), '-o', to_runner_path(exe_s),
+                ], check=True, timeout=120)
+                rs = run_cmd([
+                    'env', 'ASAN_OPTIONS=detect_leaks=0:halt_on_error=1', 'UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1',
+                    to_runner_path(exe_s),
+                ], capture_output=True, text=True, timeout=60)
+                if expect_ok:
+                    self.assertEqual(rs.returncode, 0, f'{tag} failed:\n{rs.stdout}\n{rs.stderr}')
+                else:
+                    self.assertNotEqual(rs.returncode, 0, 'Mutant 4 (B5 RTOS_PHASE_STARTING) unexpectedly passed!')
 
-            # Mutant 5: A5-rtos op=11 dirty-write regression - write session/generation before ensure_worker_task()
-            old_op11 = '    if(op==FX_RTOS_OP_CALL_EXT) {'
-            if old_op11 in rtos_txt:
-                m_rtos4 = folder / 'native_rtos_mut_op11.c'
-                m_rtos4.write_text(
-                    rtos_txt.replace(
-                        old_op11,
-                        '    if(op==FX_RTOS_OP_CALL_EXT) { s->session=99u; s->generation=99u;',
-                        1,
-                    ),
-                    encoding='utf-8', newline='\n',
-                )
-                r5 = _build_run(folder, 'm2_mut_op11', _m2_sources({'src/native_rtos.c': m_rtos4}))
-                self.assertNotEqual(r5.returncode, 0, 'Mutant 5 (A5 op=11 dirty write) unexpectedly passed!')
+            # Mutant 5 (H-02): A5-rtos op=11 dirty-write injected AFTER validation/enabled check, BEFORE ensure_worker_task().
+            op11_anchor = (
+                '        if(!p || !atomic_load_explicit(&p->enabled,memory_order_acquire))return FX_PTP_CLOSED;\n'
+                '        uint32_t task_rc=ensure_worker_task(s);'
+            )
+            self.assertIn(op11_anchor, rtos_txt)
+            m_rtos5 = folder / 'native_rtos_mut_op11.c'
+            m_rtos5.write_text(
+                rtos_txt.replace(
+                    op11_anchor,
+                    '        if(!p || !atomic_load_explicit(&p->enabled,memory_order_acquire))return FX_PTP_CLOSED;\n'
+                    '        s->session=99u;s->generation=99u;\n'
+                    '        uint32_t task_rc=ensure_worker_task(s);',
+                    1,
+                ),
+                encoding='utf-8', newline='\n',
+            )
+            r5 = _build_run(folder, 'm2_mut_op11', _m2_sources({'src/native_rtos.c': m_rtos5}))
+            self.assertNotEqual(r5.returncode, 0, 'Mutant 5 (A5 op=11 dirty write) unexpectedly passed!')
+
+            # Mutant 6 (H-02): F-08 TOCTOU simulation - bypass reclaim_stage_if_quiesced(s) on op=1 so
+            # command_running==0 && shared+72==0 && stage_raw!=NULL; guard MUST return FX_PTP_BUSY,
+            # and removing the stage_raw guard MUST fail by returning FX_PTP_OK!
+            old_reclaim = '            reclaim_stage_if_quiesced(s);\n            if(__atomic_load_n(&s->stage_raw,__ATOMIC_SEQ_CST) || !fx_linux_quiesced())return FX_PTP_BUSY;'
+            self.assertIn(old_reclaim, lx_txt)
+            f08_harness = M2_HARNESS.replace(
+                '    fx_ptp_put32(in, 1u); fx_ptp_put64(in + 4, UINT64_C(0x3333));\n'
+                '    assert(fx_linux_request(in, 12u, out, &n) == FX_PTP_OK);\n'
+                '    assert(g_linux.stage_raw == NULL && fx_linux_quiesced() == 1);\n'
+                '    assert(atomic_load(&row->used) == base_used && atomic_load(&row->retained) == base_ret);',
+                '    assert(g_linux.stage_raw != NULL && atomic_load(&g_linux.command_running) == 0u);\n'
+                '    fx_ptp_put32(in, 1u); fx_ptp_put64(in + 4, UINT64_C(0x4444));\n'
+                '    assert(fx_linux_request(in, 12u, out, &n) == FX_PTP_BUSY);',
+                1,
+            )
+            self.assertNotEqual(f08_harness, M2_HARNESS)
+            hp_f = folder / 'm2_f08.c'
+            hp_f.write_text(f08_harness, encoding='utf-8', newline='\n')
+            m_lx_f08_ok = folder / 'native_linux_f08_ok.c'
+            m_lx_f08_ok.write_text(
+                lx_txt.replace(
+                    old_reclaim,
+                    '            (void)0;\n            if(__atomic_load_n(&s->stage_raw,__ATOMIC_SEQ_CST) || !fx_linux_quiesced())return FX_PTP_BUSY;',
+                    1,
+                ),
+                encoding='utf-8', newline='\n',
+            )
+            m_lx_f08_mut = folder / 'native_linux_f08_mut.c'
+            m_lx_f08_mut.write_text(
+                lx_txt.replace(
+                    old_reclaim,
+                    '            (void)0;\n            if(!fx_linux_quiesced())return FX_PTP_BUSY;',
+                    1,
+                ),
+                encoding='utf-8', newline='\n',
+            )
+            for tag, lx_src, expect_ok in (
+                ('m2_f08_ok', m_lx_f08_ok, True),
+                ('m2_f08_mut', m_lx_f08_mut, False),
+            ):
+                exe_f = folder / tag
+                srcs_f = _m2_sources({'src/native_linux.c': lx_src})
+                run_cmd([
+                    'gcc', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-pthread',
+                    '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-DFX_UNIVERSAL_CORE=1',
+                    '-I', to_runner_path(ROOT / 'include'), '-I', to_runner_path(ROOT / 'src'),
+                    to_runner_path(hp_f), *(to_runner_path(s) for s in srcs_f), '-o', to_runner_path(exe_f),
+                ], check=True, timeout=120)
+                rf = run_cmd([
+                    'env', 'ASAN_OPTIONS=detect_leaks=0:halt_on_error=1', 'UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1',
+                    to_runner_path(exe_f),
+                ], capture_output=True, text=True, timeout=60)
+                if expect_ok:
+                    self.assertEqual(rf.returncode, 0, f'{tag} failed:\n{rf.stdout}\n{rf.stderr}')
+                else:
+                    self.assertNotEqual(rf.returncode, 0, 'Mutant 6 (F-08 missing stage_raw guard) unexpectedly passed!')
 
 
 if __name__ == '__main__':

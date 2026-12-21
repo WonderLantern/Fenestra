@@ -833,6 +833,9 @@ static void worker(void *argument) {
                     if(!shutting_now) {
                         fx_resident_request_stop(res,0u);
                         if(fx_resident_poll(res)==FX_BUSY)children_stopped=0;
+#ifdef FX_NATIVE_SCENE
+                        fx_c110_scene_poll(fx_resident_owner(res));
+#endif
                     }
                     uint32_t rph=fx_resident_phase(res);
                     if(rph!=FX_RESIDENT_STOPPED && rph!=FX_RESIDENT_FAULT)children_stopped=0;

@@ -445,6 +445,38 @@ int main(void) {
     atomic_store_explicit(&fx_resident_owner(r_f05)->first_error, (uint32_t)FX_IO, memory_order_release);
     assert(fx_resident_poll(r_f05) == FX_IO && fx_resident_error(r_f05) == FX_IO);
 
+    /* H-01: simulate preemption right between state=FAULT CAS and stop=2 edge update.
+     * Even when stop==1, notified==1, torn_down==1, FAULT must require stop level 2:
+     * return FX_BUSY/yield=1 first, deliver real notify(PANIC), and only then settle FX_IO. */
+    make_pkg(11u, &dm); g_platform.module_identity[0] = 11u;
+    atomic_store(&g_notify_rc, FX_OK);
+    atomic_store(&g_notify_calls, 0u);
+    FxResident *r_h01 = NULL;
+    assert(fx_resident_start(&r_h01, &g_platform, &dm, 11u, 1u, &g_io, g_host) == FX_OK);
+    fx_resident_request_stop(r_h01, 0u);
+    assert(fx_resident_poll(r_h01) == FX_OK && atomic_load(&g_notify_calls) == 1u);
+    /* Inject state=(FX_RESIDENT_FAULT, FX_IO) with stop==1, notified==1, torn_down==1
+     * (exact window where thread B won state CAS before raising stop=2). */
+    struct H01Hack {
+        FxPlatformOwner owner; FxServiceOwner service; FxNativeBootstrap bootstrap;
+        FxNativeExports exports; FxResidentHost host; FxModule module;
+        FxDiscoveredModule entry; void *allocation; uint8_t *image;
+        _Atomic uint64_t state; _Atomic uint32_t stop, request_lock, poll_lock;
+        _Atomic uint64_t detail; _Atomic uint32_t detail_ready, notified, torn_down;
+    };
+    struct H01Hack *hh = (struct H01Hack *)r_h01;
+    atomic_store_explicit(&hh->notified, 1u, memory_order_release);
+    atomic_store_explicit(&hh->torn_down, 1u, memory_order_release);
+    atomic_store_explicit(&hh->stop, 1u, memory_order_release);
+    atomic_store_explicit(&hh->detail, 555u, memory_order_release);
+    atomic_store_explicit(&hh->detail_ready, 1u, memory_order_release);
+    atomic_store_explicit(&hh->state, ((uint64_t)(uint32_t)FX_IO << 32) | (uint64_t)FX_RESIDENT_FAULT, memory_order_release);
+    assert(fx_resident_detail(r_h01) == 555u);
+    (void)fx_resident_step(r_h01, 2000u, 33u, 1, fx_platform_pulse, fx_native_scene_poll, on_fault_noop);
+    assert(atomic_load(&g_notify_calls) == 2u);
+    assert(atomic_load(&hh->stop) == 2u && atomic_load(&hh->notified) == 2u && atomic_load(&hh->torn_down) == 2u);
+    assert(fx_resident_poll(r_h01) == FX_IO && atomic_load(&g_notify_calls) == 2u);
+
     /* B1: fx_resident_step() cleans up scene attachment and layer slot after PANIC */
     fx_native_scene_layers_reset();
     g_entry_mode = 4;
@@ -571,6 +603,14 @@ class ModelResidentWakeTests(unittest.TestCase):
             )
             r4 = _build_run(folder, 'm1_mut_latch', [inc_mut], _m1_sources(ROOT), 'asan', include_default=False)
             self.assertNotEqual(r4.returncode, 0, 'Mutant 4 (latch==2 poison) unexpectedly passed!')
+
+            # Mutant 5 (H-01): drop FAULT -> stop level 2 escalation in required_stop_level()
+            old_req = 'return (phase == FX_RESIDENT_FAULT || stop >= 2u) ? 2u : stop;'
+            self.assertIn(old_req, res_txt)
+            m_res3 = folder / 'resident_mut_h01.c'
+            m_res3.write_text(res_txt.replace(old_req, '(void)phase; return stop;', 1), encoding='utf-8', newline='\n')
+            r5 = _build_run(folder, 'm1_mut_h01', [], _m1_sources(ROOT, {'src/resident.c': m_res3}), 'asan')
+            self.assertNotEqual(r5.returncode, 0, 'Mutant 5 (H-01 FAULT stop==1 shortcut) unexpectedly passed!')
 
 
 if __name__ == '__main__':

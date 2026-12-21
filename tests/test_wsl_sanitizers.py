@@ -19,7 +19,6 @@ from _native_runner import (
     ensure_tsan_ready,
     run_cmd,
     to_runner_path,
-    tsan_available,
     tsan_exec_prefix,
 )
 
@@ -29,10 +28,6 @@ TMP_ROOT = default_tmp_root()
 
 def _to_wsl(p: Path) -> str:
     return to_runner_path(p)
-
-
-def _wsl_ready() -> bool:
-    return tsan_available()
 
 
 def _compile_run_wsl(

@@ -557,8 +557,6 @@ int main(void) {
             self.assertIn('MISC_5EB_OK', r.stdout)
 
     def test_three_port_nvm_latch_serializes_concurrent_callers(self) -> None:
-        if not _find_cc():
-            self.skipTest('host C compiler unavailable')
         import re
         for label, rel in (('zr', 'src/platform/zr_c110/menu.c'),
                            ('z9', 'src/platform/z9_c532/menu.c'),

@@ -14,17 +14,11 @@ from _native_runner import (
     ensure_tsan_ready,
     run_cmd,
     to_runner_path,
-    tool_available,
-    tsan_available,
     tsan_exec_prefix,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
 TMP_ROOT = default_tmp_root()
-
-
-def _wsl_ready() -> bool:
-    return tool_available('gcc') and tsan_available()
 
 
 def _to_wsl(p: Path) -> str:

@@ -44,10 +44,9 @@ from _native_runner import (
     default_tmp_root,
     ensure_clang_ready,
     ensure_tsan_ready,
+    require_sanitizers,
     run_cmd,
     to_runner_path,
-    tool_available,
-    tsan_available,
     tsan_exec_prefix,
 )
 
@@ -66,10 +65,6 @@ from platform_profiles import PROFILES  # noqa: E402
 
 def _to_wsl(p: Path) -> str:
     return to_runner_path(p)
-
-
-def _wsl_ready() -> bool:
-    return tsan_available()
 
 
 def _compile_run_wsl(
@@ -164,6 +159,8 @@ def _run_unicorn_rtos_ext(
     lld = shutil.which('ld.lld')
     nm = shutil.which('llvm-nm') or shutil.which('nm')
     if not (clang and lld and nm):
+        if require_sanitizers():
+            raise AssertionError('clang/ld.lld/nm required for AArch64 Unicorn test (FENESTRA_REQUIRE_SANITIZERS=1)')
         raise unittest.SkipTest('clang/ld.lld/nm required for AArch64 Unicorn test')
 
     driver = r"""
@@ -1476,31 +1473,30 @@ int main(void) {{
             self.assertFalse((ign_tree / 'z_ok.txt').exists())
 
             ensure_tsan_ready(self)
-            if True:
-                wsl_py = run_cmd([
-                    'python3', '-c',
-                    'import os, stat, sys, tempfile; '
-                    f'sys.path.insert(0, "{_to_wsl(ROOT / "host")}"); '
-                    'from file_io import rmtree_force; '
-                    'td = tempfile.mkdtemp(prefix="fx_rt_"); '
-                    'ext = os.path.join(td, "ext.txt"); open(ext, "w").write("x"); os.chmod(ext, 0o444); '
-                    'tree = os.path.join(td, "tree"); '
-                    'deep = os.path.join(tree, "a", "b", "c"); os.makedirs(deep); '
-                    'open(os.path.join(deep, "f.txt"), "w").write("y"); '
-                    'os.symlink(ext, os.path.join(tree, "link_ext")); '
-                    'os.symlink(os.path.join(td, "missing"), os.path.join(tree, "link_dangling")); '
-                    'os.chmod(os.path.join(deep, "f.txt"), 0o444); '
-                    'os.chmod(deep, 0o000); '
-                    'os.chmod(os.path.join(tree, "a", "b"), 0o000); '
-                    'os.chmod(os.path.join(tree, "a"), 0o000); '
-                    'rmtree_force(tree); '
-                    'assert not os.path.exists(tree); '
-                    'assert os.path.exists(ext) and (os.stat(ext).st_mode & 0o777) == 0o444; '
-                    'os.chmod(ext, 0o644); os.unlink(ext); os.rmdir(td); '
-                    'print("WSL_RMTREE_OK")',
-                ], capture_output=True, text=True, timeout=30)
-                self.assertEqual(wsl_py.returncode, 0, wsl_py.stdout + wsl_py.stderr)
-                self.assertIn('WSL_RMTREE_OK', wsl_py.stdout)
+            wsl_py = run_cmd([
+                'python3', '-c',
+                'import os, stat, sys, tempfile; '
+                f'sys.path.insert(0, "{_to_wsl(ROOT / "host")}"); '
+                'from file_io import rmtree_force; '
+                'td = tempfile.mkdtemp(prefix="fx_rt_"); '
+                'ext = os.path.join(td, "ext.txt"); open(ext, "w").write("x"); os.chmod(ext, 0o444); '
+                'tree = os.path.join(td, "tree"); '
+                'deep = os.path.join(tree, "a", "b", "c"); os.makedirs(deep); '
+                'open(os.path.join(deep, "f.txt"), "w").write("y"); '
+                'os.symlink(ext, os.path.join(tree, "link_ext")); '
+                'os.symlink(os.path.join(td, "missing"), os.path.join(tree, "link_dangling")); '
+                'os.chmod(os.path.join(deep, "f.txt"), 0o444); '
+                'os.chmod(deep, 0o000); '
+                'os.chmod(os.path.join(tree, "a", "b"), 0o000); '
+                'os.chmod(os.path.join(tree, "a"), 0o000); '
+                'rmtree_force(tree); '
+                'assert not os.path.exists(tree); '
+                'assert os.path.exists(ext) and (os.stat(ext).st_mode & 0o777) == 0o444; '
+                'os.chmod(ext, 0o644); os.unlink(ext); os.rmdir(td); '
+                'print("WSL_RMTREE_OK")',
+            ], capture_output=True, text=True, timeout=30)
+            self.assertEqual(wsl_py.returncode, 0, wsl_py.stdout + wsl_py.stderr)
+            self.assertIn('WSL_RMTREE_OK', wsl_py.stdout)
 
             # 5) P2-7: FNOR v1 uppercase target_sha256 matches case-insensitively (and mismatch still rejected).
             v1_nor = d / 'v1.nor'
@@ -1772,10 +1768,9 @@ int main(void) {{
                 with self.assertRaises(ValueError, msg=bad_nor):
                     module_manifest._check_safe_rel_path(bad_nor, 'nor_overlays')
             ensure_tsan_ready(self)
-            if True:
-                cpr = _extract_c_function(ROOT / 'src/native_files.inc', 'static int card_path_reserved(')
-                cpn = _extract_c_function(ROOT / 'src/native_files.inc', 'static int card_path_n(')
-                cpn_harness = f"""
+            cpr = _extract_c_function(ROOT / 'src/native_files.inc', 'static int card_path_reserved(')
+            cpn = _extract_c_function(ROOT / 'src/native_files.inc', 'static int card_path_n(')
+            cpn_harness = f"""
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1811,8 +1806,8 @@ int main(void) {{
     return 0;
 }}
 """
-                rcpn = _compile_run_wsl(d, 'i6_cpn', [], cpn_harness, 'asan')
-                self.assertIn('CPN_PASS', rcpn.stdout)
+            rcpn = _compile_run_wsl(d, 'i6_cpn', [], cpn_harness, 'asan')
+            self.assertIn('CPN_PASS', rcpn.stdout)
 
     def test_item7_native_resources_detach_continues_and_no_double_delete(self) -> None:
         ensure_tsan_ready(self)

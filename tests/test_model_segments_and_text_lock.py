@@ -231,6 +231,11 @@ static void *worker(void *arg) {{
     assert(text_ensure(&g_state, req) == 1);
     return NULL;
 }}
+static void *detach_waiter(void *arg) {{
+    (void)arg;
+    assert(text_ensure(&g_state, 800u) == 0);
+    return NULL;
+}}
 int main(void) {{
     atomic_store(&g_state.menu_attached, 1u);
     pthread_t t1, t2;
@@ -256,6 +261,17 @@ int main(void) {{
     atomic_store(&g_state.text_lock, 0u);
     atomic_store(&g_state.menu_attached, 0u);
     assert(text_ensure(&g_state, 700u) == 0 && atomic_load(&g_state.text_lock) == 0u);
+    /* L-01: cover the IN-LOCK menu_attached re-check (detached while waiting for text_lock). */
+    atomic_store(&g_state.menu_attached, 1u);
+    atomic_store(&g_state.text_lock, 1u);
+    pthread_t waiter;
+    assert(pthread_create(&waiter, NULL, detach_waiter, NULL) == 0);
+    struct timespec hold_ts = {{0, 3000000L}};
+    nanosleep(&hold_ts, NULL);
+    atomic_store_explicit(&g_state.menu_attached, 0u, memory_order_release);
+    atomic_store_explicit(&g_state.text_lock, 0u, memory_order_release);
+    assert(pthread_join(waiter, NULL) == 0);
+    assert(atomic_load(&g_state.text_lock) == 0u);
     puts("B7_OK");
     return 0;
 }}

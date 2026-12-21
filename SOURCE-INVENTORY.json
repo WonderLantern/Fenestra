@@ -1969,8 +1969,8 @@
     },
     {
       "path": "src/platform/zr_c110/demo_worker.c",
-      "bytes": 76442,
-      "sha256": "6fa213bc5a3e3b8410e656625148e6613864b7ac46bc46b49602693c151216f5"
+      "bytes": 76540,
+      "sha256": "f467039b0e0fc7c7017d9fc07ef3c67622e8f6bb0b9544440c701394cf7a18cd"
     },
     {
       "path": "src/platform/zr_c110/display.c",
@@ -2164,8 +2164,8 @@
     },
     {
       "path": "src/resident.c",
-      "bytes": 24440,
-      "sha256": "7c11c95f5cf8a168111f6b80df1e609e95d9e7f9bf575a56de99baa80c1e8188"
+      "bytes": 25221,
+      "sha256": "42d1c4dcc87c4cf5d296913a34bc6daa146627e902a6f02fbe2fc3af9e1f66ff"
     },
     {
       "path": "src/resident_native.c",
@@ -2394,18 +2394,18 @@
     },
     {
       "path": "tests/test_model_debug_bridges.py",
-      "bytes": 17448,
-      "sha256": "fbe6b856fcffded711aa8c0420f4af19faa2862612f2a5b0eb02f23c36225f62"
+      "bytes": 22800,
+      "sha256": "e9bd4b40c0c8c7790a8dce32694f423c0c6651ec11d204a8fc01c1e458f37fd2"
     },
     {
       "path": "tests/test_model_resident_wake.py",
-      "bytes": 30020,
-      "sha256": "f851b7f25dda27e2059e51ab675dc2f1c8f7b6f3186f670dcc1449d0ab216d0e"
+      "bytes": 32790,
+      "sha256": "ff237f4043260c1f53e6273769b9f604228477fc9259532e9e067bb2b97ca2c7"
     },
     {
       "path": "tests/test_model_segments_and_text_lock.py",
-      "bytes": 13734,
-      "sha256": "1d03c37797bb7076de3b02ed32bd2f68129673a4d2152a80dcd6071de47c10bb"
+      "bytes": 14456,
+      "sha256": "cd72e11f316f66ec5218ab2987f7d3f40526d8b99d1b685438276324bef29a60"
     },
     {
       "path": "tests/test_multi_camera_card.py",
@@ -2499,8 +2499,8 @@
     },
     {
       "path": "tests/test_r8_ecosystem.py",
-      "bytes": 57678,
-      "sha256": "49f3fd67185b8fea29b78c4dcf2b00bc25fe2582dd0265393c1a0ba173e06e95"
+      "bytes": 57925,
+      "sha256": "3f2c24a696dddd9b22c1d91720a9be8797a1e25402e41442981730f8daa10435"
     },
     {
       "path": "tests/test_resident_runtime.c",
@@ -2514,8 +2514,8 @@
     },
     {
       "path": "tests/test_review_fixes_5eb2977.py",
-      "bytes": 31163,
-      "sha256": "d19b1e5e1bf97f147927ec58670baf66332994d3415447174cbf8615bf529a26"
+      "bytes": 31079,
+      "sha256": "2c2b8c7f64e33fb13835dc81d484469b6313a3875cf95b0b42f734d529f33c40"
     },
     {
       "path": "tests/test_review_fixes_5f5e81b.py",
@@ -2524,13 +2524,13 @@
     },
     {
       "path": "tests/test_review_fixes_7f7f183.py",
-      "bytes": 26662,
-      "sha256": "5dc38a52a187a5f3ef0b71364673528fc1de630eb89a0560076d0d293bf996b2"
+      "bytes": 26540,
+      "sha256": "53cd2905f02fcd3aef08d3cc83d8c7804e793449b19e32cd4d516cf6c7ece098"
     },
     {
       "path": "tests/test_review_fixes_b4870e7.py",
-      "bytes": 115887,
-      "sha256": "4acd70638d2f7047be0f9bcd32d7eaa4308e5872007b852f121973734932287c"
+      "bytes": 115808,
+      "sha256": "09aae1d04b44d3c17a0d2594559439ed8816cd14c15fa0eebb23057109c1cbe1"
     },
     {
       "path": "tests/test_review_fixes_e033e54.py",
@@ -2564,8 +2564,8 @@
     },
     {
       "path": "tests/test_wsl_sanitizers.py",
-      "bytes": 52578,
-      "sha256": "1dc720acf93de75e09bb89e409363d600fefd6aa1d7082da22154c7e06a84112"
+      "bytes": 52502,
+      "sha256": "4b9b2c010f5f66587f37240536cf38e6467810e1b4063c5489132f87abc51819"
     },
     {
       "path": "tests/test_z63_port.py",
