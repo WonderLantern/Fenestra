@@ -207,6 +207,47 @@ int main(void) {
     assert(g_linux.stage_raw == NULL && fx_linux_quiesced() == 1);
     assert(atomic_load(&row->used) == base_used && atomic_load(&row->retained) == base_ret);
 
+    /* F-08: even if command_running==1 during reclaim and shared+72==0, op=1 must reject
+     * starting a new nonce while stage_raw is still non-NULL. */
+    fx_ptp_put32(in, 8u); fx_ptp_put32(in + 4, 0u); fx_ptp_put32(in + 8, 4096u);
+    assert(fx_linux_request(in, 12u, out, &n) == FX_PTP_OK);
+    assert(g_linux.stage_raw != NULL);
+    atomic_store_explicit(&g_linux.command_running, 1u, memory_order_seq_cst);
+    fx_ptp_put32(in, 1u); fx_ptp_put64(in + 4, UINT64_C(0x4444));
+    assert(fx_linux_request(in, 12u, out, &n) == FX_PTP_BUSY);
+    atomic_store_explicit(&g_linux.command_running, 0u, memory_order_seq_cst);
+    assert(fx_linux_request(in, 12u, out, &n) == FX_PTP_OK);
+    assert(g_linux.stage_raw == NULL && fx_linux_quiesced() == 1);
+    assert(atomic_load(&row->used) == base_used && atomic_load(&row->retained) == base_ret);
+
+    /* B5 path 3: RTOS_PHASE_STARTING (via worker_step) + !p->enabled must quiesce cleanly. */
+    memset(&g_rtos, 0, sizeof(g_rtos));
+    g_create_rc = 7;
+    atomic_store(&g_ptp.enabled, 1u);
+    fx_ptp_put32(in, 5u); fx_ptp_put32(in + 4, 0u); fx_ptp_put32(in + 8, 100u);
+    memcpy(in + 12, "hi", 2u);
+    assert(fx_rtos_request(in, 14u, out, &n) == FX_PTP_OK);
+    assert(atomic_load(&g_rtos.phase) == FX_RTOS_QUEUED);
+    atomic_store(&g_ptp.enabled, 0u);
+    fx_rtos_worker_step(&g_rtos);
+    assert(atomic_load(&g_rtos.phase) == FX_RTOS_REVOKED &&
+           atomic_load(&g_rtos.rejected) == 1u &&
+           atomic_load(&g_rtos.closed) == 0u &&
+           fx_rtos_quiesced() == 1);
+
+    /* A5-rtos: op=11 (CALL_EXT) with ensure_worker_task() failure must not dirty ext_call/session/generation. */
+    memset(&g_rtos, 0, sizeof(g_rtos));
+    atomic_store(&g_ptp.enabled, 1u);
+    g_create_rc = -9;
+    uint8_t ext_in[128] = {0};
+    fx_ptp_put32(ext_in, 11u);
+    fx_ptp_put32(ext_in + 4, 0u);
+    fx_ptp_put32(ext_in + 8, 100u);
+    fx_ptp_put64(ext_in + 12, UINT64_C(0x40100000));
+    assert(fx_rtos_request(ext_in, 12u + 560u, out, &n) != FX_PTP_OK);
+    assert(g_rtos.session == 0u && g_rtos.generation == 0u);
+    g_create_rc = 7;
+
     puts("M2_MODEL_OK");
     return 0;
 }
@@ -297,6 +338,29 @@ class ModelDebugBridgesTests(unittest.TestCase):
             )
             r3 = _build_run(folder, 'm2_mut_a4', _m2_sources({'src/native_linux.c': m_lx}))
             self.assertNotEqual(r3.returncode, 0, 'Mutant 3 (A4 retained leak) unexpectedly passed!')
+
+            # Mutant 4: B5 path 3 regression - worker_step skips !p->enabled pre-native revoke
+            old_b5_ws = 'if(phase==FX_RTOS_QUEUED && !p->enabled && !was_closed)'
+            if old_b5_ws in rtos_txt:
+                m_rtos3 = folder / 'native_rtos_mut_b5_ws.c'
+                m_rtos3.write_text(rtos_txt.replace(old_b5_ws, 'if(0)', 1), encoding='utf-8', newline='\n')
+                r4 = _build_run(folder, 'm2_mut_b5_ws', _m2_sources({'src/native_rtos.c': m_rtos3}))
+                self.assertNotEqual(r4.returncode, 0, 'Mutant 4 (B5 worker_step) unexpectedly passed!')
+
+            # Mutant 5: A5-rtos op=11 dirty-write regression - write session/generation before ensure_worker_task()
+            old_op11 = '    if(op==FX_RTOS_OP_CALL_EXT) {'
+            if old_op11 in rtos_txt:
+                m_rtos4 = folder / 'native_rtos_mut_op11.c'
+                m_rtos4.write_text(
+                    rtos_txt.replace(
+                        old_op11,
+                        '    if(op==FX_RTOS_OP_CALL_EXT) { s->session=99u; s->generation=99u;',
+                        1,
+                    ),
+                    encoding='utf-8', newline='\n',
+                )
+                r5 = _build_run(folder, 'm2_mut_op11', _m2_sources({'src/native_rtos.c': m_rtos4}))
+                self.assertNotEqual(r5.returncode, 0, 'Mutant 5 (A5 op=11 dirty write) unexpectedly passed!')
 
 
 if __name__ == '__main__':

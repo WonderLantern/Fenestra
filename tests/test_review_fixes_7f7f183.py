@@ -11,6 +11,7 @@ import unittest
 from _native_runner import (
     asan_exec_prefix,
     default_tmp_root,
+    ensure_tsan_ready,
     run_cmd,
     to_runner_path,
     tool_available,
@@ -51,8 +52,7 @@ def _compile_run_wsl(d: Path, name: str, sources: list[Path], code: str, mode: s
 
 class ReviewFixes7f7f183Tests(unittest.TestCase):
     def test_real_resident_wake_isolation_owner_fault_and_busy_retry(self) -> None:
-        if not _wsl_ready():
-            self.skipTest('WSL GCC 13 required')
+        ensure_tsan_ready(self)
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
         harness = r"""
 #include "fenestra_memory.h"
@@ -368,8 +368,7 @@ int main(void) {
             self.assertIn('RESIDENT_7F7_OK', r.stdout)
 
     def test_real_native_scene_global_active_isolation_and_image_cap(self) -> None:
-        if not _wsl_ready():
-            self.skipTest('WSL GCC 13 required')
+        ensure_tsan_ready(self)
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
         harness = r"""
 #include "fenestra_native_scene.h"

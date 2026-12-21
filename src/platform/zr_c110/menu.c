@@ -218,6 +218,10 @@ static int text_ensure(State *s,uint32_t required) {
         (void)FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(1u);
     }
     if(!locked)return 0;
+    if(!atomic_load_explicit(&s->menu_attached,memory_order_acquire)) {
+        atomic_store_explicit(&s->text_lock,0u,memory_order_release);
+        return 0;
+    }
     FxNativeTextBank *old=atomic_load_explicit(&s->text_bank,memory_order_acquire),*bank=0;
     FxResult grow=fx_native_text_bank_grow((FxIndexMemory){0,map_allocate,map_release},old,required,&bank);
     if(grow!=FX_OK) {

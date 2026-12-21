@@ -42,6 +42,8 @@ from unittest import mock
 from _native_runner import (
     asan_exec_prefix,
     default_tmp_root,
+    ensure_clang_ready,
+    ensure_tsan_ready,
     run_cmd,
     to_runner_path,
     tool_available,
@@ -378,8 +380,7 @@ uint32_t run_test(void) {
 
 class ReviewFixesB4870e7Tests(unittest.TestCase):
     def test_item1_services_file_buffer_and_stop_loop(self) -> None:
-        if not _wsl_ready():
-            self.skipTest('WSL GCC 13 required')
+        ensure_tsan_ready(self)
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
         harness = r"""
 #include "fenestra_c110_services.h"
@@ -520,8 +521,7 @@ int main(void) {{
             self.assertIn('stack-buffer-overflow', bad.stderr)
 
     def test_item2_rtos_ext_result_wsl_and_unicorn_and_host(self) -> None:
-        if not _wsl_ready():
-            self.skipTest('WSL GCC 13 required')
+        ensure_tsan_ready(self)
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
         harness = r"""
 #include "fenestra_native_rtos.h"
@@ -809,8 +809,7 @@ int main(void) {
             dbg.call_ext_result(0)
 
     def test_item3_text_fit_v2_and_native_text(self) -> None:
-        if not _wsl_ready():
-            self.skipTest('WSL GCC 13 required')
+        ensure_tsan_ready(self)
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
         harness = r"""
 #include "fenestra_text_fit.h"
@@ -893,8 +892,7 @@ int main(void) {
             self.assertNotEqual(bad.returncode, 0, 'surrogate guard mutant unexpectedly passed')
 
     def test_item4_z9_z63_optional_simd_expression(self) -> None:
-        if not _wsl_ready():
-            self.skipTest('WSL GCC 13 required')
+        ensure_tsan_ready(self)
         import pack_module  # noqa: E402
 
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
@@ -1069,8 +1067,7 @@ int main(void) {{
                 self.assertIn(f'ITEM4_{pu}_PASS', res.stdout)
 
     def test_item5_owner_latch_fault_and_z9_z63_worker_stop(self) -> None:
-        if not _wsl_ready():
-            self.skipTest('WSL GCC 13 required')
+        ensure_tsan_ready(self)
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
         z9_fn = _extract_c_function(ROOT / 'src/platform/z9_c532/menu.c', 'void fx_native_module_fault(')
         z63_fn = _extract_c_function(ROOT / 'src/platform/z63_c201/menu.c', 'void fx_native_module_fault(')
@@ -1478,7 +1475,8 @@ int main(void) {{
             self.assertTrue((ign_tree / 'a_fail.txt').exists())
             self.assertFalse((ign_tree / 'z_ok.txt').exists())
 
-            if _wsl_ready():
+            ensure_tsan_ready(self)
+            if True:
                 wsl_py = run_cmd([
                     'python3', '-c',
                     'import os, stat, sys, tempfile; '
@@ -1773,7 +1771,8 @@ int main(void) {{
                     nor_file.validate_nor_relpath(bad_nor)
                 with self.assertRaises(ValueError, msg=bad_nor):
                     module_manifest._check_safe_rel_path(bad_nor, 'nor_overlays')
-            if _wsl_ready():
+            ensure_tsan_ready(self)
+            if True:
                 cpr = _extract_c_function(ROOT / 'src/native_files.inc', 'static int card_path_reserved(')
                 cpn = _extract_c_function(ROOT / 'src/native_files.inc', 'static int card_path_n(')
                 cpn_harness = f"""
@@ -1816,8 +1815,7 @@ int main(void) {{
                 self.assertIn('CPN_PASS', rcpn.stdout)
 
     def test_item7_native_resources_detach_continues_and_no_double_delete(self) -> None:
-        if not _wsl_ready():
-            self.skipTest('WSL GCC 13 required')
+        ensure_tsan_ready(self)
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
         harness = r"""
 #include "fenestra_resources.h"
@@ -1925,8 +1923,7 @@ int main(void) {
             self.assertIn('ITEM7_PASS', res.stdout)
 
     def test_item8_extensions_no_owner_uaf_and_locked_stream_check(self) -> None:
-        if not _wsl_ready():
-            self.skipTest('WSL GCC 13 required')
+        ensure_tsan_ready(self)
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
         harness_asan = r"""
 #include "fenestra_extensions.h"
@@ -2158,8 +2155,7 @@ int main(void) {
         self.assertIn('16384', str(ctx.exception))
 
         # C check on verbatim fx_c110_demo_debug() from zr_c110/demo_worker.c.
-        if not _wsl_ready():
-            self.skipTest('WSL GCC 13 required')
+        ensure_tsan_ready(self)
         fn = _extract_c_function(ROOT / 'src/platform/zr_c110/demo_worker.c', 'uint32_t fx_c110_demo_debug(')
         harness = f"""
 #include "fenestra_ptp.h"
@@ -2222,10 +2218,8 @@ int main(void) {{
             self.assertLess(body.index('w>FX_FS_MAX_ROI'), body.index('(w*bpp+7u)/8u'), marker)
         self.assertIn('if((source!=1u && source!=2u) || ', fn)
         # Also compile with clang -fsanitize=unsigned-integer-overflow if available on host/WSL.
-        wsl_clang = tool_available('clang')
         req_fn = _extract_c_function(ROOT / 'src/platform/zr_c110/frame_debug.c', 'static uint32_t request(')
-        if not wsl_clang:
-            self.skipTest('clang required for -fsanitize=unsigned-integer-overflow check')
+        ensure_clang_ready(self)
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
         harness = f"""
 #include "fenestra_ptp.h"

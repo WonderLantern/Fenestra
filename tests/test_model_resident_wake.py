@@ -325,7 +325,7 @@ int main(void) {
     uint64_t sleep0 = atomic_load(&g_wait.sleeps);
     uint32_t yield_count = 0u, zero_run = 0u, max_zero_run = 0u;
     uint64_t now = 1000u;
-    for (int i = 0; i < 10; ++i) {
+    for (int i = 0; i < 80; ++i) {
         uint64_t t = fx_worker_wait_ticket(&g_wait);
         int y = fx_resident_step(r, now, 33u, 0, fx_platform_pulse, fx_native_scene_poll, on_fault_noop);
         if (y) {
@@ -345,9 +345,10 @@ int main(void) {
             now += 1u;
         }
     }
-    assert(yield_count == 1u);
-    assert((atomic_load(&g_wait.signals) - sig0) <= 1u);
-    assert(atomic_load(&g_wait.sleeps) - sleep0 >= 8u);
+    /* Across 80 ms at period_ms=33, pulse fires at t=1000,1033,1066 (<=3 times, never 80). */
+    assert(yield_count >= 2u && yield_count <= 3u);
+    assert((atomic_load(&g_wait.signals) - sig0) <= yield_count);
+    assert(atomic_load(&g_wait.sleeps) - sleep0 >= 77u);
     assert(max_zero_run == 0u);
 
     /* A1: fx_platform_stop(0) FX_BUSY retry must not re-signal wake */
@@ -405,25 +406,44 @@ int main(void) {
     g_entry_mode = 2;
     make_pkg(6u, &dm); g_platform.module_identity[0] = 6u;
     atomic_store(&g_dev_stop_rc, FX_IO);
+    atomic_store(&g_notify_calls, 0u);
     FxResident *r6 = NULL;
     assert(fx_resident_start(&r6, &g_platform, &dm, 6u, 1u, &g_io, g_host) == FX_OK);
     fx_resident_request_stop(r6, 1u);
     FxResult p6_1 = fx_resident_poll(r6);
     FxResult p6_2 = fx_resident_poll(r6);
     assert(p6_1 != FX_OK && p6_1 == p6_2 && p6_2 == fx_resident_error(r6));
+    assert(atomic_load(&g_notify_calls) == 1u);
     atomic_store(&g_dev_stop_rc, FX_OK);
 
-    /* A2-(3) quiesced variant: owner==QUIESCED + stop==1 + notify==FX_IO -> exact FX_IO on both polls */
+    /* A2-(3) quiesced variant + F-03: owner==QUIESCED + stop==1 + notify==FX_IO must
+     * escalate to stop==2 (FX_BUSY on poll 1), deliver real notify(PANIC) on poll 2,
+     * and return exact preserved FX_IO on poll 2 and 3. */
     g_entry_mode = 0;
     make_pkg(9u, &dm); g_platform.module_identity[0] = 9u;
     atomic_store(&g_notify_rc, FX_IO);
+    atomic_store(&g_notify_calls, 0u);
     FxResident *r6q = NULL;
     assert(fx_resident_start(&r6q, &g_platform, &dm, 9u, 1u, &g_io, g_host) == FX_OK);
     assert(fx_platform_stop(fx_resident_owner(r6q), 0u) == FX_OK);
     fx_resident_request_stop(r6q, 0u);
+    assert(fx_resident_poll(r6q) == FX_BUSY);
+    assert(fx_resident_phase(r6q) == FX_RESIDENT_FAULT && fx_resident_error(r6q) == FX_IO);
+    assert(atomic_load(&g_notify_calls) == 1u);
     assert(fx_resident_poll(r6q) == FX_IO);
+    assert(atomic_load(&g_notify_calls) == 2u);
     assert(fx_resident_poll(r6q) == FX_IO && fx_resident_error(r6q) == FX_IO);
+    assert(atomic_load(&g_notify_calls) == 2u);
     atomic_store(&g_notify_rc, FX_OK);
+
+    /* F-05: owner.phase==FX_OWNER_FAULT with first_error==0 transiently must NOT poison r->error with FX_STATE. */
+    make_pkg(10u, &dm); g_platform.module_identity[0] = 10u;
+    FxResident *r_f05 = NULL;
+    assert(fx_resident_start(&r_f05, &g_platform, &dm, 10u, 1u, &g_io, g_host) == FX_OK);
+    atomic_store_explicit(&fx_resident_owner(r_f05)->phase, FX_OWNER_FAULT, memory_order_release);
+    assert(fx_resident_poll(r_f05) == FX_OK && fx_resident_error(r_f05) == FX_OK);
+    atomic_store_explicit(&fx_resident_owner(r_f05)->first_error, (uint32_t)FX_IO, memory_order_release);
+    assert(fx_resident_poll(r_f05) == FX_IO && fx_resident_error(r_f05) == FX_IO);
 
     /* B1: fx_resident_step() cleans up scene attachment and layer slot after PANIC */
     fx_native_scene_layers_reset();

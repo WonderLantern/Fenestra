@@ -758,7 +758,6 @@ static void worker(void *argument) {
                (!ext_pulse_valid || loop_now<last_ext_pulse || loop_now-last_ext_pulse>=ext_period)) {
                 last_ext_pulse=loop_now;ext_pulse_valid=1;
                 fx_extensions_pulse(owner,loop_now);
-                loop_yield=1;
             }
         }
         int shutting_now=atomic_load_explicit(&d->stopping,memory_order_acquire)!=0u || fx_c110_demo_phase(d)==PANICKED;
@@ -830,7 +829,12 @@ static void worker(void *argument) {
             int children_stopped=!residents_pending;
             for(uint32_t i=0;i<atomic_load_explicit(&d->child_count,memory_order_acquire);++i)
                 if(d->residents && d->residents[i]){
-                    uint32_t rph=fx_resident_phase(d->residents[i]);
+                    FxResident *res=d->residents[i];
+                    if(!shutting_now) {
+                        fx_resident_request_stop(res,0u);
+                        if(fx_resident_poll(res)==FX_BUSY)children_stopped=0;
+                    }
+                    uint32_t rph=fx_resident_phase(res);
                     if(rph!=FX_RESIDENT_STOPPED && rph!=FX_RESIDENT_FAULT)children_stopped=0;
                 }
                 else if(d->children && !fx_c110_demo_shutdown(atomic_load_explicit(&d->children[i],memory_order_acquire)))children_stopped=0;

@@ -309,7 +309,7 @@ uint32_t fx_linux_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t
             if(s->nonce==nonce && !atomic_load((_Atomic uint32_t *)(s->shared+72))){*n=0;return FX_PTP_OK;}
             /* Never recycle memory while a former Linux process may map it. */
             reclaim_stage_if_quiesced(s);
-            if(!fx_linux_quiesced())return FX_PTP_BUSY;
+            if(__atomic_load_n(&s->stage_raw,__ATOMIC_SEQ_CST) || !fx_linux_quiesced())return FX_PTP_BUSY;
         } else {
             /* A failed native span remains owned, but never gets replaced by
              * another allocation while its original ownership is uncertain. */

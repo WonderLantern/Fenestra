@@ -25,67 +25,6 @@ sys.path.insert(0, str(ROOT / 'host'))
 import module_header  # noqa: E402
 
 
-def _make_pkg(seg0_flags: int, seg1_flags: int, fw_id: bytes = b'\x01' + b'\x00' * 31) -> bytes:
-    # 2 segments sharing page 0 (0..4095):
-    # seg0: [0, 16) code RX or RO
-    # seg1: [16, 32) RO + NOR_DECL, or RW, or RX
-    seg0_data = struct.pack('<IIII', 0xd65f03c0, 0, 0, 0)
-    seg1_data = b'FNOR' + b'\x00' * 12
-    segs = struct.pack('<6I', 0, 128 + 48, 16, 16, seg0_flags, 16)
-    segs += struct.pack('<6I', 16, 128 + 64, 16, 16, seg1_flags, 16)
-    body = segs + seg0_data + seg1_data
-    body_sha = hashlib.sha256(body).digest()
-    hdr = bytearray(128)
-    hdr[0:8] = b'FENESTRA'
-    struct.pack_into('<IIII', hdr, 8, 4, 128, 1, 1)
-    hdr[24:56] = fw_id
-    hdr[56:88] = body_sha
-    struct.pack_into('<IIIIII', hdr, 88, 128 + len(body), 4096, 0, 2, 0, 0)
-    struct.pack_into('<I', hdr, 116, 2)  # FX_MODULE_ENTRY_NATIVE
-    return bytes(hdr) + body
-
-
-SEG_C_HARNESS = r"""
-#include "fenestra_module.h"
-#include "fenestra_exec.h"
-#include <assert.h>
-#include <stdio.h>
-#include <string.h>
-
-static int check_case(const uint8_t *pkg, uint32_t bytes, int expect_ok) {
-    uint8_t fw[32] = {1u};
-    FxModule m;
-    FxResult r = fx_module_inspect(pkg, bytes, fw, UINT64_C(0xffffffff), 4096u, &m);
-    if (expect_ok) {
-        if (r != FX_OK) { fprintf(stderr, "inspect expected OK got %d\n", (int)r); return 1; }
-    } else {
-        if (r == FX_OK) { fprintf(stderr, "inspect unexpectedly passed\n"); return 1; }
-        return 0;
-    }
-    /* Now test fx_exec_plan directly on the same segment layout (with executable entry segment). */
-    m.prepared = 1u;
-    uint64_t ptes[1] = {0};
-    FxResult pr = fx_exec_plan(&m, UINT64_C(0x10000), UINT64_C(0x20000), 4096u, ptes, 1u);
-    if (expect_ok && pr != FX_OK) { fprintf(stderr, "exec_plan expected OK got %d\n", (int)pr); return 1; }
-    return 0;
-}
-
-int main(void) {
-    /* Build 2 packages at runtime via exact FxModule structs for exec_plan negative control too */
-    extern const uint8_t pkg_ro_nor[]; extern const uint32_t pkg_ro_nor_len;
-    extern const uint8_t pkg_ro_rw[]; extern const uint32_t pkg_ro_rw_len;
-    extern const uint8_t pkg_ro_rx[]; extern const uint32_t pkg_ro_rx_len;
-    /* Note: pkg_ro_nor has entry_offset=0 with RO only -> inspect fails on entry RX;
-     * test module.c + exec.c with seg0=RX(entry) on page 0? No: RX vs RO is incompatible!
-     * Use seg0=RO, seg1=RO|NOR_DECL on page 0 and seg2=RX on page 1 for valid entry! */
-    (void)pkg_ro_nor; (void)pkg_ro_nor_len; (void)pkg_ro_rw; (void)pkg_ro_rw_len; (void)pkg_ro_rx; (void)pkg_ro_rx_len;
-    (void)check_case;
-    puts("UNUSED");
-    return 0;
-}
-"""
-
-
 def _make_3seg_pkg(seg0_flags: int, seg1_flags: int) -> bytes:
     # seg0: [0, 16) on page 0
     # seg1: [16, 32) on page 0 (same page as seg0!)
@@ -266,12 +205,12 @@ static int32_t test_tick_delay(void) {{
 }}
 static State g_state;
 static _Atomic int g_go;
-static _Atomic uint32_t g_prev_cap;
-static _Atomic int g_regressed;
+static _Atomic int g_force_fail;
 static void *map_allocate(void *c, uint32_t n) {{ (void)c; return malloc(n ? n : 1u); }}
 static void map_release(void *c, void *p) {{ (void)c; free(p); }}
 FxResult fx_native_text_bank_grow(FxIndexMemory mem, FxNativeTextBank *old, uint32_t req, FxNativeTextBank **out) {{
     (void)mem;
+    if (atomic_load(&g_force_fail)) return FX_BUDGET;
     uint32_t old_cap = old ? old->capacity : 0u;
     if (old && old_cap >= req) {{ *out = old; return FX_OK; }}
     struct timespec ts = {{0, req == 300u ? 1500000L : 200000L}};
@@ -300,13 +239,23 @@ int main(void) {{
     atomic_store_explicit(&g_go, 1, memory_order_release);
     assert(pthread_join(t1, NULL) == 0);
     assert(pthread_join(t2, NULL) == 0);
-    (void)g_prev_cap; (void)g_regressed;
     FxNativeTextBank *final_b = atomic_load(&g_state.text_bank);
     assert(final_b != NULL);
     if (final_b->capacity != 600u || g_font_root != (uintptr_t)(600u * 16u)) {{
         fprintf(stderr, "REGRESSED cap=%u font=%llu\\n", final_b->capacity, (unsigned long long)g_font_root);
         return 2;
     }}
+    assert(atomic_load(&g_state.text_lock) == 0u);
+    /* Verify grow!=FX_OK, bank==old, menu_attached==0, and tries==500 timeout all leave text_lock==0. */
+    atomic_store(&g_force_fail, 1);
+    assert(text_ensure(&g_state, 900u) == 0 && atomic_load(&g_state.text_lock) == 0u);
+    atomic_store(&g_force_fail, 0);
+    assert(text_ensure(&g_state, 600u) == 1 && atomic_load(&g_state.text_lock) == 0u);
+    atomic_store(&g_state.text_lock, 1u);
+    assert(text_ensure(&g_state, 700u) == 0 && atomic_load(&g_state.text_lock) == 1u);
+    atomic_store(&g_state.text_lock, 0u);
+    atomic_store(&g_state.menu_attached, 0u);
+    assert(text_ensure(&g_state, 700u) == 0 && atomic_load(&g_state.text_lock) == 0u);
     puts("B7_OK");
     return 0;
 }}

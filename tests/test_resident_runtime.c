@@ -199,6 +199,7 @@ int main(void) {
         assert(fx_resident_start(&r, &platform, &discovered, 1u, 4u, &io, host) == FX_OK);
         fx_resident_request_stop(r, 1u);
         assert(fx_resident_poll(r) == FX_BUSY && notifications == 1u);
+        assert(fx_resident_phase(r) != FX_RESIDENT_FAULT || fx_resident_error(r) != FX_OK);
         assert(fx_resident_poll(r) == FX_STATE && fx_resident_phase(r) == FX_RESIDENT_FAULT &&
                fx_resident_error(r) == FX_STATE && notifications == 2u);
         r = 0;

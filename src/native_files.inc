@@ -1,5 +1,6 @@
 /* Normal original card functions only. Allows subdirectories under <boot>:\FENESTRA\
- * as well as explicit <boot>:/, A:/, or B:/ card paths up to 256-byte UTF-8 (SL-14)
+ * as well as explicit <boot>:/, A:/, or B:/ card paths up to 255 bytes (ASCII and
+ * Latin-1 U+0080..U+00FF transcoded to 1 byte for narrow PrFILE2; >U+00FF rejected)
  * while blocking ".." traversal, control characters, wildcards, and non-card volumes. */
 static int card_path_reserved(const char *seg, uint32_t seg_len) {
     uint32_t stem = 0u;

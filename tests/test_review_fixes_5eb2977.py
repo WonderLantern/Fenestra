@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / 'host'))
 import ptp_linux  # noqa: E402
 import ptp_observe  # noqa: E402
 import ptp_wpd  # noqa: E402
-from _native_runner import default_tmp_root, run_cmd, to_runner_path, tool_available, tsan_available, tsan_exec_prefix
+from _native_runner import default_tmp_root, ensure_tsan_ready, run_cmd, to_runner_path, tool_available, tsan_available, tsan_exec_prefix
 from platform_profiles import PROFILES  # noqa: E402
 
 TMP_ROOT = default_tmp_root()
@@ -572,8 +572,7 @@ int main(void) {
             body = body.replace('__asm__ volatile("dmb ish":::"memory");', 'atomic_thread_fence(memory_order_release);')
             body = body.replace('FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(1u)', 'usleep(1000)')
             # Run on GCC with pthread + TSan to verify no double invocation or early FX_OK.
-            if not tsan_available():
-                self.skipTest('gcc + libtsan.so runner unavailable')
+            ensure_tsan_ready(self)
             code = f"""
 #define _DEFAULT_SOURCE
 #include "fenestra.h"
