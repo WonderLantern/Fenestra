@@ -570,7 +570,7 @@ int main(void) {
         _compile_and_run_c(self, [], code_2g)
 
     def test_sl03_safe_format_255_lfn_latin1_utf8_and_deep_tree(self):
-        """SL-03: Safe Format deletes 200-char LFN, Latin-1 exFAT, UTF-8 CJK+emoji, 20-level deep tree; preserves FENESTRA."""
+        """SL-03: Safe Format deletes 200-char LFN, Latin-1 exFAT, 20-level deep tree; fails closed on >0xFF CJK/emoji; preserves FENESTRA."""
         code = r'''
 #include "fenestra_safe_format.h"
 #include <assert.h>
@@ -745,11 +745,7 @@ int main(void) {
     uint16_t lat_lfn[8] = { 'c', 'a', 'f', 0x00e9u, '.', 'N', 'E', 'F' };
     add_node("A:\\DCIM\\caf\xe9.NEF", "", lat_lfn, 8u, 0x20u);
 
-    /* 3. UTF-8 CJK + emoji surrogate pair ("\xe7\x85\xa7_\xf0\x9f\x93\xb7.NEF"). */
-    uint16_t utf_lfn[8] = { 0x7167u, '_', 0xd83du, 0xdcf7u, '.', 'N', 'E', 'F' };
-    add_node("A:\\DCIM\\\xe7\x85\xa7_\xf0\x9f\x93\xb7.NEF", "", utf_lfn, 8u, 0x20u);
-
-    /* 4. 20-level deep nested tree under A:\DCIM\d01\...\d20\IMG.NEF */
+    /* 3. 20-level deep nested tree under A:\DCIM\d01\...\d20\IMG.NEF */
     char cur[FX_SAFE_FORMAT_PATH_MAX] = "A:\\DCIM";
     for (uint32_t d = 1u; d <= 20u; ++d) {
         size_t len = strlen(cur);
@@ -768,13 +764,22 @@ int main(void) {
     uint32_t status = 123u;
     assert(fx_safe_format_handle(&io, "A:", &status) == 1);
     assert(status == 0u);
-    assert(g_unlinked == 4u);
+    assert(g_unlinked == 3u);
     assert(g_rmdirs == 20u);
     /* FENESTRA + BOOT.BIN + SAPPLED.BIN + DCIM root itself remain intact. */
     assert(g_nodes[0].alive && g_nodes[1].alive && g_nodes[2].alive && g_nodes[3].alive);
     for (uint32_t i = 4u; i < g_node_count; ++i) assert(!g_nodes[i].alive);
 
-    /* Negative 1: unpaired UTF-16 high surrogate fails closed with non-zero status and is not deleted. */
+    /* Negative 1: >0xFF CJK / emoji surrogate pair fails closed on narrow PrFILE2 API. */
+    uint16_t utf_lfn[8] = { 0x7167u, '_', 0xd83du, 0xdcf7u, '.', 'N', 'E', 'F' };
+    add_node("A:\\DCIM\\\xe7\x85\xa7_\xf0\x9f\x93\xb7.NEF", "", utf_lfn, 8u, 0x20u);
+    status = 0u;
+    assert(fx_safe_format_handle(&io, "A:", &status) == 1);
+    assert(status == FX_SAFE_FORMAT_ERROR);
+    assert(g_nodes[g_node_count - 1u].alive);
+    g_nodes[g_node_count - 1u].alive = 0;
+
+    /* Negative 2: unpaired UTF-16 high surrogate fails closed with non-zero status and is not deleted. */
     uint16_t bad_surr[4] = { 0xd83du, 'a', '.', 'x' };
     add_node("A:\\DCIM\\bad_surr", "", bad_surr, 4u, 0x20u);
     status = 0u;

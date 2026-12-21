@@ -123,8 +123,8 @@
     },
     {
       "path": "docs/validation.md",
-      "bytes": 18444,
-      "sha256": "91f1b572219ec609e0d1372536d3ce1a43e45ee630356e8b0d64197f45d93309"
+      "bytes": 20117,
+      "sha256": "3a27cde4698e9d98824cd1c6bf357487c5f097f2c283324908c52c45aa32670f"
     },
     {
       "path": "emulation/c110_menu.ld",
@@ -1308,8 +1308,8 @@
     },
     {
       "path": "src/card_safe_format.c",
-      "bytes": 18787,
-      "sha256": "9e046a56cbff55d485858371e2b6d5e26d941ec7ca1280d313855c018e0dbc71"
+      "bytes": 17051,
+      "sha256": "d7357618746dd43e8e8635eb13199c859373e81e94613573f767b9e0d5c3deb6"
     },
     {
       "path": "src/core_port.c",
@@ -1433,8 +1433,8 @@
     },
     {
       "path": "src/native_files.inc",
-      "bytes": 15237,
-      "sha256": "c1e257c7ea8b097ea27068e6dcf7fd61ad9d33aaea876e98493a31930a09655e"
+      "bytes": 15051,
+      "sha256": "14a27745511091e33ff30b6845e7eea0a7703d740562aaf5e0f3783fc18361b9"
     },
     {
       "path": "src/native_font.c",
@@ -2453,8 +2453,8 @@
     },
     {
       "path": "tests/test_pre_v10_freeze_audit.py",
-      "bytes": 56889,
-      "sha256": "f5ff02a84049bb1539ff4d645a2b85656cc7d20e94a217aea26c16d971a747f1"
+      "bytes": 56966,
+      "sha256": "fbbf854eb502c25654374af50e91aca0f8c64187da575fd452b95cea66212d72"
     },
     {
       "path": "tests/test_ptp.c",
@@ -2508,8 +2508,8 @@
     },
     {
       "path": "tests/test_review_fixes_1f4ef6a.py",
-      "bytes": 27057,
-      "sha256": "97dd1af951040dc16a71c65afc331eb3f7d76db220730942225fa09671c169cc"
+      "bytes": 27785,
+      "sha256": "3ada7420f63c3cde8447a66318fc588b4b829e064c1bc60a1e8854976d1239b8"
     },
     {
       "path": "tests/test_review_fixes_5eb2977.py",
@@ -2518,8 +2518,8 @@
     },
     {
       "path": "tests/test_review_fixes_5f5e81b.py",
-      "bytes": 16248,
-      "sha256": "7b2c705ba1bfad53cd18ec371eba2e34a0225ac4db90dbc97d626362322ebd22"
+      "bytes": 16272,
+      "sha256": "1e52d1eb0ca183c095e135b98c225617f124c0ff276a4dee60e88a8b31881414"
     },
     {
       "path": "tests/test_review_fixes_7f7f183.py",
@@ -2528,8 +2528,8 @@
     },
     {
       "path": "tests/test_review_fixes_b4870e7.py",
-      "bytes": 115691,
-      "sha256": "2823df25deb80ec02bdbe0dd00d11d53032d5ecb6a6be18d5118170b889c87cc"
+      "bytes": 116280,
+      "sha256": "53fe03c3f3c0d8120ce9371a7f950db78c0a41db5697fd24c829b6c6f30745b6"
     },
     {
       "path": "tests/test_review_fixes_e033e54.py",
@@ -2558,8 +2558,8 @@
     },
     {
       "path": "tests/test_wave1_soft_limits.py",
-      "bytes": 61063,
-      "sha256": "291f5e6599bac7c4a3c25f749162065157f2d47aad33457072c6450a1147802f"
+      "bytes": 61294,
+      "sha256": "a026da693f9d396f319ace77d4274b0d4a825ab2627a2c7b1cd84ad406496fe3"
     },
     {
       "path": "tests/test_wsl_sanitizers.py",

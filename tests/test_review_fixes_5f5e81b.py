@@ -55,7 +55,7 @@ class ReviewFixes5f5e81bTests(unittest.TestCase):
         # M-08: text_ensure() emits dmb ish BEFORE publishing FONT_MAP_ROOT/TEXT_ATTR_ROOT.
         for port in ('zr_c110', 'z9_c532', 'z63_c201'):
             txt = (ROOT / f'src/platform/{port}/menu.c').read_text(encoding='utf-8')
-            m = re.search(r'static int text_ensure\(.*?return 1;\s*\}', txt, re.S)
+            m = re.search(r'static int text_ensure\(State \*s,uint32_t required\)\s*\{.*?\n\}', txt, re.S)
             self.assertIsNotNone(m, port)
             body = m.group(0)
             self.assertLess(body.index('dmb ish'), body.index('FX_PORT_FONT_MAP_ROOT'), port)

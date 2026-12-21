@@ -71,21 +71,17 @@ static int card_path_n(char out[280], const char *name, uint32_t name_cap) {
             out[dst++] = (char)c;
             ++i;
         } else {
-            uint32_t cp = c, extra = 0u, min_cp = 0u;
-            if (c >= 0xc2u && c < 0xe0u) { cp &= 31u; extra = 1u; min_cp = 128u; }
-            else if (c >= 0xe0u && c < 0xf0u) { cp &= 15u; extra = 2u; min_cp = 2048u; }
-            else if (c >= 0xf0u && c < 0xf5u) { cp &= 7u; extra = 3u; min_cp = 65536u; }
-            else return 0;
-            if (extra >= len - i || dst + 1u + extra > 279u) return 0;
-            out[dst++] = (char)c;
-            ++i;
-            for (uint32_t j = 0u; j < extra; ++j) {
-                unsigned char b = (unsigned char)name[i++];
-                if ((b & 0xc0u) != 0x80u) return 0;
-                cp = (cp << 6) | (b & 0x3fu);
-                out[dst++] = (char)b;
-            }
-            if (cp < min_cp || cp > 0x10ffffu || (cp >= 0xd800u && cp <= 0xdfffu)) return 0;
+            /* Narrow PrFILE2 path API zero-extends 0x80..0xFF as Latin-1:
+             * transcode valid 2-byte UTF-8 for U+0080..U+00FF to one byte and
+             * fail closed on any codepoint > U+00FF or malformed UTF-8. */
+            if (c != 0xc2u && c != 0xc3u) return 0;
+            if (1u >= len - i || dst >= 279u) return 0;
+            unsigned char b = (unsigned char)name[i + 1u];
+            if ((b & 0xc0u) != 0x80u) return 0;
+            uint32_t cp = ((uint32_t)(c & 0x1fu) << 6) | (uint32_t)(b & 0x3fu);
+            if (cp < 0x80u || cp > 0xffu) return 0;
+            out[dst++] = (char)cp;
+            i += 2u;
         }
     }
     uint32_t last_len = len - seg_start;

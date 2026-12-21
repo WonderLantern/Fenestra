@@ -94,67 +94,27 @@ static int extract_entry_name(const uint8_t raw[0x220], char out[FX_SAFE_FORMAT_
         }
     }
     /* 2. Decode UTF-16LE LFN (up to 255 code units at raw[14..524)).
-     * On Nikon PrFILE2 (SL-03 disassembly), narrow unlink/rmdir zero-extend
+     * On Nikon PrFILE2 (SL-03 disassembly, narrow API), unlink/rmdir zero-extend
      * bytes 0x80..0xFF as Latin-1 (U+0080..U+00FF); emit single-byte Latin-1
-     * when all code units <= 0xFF so accented exFAT names match stock PrFILE2,
-     * and valid UTF-8 when any code unit > 0xFF (for UTF-8 filesystems). */
+     * when all code units <= 0xFF and fail closed (return 0) on any > 0xFF code
+     * unit (including CJK/emoji/surrogates) until a wide PrFILE2 API is bound. */
     size_t u16_len = 0u;
-    int all_latin1 = 1;
     while (u16_len < 255u) {
         uint16_t ch = (uint16_t)((uint16_t)raw[14u + u16_len * 2u] |
                                  ((uint16_t)raw[15u + u16_len * 2u] << 8u));
         if (!ch) break;
-        if (ch < 0x20u || ch == 0x7fu || ch == '\\' || ch == '/') return 0;
-        if (ch > 0xffu) all_latin1 = 0;
+        if (ch < 0x20u || ch == 0x7fu || ch == '\\' || ch == '/' || ch > 0xffu) return 0;
         ++u16_len;
     }
     if (!u16_len) return 0;
     uint16_t tail = (uint16_t)((uint16_t)raw[14u + u16_len * 2u] |
                                ((uint16_t)raw[15u + u16_len * 2u] << 8u));
     if (tail != 0u) return 0;
-    if (all_latin1) {
-        for (size_t i = 0u; i < u16_len; ++i) {
-            out[i] = (char)raw[14u + i * 2u];
-        }
-        out[u16_len] = '\0';
-        return 1;
-    }
-    size_t pos = 0u;
     for (size_t i = 0u; i < u16_len; ++i) {
-        uint32_t cp = (uint32_t)((uint16_t)raw[14u + i * 2u] |
-                                 ((uint16_t)raw[15u + i * 2u] << 8u));
-        if (cp >= 0xd800u && cp <= 0xdbffu) {
-            if (i + 1u >= u16_len) return 0;
-            uint32_t lo = (uint32_t)((uint16_t)raw[14u + (i + 1u) * 2u] |
-                                     ((uint16_t)raw[15u + (i + 1u) * 2u] << 8u));
-            if (lo < 0xdc00u || lo > 0xdfffu) return 0;
-            cp = 0x10000u + (((cp - 0xd800u) << 10u) | (lo - 0xdc00u));
-            ++i;
-        } else if (cp >= 0xdc00u && cp <= 0xdfffu) {
-            return 0;
-        }
-        if (cp < 0x80u) {
-            if (pos + 1u >= FX_SAFE_FORMAT_NAME_MAX) return 0;
-            out[pos++] = (char)cp;
-        } else if (cp < 0x800u) {
-            if (pos + 2u >= FX_SAFE_FORMAT_NAME_MAX) return 0;
-            out[pos++] = (char)(0xc0u | (cp >> 6u));
-            out[pos++] = (char)(0x80u | (cp & 0x3fu));
-        } else if (cp < 0x10000u) {
-            if (pos + 3u >= FX_SAFE_FORMAT_NAME_MAX) return 0;
-            out[pos++] = (char)(0xe0u | (cp >> 12u));
-            out[pos++] = (char)(0x80u | ((cp >> 6u) & 0x3fu));
-            out[pos++] = (char)(0x80u | (cp & 0x3fu));
-        } else {
-            if (pos + 4u >= FX_SAFE_FORMAT_NAME_MAX) return 0;
-            out[pos++] = (char)(0xf0u | (cp >> 18u));
-            out[pos++] = (char)(0x80u | ((cp >> 12u) & 0x3fu));
-            out[pos++] = (char)(0x80u | ((cp >> 6u) & 0x3fu));
-            out[pos++] = (char)(0x80u | (cp & 0x3fu));
-        }
+        out[i] = (char)raw[14u + i * 2u];
     }
-    out[pos] = '\0';
-    return pos > 0u;
+    out[u16_len] = '\0';
+    return 1;
 }
 
 static int join_path(char out[FX_SAFE_FORMAT_PATH_MAX], const char *dir, const char *name) {

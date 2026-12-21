@@ -1801,6 +1801,13 @@ int main(void) {{
     assert(card_path_n(out, "com1.txt", 64u) == 0);
     assert(card_path_n(out, "NUL/x.bin", 64u) == 0);
     assert(card_path_n(out, "a/../b.txt", 64u) == 0);
+    /* Narrow PrFILE2 Latin-1 transcoding (U+0080..U+00FF -> 1 byte) and >0xFF fail-closed. */
+    assert(card_path_n(out, "caf\\xc3\\xa9.txt", 64u) == 1 && strcmp(out, "A:\\\\FENESTRA\\\\caf\\xe9.txt") == 0);
+    assert(card_path_n(out, "lo\\xc2\\x80hi\\xc3\\xbf.bin", 64u) == 1 && strcmp(out, "A:\\\\FENESTRA\\\\lo\\x80hi\\xff.bin") == 0);
+    assert(card_path_n(out, "\\xc4\\x80.txt", 64u) == 0);
+    assert(card_path_n(out, "\\xe4\\xb8\\xad.txt", 64u) == 0);
+    assert(card_path_n(out, "\\xf0\\x9f\\x93\\xb7.txt", 64u) == 0);
+    assert(card_path_n(out, "\\xc0\\xaf.txt", 64u) == 0);
     puts("CPN_PASS");
     return 0;
 }}

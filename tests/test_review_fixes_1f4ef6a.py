@@ -436,10 +436,10 @@ int main(void) {
 #include <stdlib.h>
 #include <string.h>
 #include "fenestra_safe_format.h"
-static int g_step = 0, g_unlinked = 0, g_setattr_calls = 0;
+static int g_step = 0, g_unlinked = 0, g_setattr_calls = 0, g_inject_cjk = 0;
 static uint32_t g_setattr_vals[8];
-static char g_names[80][64];
-static int g_deleted[80];
+static char g_names[200][64];
+static int g_deleted[200];
 static int m_enabled(void) { return 1; }
 static void *m_alloc(uint32_t n, uint32_t f) {
     (void)f;
@@ -456,10 +456,16 @@ static uint32_t m_dir_open(const char *p, int32_t *fd) {
 static void write_u16_name(uint8_t raw[0x220], const char *ascii, uint8_t attr) {
     memset(raw, 0, 0x220);
     raw[0x20e] = attr;
-    /* Populate CJK-prefix + unique ASCII suffix via UTF-16LE LFN (raw[0]==0). */
+    /* Populate long ASCII/Latin-1 LFN (220 code units) + unique ASCII suffix (raw[0]==0). */
     size_t pos = 0u;
-    for (int i = 0; i < 180; ++i) { /* 180 * 3 = 540 UTF-8 bytes per filename! */
-        raw[14u + pos * 2u] = 0x2du; raw[15u + pos * 2u] = 0x4eu; /* U+4E2D '中' */
+    if (g_inject_cjk) {
+        raw[14u] = 0x2du; raw[15u] = 0x4eu; /* U+4E2D '中' (> 0xFF -> must fail closed) */
+        raw[16u] = 0x00u; raw[17u] = 0x00u;
+        return;
+    }
+    for (int i = 0; i < 219; ++i) {
+        uint8_t ch = (i == 0) ? 0xe9u : (uint8_t)('a' + (i % 26)); /* U+00E9 + ASCII */
+        raw[14u + pos * 2u] = ch; raw[15u + pos * 2u] = 0u;
         ++pos;
     }
     for (size_t i = 0u; ascii[i]; ++i) {
@@ -469,7 +475,13 @@ static void write_u16_name(uint8_t raw[0x220], const char *ascii, uint8_t attr) 
 }
 static uint32_t m_dir_next(int32_t fd, void *entry) {
     if (fd != 2) return FX_SAFE_FORMAT_DIR_END;
-    while (g_step < 80) {
+    if (g_inject_cjk) {
+        if (g_step > 0) return FX_SAFE_FORMAT_DIR_END;
+        ++g_step;
+        write_u16_name(entry, "", 0x20u);
+        return 0u;
+    }
+    while (g_step < 200) {
         int idx = g_step++;
         if (g_deleted[idx]) continue;
         write_u16_name(entry, g_names[idx], idx == 0 ? 0x27u : 0x20u); /* 0x27 = RO|HIDDEN|SYS|ARCHIVE */
@@ -479,7 +491,7 @@ static uint32_t m_dir_next(int32_t fd, void *entry) {
 }
 static uint32_t m_dir_close(int32_t fd) { (void)fd; return 0u; }
 static uint32_t m_unlink(const char *p) {
-    for (int i = 0; i < 80; ++i) {
+    for (int i = 0; i < 200; ++i) {
         if (strstr(p, g_names[i])) { g_deleted[i] = 1; ++g_unlinked; return 0u; }
     }
     return FX_SAFE_FORMAT_ERROR;
@@ -493,19 +505,24 @@ static uint32_t m_setattr(const char *p, uint32_t a) {
     return 0u;
 }
 int main(void) {
-    for (int i = 0; i < 80; ++i) {
-        g_names[i][0] = 'F';
-        g_names[i][1] = (char)('0' + (i / 10));
+    for (int i = 0; i < 200; ++i) {
+        g_names[i][0] = (char)('A' + (i / 100));
+        g_names[i][1] = (char)('0' + ((i / 10) % 10));
         g_names[i][2] = (char)('0' + (i % 10));
         g_names[i][3] = '\0';
     }
     static const char *const dirs[] = { "A:\\DCIM" };
     FxSafeFormatIO io = { m_enabled, m_alloc, m_free, m_dir_open, m_dir_next, m_dir_close,
                           m_unlink, m_rmdir, m_mkdir, m_setattr, dirs, 1u, 'A' };
-    uint32_t st = 1u;
+    /* Narrow PrFILE2 contract: >0xFF (U+4E2D) fails closed with 0 unlinks. */
+    uint32_t st = 0u;
+    g_inject_cjk = 1; g_step = 0; g_unlinked = 0;
+    assert(fx_safe_format_handle(&io, "A:", &st) == 1 && st == FX_SAFE_FORMAT_ERROR);
+    assert(g_unlinked == 0);
+    /* 200 * 223 B = 44.6 KiB > 32 KiB name_pool: spans multiple packed batches cleanly! */
+    g_inject_cjk = 0; g_step = 0; g_unlinked = 0; st = 1u;
     assert(fx_safe_format_handle(&io, "A:", &st) == 1 && st == 0u);
-    /* 80 * ~544 B = ~43.5 KiB > 32 KiB name_pool: spans multiple packed batches cleanly! */
-    assert(g_unlinked == 80);
+    assert(g_unlinked == 200);
     /* Clears ONLY read-only bit 0x01, preserving HIDDEN|SYSTEM|ARCHIVE (0x26). */
     assert(g_setattr_calls == 1 && g_setattr_vals[0] == 0x26u);
     return 0;

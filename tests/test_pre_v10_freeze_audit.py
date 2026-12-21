@@ -294,7 +294,8 @@ int main(void) {
     assert(atomic_load(&g_rtos.phase) == FX_RTOS_QUEUED);
     atomic_store(&g_ptp.enabled, 0u);
     fx_rtos_worker_step(&g_rtos);
-    assert(atomic_load(&g_rtos.phase) == FX_RTOS_REVOKED && atomic_load(&g_rtos.closed) == 1u);
+    assert(atomic_load(&g_rtos.phase) == FX_RTOS_REVOKED && atomic_load(&g_rtos.closed) == 0u &&
+           atomic_load(&g_rtos.rejected) == 1u && fx_rtos_quiesced() == 1);
     return 0;
 }
 """
