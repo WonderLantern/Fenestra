@@ -659,6 +659,7 @@ int main(void) {
         in[19u] = 0x88u;
         fx_ptp_put32(in + 20u, 300000u);
         fx_ptp_put32(in + 24u, 256u);
+        on = sizeof(out);
         assert(fx_sensor_trace_request(st, &io, in, 36u, out, &on) == FX_PTP_OK);
         uint64_t cid = fx_ptp_get64(out + 16u);
         if (j == 139u) {
@@ -683,9 +684,11 @@ int main(void) {
         }
         fx_ptp_put32(in, FX_ST_STOP);
         fx_ptp_put64(in + 4u, cid); fx_ptp_put64(in + 12u, io.boot); fx_ptp_put64(in + 20u, io.activation);
+        on = sizeof(out);
         assert(fx_sensor_trace_request(st, &io, in, 28u, out, &on) == FX_PTP_OK);
         fx_sensor_trace_step(st, &io, 1);
         fx_ptp_put32(in, FX_ST_RELEASE);
+        on = sizeof(out);
         assert(fx_sensor_trace_request(st, &io, in, 28u, out, &on) == FX_PTP_OK);
     }
 
@@ -698,13 +701,16 @@ int main(void) {
         fx_ptp_put32(in + 20u, 300000u);
         fx_ptp_put32(in + 24u, 1024u);
         fx_ptp_put64(in + 36u, 1u);
+        on = sizeof(out);
         assert(fx_event_trace_request(et, &io, 0xffffffffu, in, 44u, out, &on) == FX_PTP_OK);
         uint64_t cid = fx_ptp_get64(out + 16u);
         fx_ptp_put32(in, 4u);
         fx_ptp_put64(in + 4u, cid); fx_ptp_put64(in + 12u, io.boot); fx_ptp_put64(in + 20u, io.activation);
+        on = sizeof(out);
         assert(fx_event_trace_request(et, &io, 0xffffffffu, in, 28u, out, &on) == FX_PTP_OK);
         fx_event_trace_step(et, &io, 1);
         fx_ptp_put32(in, 5u);
+        on = sizeof(out);
         assert(fx_event_trace_request(et, &io, 0xffffffffu, in, 28u, out, &on) == FX_PTP_OK);
     }
 

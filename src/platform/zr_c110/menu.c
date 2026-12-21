@@ -643,7 +643,10 @@ static FxResult start_core(void *context,uint32_t selection) {
     }
 #endif
 #ifdef FX_C110_FAULT_TEST
-    if(selection&FX_STARTUP_DEMO)fx_port_nvm_guard_latch();
+    if(selection&FX_STARTUP_DEMO) {
+        int nvm_rc=fx_port_nvm_guard_latch();
+        if(nvm_rc!=FX_OK)return (FxResult)nvm_rc;
+    }
 #endif
     FxResult result=fx_c110_demo_start(&s->settings,&d,&s->page,&s->wonder_page,selection);
     atomic_store_explicit(&s->demo,d,memory_order_release);
@@ -793,17 +796,18 @@ int fx_c110_menu_ptp_active(void) {
     State *s=state();
     return s && !fx_c110_startup_shutting_down(&s->startup);
 }
-void fx_port_nvm_guard_latch(void) {
+int fx_port_nvm_guard_latch(void) {
     State *s=state();
-    if(!s)return;
+    if(!s)return FX_STATE;
+    if(atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire))return FX_OK;
     int rc=FX_OK;
 #ifdef FX_CARD_PORT_INPUTS
-    if(!atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire))
-        rc=fx_card_port_nvm_on_latch();
+    rc=fx_card_port_nvm_on_latch();
 #endif
-    if(rc==FX_BUSY)return;
+    if(rc!=FX_OK)return rc;
     __asm__ volatile("dmb ish":::"memory");
     atomic_store_explicit(&s->nvm_guard_latched,1u,memory_order_release);
+    return FX_OK;
 }
 int fx_port_nvm_guard_active(void) {
     State *s=state();
@@ -1482,12 +1486,8 @@ void fx_c110_menu_system_event(uint32_t event,int before) {
     }
     if(event==FX_PORT_EVT_SHUTDOWN_CANCEL) {
         State *s=state();
-        if(s && fx_c110_startup_shutting_down(&s->startup)) {
-            int completed_before_cancel=fx_c110_startup_cancel_shutdown(&s->startup);
-            atomic_store_explicit(&s->startup.shutdown_cancelled,completed_before_cancel?1u:0u,memory_order_release);
-            /* Defer GUI text refresh to startup worker to avoid Sysc->GUI_MUTEX deadlock (H-10). */
-            atomic_store_explicit(&s->startup.inspect_requested,1u,memory_order_release);
-        }
+        if(s && fx_c110_startup_shutting_down(&s->startup))
+            (void)fx_c110_startup_cancel_shutdown(&s->startup);
         return;
     }
     if(event==FX_PORT_EVT_APP_READY) {
@@ -1535,9 +1535,9 @@ void fx_c110_menu_wait_boot_ready(void) {
     (void)wait_boot_ready_status();
 #endif
 }
-const uint32_t fx_c110_startup_metadata[]={0x46584231u,1u,offsetof(State,startup),
+const uint32_t fx_c110_startup_metadata[]={0x46584231u,2u,offsetof(State,startup),
     sizeof(FxC110Startup),offsetof(FxC110Startup,phase),offsetof(FxC110Startup,desired),
-    offsetof(FxC110Startup,shutdown),offsetof(FxC110Startup,shutdown_done)};
+    offsetof(FxC110Startup,shutdown_epoch),offsetof(FxC110Startup,shutdown_done_epoch)};
 
 const uint32_t fx_c110_ptp_owner_metadata[]={0x4658504fu,1u,offsetof(State,ptp),offsetof(State,usb)};
 #ifdef FX_C110_CAPTURE_EXPERIMENT

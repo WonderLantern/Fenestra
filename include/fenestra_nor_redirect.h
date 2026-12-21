@@ -123,6 +123,7 @@ typedef struct {
     const void *bulk_context;
 } FxNorRedirectPort;
 
+typedef struct FxNorRetired FxNorRetired;
 typedef struct FxNorGlobalSpan FxNorGlobalSpan;
 typedef struct FxNorShadowPage FxNorShadowPage;
 typedef struct FxNorResourceOverride FxNorResourceOverride;
@@ -131,7 +132,7 @@ typedef struct FxNorSpanTable FxNorSpanTable;
 typedef struct {
     _Atomic(FxNorGlobalSpan *) global_spans;
     _Atomic(FxNorSpanTable *) span_table;
-    FxNorSpanTable *retired_tables;
+    FxNorRetired *retired;
     _Atomic(FxNorShadowPage *) shadow_head[FX_NOR_SHADOW_BUCKETS];
     _Atomic(FxNorResourceTable *) res_table;
     _Atomic uint32_t override_count;

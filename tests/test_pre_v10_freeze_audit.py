@@ -231,7 +231,7 @@ static FxResult io_remove(void *ctx, uint32_t kind) {
 }
 static FxResult b_activate(void *c) { (void)c; ++g_activate_calls; return FX_OK; }
 static FxResult b_health(void *c) { (void)c; return g_health_res; }
-static FxResult b_stop(void *c) { (void)c; return FX_OK; }
+static FxResult b_stop(void *c, uint32_t ep) { (void)c; (void)ep; return FX_OK; }
 static uint64_t b_token(void *c) { (void)c; return 42u; }
 
 static FxRtos g_rtos;
@@ -270,10 +270,9 @@ int main(void) {
     assert(fx_startup_arm(&svc.journal, &svc.io, 42u) == FX_OK);
     assert(svc.journal.phase == FX_STARTUP_ARMED && g_flag_present == 1);
     g_health_res = FX_OK;
-    atomic_store(&svc.cleanup_window, 1u);
-    atomic_store(&svc.shutdown, 1u);
+    uint32_t sd_ep = fx_startup_service_begin_shutdown(&svc);
     fx_startup_service_tick(&svc);
-    assert(atomic_load(&svc.shutdown_done) == 1u);
+    assert(fx_startup_service_shutdown_completed(&svc, sd_ep));
     assert(g_flag_present == 0 && g_clean_removed == 1);
 
     /* 3. RTOS revoke on DONE job must NOT poison s->closed; op=5 rejects when ptp->enabled == 0 (P1-24). */
@@ -302,7 +301,7 @@ int main(void) {
         _compile_and_run(
             self,
             'startup_rtos',
-            ['src/startup.c', 'src/startup_service.c', 'src/native_rtos.c', 'src/ptp.c', 'src/memory.c'],
+            ['src/startup.c', 'src/startup_files.c', 'src/startup_service.c', 'src/native_rtos.c', 'src/ptp.c', 'src/memory.c'],
             harness,
         )
 
@@ -834,6 +833,7 @@ static FxResult mock_remove(void *c, uint32_t kind) {
     return FX_OK;
 }
 static FxResult mock_ok(void *c) { (void)c; return FX_OK; }
+static FxResult mock_stop(void *c, uint32_t ep) { (void)c; (void)ep; return FX_OK; }
 static uint64_t mock_tok(void *c) { (void)c; return 1u; }
 
 int main(void) {
@@ -922,7 +922,7 @@ int main(void) {
     assert(act.kind == FX_HUD_ACTION_FOCUS && act.widget_id == 11u);
 
     /* --- START-06: command stays busy across journal write I/O --- */
-    FxStartupBackend be = {0, mock_ok, mock_ok, mock_ok, mock_tok};
+    FxStartupBackend be = {0, mock_ok, mock_ok, mock_stop, mock_tok};
     fx_startup_service_init(&g_svc, 0x12345678u, be);
     g_svc.io.read = mock_read;
     g_svc.io.create = mock_create;
@@ -940,7 +940,7 @@ int main(void) {
 }
 '''
         _compile_and_run(self, 'r10-hud-start',
-                         ['src/hud.c', 'src/startup_service.c', 'src/startup.c', 'src/memory.c', 'src/sha256.c'],
+                         ['src/hud.c', 'src/startup_service.c', 'src/startup_files.c', 'src/startup.c', 'src/memory.c', 'src/sha256.c'],
                          harness)
 
     def test_r10_safe_format_fs15_fs16_and_abi04(self):

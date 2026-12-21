@@ -384,7 +384,7 @@ class CardPayloadTests(unittest.TestCase):
                 '    reset(FX_BOOT_GATE_COMMITTING); g_commit_on_wait = 1; g_fail_wait_at = 1; request_abort(al, 0);\n'
                 '    assert(g_waits == 1 && gate_val() == FX_BOOT_GATE_COMMITTED);\n'
                 '    /* 6. COMPAT-01: start() advertises loader_abi=3 and LOADER_FLAGS at control page +28/+32 */\n'
-                '    reset(0u); start(0u);\n'
+                '    reset(0u); start();\n'
                 '    assert(atomic_load((_Atomic uint32_t *)(g_ctrl + 28u)) == FX_BOOT_LOADER_ABI);\n'
                 '    assert(atomic_load((_Atomic uint32_t *)(g_ctrl + 32u)) == LOADER_FLAGS);\n'
                 '    assert(atomic_load((_Atomic uint64_t *)(g_ctrl + 40u)) == (uint64_t)(uintptr_t)g_ctrl);\n'

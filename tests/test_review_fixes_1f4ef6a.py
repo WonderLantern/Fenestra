@@ -390,6 +390,14 @@ const FxNativeDisplayProfile fx_native_display_profile = {
     .gui_object_remove = (uintptr_t)m_remove,
     .gui_object_insert = (uintptr_t)m_insert,
 };
+static FxNativeDisplay *g_collect_layers[2];
+static uint32_t g_collect_count = 0u;
+static uint32_t m_collect(void *ctx, FxNativeDisplay **out, uint32_t cap) {
+    (void)ctx;
+    uint32_t n = g_collect_count < cap ? g_collect_count : cap;
+    for (uint32_t i = 0u; i < n; ++i) out[i] = g_collect_layers[i];
+    return n;
+}
 int main(void) {
     FxNativeDisplay d1, d2;
     memset(&d1, 0, sizeof(d1)); memset(&d2, 0, sizeof(d2));
@@ -398,17 +406,17 @@ int main(void) {
     d2.attached = 1u; d2.global_overlay = 1u; d2.surface = &surf;
     g_hooks.scene_layers.global_attach_count = 2u;
     g_hooks.scene_layers.global_surface = &surf;
-    FxNativeDisplay *layers[2] = { &d1, &d2 };
+    g_collect_layers[0] = &d1; g_collect_layers[1] = &d2; g_collect_count = 2u;
 
     /* remove failure must NOT call insert (no duplicate GUI object). */
     g_remove_rc = 0u; g_insert_rc = 1u; g_remove_calls = g_insert_calls = 0u;
-    assert(fx_native_display_reorder_global(layers, 2u) == FX_IO);
+    assert(fx_native_display_sync_global_order(m_collect, NULL, NULL) == FX_IO);
     assert(g_remove_calls == 2u && g_insert_calls == 0u);
     assert(d1.attached == 1u && d2.attached == 1u);
 
     /* insert failure clears d->attached and decrements global_attach_count. */
     g_remove_rc = 1u; g_insert_rc = 0u; g_remove_calls = g_insert_calls = 0u;
-    assert(fx_native_display_reorder_global(layers, 2u) == FX_IO);
+    assert(fx_native_display_sync_global_order(m_collect, NULL, NULL) == FX_IO);
     assert(g_remove_calls == 2u && g_insert_calls == 2u);
     assert(d1.attached == 0u && d2.attached == 0u);
     assert(g_hooks.scene_layers.global_attach_count == 0u);
@@ -557,22 +565,23 @@ int main(void) {
         z9_menu = (ROOT / 'src/platform/z9_c532/menu.c').read_text(encoding='utf-8')
         z63_menu = (ROOT / 'src/platform/z63_c201/menu.c').read_text(encoding='utf-8')
         zr_startup = (ROOT / 'src/platform/zr_c110/startup.c').read_text(encoding='utf-8')
-        # H-10: EVT_SHUTDOWN_CANCEL must not call refresh_startup(s) on Sysc thread.
+        # H-10: EVT_SHUTDOWN_CANCEL must not call refresh_startup(s) or inspect_requested hack on Sysc thread.
         cancel_idx = zr_menu.index('if(event==FX_PORT_EVT_SHUTDOWN_CANCEL)')
-        cancel_blk = zr_menu[cancel_idx:cancel_idx + 800]
+        cancel_blk = zr_menu[cancel_idx:cancel_idx + 300]
         self.assertNotIn('refresh_startup(', cancel_blk)
-        self.assertIn('inspect_requested', cancel_blk)
+        self.assertNotIn('inspect_requested', cancel_blk)
+        self.assertIn('ep_changed', zr_startup)
         # No duplicate dmb ish.
         self.assertNotIn('__asm__ volatile("dmb ish":::"memory");\n    __asm__ volatile("dmb ish":::"memory");', zr_menu)
-        # NVM latch must not publish 1 on FX_BUSY.
+        # NVM latch must fail closed on ANY non-OK return (never ignore FX_BUSY).
         for txt in (zr_menu, z9_menu, z63_menu):
-            self.assertIn('if(rc==FX_BUSY)return;', txt)
+            self.assertIn('if(rc!=FX_OK)return rc;', txt)
             self.assertIn('if (!offsets || !pool)', txt.replace('if(!offsets || !pool)', 'if (!offsets || !pool)'))
         # Z9/Z63 startup_stop retries FX_BUSY instead of ignoring return value.
-        self.assertIn('if(fx_card_port_nvm_poll(0u, 1)!=FX_BUSY)break;', z9_menu)
-        self.assertIn('if(fx_card_port_nvm_poll(0u, 1)!=FX_BUSY)break;', z63_menu)
+        self.assertIn('nvm_rc=fx_card_port_nvm_poll(0u, 1);', z9_menu)
+        self.assertIn('nvm_rc=fx_card_port_nvm_poll(0u, 1);', z63_menu)
         # ZR worker avoids re-entering s->stop() once stopped.
-        self.assertIn('if(!stop_done)', zr_startup)
+        self.assertIn('if(!modules_stopped)', zr_startup)
         # H-09: unified FxNorRetired deferred drain wired.
         nor_txt = (ROOT / 'src/nor_redirect.c').read_text(encoding='utf-8')
         self.assertIn('retire_drain_if_quiesced(', nor_txt)

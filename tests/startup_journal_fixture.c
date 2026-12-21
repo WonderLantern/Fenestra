@@ -166,7 +166,7 @@ static FxResult mock_activate(void *ctx) {
     return m->activate_result;
 }
 static FxResult mock_health(void *ctx) { return ((ServiceMock *)ctx)->health_result; }
-static FxResult mock_stop(void *ctx) { (void)ctx; return FX_OK; }
+static FxResult mock_stop(void *ctx, uint32_t ep) { (void)ctx; (void)ep; return FX_OK; }
 static uint64_t mock_token(void *ctx) { return ((ServiceMock *)ctx)->token++; }
 
 static void test_startup_service_abnormal_and_auto_clear(void) {

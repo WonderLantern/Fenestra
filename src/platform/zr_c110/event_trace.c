@@ -127,7 +127,8 @@ void fx_event_trace_step(FxEventTrace *s,const FxObservationIO *io,int admitted)
 int fx_event_trace_quiesced(const FxEventTrace *s) {
     return !s || (!atomic_load_explicit(&s->accepting,memory_order_acquire) && !atomic_load_explicit(&s->callbacks,memory_order_acquire));
 }
-static uint32_t status(FxEventTrace *s,const FxObservationIO *io,uint8_t *out,uint32_t *n) {
+static uint32_t status(FxEventTrace *s,const FxObservationIO *io,uint8_t *out,uint32_t *n,uint32_t out_cap) {
+    if(out_cap<192u){*n=0;return FX_PTP_ARGUMENT;}
     memset(out,0,192u);memcpy(out,"FXEC",4u);fx_ptp_put32(out+4,1u);fx_ptp_put32(out+8,192u);fx_ptp_put32(out+12,s->phase);
     fx_ptp_put64(out+16,s->id);fx_ptp_put64(out+24,s->boot);fx_ptp_put64(out+32,s->activation);memcpy(out+40,s->nonce,16u);
     uint32_t flags=s->flags|(atomic_load_explicit(&s->rec_started,memory_order_acquire)?4u:0u);
@@ -143,6 +144,7 @@ uint32_t fx_event_trace_request(FxEventTrace *s,const FxObservationIO *io,uint64
     if(!lock(s))return FX_PTP_BUSY;
     uint32_t op=fx_ptp_get32(in),result=FX_PTP_ARGUMENT;
     if(op==1u && bytes==44u) {
+        if(out_cap<192u)goto done;
         uint32_t duration=fx_ptp_get32(in+20),maximum=fx_ptp_get32(in+24),flags=fx_ptp_get32(in+28);
         uint64_t mask=fx_ptp_get64(in+36);uint8_t nonzero=0;for(uint32_t i=4u;i<20u;++i)nonzero|=in[i];
         if(!nonzero || !duration || duration>FX_OBS_MAX_DURATION_MS || !maximum || maximum>FX_ET_RECORDS ||
@@ -152,7 +154,7 @@ uint32_t fx_event_trace_request(FxEventTrace *s,const FxObservationIO *io,uint64
         uint32_t ring_n=s->jobs<FX_OBS_JOBS?s->jobs:FX_OBS_JOBS;
         for(uint32_t i=0;i<ring_n;++i)if(!memcmp(s->nonces[i],in+4,16u)) {
             result=s->phase!=FX_OBS_IDLE && s->boot==io->boot && s->activation==io->activation &&
-                !memcmp(s->nonce,in+4,16u)?status(s,io,out,n):FX_PTP_STALE;goto done;
+                !memcmp(s->nonce,in+4,16u)?status(s,io,out,n,out_cap):FX_PTP_STALE;goto done;
         }
         if(s->phase!=FX_OBS_IDLE){result=FX_PTP_BUSY;goto done;}
         if(atomic_load_explicit(&s->callbacks,memory_order_acquire)){result=FX_PTP_BUSY;goto done;}
@@ -168,22 +170,23 @@ uint32_t fx_event_trace_request(FxEventTrace *s,const FxObservationIO *io,uint64
         fx_sha256(identity,sizeof(identity),digest);s->id=fx_ptp_get64(digest);if(!s->id)s->id=1;
         s->records=s->reason=s->error=s->scopes=s->serial=s->orphans=0;memset(s->scope,0,sizeof(s->scope));memset(s->digest,0,32u);
         atomic_store(&s->stop,0u);atomic_store(&s->dropped,0u);atomic_store(&s->association,0u);atomic_store(&s->rec_started,0u);
-        s->phase=FX_OBS_ARMED;atomic_store_explicit(&s->accepting,s->generation,memory_order_release);result=status(s,io,out,n);
+        s->phase=FX_OBS_ARMED;atomic_store_explicit(&s->accepting,s->generation,memory_order_release);result=status(s,io,out,n,out_cap);
     } else if(op==6u && bytes==20u) {
         result=s->phase!=FX_OBS_IDLE && s->boot==io->boot && s->activation==io->activation &&
-            !memcmp(s->nonce,in+4,16u)?status(s,io,out,n):FX_PTP_STALE;
+            !memcmp(s->nonce,in+4,16u)?status(s,io,out,n,out_cap):FX_PTP_STALE;
     } else if(bytes>=28u) {
         if(s->phase==FX_OBS_IDLE || fx_ptp_get64(in+4)!=s->id || fx_ptp_get64(in+12)!=s->boot ||
            fx_ptp_get64(in+20)!=s->activation || s->boot!=io->boot || s->activation!=io->activation){result=FX_PTP_STALE;goto done;}
-        if(op==2u && bytes==28u)result=status(s,io,out,n);
-        else if(op==4u && bytes==28u){fx_event_trace_cancel(s,FX_OBS_HOST_STOP);result=status(s,io,out,n);}
+        if(op==2u && bytes==28u)result=status(s,io,out,n,out_cap);
+        else if(op==4u && bytes==28u){if(out_cap<192u)goto done;fx_event_trace_cancel(s,FX_OBS_HOST_STOP);result=status(s,io,out,n,out_cap);}
         else if(op==5u && bytes==28u) {
             if(s->phase<FX_OBS_COMPLETE || !fx_event_trace_quiesced(s))result=FX_PTP_BUSY;
             else {s->phase=FX_OBS_IDLE;result=FX_PTP_OK;}
         } else if(op==3u && bytes==36u) {
             uint32_t offset=fx_ptp_get32(in+28),count=fx_ptp_get32(in+32),used=s->records*FX_ET_RECORD;
             uint32_t max_r=io->max_read_bytes?io->max_read_bytes:1008u;
-            if(out_cap && max_r>out_cap)max_r=out_cap;
+            if(!out_cap)goto done;
+            if(max_r>out_cap)max_r=out_cap;
             if(s->phase<FX_OBS_COMPLETE)result=FX_PTP_BUSY;
             else if(count && count<=max_r && offset<=used && count<=used-offset){memcpy(out,s->data+offset,count);*n=count;result=FX_PTP_OK;}
         }

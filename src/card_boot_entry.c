@@ -279,13 +279,9 @@ static void worker(void *unused) {
     atomic_store_explicit(CTRL_W(alias, 0u), READY, memory_order_release);
 }
 
-static void start(uint32_t gate_bits) {
-    if (fx_card_boot_control_ready() && atomic_load_explicit(PHASE_R, memory_order_acquire)) {
-        uintptr_t alias = fx_card_boot_active_alias();
-        if (gate_bits && fx_card_boot_ensure_alias(FX_BOOT_CONTROL_ADDRESS, alias) == FX_OK)
-            atomic_fetch_or_explicit(CTRL_W(alias, 4u), gate_bits, memory_order_release);
+static void start(void) {
+    if (fx_card_boot_control_ready() && atomic_load_explicit(PHASE_R, memory_order_acquire))
         return;
-    }
     if (fx_card_boot_mount_state(0) == FX_CARD_MOUNT_FAILED) return;
     if (fx_card_boot_ensure_ddr(FX_BOOT_CONTROL_ADDRESS, FX_BOOT_PAGE, 0u) != FX_OK) return;
     uintptr_t alias = fx_card_boot_select_alias();
@@ -294,7 +290,6 @@ static void start(uint32_t gate_bits) {
     atomic_store_explicit((_Atomic uint64_t *)(alias + 40u), (uint64_t)alias, memory_order_release);
     atomic_store_explicit(CTRL_W(alias, 28u), FX_BOOT_LOADER_ABI, memory_order_release);
     atomic_store_explicit(CTRL_W(alias, 32u), LOADER_FLAGS, memory_order_release);
-    if (gate_bits) atomic_fetch_or_explicit(CTRL_W(alias, 4u), gate_bits, memory_order_release);
     uint32_t expected = 0u;
     if (!atomic_compare_exchange_strong_explicit(CTRL_W(alias, 0u), &expected, STARTED,
             memory_order_release, memory_order_relaxed))
@@ -375,7 +370,7 @@ uint64_t fx_card_boot_dispatch(void *message, uint32_t synchronous) {
         }
     } else if (is_non_card_boot_stage(event)) {
         /* Single-owner AppSeq thread initializes 0x401ff000 and spawns worker. */
-        start(0u);
+        start();
         barrier_wait();
     }
     return fx_card_boot_original(message, synchronous);

@@ -305,11 +305,12 @@ class LoaderLifecycleTests(unittest.TestCase):
                 '#include "fenestra_ptp.h"\n'
                 '#include "fenestra_c110_rtos.h"\n'
                 '#include "fenestra_memory.h"\n'
-                'static uint32_t g_refresh, g_nvm_forced, g_nvm_unforced, g_mounted, g_stop_calls;\n'
+                'static uint32_t g_refresh, g_nvm_forced, g_nvm_unforced, g_mounted, g_stop_calls, g_clean_calls, g_clean_ep_set, g_clean_ep_cleared;\n'
+                'static int g_nvm_rc;\n'
                 'static uint32_t g_sys_events[8], g_sys_before[8], g_sys_n;\n'
                 'static FxC110Startup g_s;\n'
                 'static void fake_refresh(void *ctx) { (void)ctx; ++g_refresh; }\n'
-                'static uint32_t fake_core_phase(void *ctx) { (void)ctx; return 0u; }\n'
+                'static uint32_t fake_core_phase(void *ctx) { (void)ctx; return 2u; }\n'
                 'static int fake_stop(void *ctx) { (void)ctx; ++g_stop_calls; return 1; }\n'
                 'static FxResult fake_activate(void *ctx, uint32_t act) { (void)ctx; (void)act; return FX_OK; }\n'
                 'void fx_c110_startup_files(FxC110Startup *s) { (void)s; }\n'
@@ -319,7 +320,7 @@ class LoaderLifecycleTests(unittest.TestCase):
                 '}\n'
                 'int fx_c110_menu_nvm_poll(int force) {\n'
                 '    if (force) ++g_nvm_forced; else ++g_nvm_unforced;\n'
-                '    return 0;\n'
+                '    return g_nvm_rc;\n'
                 '}\n'
                 'void fx_c110_ptp_poll(struct FxC110Demo *d) { (void)d; }\n'
                 'struct FxC110Demo *fx_c110_menu_demo(void) { return 0; }\n'
@@ -340,8 +341,9 @@ class LoaderLifecycleTests(unittest.TestCase):
                 'FxResult fx_startup_arm(FxStartup *j, const FxStartupIO *io, uint64_t t) { (void)j; (void)io; (void)t; return FX_OK; }\n'
                 'FxResult fx_startup_configure(FxStartup *j, const FxStartupIO *io, uint32_t d) { (void)j; (void)io; (void)d; return FX_OK; }\n'
                 'FxResult fx_startup_reset(FxStartup *j, const FxStartupIO *io, uint32_t d) { (void)j; (void)io; (void)d; return FX_OK; }\n'
-                'FxResult fx_startup_clean_shutdown(FxStartup *j, const FxStartupIO *io, int c) { (void)j; (void)io; (void)c; return FX_OK; }\n'
-                'void fx_startup_running(FxStartup *j) { (void)j; }\n'
+                'FxResult fx_startup_clean_shutdown(FxStartup *j, const FxStartupIO *io, int c) { (void)io; (void)c; ++g_clean_calls; j->phase = FX_STARTUP_STOPPED; return FX_OK; }\n'
+                'void fx_startup_files_set_clean_epoch(const FxStartupIO *io, uint32_t ep) { (void)io; if (ep) g_clean_ep_set = ep; else g_clean_ep_cleared = 1u; }\n'
+                'void fx_startup_running(FxStartup *j) { j->phase = FX_STARTUP_RUNNING; }\n'
                 '#include "platform/zr_c110/startup.c"\n'
                 'void test_reset(void) {\n'
                 '    memset(&g_s, 0, sizeof(g_s));\n'
@@ -351,42 +353,48 @@ class LoaderLifecycleTests(unittest.TestCase):
                 '    g_s.stop = fake_stop;\n'
                 '    g_s.activate = fake_activate;\n'
                 '    g_s.started = 1u; g_s.task = 7;\n'
-                '    g_s.journal.phase = FX_STARTUP_READY;\n'
-                '    g_refresh = g_nvm_forced = g_nvm_unforced = g_stop_calls = g_sys_n = 0u;\n'
+                '    g_s.journal.phase = FX_STARTUP_RUNNING;\n'
+                '    g_refresh = g_nvm_forced = g_nvm_unforced = g_stop_calls = g_clean_calls = g_clean_ep_set = g_clean_ep_cleared = g_sys_n = 0u;\n'
+                '    g_nvm_rc = 0;\n'
                 '    g_mounted = 1u;\n'
                 '}\n'
                 'uint32_t test_publish_guard(void) {\n'
                 '    test_reset();\n'
                 '    publish(&g_s);\n'
                 '    if (g_refresh != 1u) return 1u;\n'
-                '    atomic_store(&g_s.shutdown, 1u);\n'
+                '    (void)fx_c110_startup_begin_shutdown(&g_s);\n'
                 '    publish(&g_s);\n'
                 '    return g_refresh == 1u ? 0u : 2u;\n'
                 '}\n'
                 'void test_worker_entry(void) { worker(&g_s); }\n'
-                'uint32_t test_worker_prepare(uint32_t sd, uint32_t done, uint32_t cancelled, uint32_t mounted) {\n'
+                'uint32_t test_worker_prepare(uint32_t ep, uint32_t done_gen, uint32_t mounted, uint32_t nvm_rc) {\n'
                 '    test_reset();\n'
-                '    atomic_store(&g_s.cleanup_window, 1u);\n'
-                '    atomic_store(&g_s.shutdown, sd);\n'
-                '    atomic_store(&g_s.shutdown_done, done);\n'
-                '    atomic_store(&g_s.shutdown_cancelled, cancelled);\n'
+                '    atomic_store(&g_s.shutdown_epoch, ep);\n'
+                '    atomic_store(&g_s.shutdown_done_epoch, done_gen);\n'
                 '    g_mounted = mounted;\n'
+                '    g_nvm_rc = (int)nvm_rc;\n'
                 '    return 0u;\n'
                 '}\n'
                 'uint32_t test_pack_counts(void) {\n'
-                '    return (g_refresh & 0xffu) | ((g_nvm_forced & 0xffu) << 8) |\n'
-                '           ((g_nvm_unforced & 0xffu) << 16) | ((atomic_load(&g_s.shutdown_done) & 0xfu) << 24) |\n'
-                '           ((atomic_load(&g_s.shutdown_cancelled) & 0xfu) << 28);\n'
+                '    return (g_refresh & 0x3fu) | ((g_clean_calls & 0x3u) << 6) |\n'
+                '           ((g_nvm_forced & 0xffu) << 8) |\n'
+                '           ((g_nvm_unforced & 0xffu) << 16) |\n'
+                '           ((fx_sd_gen(atomic_load(&g_s.shutdown_done_epoch)) & 0x3cu) << 22) |\n'
+                '           ((g_stop_calls & 0xfu) << 28);\n'
                 '}\n'
-                'uint32_t test_second_shutdown(uint32_t mounted) {\n'
+                'uint32_t test_sysc_second_shutdown(void) {\n'
                 '    test_reset();\n'
-                '    atomic_store(&g_s.shutdown, 1u);\n'
-                '    atomic_store(&g_s.shutdown_done, 1u);\n'
-                '    atomic_store(&g_s.shutdown_cancelled, 1u);\n'
-                '    g_mounted = mounted;\n'
+                '    atomic_store(&g_s.shutdown_epoch, 8u);\n'
+                '    atomic_store(&g_s.shutdown_done_epoch, 4u);\n'
                 '    fx_c110_startup_shutdown(&g_s);\n'
-                '    if (atomic_load(&g_s.cleanup_window) != 0u) return 0xffffffffu;\n'
-                '    return test_pack_counts();\n'
+                '    /* Sysc MUST NEVER run nvm_poll(1) directly; worker owns it exclusively. */\n'
+                '    if (g_nvm_forced != 0u || g_nvm_unforced != 0u) return 0xffffffffu;\n'
+                '    if (atomic_load(&g_s.shutdown_epoch) != 13u) return 0xfffffffeu;\n'
+                '    /* Even when worker never started, shutdown_epoch MUST close PTP/file gates (HIGH-3d). */\n'
+                '    test_reset(); g_s.started = 0u; g_s.task = 0;\n'
+                '    fx_c110_startup_shutdown(&g_s);\n'
+                '    if (atomic_load(&g_s.shutdown_epoch) != 5u) return 0xfffffffdu;\n'
+                '    return 0u;\n'
                 '}\n'
                 'uint32_t test_dispatch_cancel(void) {\n'
                 '    test_reset();\n'
@@ -396,7 +404,10 @@ class LoaderLifecycleTests(unittest.TestCase):
                 '    uint64_t r = fx_c110_system_dispatch(msg, 0u);\n'
                 '    if (r != 0x42u || g_sys_n != 1u || g_sys_events[0] != 9u || g_sys_before[0] != 0u) return 1u;\n'
                 '    return 0u;\n'
-                '}\n',
+                '}\n'
+                'uint32_t test_ep_offset(void) { return (uint32_t)offsetof(FxC110Startup, shutdown_epoch); }\n'
+                'uint32_t test_last_error(void) { return (uint32_t)g_s.journal.error; }\n'
+                'uint32_t test_clean_ep_check(void) { return (g_clean_ep_set == 7u && g_clean_ep_cleared == 1u) ? 1u : 0u; }\n',
                 encoding='ascii',
             )
             driver_obj = folder / 'driver.o'
@@ -428,7 +439,9 @@ class LoaderLifecycleTests(unittest.TestCase):
                 [lld, '-m', 'aarch64elf', '-T', str(ld_script), '--gc-sections',
                  '--undefined=test_publish_guard', '--undefined=test_worker_entry',
                  '--undefined=test_worker_prepare', '--undefined=test_pack_counts',
-                 '--undefined=test_second_shutdown', '--undefined=test_dispatch_cancel',
+                 '--undefined=test_dispatch_cancel',
+                 '--undefined=test_sysc_second_shutdown', '--undefined=test_ep_offset',
+                 '--undefined=test_last_error', '--undefined=test_clean_ep_check',
                  str(driver_obj), str(mem_obj), '-o', str(elf)],
                 cwd=ROOT, check=True, timeout=60,
             )
@@ -457,7 +470,7 @@ class LoaderLifecycleTests(unittest.TestCase):
                         u.reg_write(uc_arm64.UC_ARM64_REG_X0, 0)
                         u.reg_write(uc_arm64.UC_ARM64_REG_PC, u.reg_read(uc_arm64.UC_ARM64_REG_X30))
 
-            uc.hook_add(uc_mod.UC_HOOK_CODE, hook_delay, begin=0x50001020, end=0x50001024)
+            h_delay = uc.hook_add(uc_mod.UC_HOOK_CODE, hook_delay, begin=0x50001020, end=0x50001024)
 
             def call(name: str, *args: int, max_delays: int = 1) -> int:
                 delays['count'] = 0
@@ -469,31 +482,68 @@ class LoaderLifecycleTests(unittest.TestCase):
                 uc.emu_start(syms[name], stop, count=200000)
                 return int(uc.reg_read(uc_arm64.UC_ARM64_REG_X0))
 
-            def unpack(v: int) -> tuple[int, int, int, int, int]:
-                return (v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xf, (v >> 28) & 0xf)
+            def unpack(v: int) -> tuple[int, int, int, int, int, int]:
+                return (v & 0x3f, (v >> 6) & 0x3, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 22) & 0x3c, (v >> 28) & 0xf)
 
-            # 1. publish() skips refresh() when shutdown == 1
+            # 1. publish() skips refresh() when shutdown_epoch is active (7u)
             self.assertEqual(call('test_publish_guard'), 0)
-            # 2. First shutdown iteration: calls nvm_poll(1), sets shutdown_done=1, skips refresh()
-            call('test_worker_prepare', 1, 0, 0, 1)
+            # 2. First shutdown iteration (ep=7u): stop() once, nvm_poll(1), clean_shutdown once, done_gen=4u, no refresh
+            call('test_worker_prepare', 7, 0, 1, 0)
             call('test_worker_entry', max_delays=1)
-            self.assertEqual(unpack(call('test_pack_counts')), (0, 1, 0, 1, 0))
-            # 3. Post-shutdown without cancel: must NOT spin nvm_poll(1) or nvm_poll(0)
-            call('test_worker_prepare', 1, 1, 0, 1)
+            self.assertEqual(unpack(call('test_pack_counts')), (0, 1, 1, 0, 4, 1))
+            self.assertEqual(call('test_clean_ep_check'), 1)
+            # 3. Post-shutdown without cancel (ep=7u, done_gen=4u): zero nvm_poll(1) or nvm_poll(0)
+            call('test_worker_prepare', 7, 4, 1, 0)
             call('test_worker_entry', max_delays=3)
-            self.assertEqual(unpack(call('test_pack_counts')), (0, 0, 0, 1, 0))
-            # 4. Cancelled shutdown with card mounted: non-forced nvm_poll(0) only
-            call('test_worker_prepare', 1, 1, 1, 1)
+            self.assertEqual(unpack(call('test_pack_counts')), (0, 0, 0, 0, 4, 0))
+            # 4. Cancelled shutdown with card mounted (ep=8u, done_gen=4u): non-forced nvm_poll(0) + deferred refresh
+            # (refresh count is 2: 1 from initial non-shutdown boot publish + 1 from ep_changed 0->8)
+            call('test_worker_prepare', 8, 4, 1, 0)
             call('test_worker_entry', max_delays=2)
-            self.assertEqual(unpack(call('test_pack_counts')), (0, 0, 2, 1, 1))
-            # 5. Cancelled shutdown with card unmounted: no nvm_poll
-            call('test_worker_prepare', 1, 1, 1, 0)
+            self.assertEqual(unpack(call('test_pack_counts')), (2, 0, 0, 2, 4, 0))
+            # 5. Cancelled shutdown with card unmounted (ep=8u, done_gen=4u): no nvm_poll
+            call('test_worker_prepare', 8, 4, 0, 0)
             call('test_worker_entry', max_delays=2)
-            self.assertEqual(unpack(call('test_pack_counts')), (0, 0, 0, 1, 1))
-            # 6. Second shutdown after cancel: single forced nvm_poll(1) if mounted, none if unmounted
-            self.assertEqual(unpack(call('test_second_shutdown', 1)), (0, 1, 0, 1, 0))
-            self.assertEqual(unpack(call('test_second_shutdown', 0)), (0, 0, 0, 1, 0))
-            # 7. system_dispatch routes FX_PORT_EVT_SHUTDOWN_CANCEL (9) with before=0
+            self.assertEqual(unpack(call('test_pack_counts')), (2, 0, 0, 0, 4, 0))
+            # 6. Sysc second shutdown (ep=8->15, waits 60 ticks, closes cleanup->13): NEVER calls nvm_poll on Sysc!
+            self.assertEqual(call('test_sysc_second_shutdown', max_delays=65), 0)
+            # 7. Real worker 2nd shutdown (ep=7 -> cancel 8 -> 2nd 15) inside one worker: stop() called only ONCE, done_gen=12
+            call_off_ep = call('test_ep_offset')
+            call('test_worker_prepare', 7, 0, 1, 0)
+            step_state = {'n': 0}
+
+            def hook_multi(u, pc, _size, _data):
+                if pc == 0x50001020:
+                    step_state['n'] += 1
+                    if step_state['n'] == 1:
+                        u.mem_write(syms['g_s'] + call_off_ep, (8).to_bytes(4, 'little'))
+                    elif step_state['n'] == 2:
+                        u.mem_write(syms['g_s'] + call_off_ep, (15).to_bytes(4, 'little'))
+                    else:
+                        u.emu_stop()
+                        return
+                    u.reg_write(uc_arm64.UC_ARM64_REG_X0, 0)
+                    u.reg_write(uc_arm64.UC_ARM64_REG_PC, u.reg_read(uc_arm64.UC_ARM64_REG_X30))
+
+            uc.hook_del(h_delay)
+            h2 = uc.hook_add(uc_mod.UC_HOOK_CODE, hook_multi, begin=0x50001020, end=0x50001024)
+            uc.reg_write(uc_arm64.UC_ARM64_REG_SP, stack_base + 0x1e000)
+            uc.reg_write(uc_arm64.UC_ARM64_REG_X30, stop)
+            uc.emu_start(syms['test_worker_entry'], stop, count=200000)
+            uc.hook_del(h2)
+            h_delay = uc.hook_add(uc_mod.UC_HOOK_CODE, hook_delay, begin=0x50001020, end=0x50001024)
+            # stop_calls==1, clean_calls==1 (already STOPPED on 2nd), nvm_forced==2, nvm_unforced==1, done_gen==12!
+            self.assertEqual(unpack(call('test_pack_counts')), (1, 1, 2, 1, 12, 1))
+            # 8. nvm_poll(1) == FX_BUSY (5) exhausts 250 retries -> MUST NOT call clean_shutdown; error == FX_TIMEOUT (7)!
+            call('test_worker_prepare', 7, 0, 1, 5)
+            uc.reg_write(uc_arm64.UC_ARM64_REG_SP, stack_base + 0x1e000)
+            uc.reg_write(uc_arm64.UC_ARM64_REG_X30, stop)
+            delays['count'] = 0
+            delays['limit'] = 251
+            uc.emu_start(syms['test_worker_entry'], stop, count=2000000)
+            self.assertEqual(unpack(call('test_pack_counts')), (0, 0, 250, 0, 4, 1))
+            self.assertEqual(call('test_last_error'), 7)
+            # 9. system_dispatch routes FX_PORT_EVT_SHUTDOWN_CANCEL (9) with before=0
             self.assertEqual(call('test_dispatch_cancel'), 0)
 
 

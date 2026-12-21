@@ -33,11 +33,11 @@ static inline void nor_dc_cvac_range(uintptr_t addr, uint32_t bytes) { (void)add
 static inline void nor_dc_civac_range(uintptr_t addr, uint32_t bytes) { (void)addr; (void)bytes; }
 #endif
 
-typedef struct FxNorRetired {
-    struct FxNorRetired *retired_next;
+struct FxNorRetired {
+    FxNorRetired *retired_next;
     void (*free_fn)(void *);
     uint32_t alloc_bytes, reserved;
-} FxNorRetired;
+};
 
 typedef struct FxNorDdrMeta {
     FxNorRetired retired;
@@ -57,6 +57,7 @@ struct FxNorGlobalSpan {
     uint32_t kind;
     _Atomic uint64_t hits;
     _Atomic(FxNorDdrMeta *) ddr_meta;
+    /* Cache-line relative alignment for data[] while keeping _Alignof == 8u. */
     uint8_t pad[48];
     uint8_t data[];
 };
@@ -110,7 +111,7 @@ typedef struct {
     FxPlatformOwner *owner;
     void *(*allocate)(uint32_t, uint32_t);
     void (*release)(void *);
-    uint32_t span_count, restored, uncertain;
+    uint32_t span_count, unapplied, restored, uncertain;
     FxNorGlobalSpan *spans[];
 } AutoBundle;
 typedef struct {
@@ -425,24 +426,17 @@ static FxResult snapshot_read_body(void *ctx) {
     SnapshotReadCtx *c = ctx;
     return c->cpu->read(c->cpu->context, c->va, c->dst, c->bytes);
 }
-static void retire_push(FxNorRedirectRegistry *r, FxNorRetired *node, void (*free_fn)(void *)) {
-    if (!node->free_fn) node->free_fn = free_fn;
-    node->retired_next = (FxNorRetired *)r->retired_tables;
-    r->retired_tables = (FxNorSpanTable *)node;
+static void retire_push(FxNorRedirectRegistry *r, FxNorRetired *node) {
+    node->retired_next = r->retired;
+    r->retired = node;
 }
-static void retire_drain_if_quiesced(FxNorRedirectRegistry *r, void (*fallback_free)(void *)) {
-    (void)fallback_free;
+static void retire_drain_if_quiesced(FxNorRedirectRegistry *r) {
     if (atomic_load_explicit(&r->active_copiers, memory_order_seq_cst) != 0u) return;
-    FxNorRetired *rt = (FxNorRetired *)r->retired_tables;
-    r->retired_tables = NULL;
+    FxNorRetired *rt = r->retired;
+    r->retired = NULL;
     while (rt) {
         FxNorRetired *next = rt->retired_next;
-        if (rt->free_fn) {
-            free_budget(r, rt->free_fn, rt, rt->alloc_bytes);
-        } else {
-            rt->retired_next = (FxNorRetired *)r->retired_tables;
-            r->retired_tables = (FxNorSpanTable *)rt;
-        }
+        free_budget(r, rt->free_fn, rt, rt->alloc_bytes);
         rt = next;
     }
 }
@@ -684,6 +678,7 @@ static FxResult ddr_snapshot_span(FxNorRedirectRegistry *r, FxNorCpuPort *cpu,
     memset(meta, 0, header_bytes);
     meta->page_count = pcount;
     meta->bytes = sp->bytes;
+    meta->retired.free_fn = free_fn;
     meta->retired.alloc_bytes = total;
     meta->orig_bytes = (uint8_t *)meta + header_bytes;
     DdrSnapCtx ctx = {cpu, sp->va, sp->bytes, meta, 0};
@@ -1323,10 +1318,8 @@ static FxResult global_apply_batch(FxNorRedirectRegistry *r, const FxNorRedirect
             sp->active_raw_free = plans[i].raw_alloc ? free_fn : NULL;
             sp->active_image = plans[i].aligned_img;
             atomic_store_explicit(&sp->mapped, plans[i].target_mapped, memory_order_release);
-            if (old_raw && old_raw != plans[i].raw_alloc) {
-                if (old_raw_free) free_budget(r, old_raw_free, old_raw, shadow_alloc_size);
-                else free_budget(r, free_fn, old_raw, shadow_alloc_size);
-            }
+            if (old_raw && old_raw != plans[i].raw_alloc)
+                free_budget(r, old_raw_free, old_raw, shadow_alloc_size);
         }
         if (is_commit) {
             for (uint32_t d = 0u; d < ddr_count; ++d)
@@ -1350,10 +1343,10 @@ static FxResult global_apply_batch(FxNorRedirectRegistry *r, const FxNorRedirect
             for (uint32_t k = 0u; k < span_count; ++k) {
                 atomic_store_explicit(&spans[k]->enabled, SPAN_OFF, memory_order_seq_cst);
                 FxNorDdrMeta *old_meta = atomic_exchange_explicit(&spans[k]->ddr_meta, NULL, memory_order_seq_cst);
-                if (old_meta) retire_push(r, &old_meta->retired, free_fn);
+                if (old_meta) retire_push(r, &old_meta->retired);
             }
         }
-        if (prev_table) retire_push(r, &prev_table->retired, free_fn);
+        if (prev_table) retire_push(r, &prev_table->retired);
         for (uint32_t i = 0u; i < res_count && res_tbl; ++i) {
             uint32_t rid = res_plans[i].resource_id;
             if (rid >= res_tbl->capacity) continue;
@@ -1398,7 +1391,7 @@ static FxResult global_apply_batch(FxNorRedirectRegistry *r, const FxNorRedirect
             }
         }
         atomic_fetch_add_explicit(&r->revision, 1u, memory_order_release);
-        retire_drain_if_quiesced(r, free_fn);
+        retire_drain_if_quiesced(r);
     } else if (result == FX_CLOSE) {
         if (next_span_table) free_budget(r, free_fn, next_span_table, next_span_table->retired.alloc_bytes);
         for (uint32_t i = 0u; i < page_count; ++i)
@@ -1438,17 +1431,14 @@ static FxResult global_apply_batch(FxNorRedirectRegistry *r, const FxNorRedirect
 static int unlink_and_free_span(FxNorRedirectRegistry *r, void (*free_fn)(void *), FxNorGlobalSpan *sp) {
     if (!r || !free_fn || !sp) return 1;
     if (!sp->linked) {
-        uint32_t bytes = sp->retired.alloc_bytes ? sp->retired.alloc_bytes : ((uint32_t)sizeof(*sp) + sp->bytes);
         FxNorDdrMeta *meta = atomic_exchange_explicit(&sp->ddr_meta, NULL, memory_order_seq_cst);
-        if (meta) free_budget(r, free_fn, meta, meta->retired.alloc_bytes);
-        free_budget(r, free_fn, sp, bytes);
+        if (meta) free_budget(r, meta->retired.free_fn, meta, meta->retired.alloc_bytes);
+        free_budget(r, sp->retired.free_fn, sp, sp->retired.alloc_bytes);
         return 1;
     }
     if (!enter(r)) return 0;
     int unlinked = 0;
     if (atomic_load_explicit(&sp->enabled, memory_order_acquire) == SPAN_OFF) {
-        uint32_t bytes = sp->retired.alloc_bytes ? sp->retired.alloc_bytes : ((uint32_t)sizeof(*sp) + sp->bytes);
-        sp->retired.alloc_bytes = bytes;
         FxNorGlobalSpan *prev = NULL;
         FxNorGlobalSpan *cur = atomic_load_explicit(&r->global_spans, memory_order_acquire);
         while (cur) {
@@ -1466,11 +1456,11 @@ static int unlink_and_free_span(FxNorRedirectRegistry *r, void (*free_fn)(void *
         }
         if (unlinked) {
             FxNorDdrMeta *meta = atomic_exchange_explicit(&sp->ddr_meta, NULL, memory_order_seq_cst);
-            if (meta) retire_push(r, &meta->retired, free_fn);
-            retire_push(r, &sp->retired, free_fn);
+            if (meta) retire_push(r, &meta->retired);
+            retire_push(r, &sp->retired);
         }
     }
-    retire_drain_if_quiesced(r, free_fn);
+    retire_drain_if_quiesced(r);
     leave(r);
     return unlinked;
 }
@@ -1531,7 +1521,9 @@ static FxResult begin_span(Session *s, const FxServiceRequest *q, int is_batch_a
     if (!sp) return FX_BUDGET;
     memset(sp, 0, sizeof(*sp));
     sp->owner = s->owner; sp->va = spec.original_pointer; sp->bytes = spec.bytes;
-    sp->kind = kind; sp->retired.alloc_bytes = (uint32_t)sizeof(*sp) + spec.bytes;
+    sp->kind = kind;
+    sp->retired.free_fn = s->release;
+    sp->retired.alloc_bytes = (uint32_t)sizeof(*sp) + spec.bytes;
     s->global_span = sp; s->spec = spec;
     s->uploaded = s->verified = s->cleaned = 0u;
     s->phase = FX_NOR_REDIRECT_UPLOADING;
@@ -1919,9 +1911,10 @@ static FxResult verify_original_span(FxNorRedirectRegistry *registry, const FxNo
     return memcmp(digest, expected_sha256, 32u) == 0 ? FX_OK : FX_INTEGRITY;
 }
 static void free_pending_spans(FxNorRedirectRegistry *registry, void (*free_fn)(void *), FxNorGlobalSpan *head) {
+    (void)free_fn;
     while (head) {
         FxNorGlobalSpan *next = atomic_load_explicit(&head->next, memory_order_relaxed);
-        free_budget(registry, free_fn, head, head->retired.alloc_bytes ? head->retired.alloc_bytes : ((uint32_t)sizeof(*head) + head->bytes));
+        free_budget(registry, head->retired.free_fn, head, head->retired.alloc_bytes);
         head = next;
     }
 }
@@ -2141,6 +2134,7 @@ static FxResult load_external_nor(FxNorRedirectRegistry *registry, const FxNorRe
             sp->va = g->mapped + (e->nor_offset - g->offset);
         }
         sp->bytes = e->bytes;
+        sp->retired.free_fn = free_fn;
         sp->retired.alloc_bytes = (uint32_t)sizeof(*sp) + e->bytes;
         result = card_read_exact(read_fn, fd, sp->data, e->bytes,
                                  check_whole ? &whole_hash : NULL, &body_hash);
@@ -2317,10 +2311,14 @@ static FxResult auto_restore_module(FxNorRedirectRegistry *registry, const FxNor
     if (!bundle || bundle->registry != registry || bundle->port != port || bundle->owner != owner) return FX_STALE;
     if (bundle->uncertain) return FX_CLOSE;
     if (bundle->restored) { *cookie = 0u; return FX_OK; }
-    FxResult r = global_apply_batch(registry, port, bundle->allocate, bundle->release,
-        owner->platform->io.cache, owner->platform->io.context, bundle->spans, bundle->span_count, 0);
+    FxResult r = FX_OK;
+    if (!bundle->unapplied) {
+        r = global_apply_batch(registry, port, bundle->allocate, bundle->release,
+            owner->platform->io.cache, owner->platform->io.context, bundle->spans, bundle->span_count, 0);
+        if (r == FX_OK) bundle->unapplied = 1u;
+        else if (r == FX_CLOSE) bundle->uncertain = 1u;
+    }
     if (r == FX_OK) {
-        bundle->restored = 1u;
         uint32_t bundle_bytes = (uint32_t)sizeof(AutoBundle) + bundle->span_count * (uint32_t)sizeof(FxNorGlobalSpan *);
         int all_freed = 1;
         for (uint32_t k = 0u; k < bundle->span_count; ++k) {
@@ -2332,10 +2330,10 @@ static FxResult auto_restore_module(FxNorRedirectRegistry *registry, const FxNor
             }
         }
         if (!all_freed) return FX_BUSY;
+        bundle->restored = 1u;
         free_budget(registry, bundle->release, bundle, bundle_bytes);
         *cookie = 0u;
     }
-    else if (r == FX_CLOSE) bundle->uncertain = 1u;
     return r;
 }
 FxResult fx_nor_redirect_resource(FxNorRedirectRegistry *registry, const FxNorRedirectPort *port,

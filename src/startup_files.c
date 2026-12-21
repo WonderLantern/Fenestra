@@ -1,4 +1,5 @@
 #include "fenestra_startup_files.h"
+#include "fenestra_shutdown_epoch.h"
 static FxResult read_record(void *context,uint32_t id,uint8_t *data,uint32_t capacity,uint32_t *bytes) {
     FxStartupFiles *s=context;
     if(!bytes)return FX_ARGUMENT;
@@ -24,19 +25,14 @@ static FxResult read_record(void *context,uint32_t id,uint8_t *data,uint32_t cap
     return closed?FX_CLOSE:result;
 }
 static int files_shutting_down(const FxStartupFiles *s) {
-    if(s->shutdown_epoch) {
-        uint32_t ep=atomic_load_explicit(s->shutdown_epoch,memory_order_acquire);
-        if(ep)return (int)(ep&1u);
-    }
-    return s->shutdown && atomic_load_explicit(s->shutdown,memory_order_acquire)!=0u;
+    return fx_sd_is_active(s->shutdown_epoch);
 }
 static int files_remove_blocked(const FxStartupFiles *s,uint32_t id) {
-    if(s->shutdown_epoch) {
-        uint32_t ep=atomic_load_explicit(s->shutdown_epoch,memory_order_acquire);
-        if(ep)return (ep&1u) && (id!=FX_STARTUP_FLAG || !(ep&2u));
-    }
-    return s->shutdown && atomic_load_explicit(s->shutdown,memory_order_acquire) &&
-        (id!=FX_STARTUP_FLAG || !s->cleanup_window || !atomic_load_explicit(s->cleanup_window,memory_order_acquire));
+    uint32_t expected=atomic_load_explicit(&s->clean_shutdown_epoch,memory_order_acquire);
+    if(expected)
+        return id!=FX_STARTUP_FLAG || !fx_sd_cleanup_open(s->shutdown_epoch,expected);
+    uint32_t ep=atomic_load_explicit(s->shutdown_epoch,memory_order_acquire);
+    return (ep&FX_SD_ACTIVE) && (id!=FX_STARTUP_FLAG || !(ep&FX_SD_CLEANUP));
 }
 static FxResult create_record(void *context,uint32_t id,const uint8_t *data,uint32_t bytes) {
     FxStartupFiles *s=context;
@@ -60,9 +56,15 @@ static FxResult remove_record(void *context,uint32_t id) {
     return r?FX_IO:FX_OK;
 }
 FxResult fx_startup_files(FxStartupIO *io,FxStartupFiles *s) {
-    if(!io || !s || !s->profile || (!s->shutdown_epoch && (!s->shutdown || !s->cleanup_window)))return FX_ARGUMENT;
+    if(!io || !s || !s->profile || !s->shutdown_epoch)return FX_ARGUMENT;
     const FxStartupFileProfile *p=s->profile;
     if(!p->open || !p->read || !p->write || !p->close || !p->remove)return FX_ARGUMENT;
     for(uint32_t i=0;i<3u;++i)if(!p->paths[i])return FX_ARGUMENT;
     *io=(FxStartupIO){s,read_record,create_record,remove_record};return FX_OK;
+}
+void fx_startup_files_set_clean_epoch(const FxStartupIO *io,uint32_t ep) {
+    if(io && io->remove==remove_record && io->context) {
+        FxStartupFiles *f=io->context;
+        atomic_store_explicit(&f->clean_shutdown_epoch,ep,memory_order_release);
+    }
 }

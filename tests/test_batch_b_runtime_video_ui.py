@@ -474,6 +474,7 @@ static FxResult st_read(void *c, uint32_t kind, uint8_t *out, uint32_t cap, uint
 static FxResult st_create(void *c, uint32_t kind, const uint8_t *d, uint32_t n) { (void)c;(void)kind;(void)d;(void)n; return FX_OK; }
 static FxResult st_remove(void *c, uint32_t kind) { (void)c;(void)kind; return FX_OK; }
 static FxResult st_ok(void *c) { (void)c; return FX_OK; }
+static FxResult st_stop(void *c, uint32_t ep) { (void)c; (void)ep; return FX_OK; }
 static uint64_t st_tok(void *c) { (void)c; return 1u; }
 
 /* Overlay card file mock */
@@ -728,7 +729,7 @@ int main(void) {
     /* 8. startup_service progress-lease renewal (SL-37) */
     assert(FX_STARTUP_MAX_ATTEMPTS == 600u);
     FxStartupService svc;
-    fx_startup_service_init(&svc, 0x00090532u, (FxStartupBackend){0, st_ok, st_ok, st_ok, st_tok});
+    fx_startup_service_init(&svc, 0x00090532u, (FxStartupBackend){0, st_ok, st_ok, st_stop, st_tok});
     svc.io = (FxStartupIO){0, st_read, st_create, st_remove};
     for (uint32_t i = 0u; i < 650u; ++i) fx_startup_service_tick(&svc);
     assert(svc.progress_renewals == 1u && svc.automatic_attempted == 0u);
@@ -769,7 +770,7 @@ int main(void) {
                 'src/platform.c', 'src/binding_store.c', 'src/module_bus.c', 'src/hooks.c',
                 'src/tasks.c', 'src/extensions.c', 'src/stream.c', 'src/overlay.c', 'src/overlay_bulk.c', 'src/overlay_file.c',
                 'src/capacity.c', 'src/machine.c', 'src/slot_pool.c', 'src/startup.c',
-                'src/startup_service.c', 'src/native_call.c', 'src/sha256.c', 'src/memory.c',
+                'src/startup_service.c', 'src/startup_files.c', 'src/native_call.c', 'src/sha256.c', 'src/memory.c',
             ],
             code + r'''
 FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) { (void)o; return 0; }

@@ -40,11 +40,19 @@ struct FxNativeL3Chunk {
 
 typedef struct {
     _Atomic(FxNativeL3Chunk *) chunks;
-    _Atomic uint32_t total_tables;
-    _Atomic uint32_t free_tables;
+    /* Packed 64-bit counters: bits [63:32] = total_tables, bits [31:0] = free_tables.
+     * Eliminates cross-word tear in fx_native_l3_pool_available(). */
+    _Atomic uint64_t counts;
     _Atomic uint32_t max_tables;
     _Atomic uint32_t lock;
 } FxNativeL3Pool;
+
+static inline uint32_t fx_native_l3_pool_total(const FxNativeL3Pool *pool) {
+    return pool ? (uint32_t)(atomic_load_explicit(&pool->counts, memory_order_acquire) >> 32u) : 0u;
+}
+static inline uint32_t fx_native_l3_pool_free(const FxNativeL3Pool *pool) {
+    return pool ? (uint32_t)(atomic_load_explicit(&pool->counts, memory_order_acquire) & UINT32_MAX) : 0u;
+}
 
 typedef struct {
     uint32_t t0sz;

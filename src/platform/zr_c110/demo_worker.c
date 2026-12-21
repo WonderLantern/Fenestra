@@ -461,10 +461,10 @@ static void fail(FxC110Demo *d,FxResult r) {
         FxRuntime *runtime=&d->extension.loader.runtime;
         if(runtime->phase!=FX_PANIC) (void)fx_panic(runtime,r,d->public.esr);
         r=runtime->first_fault.reason;
-        d->settings->stage=FX_PAGE_PANIC;
-        d->settings->last_result=r;
         fx_debug_enable(&d->extension.debug,0);
     }
+    d->settings->stage=FX_PAGE_PANIC;
+    d->settings->last_result=r;
     atomic_store_explicit(&d->public.error,(uint32_t)r,memory_order_relaxed);
     atomic_store_explicit(&d->public.phase,PANICKED,memory_order_release);
     atomic_store_explicit(&d->public.command,0u,memory_order_release);
@@ -607,29 +607,41 @@ static FxResult resident_owner_ready(void *context,FxPlatformOwner *owner) {
     (void)context;owner->capacity=fx_native_capacity_registry();
     return fx_ui_dispatch_register(fx_native_ui_dispatch_domain(),owner);
 }
-static FxResult start_children(FxC110Demo *d) {
-    FxModuleInventory catalog={0};FxResult r=fx_module_load_buffer_open(&d->load_buffer,
+static FxResult prepare_and_latch_catalog(FxC110Demo *d,FxModuleInventory *catalog) {
+    memset(catalog,0,sizeof(*catalog));
+    FxResult r=fx_module_load_buffer_open(&d->load_buffer,
         (FxIndexMemory){0,load_allocate,load_release},d->layout.package_bytes);
-    if(r==FX_OK)r=fx_c110_modules_read(&catalog,d->load_buffer.data,d->load_buffer.bytes,fx_c110_demo_firmware_sha);
+    if(r==FX_OK)r=fx_c110_modules_read(catalog,d->load_buffer.data,d->load_buffer.bytes,fx_c110_demo_firmware_sha);
     FxResult cleanup=fx_module_load_buffer_finish(&d->load_buffer,0,0,r);
     if(r==FX_OK)r=cleanup;
     if(r!=FX_OK)return r;
-    if(catalog.count>FX_MODULE_OWNER_LIMIT){fx_modules_destroy(&catalog);return FX_BUDGET;}
-    if(catalog.count) {
-        uint32_t bytes=catalog.count*2u*(uint32_t)sizeof(*d->children);
+    if(catalog->count>FX_MODULE_OWNER_LIMIT){fx_modules_destroy(catalog);return FX_BUDGET;}
+    for(uint32_t i=0;i<catalog->count;++i) {
+        FxDiscoveredModule *e=&catalog->entries[i];
+        if(!e->enabled || (e->required&~FX_SDK_CAPS))continue;
+        /* Latch NVM guard strictly BEFORE publishing ACTIVE or launching any module (HIGH-2). */
+        int nvm_rc=fx_port_nvm_guard_latch();
+        if(nvm_rc!=FX_OK){fx_modules_destroy(catalog);return (FxResult)nvm_rc;}
+        break;
+    }
+    if(catalog->count) {
+        uint32_t bytes=catalog->count*2u*(uint32_t)sizeof(*d->children);
         d->children=FN(UINT64_C(0x40f41084),void *(*)(uint32_t,uint32_t))(bytes,0u);
-        if(!d->children){fx_modules_destroy(&catalog);return FX_BUDGET;}
+        if(!d->children){fx_modules_destroy(catalog);return FX_BUDGET;}
         FxAllocationObserver observer=fx_account_observer(controller_account("loader.storage"));
         fx_allocation_observe(observer,bytes,FX_ALLOC_REQUESTED);
-        memset(d->children,0,bytes);d->residents=(FxResident **)(d->children+catalog.count);d->children_capacity=catalog.count;
+        memset(d->children,0,bytes);d->residents=(FxResident **)(d->children+catalog->count);d->children_capacity=catalog->count;
         fx_allocation_observe(observer,bytes,FX_ALLOC_PUBLISHED);
     }
-    for(uint32_t i=0;i<catalog.count && !atomic_load(&d->stopping);++i) {
-        FxDiscoveredModule *e=&catalog.entries[i];
+    return FX_OK;
+}
+static void launch_children(FxC110Demo *d,FxModuleInventory *catalog) {
+    FxResult r=FX_OK;
+    for(uint32_t i=0;i<catalog->count && !atomic_load(&d->stopping);++i) {
+        FxDiscoveredModule *e=&catalog->entries[i];
         atomic_store_explicit(&d->child_count,i+1u,memory_order_release);
         if(!e->enabled)continue;
         if(e->required&~FX_SDK_CAPS)continue;
-        fx_port_nvm_guard_latch();
         if(e->entry_abi==FX_MODULE_ENTRY_NATIVE) {
             const FxPlatform *platform=fx_platform_target();FxResidentHost host=fx_native_resident_host(platform);
             host.prepare_owner=resident_owner_ready;FxModuleDirectory io={.read=resident_read};
@@ -645,7 +657,9 @@ static FxResult start_children(FxC110Demo *d) {
         r=fx_load_sequence_wait((FxLoadSequence){&wait,load_poll,load_yield,load_cancelled});
         if(r==FX_INTERRUPTED && atomic_load(&d->stopping))break;
     }
-    fx_modules_destroy(&catalog);atomic_store_explicit(&d->catalog_loaded,1u,memory_order_release);return FX_OK;
+    fx_modules_destroy(catalog);
+    if(!atomic_load(&d->stopping))
+        atomic_store_explicit(&d->catalog_loaded,1u,memory_order_release);
 }
 #endif
 int fx_c110_modules_ready(FxC110Demo *d) {
@@ -699,8 +713,26 @@ static void worker(void *argument) {
 #endif
         )try_load(d);
     else {
+#ifndef FX_C110_FAULT_TEST
+        /* Pre-read catalog & latch NVM guard BEFORE publishing ACTIVE so fail-closed
+         * latch failure preserves B_<TAG6>.FLG; publish ACTIVE BEFORE launching
+         * modules so synchronous native residents and EL0 children can open
+         * camera.video.configuration immediately (HIGH-2). */
+        FxModuleInventory catalog;
+        r=prepare_and_latch_catalog(d,&catalog);
+        if(r!=FX_OK) {
+            fail(d,r);
+        } else if(atomic_load_explicit(&d->stopping,memory_order_acquire)) {
+            fx_modules_destroy(&catalog);
+        } else {
+            d->settings->stage=FX_PAGE_ACTIVE;*d->ui_settings=d->owned_settings;
+            atomic_store_explicit(&d->public.phase,ACTIVE,memory_order_release);
+            launch_children(d,&catalog);
+        }
+#else
         d->settings->stage=FX_PAGE_ACTIVE;*d->ui_settings=d->owned_settings;
         atomic_store_explicit(&d->public.phase,ACTIVE,memory_order_release);
+#endif
     }
     for(;;) {
         uint64_t loop_ticket=fx_worker_wait_ticket(&d->wait);
@@ -809,13 +841,11 @@ static void worker(void *argument) {
             (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(33u);
             continue;
         }
-        if(!d->generic && !atomic_load_explicit(&d->catalog_loaded,memory_order_acquire) && (fx_c110_demo_phase(d)==ACTIVE || fx_c110_demo_phase(d)==FINISHED)) {
 #ifdef FX_C110_FAULT_TEST
+        if(!d->generic && !atomic_load_explicit(&d->catalog_loaded,memory_order_acquire) && (fx_c110_demo_phase(d)==ACTIVE || fx_c110_demo_phase(d)==FINISHED)) {
             atomic_store_explicit(&d->catalog_loaded,1u,memory_order_release); /* Old fault fixture is not a service-ABI module. */
-#else
-            r=start_children(d);if(r!=FX_OK)fail(d,r);
-#endif
         }
+#endif
         if(fx_c110_demo_phase(d)==PANICKED && !d->generic) {
             for(uint32_t i=0;i<atomic_load(&d->child_count);++i)
                 (void)fx_c110_demo_shutdown(atomic_load_explicit(&d->children[i],memory_order_acquire));

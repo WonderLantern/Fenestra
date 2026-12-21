@@ -325,7 +325,7 @@ static FxResult map(void *context,uint64_t root,uint64_t va,uint64_t pa,uint32_t
 static FxResult unmap(void *context,uint64_t root,uint64_t va) {
     const FxNorCpuNativeProfile *p=context;
     FxNativeL3Pool *pool=fx_native_mmu_l3_pool();
-    if(p && p->mmu && pool && pool->total_tables) {
+    if(p && p->mmu && pool && fx_native_l3_pool_total(pool)) {
         FxNativeMmuGeometry geo;
         if(fx_native_mmu_geometry(&geo)==FX_OK) {
             uint64_t *pte=NULL;

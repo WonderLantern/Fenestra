@@ -125,7 +125,6 @@ FxResult fx_native_display_attach_global(FxNativeDisplay *,const FxDemoScene *);
 FxResult fx_native_display_attach(FxNativeDisplay *,void *,const FxDemoScene *);
 FxResult fx_native_display_present(FxNativeDisplay *,const FxDemoScene *);
 void fx_native_display_detach(FxNativeDisplay *);
-FxResult fx_native_display_reorder_global(FxNativeDisplay *const *layers,uint32_t count);
 FxResult fx_native_display_sync_global_order(
     uint32_t (*collect)(void *ctx,FxNativeDisplay **out,uint32_t capacity),
     void (*on_evict)(void *ctx,FxNativeDisplay *evicted),

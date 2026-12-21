@@ -61,8 +61,8 @@ static void worker(void *argument) {
     publish(s);
     atomic_store_explicit(&s->boot_inspected,1u,memory_order_release);
     uint32_t last_nvm=(uint32_t)fx_port_nvm_guard_active();
-    uint32_t last_ptp_exec=0u,ptp_hot=0u;
-    int stop_done=0;
+    uint32_t last_ptp_exec=0u,ptp_hot=0u,last_sd_ep=0u;
+    int modules_stopped=0;
     for(;;) {
         /* Single persistent polling owner for USB Debug (decoupled from module
          * activation) and its RTOS / Linux bridge sub-services. Still depends
@@ -70,55 +70,48 @@ static void worker(void *argument) {
         fx_c110_ptp_poll(fx_c110_menu_demo());
         FxPtp *ptp=fx_c110_menu_ptp();
         uint32_t ep=atomic_load_explicit(&s->shutdown_epoch,memory_order_acquire);
-        int sd_active=(ep&1u) || (ep==0u && atomic_load_explicit(&s->shutdown,memory_order_acquire)!=0u);
-        int sd_done=ep?fx_c110_startup_shutdown_completed(s,ep)
-                      :(atomic_load_explicit(&s->shutdown_done,memory_order_acquire)!=0u);
-        if(sd_active && !sd_done) {
-            if(!stop_done) {
-                if(s->journal.phase==FX_STARTUP_ARMED) {
-                    uint32_t core=s->core_phase(s->context);
-                    if(core>=2u && core<=4u)fx_startup_running(&s->journal);
-                }
-                if(s->stop(s->context))stop_done=1;
-            }
-            if(stop_done) {
-                uint32_t cur_ep=atomic_load_explicit(&s->shutdown_epoch,memory_order_acquire);
-                int still_same=ep?((cur_ep&~3u)==(ep&~3u) && (cur_ep&1u)):(cur_ep==0u && atomic_load_explicit(&s->shutdown,memory_order_acquire)!=0u);
-                int cw_ok=fx_c110_startup_cleanup_open(s,ep);
-                if(still_same && cw_ok) {
-                    for(uint32_t i=0u;i<250u;++i) {
-                        cur_ep=atomic_load_explicit(&s->shutdown_epoch,memory_order_acquire);
-                        still_same=ep?((cur_ep&~3u)==(ep&~3u) && (cur_ep&1u)):(cur_ep==0u && atomic_load_explicit(&s->shutdown,memory_order_acquire)!=0u);
-                        cw_ok=fx_c110_startup_cleanup_open(s,ep);
-                        if(!still_same || !cw_ok)break;
-                        if(fx_c110_menu_nvm_poll(1)!=FX_BUSY)break;
-                        (void)FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(2u);
+        if(fx_sd_is_active_word(ep)) {
+            if(!fx_sd_completed(&s->shutdown_done_epoch,ep)) {
+                if(!modules_stopped) {
+                    if(s->journal.phase==FX_STARTUP_ARMED) {
+                        uint32_t core=s->core_phase(s->context);
+                        if(core>=2u && core<=4u)fx_startup_running(&s->journal);
                     }
-                    cur_ep=atomic_load_explicit(&s->shutdown_epoch,memory_order_acquire);
-                    still_same=ep?((cur_ep&~3u)==(ep&~3u) && (cur_ep&1u)):(cur_ep==0u && atomic_load_explicit(&s->shutdown,memory_order_acquire)!=0u);
-                    cw_ok=fx_c110_startup_cleanup_open(s,ep);
-                    if(still_same && cw_ok && s->journal.phase==FX_STARTUP_RUNNING)
+                    if(s->stop(s->context))modules_stopped=1;
+                }
+                if(modules_stopped) {
+                    int cw_ok=fx_sd_cleanup_open(&s->shutdown_epoch,ep);
+                    int nvm_polled=0,nvm_rc=FX_OK;
+                    if(cw_ok) {
+                        for(uint32_t i=0u;i<250u;++i) {
+                            if(!fx_sd_cleanup_open(&s->shutdown_epoch,ep)){cw_ok=0;break;}
+                            nvm_polled=1;
+                            nvm_rc=fx_c110_menu_nvm_poll(1);
+                            if(nvm_rc!=FX_BUSY)break;
+                            (void)FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(2u);
+                        }
+                        if(cw_ok)cw_ok=fx_sd_cleanup_open(&s->shutdown_epoch,ep);
+                    }
+                    if(cw_ok && nvm_polled && nvm_rc==FX_OK && s->journal.phase==FX_STARTUP_RUNNING) {
+                        fx_startup_files_set_clean_epoch(&s->io,ep);
                         (void)fx_startup_clean_shutdown(&s->journal,&s->io,1);
+                        fx_startup_files_set_clean_epoch(&s->io,0u);
+                    } else if(fx_sd_same_active(&s->shutdown_epoch,ep)) {
+                        if(!cw_ok && s->journal.phase==FX_STARTUP_RUNNING)
+                            s->journal.error=FX_TIMEOUT;
+                        else if(nvm_polled && nvm_rc!=FX_OK)
+                            s->journal.error=(nvm_rc==FX_BUSY)?FX_TIMEOUT:(FxResult)nvm_rc;
+                    }
+                    if(fx_sd_same_active(&s->shutdown_epoch,ep)) {
+                        publish(s);
+                        last_sd_ep=ep;
+                        atomic_store_explicit(&s->shutdown_done_epoch,fx_sd_gen(ep),memory_order_release);
+                    }
                 }
-                cur_ep=atomic_load_explicit(&s->shutdown_epoch,memory_order_acquire);
-                still_same=ep?((cur_ep&~3u)==(ep&~3u) && (cur_ep&1u)):(cur_ep==0u && atomic_load_explicit(&s->shutdown,memory_order_acquire)!=0u);
-                if(still_same) {
-                    publish(s);
-                    if(ep)atomic_store_explicit(&s->shutdown_done_epoch,ep&~3u,memory_order_release);
-                    else atomic_store_explicit(&s->shutdown_done,1u,memory_order_release);
-                }
-                stop_done=0;
             }
-        } else if(sd_active) {
-            /* Do not spin nvm_poll(1) after shutdown completes and the card unmounts.
-             * Only resume non-forced flushes if ExMCU cancelled shutdown while mounted. */
-#ifdef FX_CARD_PORT_INPUTS
-            if(atomic_load_explicit(&s->shutdown_cancelled,memory_order_acquire) &&
-               fx_card_port_card_mounted())
-                fx_c110_menu_nvm_poll(0);
-#endif
         } else {
-            stop_done=0;
+            int ep_changed=(ep!=last_sd_ep);
+            last_sd_ep=ep;
             uint32_t command=atomic_load_explicit(&s->command,memory_order_acquire);
             uint32_t inspect=atomic_exchange_explicit(&s->inspect_requested,0u,memory_order_acquire);
             if((command==FX_BOOT_INSPECT || inspect) && (s->journal.phase==FX_STARTUP_UNCHECKED || s->journal.phase==FX_STARTUP_IO_ERROR))
@@ -140,14 +133,19 @@ static void worker(void *argument) {
                 else if(phase==5u || phase==6u)s->journal.error=FX_INTEGRITY;
             } else if(s->journal.phase==FX_STARTUP_RUNNING && s->core_phase(s->context)==5u)
                 s->journal.error=FX_INTEGRITY;
-            fx_c110_menu_nvm_poll(0);
+#ifdef FX_CARD_PORT_INPUTS
+            if(!ep || fx_card_port_card_mounted())
+                (void)fx_c110_menu_nvm_poll(0);
+#else
+            (void)fx_c110_menu_nvm_poll(0);
+#endif
             uint32_t cur_nvm=
 #ifdef FX_CARD_PORT_INPUTS
                 fx_card_port_nvm_status(0);
 #else
                 (uint32_t)fx_port_nvm_guard_active();
 #endif
-            if(command || inspect || cur_nvm!=last_nvm || atomic_load(&s->phase)!=s->journal.phase ||
+            if(ep_changed || command || inspect || cur_nvm!=last_nvm || atomic_load(&s->phase)!=s->journal.phase ||
                atomic_load(&s->error)!=(uint32_t)s->journal.error ||
                atomic_load(&s->abnormal_flag)!=s->journal.abnormal_flag) {
                 last_nvm=cur_nvm;
@@ -192,35 +190,16 @@ FxResult fx_c110_startup_request(FxC110Startup *s,uint32_t command) {
     return atomic_compare_exchange_strong(&s->command,&empty,command)?FX_OK:FX_BUSY;
 }
 void fx_c110_startup_shutdown(FxC110Startup *s) {
-    if(!s || !s->started || s->task<=0)return;
-    uint32_t was_cancelled=atomic_exchange_explicit(&s->shutdown_cancelled,0u,memory_order_acq_rel);
-    uint32_t ep=atomic_load_explicit(&s->shutdown_epoch,memory_order_acquire);
-    int legacy_done=(ep==0u && was_cancelled && atomic_load_explicit(&s->shutdown_done,memory_order_acquire));
-    if(legacy_done) {
-        atomic_store_explicit(&s->cleanup_window,1u,memory_order_release);
-        atomic_store_explicit(&s->shutdown,1u,memory_order_release);
-    } else {
-        ep=fx_c110_startup_begin_shutdown(s);
-    }
-    uint32_t done_ep=atomic_load_explicit(&s->shutdown_done_epoch,memory_order_acquire);
-    if(legacy_done || (was_cancelled && (ep&~3u)>=12u && done_ep==((ep&~3u)-8u))) {
-#ifdef FX_CARD_PORT_INPUTS
-        if(fx_card_port_card_mounted()) {
-            for(uint32_t i=0;i<250u;++i) {
-                if(fx_c110_menu_nvm_poll(1)!=FX_BUSY)break;
-                (void)FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(2u);
-            }
+    if(!s)return;
+    /* Single-owner shutdown: always advance shutdown_epoch so PTP and startup
+     * file gates close uniformly even if the worker never started. */
+    uint32_t ep=fx_c110_startup_begin_shutdown(s);
+    if(atomic_load_explicit(&s->started,memory_order_acquire) &&
+       atomic_load_explicit(&s->task,memory_order_acquire)>0) {
+        for(uint32_t i=0;i<60u && !fx_c110_startup_shutdown_completed(s,ep);++i) {
+            if(!fx_sd_same_active(&s->shutdown_epoch,ep))break;
+            (void)FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(33u);
         }
-#endif
-        if(legacy_done)atomic_store_explicit(&s->cleanup_window,0u,memory_order_release);
-        else fx_c110_startup_end_cleanup(s,ep);
-        return;
-    }
-    /* Bounded shutdown wait (SL-10): up to ~2 s so multi-module/NVM flushes finish cleanly. */
-    for(uint32_t i=0;i<60u && !fx_c110_startup_shutdown_completed(s,ep);++i) {
-        uint32_t cur_ep=atomic_load_explicit(&s->shutdown_epoch,memory_order_acquire);
-        if((cur_ep&~3u)!=(ep&~3u) || !(cur_ep&1u))break;
-        (void)FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(33u);
     }
     fx_c110_startup_end_cleanup(s,ep);
 }

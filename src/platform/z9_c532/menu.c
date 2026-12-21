@@ -58,7 +58,7 @@ typedef struct {
     FxNativeDescriptor setup;
     uint32_t magic;
     _Atomic uint32_t installed, menu_attached, menu_claiming, safe_format_off, nvm_guard_latched, clear_nvm_requested;
-    _Atomic uint32_t activation, phase, error, shutdown, retry;
+    _Atomic uint32_t activation, phase, error;
     FxNativeRow rows[FX_PORT_SETUP_STOCK_ROW_COUNT + 2u];
     uintptr_t events[FX_PORT_SETUP_STOCK_ROW_COUNT + 2u];
     FxNativeEvent entry_events[2][18];
@@ -81,7 +81,6 @@ typedef struct {
     FxNativeUiDispatch ui_dispatch;FxNativeUiSpace ui_space;
 
     _Atomic uint32_t modules;
-    uint32_t skipped;
     FxStartupService startup;
     FxStartupFiles startup_files;
     FxPtp ptp;
@@ -94,7 +93,7 @@ typedef struct {
     FxSharedAccounts accounting;
     FxCapacityRegistry capacity_registry;FxNativeCapacityDomains capacity_domains;
     FxNativeApps apps_storage;
-    _Atomic uint32_t boot_settled, task_start_error, loader_started, shutdown_cancelled;
+    _Atomic uint32_t boot_settled, task_start_error, loader_started;
 
 } State;
 static FxNativePage *stock(uint32_t group, uint32_t id) {
@@ -179,17 +178,18 @@ uint64_t fx_z9_menu_observation_disconnect_epoch(int bump) {
 int fx_z9_menu_ptp_active(void) {
     State *s=state();return s && !fx_startup_service_shutting_down(&s->startup);
 }
-void fx_port_nvm_guard_latch(void) {
+int fx_port_nvm_guard_latch(void) {
     State *s=state();
-    if(!s)return;
+    if(!s)return FX_STATE;
+    if(atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire))return FX_OK;
     int rc=FX_OK;
 #ifdef FX_CARD_PORT_INPUTS
-    if(!atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire))
-        rc=fx_card_port_nvm_on_latch();
+    rc=fx_card_port_nvm_on_latch();
 #endif
-    if(rc==FX_BUSY)return;
+    if(rc!=FX_OK)return rc;
     __asm__ volatile("dmb ish":::"memory");
     atomic_store_explicit(&s->nvm_guard_latched,1u,memory_order_release);
+    return FX_OK;
 }
 int fx_port_nvm_guard_active(void) {
     State *s=state();
@@ -728,13 +728,16 @@ static void load_once(State *s) {
         for (uint32_t i = 0; i < inventory.count && !fx_startup_service_shutting_down(&s->startup); ++i) {
             FxDiscoveredModule *entry = &inventory.entries[i];
             atomic_store_explicit(&s->modules,i+1u,memory_order_release);
-            if (!entry->enabled) {
-                ++s->skipped;
+            if (!entry->enabled)
                 continue;
-            }
             if (entry->required & ~FX_SDK_CAPS)
                 continue;
-            fx_port_nvm_guard_latch();
+            int nvm_rc=fx_port_nvm_guard_latch();
+            if(nvm_rc!=FX_OK) {
+                atomic_store(&s->error,(uint32_t)nvm_rc);
+                atomic_store(&s->phase,3u);
+                break;
+            }
             if(entry->entry_abi==FX_MODULE_ENTRY_NATIVE) {
                 FxResidentHost host=fx_native_resident_host(platform);host.context=s;host.prepare_owner=resident_owner_ready;
                 FxResult mod_r=fx_resident_start(&s->residents[i],platform,entry,i+1u,1u,&io,host);
@@ -828,16 +831,10 @@ static FxResult startup_health(void *context) {
     }
     return pending?FX_BUSY:FX_OK;
 }
-static FxResult startup_stop(void *context) {
+static FxResult startup_stop(void *context, uint32_t ep) {
     State *s=context;
-    uint32_t ep=atomic_load_explicit(&s->startup.shutdown_active_epoch,memory_order_acquire);
-    if(ep) {
-        uint32_t cur=atomic_load_explicit(&s->startup.shutdown_epoch,memory_order_acquire);
-        if(!(ep&1u) || (cur&~3u)!=(ep&~3u) || !(cur&1u))
-            return FX_BUSY;
-    } else if(!fx_startup_service_shutting_down(&s->startup)) {
+    if(!fx_sd_same_active(&s->startup.shutdown_epoch,ep))
         return FX_BUSY;
-    }
     if(s->management)fx_module_manager_shutdown(&s->management->manager);
     fx_ptp_enable(&s->ptp,0);
     fx_linux_revoke();
@@ -853,16 +850,22 @@ static FxResult startup_stop(void *context) {
         fx_z9_worker_shutdown(s->workers[i]);
         if(!fx_z9_worker_quiesced(s->workers[i]))pending=1;
     }
+    if(pending)return FX_BUSY;
 #ifdef FX_CARD_PORT_INPUTS
-    if(!pending && fx_startup_service_cleanup_open(&s->startup,ep) &&
-       atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire)) {
-        for(uint32_t i=0u;i<250u && fx_startup_service_cleanup_open(&s->startup,ep);++i) {
-            if(fx_card_port_nvm_poll(0u, 1)!=FX_BUSY)break;
+    if(atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire)) {
+        if(!fx_sd_cleanup_open(&s->startup.shutdown_epoch,ep))
+            return FX_TIMEOUT;
+        int nvm_rc=FX_BUSY;
+        for(uint32_t i=0u;i<250u && fx_sd_cleanup_open(&s->startup.shutdown_epoch,ep);++i) {
+            nvm_rc=fx_card_port_nvm_poll(0u, 1);
+            if(nvm_rc!=FX_BUSY)break;
             (void)fx_z9_task_delay_ticks(2u);
         }
+        if(nvm_rc==FX_BUSY)return FX_TIMEOUT;
+        if(nvm_rc!=FX_OK)return (FxResult)nvm_rc;
     }
 #endif
-    return pending?FX_BUSY:FX_OK;
+    return FX_OK;
 }
 static uint64_t startup_token(void *context) {
     (void)context;uint64_t counter;__asm__ volatile("mrs %0,cntpct_el0":"=r"(counter));return counter;
@@ -874,7 +877,7 @@ extern void fx_card_port_wait_boot(void);
 #endif
 static void loader(void *context) {
     State *s = context;
-    uint32_t last_ptp_exec = 0u, ptp_hot = 0u;
+    uint32_t last_ptp_exec = 0u, ptp_hot = 0u, last_sd_ep = 0u;
     for (;;) {
 #ifdef FX_CARD_PORT_INPUTS
         int card_mounted = fx_card_port_card_mounted();
@@ -901,14 +904,7 @@ static void loader(void *context) {
         }
         if(atomic_load_explicit(&s->nvm_guard_latched,memory_order_acquire)) {
             uint32_t sd_ep=atomic_load_explicit(&s->startup.shutdown_epoch,memory_order_acquire);
-            int sd=sd_ep?(int)(sd_ep&1u):(atomic_load_explicit(&s->startup.shutdown,memory_order_acquire)!=0u);
-            int cw=sd_ep?((sd_ep&3u)==3u):(atomic_load_explicit(&s->startup.cleanup_window,memory_order_acquire)!=0u);
-            if(!sd)
-                (void)fx_card_port_nvm_poll(0u, 0);
-            else if(cw && !fx_startup_service_shutdown_completed(&s->startup,sd_ep))
-                (void)fx_card_port_nvm_poll(0u, 1);
-            else if(atomic_load_explicit(&s->shutdown_cancelled,memory_order_acquire) &&
-                    fx_card_port_card_mounted())
+            if(!fx_sd_is_active_word(sd_ep) && (!sd_ep || card_mounted))
                 (void)fx_card_port_nvm_poll(0u, 0);
         }
 #endif
@@ -942,8 +938,9 @@ static void loader(void *context) {
                     fx_native_module_fault(&s->services[i]->platform,(FxResult)fx_z9_worker_error(s->workers[i]));
                 }
             }
+        uint32_t cur_sd_ep=atomic_load_explicit(&s->startup.shutdown_epoch,memory_order_acquire);
         if(!fx_startup_service_shutting_down(&s->startup) &&
-           (old_phase!=atomic_load(&s->startup.phase) || old_desired!=atomic_load(&s->startup.desired) ||
+           (cur_sd_ep!=last_sd_ep || old_phase!=atomic_load(&s->startup.phase) || old_desired!=atomic_load(&s->startup.desired) ||
             old_error!=atomic_load(&s->startup.error) || old_abnormal!=atomic_load(&s->startup.abnormal_flag) ||
             old_cfg_err!=atomic_load(&s->startup.config_error) || old_cmd!=atomic_load(&s->startup.command) ||
             old_mphase!=atomic_load(&s->phase) || old_nvm!=
@@ -953,6 +950,7 @@ static void loader(void *context) {
             (uint32_t)fx_port_nvm_guard_active()
 #endif
             ))refresh_core(s);
+        if(!fx_startup_service_shutting_down(&s->startup))last_sd_ep=cur_sd_ep;
         uint32_t delay = 10u;
         if (fx_z9_menu_ptp_active() && atomic_load_explicit(&s->ptp.enabled, memory_order_acquire)) {
             uint32_t execs = s->ptp.executions;
@@ -1065,8 +1063,8 @@ static State *ensure_early_state(void) {
     fx_startup_service_init(&s->startup,FX_TARGET_RECORD_IDENTITY,
         (FxStartupBackend){s,start_modules,startup_health,startup_stop,startup_token});
     extern const FxStartupFileProfile fx_z9_startup_file_profile;
-    s->startup_files=(FxStartupFiles){.profile=&fx_z9_startup_file_profile,.shutdown=&s->startup.shutdown,
-        .cleanup_window=&s->startup.cleanup_window,.shutdown_epoch=&s->startup.shutdown_epoch,
+    s->startup_files=(FxStartupFiles){.profile=&fx_z9_startup_file_profile,
+        .shutdown_epoch=&s->startup.shutdown_epoch,
         .observer=fx_capacity_file_observer(&s->capacity_registry)};
 #ifdef FX_CARD_PORT_INPUTS
     FxImageBounds img={0};
@@ -1411,26 +1409,13 @@ uint64_t fx_z9_system_dispatch(void *message, uint32_t sync) {
 #endif
         State *s = state();
         if (s) {
-            uint32_t was_cancelled = atomic_exchange_explicit(&s->shutdown_cancelled, 0u, memory_order_acq_rel);
-            /* Original event is forwarded exactly once, even if a module/native
-             * call hangs. Never remove the flag after the card cleanup window. */
+            /* Single-owner shutdown: Sysc transitions epoch and waits; only loader runs
+             * startup_stop(), forced NVM flush, clean_shutdown(), and publishes done_epoch. */
             uint32_t ep = fx_startup_service_begin_shutdown(&s->startup);
-            uint32_t done_ep = atomic_load_explicit(&s->startup.shutdown_done_epoch, memory_order_acquire);
-            if (was_cancelled && (ep & ~3u) >= 12u && done_ep == ((ep & ~3u) - 8u)) {
-#ifdef FX_CARD_PORT_INPUTS
-                if (atomic_load_explicit(&s->nvm_guard_latched, memory_order_acquire) &&
-                    fx_card_port_card_mounted()) {
-                    for (uint32_t i = 0u; i < 250u; ++i) {
-                        if (fx_card_port_nvm_poll(0u, 1) != FX_BUSY) break;
-                        (void)fx_z9_task_delay_ticks(2u);
-                    }
-                }
-#endif
-            } else if (atomic_load_explicit(&s->loader_started, memory_order_acquire) &&
-                       !atomic_load_explicit(&s->task_start_error, memory_order_acquire)) {
+            if (atomic_load_explicit(&s->loader_started, memory_order_acquire) &&
+                !atomic_load_explicit(&s->task_start_error, memory_order_acquire)) {
                 for (uint32_t i = 0u; i < 60u && !fx_startup_service_shutdown_completed(&s->startup, ep); ++i) {
-                    uint32_t cur_ep = atomic_load_explicit(&s->startup.shutdown_epoch, memory_order_acquire);
-                    if ((cur_ep & ~3u) != (ep & ~3u) || !(cur_ep & 1u)) break;
+                    if (!fx_sd_same_active(&s->startup.shutdown_epoch, ep)) break;
                     (void)fx_z9_task_delay_ticks(33u);
                 }
             }
@@ -1441,10 +1426,8 @@ uint64_t fx_z9_system_dispatch(void *message, uint32_t sync) {
         fx_card_port_cancel_shutdown();
 #endif
         State *s = state();
-        if (s && fx_startup_service_shutting_down(&s->startup)) {
-            int completed_before_cancel = fx_startup_service_cancel_shutdown(&s->startup);
-            atomic_store_explicit(&s->shutdown_cancelled, completed_before_cancel ? 1u : 0u, memory_order_release);
-        }
+        if (s && fx_startup_service_shutting_down(&s->startup))
+            (void)fx_startup_service_cancel_shutdown(&s->startup);
     }
 #ifdef FX_CARD_PORT_INPUTS
     /* Block all non-card-mount-dependent Stage-4 boot events (Create2nd,
@@ -1483,9 +1466,10 @@ const uint32_t fx_z9_menu_metadata[] = {MAGIC,
                                         offsetof(State, modules),
                                         offsetof(State, workers),
                                         offsetof(State, services),offsetof(State,management),offsetof(State,bus),offsetof(State,ui),offsetof(FxPlatformOwner,native_ui)};
-const uint32_t fx_z9_startup_metadata[]={UINT32_C(0x46585339),1u,offsetof(State,startup),
+const uint32_t fx_z9_startup_metadata[]={UINT32_C(0x46585339),2u,offsetof(State,startup),
     offsetof(FxStartupService,phase),offsetof(FxStartupService,desired),offsetof(FxStartupService,error),
-    offsetof(FxStartupService,shutdown_done),offsetof(FxStartupService,abnormal_flag),
+    offsetof(FxStartupService,shutdown_epoch),offsetof(FxStartupService,shutdown_done_epoch),
+    offsetof(FxStartupService,abnormal_flag),
     offsetof(State,startup_files)+offsetof(FxStartupFiles,native_error)};
 const uint32_t fx_z9_ptp_metadata[]={UINT32_C(0x46585039),1u,offsetof(State,ptp),sizeof(FxPtp),
     offsetof(FxPtp,enabled),offsetof(FxPtp,generation),offsetof(FxPtp,executions)};

@@ -19,7 +19,7 @@ class StartupJournalTests(unittest.TestCase):
             command = [
                 compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
                 '-I', 'include',
-                'src/startup.c', 'src/startup_service.c', 'src/memory.c',
+                'src/startup.c', 'src/startup_files.c', 'src/startup_service.c', 'src/memory.c',
                 'tests/startup_journal_fixture.c',
                 '-o', str(binary),
             ]

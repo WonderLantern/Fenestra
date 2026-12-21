@@ -263,10 +263,10 @@ void fx_c110_event_trace_cancel(uint32_t reason){fx_event_trace_cancel(fx_c110_m
 void fx_c110_event_trace_step(const FxObservationIO *io,int allowed){fx_event_trace_step(fx_c110_menu_event_trace(),io,allowed);}
 int fx_c110_event_trace_quiesced(void){return fx_event_trace_quiesced(fx_c110_menu_event_trace());}
 uint32_t fx_c110_event_trace_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t *n) {
-    *n=0;if(!admitted())return FX_PTP_CLOSED;if(bytes<4u)return FX_PTP_ARGUMENT;
+    uint32_t out_cap=*n;*n=0;if(!admitted())return FX_PTP_CLOSED;if(bytes<4u)return FX_PTP_ARGUMENT;
     FxObservationIO io=current();uint32_t op=fx_ptp_get32(in);
     if(!op) {
-        if(bytes!=4u)return FX_PTP_ARGUMENT;
+        if(bytes!=4u || out_cap<224u)return FX_PTP_ARGUMENT;
         memset(out,0,224u);memcpy(out,"FXED",4u);fx_ptp_put32(out+4,1u);fx_ptp_put32(out+8,224u);
         fx_ptp_put32(out+12,7u);fx_ptp_put32(out+16,FX_ET_RECORD);fx_ptp_put32(out+20,FX_ET_BYTES);
         fx_ptp_put32(out+24,FX_OBS_MAX_DURATION_MS);fx_ptp_put32(out+28,FX_ET_RECORDS);fx_ptp_put32(out+32,FX_ET_PAYLOAD);
@@ -278,14 +278,16 @@ uint32_t fx_c110_event_trace_request(const uint8_t *in,uint32_t bytes,uint8_t *o
     }
     FxEventTrace *s=fx_c110_menu_event_trace();
     if(!s && op==1u) {
-        uint8_t any=0;if(bytes!=44u)return FX_PTP_ARGUMENT;for(uint32_t i=4u;i<20u;++i)any|=in[i];
+        uint8_t any=0;if(bytes!=44u || out_cap<192u)return FX_PTP_ARGUMENT;for(uint32_t i=4u;i<20u;++i)any|=in[i];
         if(!any || !fx_ptp_get32(in+20) || fx_ptp_get32(in+20)>FX_OBS_MAX_DURATION_MS || !fx_ptp_get32(in+24) || fx_ptp_get32(in+24)>FX_ET_RECORDS ||
            fx_ptp_get32(in+28)&~(FX_OBS_ALLOW_DISCONNECT|FX_ET_WAIT_REC_START) || fx_ptp_get32(in+32) ||
            !fx_ptp_get64(in+36) || fx_ptp_get64(in+36)&~FX_C110_EVENT_MASK ||
            ((fx_ptp_get32(in+28)&FX_ET_WAIT_REC_START) && !(fx_ptp_get64(in+36)&(UINT64_C(1)<<15))))return FX_PTP_ARGUMENT;
         s=fx_c110_menu_event_trace_create();
     }
-    return s?fx_event_trace_request(s,&io,FX_C110_EVENT_MASK,in,bytes,out,n):op==1u?FX_PTP_UNSUPPORTED:FX_PTP_STALE;
+    if(!s)return op==1u?FX_PTP_UNSUPPORTED:FX_PTP_STALE;
+    *n=out_cap;
+    return fx_event_trace_request(s,&io,FX_C110_EVENT_MASK,in,bytes,out,n);
 }
 const uint32_t fx_c110_event_trace_metadata[]={0x46584544u,1u,sizeof(FxEventTrace),offsetof(FxEventTrace,phase),
     offsetof(FxEventTrace,data),offsetof(FxEventTrace,accepting),offsetof(FxEventTrace,callbacks),

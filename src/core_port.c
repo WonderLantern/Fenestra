@@ -25,6 +25,35 @@
 #include "fenestra_native_modules.h"
 #include "fenestra_native_menu.h"
 #include "fenestra_native_ui.h"
+#include "fenestra_native_visibility.h"
+#include "fenestra_module_manager.h"
+#include "fenestra.h"
+#include "fenestra_allocation_observer.h"
+#include "fenestra_binding_store.h"
+#include "fenestra_demo.h"
+#include "fenestra_exec.h"
+#include "fenestra_file_card.h"
+#include "fenestra_file_observer.h"
+#include "fenestra_loader.h"
+#include "fenestra_mmu_context.h"
+#include "fenestra_module.h"
+#include "fenestra_module_index.h"
+#include "fenestra_module_load_buffer.h"
+#include "fenestra_native_text.h"
+#include "fenestra_native_title.h"
+#include "fenestra_platform.h"
+#include "fenestra_records.h"
+#include "fenestra_resident.h"
+#include "fenestra_services.h"
+#include "fenestra_startup.h"
+#include "fenestra_text.h"
+#include "fenestra_worker_wait.h"
+#include "fenestra_card_payload.h"
+#include "fenestra_native_ui_editor.h"
+#include "fenestra_native_ui_reader.h"
+#include "fenestra_native_scene.h"
+#include "fenestra_api.h"
+#include "fenestra_capture.h"
 #include <stddef.h>
 
 _Static_assert(FX_CORE_PORT_ABI == FX_CORE_PORT_ABI_VER, "core-port ABI constant sync");
@@ -72,7 +101,6 @@ const uint32_t fx_core_abi_descriptor[]={
     (uint32_t)sizeof(FxObservation),
     (uint32_t)sizeof(FxStartupService),
     (uint32_t)offsetof(FxStartupService,shutdown_epoch),
-    (uint32_t)offsetof(FxStartupService,shutdown_active_epoch),
     (uint32_t)offsetof(FxStartupService,shutdown_done_epoch),
     (uint32_t)offsetof(FxStartupService,phase),
     (uint32_t)offsetof(FxStartupService,error),
@@ -90,7 +118,7 @@ const uint32_t fx_core_abi_descriptor[]={
     (uint32_t)offsetof(FxNativeDisplay,preserve_backdrop),
     (uint32_t)offsetof(FxNativeDisplay,image_cache),
     (uint32_t)offsetof(FxNorRedirectRegistry,span_table),
-    (uint32_t)offsetof(FxNorRedirectRegistry,retired_tables),
+    (uint32_t)offsetof(FxNorRedirectRegistry,retired),
     (uint32_t)offsetof(FxNorRedirectRegistry,res_table),
     (uint32_t)offsetof(FxNorRedirectRegistry,override_count),
     (uint32_t)offsetof(FxNorRedirectRegistry,active_copiers),
@@ -102,8 +130,7 @@ const uint32_t fx_core_abi_descriptor[]={
     (uint32_t)offsetof(FxHookRegistry,used),
     (uint32_t)offsetof(FxHookRegistry,peak),
     (uint32_t)offsetof(FxHookRegistry,pages),
-    (uint32_t)offsetof(FxNativeL3Pool,free_tables),
-    (uint32_t)offsetof(FxNativeL3Pool,total_tables),
+    (uint32_t)offsetof(FxNativeL3Pool,counts),
     (uint32_t)offsetof(FxNativeL3Pool,lock),
     (uint32_t)sizeof(FxNativeMenu),
     (uint32_t)offsetof(FxNativeMenu,backdrop),
@@ -114,7 +141,75 @@ const uint32_t fx_core_abi_descriptor[]={
     (uint32_t)sizeof(FxNativeRow),
     (uint32_t)sizeof(FxNativeEvent),
     (uint32_t)sizeof(FxNativeDescriptor),
-    (uint32_t)sizeof(FxStartupFileProfile)
+    (uint32_t)sizeof(FxStartupFileProfile),
+    (uint32_t)sizeof(FxNorCpuPort),
+    (uint32_t)sizeof(FxObservationIO),
+    (uint32_t)sizeof(FxObservationSegment),
+    (uint32_t)sizeof(FxNativeFontProfile),
+    (uint32_t)sizeof(FxPtpIdentity),
+    (uint32_t)sizeof(FxNativeLayoutProfile),
+    (uint32_t)sizeof(FxNativeMenuProfile),
+    (uint32_t)sizeof(FxModuleManager),
+    (uint32_t)sizeof(FxAccountRow),
+    (uint32_t)sizeof(FxAllocationObserver),
+    (uint32_t)sizeof(FxCapacityDomain),
+    (uint32_t)sizeof(FxCardIO),
+    (uint32_t)sizeof(FxCardReceipt),
+    (uint32_t)sizeof(FxDemoScene),
+    (uint32_t)sizeof(FxDiscoveredModule),
+    (uint32_t)sizeof(FxExecArena),
+    (uint32_t)sizeof(FxExecLayout),
+    (uint32_t)sizeof(FxExecStorage),
+    (uint32_t)sizeof(FxFileCard),
+    (uint32_t)sizeof(FxFileObserver),
+    (uint32_t)sizeof(FxIndexMemory),
+    (uint32_t)sizeof(FxLease),
+    (uint32_t)sizeof(FxLoader),
+    (uint32_t)sizeof(FxModule),
+    (uint32_t)sizeof(FxModuleDirectory),
+    (uint32_t)sizeof(FxModuleInventory),
+    (uint32_t)sizeof(FxModuleLoadBuffer),
+    (uint32_t)sizeof(FxModuleStacks),
+    (uint32_t)sizeof(FxNamedBinding),
+    (uint32_t)sizeof(FxNativeAppEntry),
+    (uint32_t)sizeof(FxNativeEntry),
+    (uint32_t)sizeof(FxNativeMenuDrawProfile),
+    (uint32_t)sizeof(FxNativeMmuContext),
+    (uint32_t)sizeof(FxNativePtpDescriptor),
+    (uint32_t)sizeof(FxNativeTextProfile),
+    (uint32_t)sizeof(FxNativeTitleProfile),
+    (uint32_t)sizeof(FxNativeView),
+    (uint32_t)sizeof(FxNativeVisibilityProfile),
+    (uint32_t)sizeof(FxPlatform),
+    (uint32_t)sizeof(FxRecordProgram),
+    (uint32_t)sizeof(FxResidentHost),
+    (uint32_t)sizeof(FxRetainedAccount),
+    (uint32_t)sizeof(FxRuntime),
+    (uint32_t)sizeof(FxServiceBackend),
+    (uint32_t)sizeof(FxServiceOwner),
+    (uint32_t)sizeof(FxServiceReply),
+    (uint32_t)sizeof(FxServiceRequest),
+    (uint32_t)sizeof(FxStartup),
+    (uint32_t)sizeof(FxStartupIO),
+    (uint32_t)sizeof(FxTextFiles),
+    (uint32_t)sizeof(FxWorkerWait),
+    (uint32_t)offsetof(FxStartupFiles,clean_shutdown_epoch),
+    (uint32_t)sizeof(FxCardPayloadBoot),
+    (uint32_t)sizeof(FxNorCopyPort),
+    (uint32_t)sizeof(FxNativeUiEditorProfile),
+    (uint32_t)sizeof(FxNativeUiReaderProfile),
+    (uint32_t)sizeof(FxNativeDialogStyle),
+    (uint32_t)sizeof(FxModuleDirectoryEntry),
+    (uint32_t)sizeof(FxCapacityClaim),
+    (uint32_t)sizeof(FxAccountState),
+    (uint32_t)sizeof(FxProviderContext),
+    (uint32_t)sizeof(FxSceneStore),
+    (uint32_t)sizeof(FxNativeSceneBudget),
+    (uint32_t)sizeof(FxNativeSceneState),
+    (uint32_t)sizeof(FxServiceExchange),
+    (uint32_t)sizeof(FxModuleServices),
+    (uint32_t)sizeof(FxTextRegionBranch),
+    (uint32_t)sizeof(FxCaptureProfile)
 };
 
 void fx_core_port_abi_digest(uint8_t out[32]) {

@@ -14,6 +14,6 @@ const FxStartupFileProfile fx_c110_startup_file_profile={
     UINT32_C(0x80000010)
 };
 void fx_c110_startup_files(FxC110Startup *s) {
-    s->files=(FxStartupFiles){.profile=&fx_c110_startup_file_profile,.shutdown=&s->shutdown,.cleanup_window=&s->cleanup_window,.shutdown_epoch=&s->shutdown_epoch};
+    s->files=(FxStartupFiles){.profile=&fx_c110_startup_file_profile,.shutdown_epoch=&s->shutdown_epoch};
     (void)fx_startup_files(&s->io,&s->files);
 }

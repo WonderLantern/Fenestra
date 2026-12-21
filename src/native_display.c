@@ -570,9 +570,13 @@ static FxResult restore_pages(void *page) {
             if(!*(uintptr_t *)((uint8_t *)surface+0x48u) && !*(uintptr_t *)((uint8_t *)surface+0xb0u)) {
                 /* The stock menu root owns children without a draw callback.
                  * The general object dispatcher deliberately skips that root. */
-                FN(gui_bind_target,void (*)(void *))(surface);
-                (void)FN(gui_draw_body,uint32_t (*)(void *,void *))(surface,0);
-            } else (void)FN(native_object_dispatch,uint32_t (*)(void *,void *,void *))(surface,0,0);
+                if(fx_native_display_profile.gui_bind_target)
+                    FN(gui_bind_target,void (*)(void *))(surface);
+                if(fx_native_display_profile.gui_draw_body)
+                    (void)FN(gui_draw_body,uint32_t (*)(void *,void *))(surface,0);
+            } else if(fx_native_display_profile.native_object_dispatch) {
+                (void)FN(native_object_dispatch,uint32_t (*)(void *,void *,void *))(surface,0,0);
+            }
         }
     }
     return budget?FX_OK:FX_BUDGET;
@@ -783,20 +787,32 @@ FxResult fx_native_display_present(FxNativeDisplay *d,const FxDemoScene *scene) 
     }
     return r;
 }
-void fx_native_display_detach(FxNativeDisplay *d) {
-    if(!d || !d->attached) return;
-    lock();
-    if(d->attached) {
-        FxSceneLayerRegistry *r=display_layer_registry();
-        uint32_t owns_target=!d->global_overlay || owns_global_target(d);
-        uint32_t last_global=d->global_overlay && (!r || r->global_attach_count<=1u);
-        if(owns_target)bind(d);
-        const uint16_t rect[4]={0u,0u,(uint16_t)d->width,(uint16_t)d->height};
-        const uint32_t size=d->width|(d->height<<16);
-        if(d->global_overlay && owns_target && last_global) {
-            /* Original shooting UI can leave a restricted graphics clip.
-             * Clear and restore the shared target ONLY when the last global layer leaves (H-05). */
+static void clear_global_surface_locked(FxNativeDisplay *d,int has_rect_scene,int do_bind) {
+    if(do_bind && fx_native_display_profile.gui_bind_target)bind(d);
+    if(d->width && d->height) {
+        if(has_rect_scene && d->scene && d->scene->width && d->scene->height &&
+           fx_native_display_profile.native_constant_paint_rectangle) {
             rectangle(d,0u,0u,d->scene->width,d->scene->height,0u);
+        } else {
+            const uint16_t touch_rect[4]={0u,0u,1u,1u};
+            const uint32_t surface_size=d->width|(d->height<<16);
+            if(fx_native_display_profile.native_transparent_clear_rectangle) {
+                FN(native_transparent_clear_rectangle,void (*)(const uint16_t *,const uint32_t *,void *))
+                    (touch_rect,&surface_size,0);
+            } else if(fx_native_display_profile.native_constant_paint_rectangle) {
+                const struct { uint32_t type,reserved;uint64_t color; } brush={2u,0u,0u};
+                FN(native_constant_paint_rectangle,void (*)(const uint16_t *,const uint32_t *,const void *,void *))
+                    (touch_rect,&surface_size,&brush,0);
+            }
+        }
+        if(fx_native_display_profile.native_graphics_acquire &&
+           fx_native_display_profile.native_graphics_release &&
+           fx_native_display_profile.vgGeti &&
+           fx_native_display_profile.vgGetfv &&
+           fx_native_display_profile.vgSeti &&
+           fx_native_display_profile.vgSetfv &&
+           fx_native_display_profile.vgClear &&
+           fx_native_display_profile.vgGetError) {
             FN(native_graphics_acquire,void (*)(void))();
             uint32_t scissor=FN(vgGeti,uint32_t (*)(uint32_t))(0x1131u);
             uint32_t old_clear[4],transparent[4]={0u,0u,0u,0u};
@@ -807,10 +823,47 @@ void fx_native_display_detach(FxNativeDisplay *d) {
                 (0,0,(int32_t)d->width,(int32_t)d->height);
             FN(vgSetfv,void (*)(uint32_t,int32_t,const void *))(0x1121u,4,old_clear);
             FN(vgSeti,void (*)(uint32_t,int32_t))(0x1131u,(int32_t)scissor);
-            if(FN(vgGetError,uint32_t (*)(void))()) d->error=4u;
+            if(FN(vgGetError,uint32_t (*)(void))())d->error=4u;
             FN(native_graphics_release,void (*)(void))();
-        } else if(!d->global_overlay)
+        }
+    }
+}
+static void finalize_global_surface_locked(FxNativeDisplay *d,FxSceneLayerRegistry *r) {
+    uint32_t restore_vis=r?r->global_orig_visible:d->original_visible;
+    uint32_t restore_en=r?r->global_orig_target_enabled:d->target_was_enabled;
+    if(r)r->global_surface=0;
+    if(fx_native_display_profile.ram_begin < fx_native_display_profile.ram_end &&
+       fx_native_display_profile.native_list_count &&
+       fx_native_display_profile.native_list_begin &&
+       fx_native_display_profile.native_list_next) {
+        uint32_t budget=1024u;
+        invalidate(d->surface,0u,&budget);
+    }
+    if(fx_native_display_profile.gui_set_visible)
+        FN(gui_set_visible,void (*)(void *,uint32_t))(d->surface,restore_vis);
+    if(fx_native_display_profile.native_graphics_target_enable)
+        FN(native_graphics_target_enable,void (*)(uint32_t,uint32_t,uint32_t,uint32_t))
+            (d->target[0],d->target[1],d->target[2],restore_en);
+    if(fx_native_display_profile.gui_extended_draw_body)
+        (void)FN(gui_extended_draw_body,uint32_t (*)(void *,void *,void *))(d->surface,0,0);
+}
+void fx_native_display_detach(FxNativeDisplay *d) {
+    if(!d || !d->attached) return;
+    lock();
+    if(d->attached) {
+        FxSceneLayerRegistry *r=display_layer_registry();
+        uint32_t owns_target=!d->global_overlay || owns_global_target(d);
+        uint32_t last_global=d->global_overlay && (!r || r->global_attach_count<=1u);
+        if(owns_target && fx_native_display_profile.gui_bind_target)bind(d);
+        const uint16_t rect[4]={0u,0u,(uint16_t)d->width,(uint16_t)d->height};
+        const uint32_t size=d->width|(d->height<<16);
+        if(d->global_overlay && owns_target && last_global) {
+            /* Clear pixels while target is bound BEFORE object removal; finalize
+             * global_surface/visibility/redraw STRICTLY AFTER removal succeeds (HIGH-1). */
+            clear_global_surface_locked(d,1,0);
+        } else if(!d->global_overlay && fx_native_display_profile.native_transparent_clear_rectangle) {
             FN(native_transparent_clear_rectangle,void (*)(const uint16_t *,const uint32_t *,void *))(rect,&size,0);
+        }
         if(fx_native_display_profile.native_graphics_acquire && fx_native_display_profile.native_graphics_release) {
             FN(native_graphics_acquire,void (*)(void))();
             (void)fx_vg_cache_clear(&d->image_cache,vg_destroy_wrapper);
@@ -819,37 +872,42 @@ void fx_native_display_detach(FxNativeDisplay *d) {
             (void)fx_vg_cache_clear(&d->image_cache,0);
         }
         uint32_t obj_id=d->object_id?d->object_id:0x7fe0u;
-        (void)FN(gui_object_remove,uint32_t (*)(void *,void *))(d->surface,d->object);
-        if(d->gate && FN(native_menu_find_row_by_id,void *(*)(uint32_t,void *))(obj_id,d->surface)==d->object) {
-            unlock();return; /* Keep attached/pinned until removal is observed. */
+        if(fx_native_display_profile.gui_object_remove)
+            (void)FN(gui_object_remove,uint32_t (*)(void *,void *))(d->surface,d->object);
+        if(d->gate && fx_native_display_profile.native_menu_find_row_by_id &&
+           FN(native_menu_find_row_by_id,void *(*)(uint32_t,void *))(obj_id,d->surface)==d->object) {
+            unlock();return; /* Keep attached/pinned/global_surface intact until removal is observed. */
         }
         d->attached=0u;
         if(d->global_overlay && r && r->global_attach_count)
             --r->global_attach_count;
-        if(d->global_overlay && owns_target) {
-            uint32_t budget=1024u;
-            invalidate(d->surface,0u,&budget);
-            if(last_global) {
-                uint32_t restore_vis=d->original_visible;
-                uint32_t restore_en=d->target_was_enabled;
-                if(r) {
-                    restore_vis=r->global_orig_visible;
-                    restore_en=r->global_orig_target_enabled;
-                    r->global_surface=0;
+        if(d->global_overlay) {
+            if(last_global && owns_target) {
+                finalize_global_surface_locked(d,r);
+            } else if(last_global) {
+                if(r)r->global_surface=0;
+            } else if(owns_target) {
+                if(fx_native_display_profile.ram_begin < fx_native_display_profile.ram_end &&
+                   fx_native_display_profile.native_list_count &&
+                   fx_native_display_profile.native_list_begin &&
+                   fx_native_display_profile.native_list_next) {
+                    uint32_t budget=1024u;
+                    invalidate(d->surface,0u,&budget);
                 }
-                FN(gui_set_visible,void (*)(void *,uint32_t))(d->surface,restore_vis);
-                FN(native_graphics_target_enable,void (*)(uint32_t,uint32_t,uint32_t,uint32_t))
-                    (d->target[0],d->target[1],d->target[2],restore_en);
+                if(fx_native_display_profile.gui_extended_draw_body)
+                    (void)FN(gui_extended_draw_body,uint32_t (*)(void *,void *,void *))(d->surface,0,0);
             }
-            (void)FN(gui_extended_draw_body,uint32_t (*)(void *,void *,void *))(d->surface,0,0);
         }
-        void *page=FN(native_current_page,void *(*)(void))();
-        restore_pages(page);
+        if(fx_native_display_profile.native_current_page) {
+            void *page=FN(native_current_page,void *(*)(void))();
+            restore_pages(page);
+        }
         ++d->restores;
     }
     unlock();
-    FN(native_menu_compositor_submit,void (*)(void *,uint32_t,uint32_t))
-        ((void *)(uintptr_t)fx_native_display_profile.native_menu_progress,3u,7u);
+    if(fx_native_display_profile.native_menu_compositor_submit && fx_native_display_profile.native_menu_progress)
+        FN(native_menu_compositor_submit,void (*)(void *,uint32_t,uint32_t))
+            ((void *)(uintptr_t)fx_native_display_profile.native_menu_progress,3u,7u);
 }
 static FxResult reorder_global_locked(FxNativeDisplay *const *layers,uint32_t count,
     void (*on_evict)(void *ctx,FxNativeDisplay *evicted),void *ctx,int *need_submit_out) {
@@ -906,84 +964,27 @@ static FxResult reorder_global_locked(FxNativeDisplay *const *layers,uint32_t co
         }
         uint32_t none_left=r?(r->global_attach_count==0u && surviving==0u):(surviving==0u);
         if(last_failed && none_left) {
-            uint32_t restore_vis=r?r->global_orig_visible:last_failed->original_visible;
-            uint32_t restore_en=r?r->global_orig_target_enabled:last_failed->target_was_enabled;
-            if(r)r->global_surface=0;
             uint32_t can_restore=1u;
             if(fx_native_display_profile.current_view_pointer &&
                fx_native_display_profile.native_graphics_current_device &&
                fx_native_display_profile.native_global_target)
                 can_restore=owns_global_target(last_failed);
             if(can_restore) {
-                if(fx_native_display_profile.gui_bind_target)
-                    bind(last_failed);
-                if(last_failed->width && last_failed->height) {
-                    const uint16_t touch_rect[4]={0u,0u,1u,1u};
-                    const uint32_t surface_size=last_failed->width|(last_failed->height<<16);
-                    if(fx_native_display_profile.native_transparent_clear_rectangle) {
-                        FN(native_transparent_clear_rectangle,void (*)(const uint16_t *,const uint32_t *,void *))
-                            (touch_rect,&surface_size,0);
-                    } else if(fx_native_display_profile.native_constant_paint_rectangle) {
-                        const struct { uint32_t type,reserved;uint64_t color; } brush={2u,0u,0u};
-                        FN(native_constant_paint_rectangle,void (*)(const uint16_t *,const uint32_t *,const void *,void *))
-                            (touch_rect,&surface_size,&brush,0);
-                    }
+                clear_global_surface_locked(last_failed,0,1);
+                finalize_global_surface_locked(last_failed,r);
+                if(fx_native_display_profile.native_current_page) {
+                    void *page=FN(native_current_page,void *(*)(void))();
+                    restore_pages(page);
                 }
-                if(last_failed->width && last_failed->height &&
-                   fx_native_display_profile.native_graphics_acquire &&
-                   fx_native_display_profile.native_graphics_release &&
-                   fx_native_display_profile.vgGeti &&
-                   fx_native_display_profile.vgGetfv &&
-                   fx_native_display_profile.vgSeti &&
-                   fx_native_display_profile.vgSetfv &&
-                   fx_native_display_profile.vgClear &&
-                   fx_native_display_profile.vgGetError) {
-                    FN(native_graphics_acquire,void (*)(void))();
-                    uint32_t scissor=FN(vgGeti,uint32_t (*)(uint32_t))(0x1131u);
-                    uint32_t old_clear[4],transparent[4]={0u,0u,0u,0u};
-                    FN(vgGetfv,void (*)(uint32_t,int32_t,void *))(0x1121u,4,old_clear);
-                    FN(vgSeti,void (*)(uint32_t,int32_t))(0x1131u,0);
-                    FN(vgSetfv,void (*)(uint32_t,int32_t,const void *))(0x1121u,4,transparent);
-                    FN(vgClear,void (*)(int32_t,int32_t,int32_t,int32_t))
-                        (0,0,(int32_t)last_failed->width,(int32_t)last_failed->height);
-                    FN(vgSetfv,void (*)(uint32_t,int32_t,const void *))(0x1121u,4,old_clear);
-                    FN(vgSeti,void (*)(uint32_t,int32_t))(0x1131u,(int32_t)scissor);
-                    if(FN(vgGetError,uint32_t (*)(void))())last_failed->error=4u;
-                    FN(native_graphics_release,void (*)(void))();
-                }
-                if(fx_native_display_profile.ram_begin < fx_native_display_profile.ram_end &&
-                   fx_native_display_profile.native_list_count &&
-                   fx_native_display_profile.native_list_begin &&
-                   fx_native_display_profile.native_list_next) {
-                    uint32_t budget=1024u;
-                    invalidate(surface,0u,&budget);
-                }
-                if(fx_native_display_profile.gui_set_visible)
-                    FN(gui_set_visible,void (*)(void *,uint32_t))(surface,restore_vis);
-                if(fx_native_display_profile.native_graphics_target_enable)
-                    FN(native_graphics_target_enable,void (*)(uint32_t,uint32_t,uint32_t,uint32_t))
-                        (last_failed->target[0],last_failed->target[1],last_failed->target[2],restore_en);
-                if(fx_native_display_profile.gui_extended_draw_body)
-                    (void)FN(gui_extended_draw_body,uint32_t (*)(void *,void *,void *))(surface,0,0);
-                if(need_submit_out && fx_native_display_profile.native_menu_compositor_submit &&
+                if(need_submit_out &&
+                   fx_native_display_profile.native_menu_compositor_submit &&
                    fx_native_display_profile.native_menu_progress)
                     *need_submit_out=1;
+            } else if(r) {
+                r->global_surface=0;
             }
         }
     }
-    return err;
-}
-FxResult fx_native_display_reorder_global(FxNativeDisplay *const *layers,uint32_t count) {
-    if(!layers || !count || !fx_native_display_profile.gui_object_remove ||
-       !fx_native_display_profile.gui_object_insert)return FX_CAPABILITY;
-    if(count>FX_SCENE_MAX_LAYERS)return FX_ARGUMENT;
-    int need_submit=0;
-    lock();
-    FxResult err=reorder_global_locked(layers,count,0,0,&need_submit);
-    unlock();
-    if(need_submit)
-        FN(native_menu_compositor_submit,void (*)(void *,uint32_t,uint32_t))
-            ((void *)(uintptr_t)fx_native_display_profile.native_menu_progress,3u,7u);
     return err;
 }
 /* Serialize global z-order changes directly under blocking GUI_MUTEX so no

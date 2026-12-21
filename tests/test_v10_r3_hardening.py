@@ -838,9 +838,10 @@ class V10R3HardeningTests(unittest.TestCase):
                 '    g_slots[id].present = 0; g_slots[id].size = 0; return FX_OK;\n'
                 '}\n'
                 'static FxResult b_ok(void *c) { (void)c; return FX_OK; }\n'
+                'static FxResult b_stop(void *c, uint32_t ep) { (void)c; (void)ep; return FX_OK; }\n'
                 'static uint64_t b_tok(void *c) { (void)c; return 42u; }\n'
                 'int main(void) {\n'
-                '    FxStartupBackend be = {0, b_ok, b_ok, b_ok, b_tok};\n'
+                '    FxStartupBackend be = {0, b_ok, b_ok, b_stop, b_tok};\n'
                 '    FxStartupIO io = {0, s_read, s_create, s_remove};\n'
                 '    /* 1. Dual-corrupt slots -> FX_START_RESET recovers to READY with Auto=Off */\n'
                 '    memset(g_slots, 0, sizeof(g_slots)); g_force_read_err = FX_OK; g_removes = 0;\n'
@@ -892,7 +893,7 @@ class V10R3HardeningTests(unittest.TestCase):
             exe = folder / 'svc_reset.exe'
             comp = subprocess.run(
                 [cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
-                 '-I', 'include', 'src/startup.c', 'src/startup_service.c', 'src/memory.c',
+                 '-I', 'include', 'src/startup.c', 'src/startup_files.c', 'src/startup_service.c', 'src/memory.c',
                  str(src), '-o', str(exe)],
                 cwd=ROOT, capture_output=True, text=True, timeout=60,
             )
