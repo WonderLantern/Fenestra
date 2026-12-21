@@ -237,12 +237,27 @@ int main(void) {
     atomic_store(&g_rtos.phase, FX_RTOS_REVOKED | 0x200u);
     assert(fx_rtos_vprintf("x", NULL, (uintptr_t)g_rtos.stack) == 1u && g_fmt_calls == 1u);
 
-    /* revoke() during RTOS_PHASE_STARTING transitions directly to REVOKED with zero spin. */
+    /* revoke() during RTOS_PHASE_STARTING (worker_busy==0) settles as rejected=1, closed=0, quiesced=1. */
     atomic_store(&g_rtos.closed, 0u);
+    atomic_store(&g_rtos.rejected, 0u);
     atomic_store(&g_rtos.worker_busy, 0u);
     atomic_store(&g_rtos.phase, FX_RTOS_QUEUED | 0x200u);
     fx_rtos_revoke();
-    assert((atomic_load(&g_rtos.phase) & 0xffu) == FX_RTOS_REVOKED && atomic_load(&g_rtos.closed) == 1u);
+    assert((atomic_load(&g_rtos.phase) & 0xffu) == FX_RTOS_REVOKED &&
+           atomic_load(&g_rtos.rejected) == 1u &&
+           atomic_load(&g_rtos.closed) == 0u &&
+           fx_rtos_quiesced() == 1);
+    /* Positive control: revoke() during FX_RTOS_RUNNING sets closed=1, rejected=0, quiesced=0. */
+    atomic_store(&g_rtos.closed, 0u);
+    atomic_store(&g_rtos.rejected, 0u);
+    atomic_store(&g_rtos.worker_busy, 1u);
+    atomic_store(&g_rtos.phase, FX_RTOS_RUNNING);
+    fx_rtos_revoke();
+    assert((atomic_load(&g_rtos.phase) & 0xffu) == FX_RTOS_REVOKED &&
+           atomic_load(&g_rtos.closed) == 1u &&
+           atomic_load(&g_rtos.rejected) == 0u &&
+           fx_rtos_quiesced() == 0);
+    atomic_store(&g_rtos.worker_busy, 0u);
 
     /* BIN_ALLOC rejects QUEUED, RUNNING, and RTOS_TAG_BIN (0x400). */
     uint8_t ba[12], out[64];

@@ -72,7 +72,7 @@ class RtosDebug:
     def job_status(self):
         raw=self.request(4)
         if len(raw)!=64 or raw[:8]!=b'FXS1\x01\0\0\0':raise ValueError('RTOS job schema')
-        caps,phase,job,task=struct.unpack_from('<4I',raw,8)
+        caps,phase,job,task=struct.unpack_from('<3Ii',raw,8)
         if phase>5:raise ValueError('unknown RTOS job phase')
         result,produced,dropped,session,generation,closed,timeout,kind=struct.unpack_from('<QIIQ4I',raw,24)
         if produced>OUTPUT_MAX_BYTES or kind>2 or closed>1:raise ValueError('RTOS job bounds')

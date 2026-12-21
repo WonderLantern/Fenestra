@@ -409,8 +409,8 @@
     },
     {
       "path": "host/ptp_rtos.py",
-      "bytes": 17231,
-      "sha256": "89d9877c38fd17d2ac99f8843e22b1f67b1baa26fac901a9a5138a97ef2b68bf"
+      "bytes": 17232,
+      "sha256": "71cdce908caf5237459a7c21ca71f47f97450ae253c4b11482d675864b57d9cb"
     },
     {
       "path": "host/ptp_sensor_trace.py",
@@ -1454,8 +1454,8 @@
     },
     {
       "path": "src/native_linux.c",
-      "bytes": 26755,
-      "sha256": "85445c03a88befd6dd0d23b273a05ac4d278b5dfebe2aa5ab4a82853f21f9535"
+      "bytes": 26661,
+      "sha256": "ad1d043edda402646eb475df0a05180d0e159ec186a179a83df7fdff7f8744cf"
     },
     {
       "path": "src/native_mapping.inc",
@@ -1504,8 +1504,8 @@
     },
     {
       "path": "src/native_rtos.c",
-      "bytes": 25030,
-      "sha256": "424ccf64d95ecae78a3c8b99faf8f944cb9f2d3a4571b9164dcc4eb898987302"
+      "bytes": 26253,
+      "sha256": "93190dfc000d885324431a627a8f31cd01905064787394952623b6d73f4d4078"
     },
     {
       "path": "src/native_rtos_monitor.c",
@@ -2393,6 +2393,11 @@
       "sha256": "2850a01f8458227904fe1b1e5c0367b44c5b6bc0543865fdfee349d0f7d66507"
     },
     {
+      "path": "tests/test_model_debug_bridges.py",
+      "bytes": 13961,
+      "sha256": "7fe74b3275f8415d022b70792703d7b7f13a91ac5ec241091846866a41e6b78b"
+    },
+    {
       "path": "tests/test_model_resident_wake.py",
       "bytes": 28691,
       "sha256": "d060fe3929cfe769a6a832ba2eaa0097bba06fdb6454e15e8b0292abd8644b27"
@@ -2504,8 +2509,8 @@
     },
     {
       "path": "tests/test_review_fixes_5eb2977.py",
-      "bytes": 30521,
-      "sha256": "299ece330b6a6294a56921ad89515b99feede24dbcfc52051edf3f0d011e51bb"
+      "bytes": 31214,
+      "sha256": "cc9973884bed7649715a15a114b259858922a398828f532ecb394e6bedacb7b6"
     },
     {
       "path": "tests/test_review_fixes_5f5e81b.py",

@@ -22,12 +22,18 @@ void fx_rtos_worker_step(FxRtos *s) {
     FxPtp *p=fx_native_rtos_profile.ptp?fx_native_rtos_profile.ptp():0;
     if(atomic_load_explicit(&s->closed,memory_order_acquire) ||
        (p && !atomic_load_explicit(&p->enabled,memory_order_acquire))) {
-        /* Only the winner of QUEUED -> RTOS_PHASE_CLOSING may write closed=1;
-         * op=10 is blocked by RTOS_TAG_MASK until FX_RTOS_REVOKED publishes. */
-        if(atomic_compare_exchange_strong_explicit(&s->phase,&expected,RTOS_PHASE_CLOSING,
+        /* Only a job that never set worker_busy=1 (and was not already closed)
+         * may settle as rejected=1, closed=0 so shutdown sees quiesced==1. */
+        int was_closed=atomic_load_explicit(&s->closed,memory_order_acquire)!=0u;
+        uint32_t tag=was_closed?RTOS_PHASE_CLOSING:RTOS_PHASE_REJECTING;
+        if(atomic_compare_exchange_strong_explicit(&s->phase,&expected,tag,
                 memory_order_acq_rel,memory_order_acquire)) {
-            atomic_store_explicit(&s->rejected,0u,memory_order_release);
-            atomic_store_explicit(&s->closed,1u,memory_order_release);
+            if(!was_closed && atomic_load_explicit(&s->closed,memory_order_acquire)==0u) {
+                atomic_store_explicit(&s->rejected,1u,memory_order_release);
+            } else {
+                atomic_store_explicit(&s->rejected,0u,memory_order_release);
+                atomic_store_explicit(&s->closed,1u,memory_order_release);
+            }
             atomic_store_explicit(&s->phase,FX_RTOS_REVOKED,memory_order_release);
         }
     } else {
@@ -39,11 +45,17 @@ void fx_rtos_worker_step(FxRtos *s) {
             return;
         if(atomic_load_explicit(&s->closed,memory_order_acquire) ||
            (p && !atomic_load_explicit(&p->enabled,memory_order_acquire))) {
+            int was_closed=atomic_load_explicit(&s->closed,memory_order_acquire)!=0u;
             uint32_t st=RTOS_PHASE_STARTING;
-            if(atomic_compare_exchange_strong_explicit(&s->phase,&st,RTOS_PHASE_CLOSING,
+            uint32_t tag=was_closed?RTOS_PHASE_CLOSING:RTOS_PHASE_REJECTING;
+            if(atomic_compare_exchange_strong_explicit(&s->phase,&st,tag,
                     memory_order_acq_rel,memory_order_acquire)) {
-                atomic_store_explicit(&s->rejected,0u,memory_order_release);
-                atomic_store_explicit(&s->closed,1u,memory_order_release);
+                if(!was_closed && atomic_load_explicit(&s->closed,memory_order_acquire)==0u) {
+                    atomic_store_explicit(&s->rejected,1u,memory_order_release);
+                } else {
+                    atomic_store_explicit(&s->rejected,0u,memory_order_release);
+                    atomic_store_explicit(&s->closed,1u,memory_order_release);
+                }
                 atomic_store_explicit(&s->phase,FX_RTOS_REVOKED,memory_order_release);
             }
             return;
@@ -114,10 +126,17 @@ void fx_rtos_revoke(void) {
     FxRtos *s=fx_native_rtos_profile.state();if(!s)return;
     uint32_t phase=atomic_load_explicit(&s->phase,memory_order_acquire);
     while(phase==FX_RTOS_QUEUED || phase==FX_RTOS_RUNNING || phase==RTOS_PHASE_STARTING) {
-        if(atomic_compare_exchange_weak_explicit(&s->phase,&phase,RTOS_PHASE_CLOSING,
+        int pre_native=(phase==FX_RTOS_QUEUED || phase==RTOS_PHASE_STARTING);
+        int was_closed=atomic_load_explicit(&s->closed,memory_order_acquire)!=0u;
+        uint32_t tag=(pre_native && !was_closed)?RTOS_PHASE_REJECTING:RTOS_PHASE_CLOSING;
+        if(atomic_compare_exchange_weak_explicit(&s->phase,&phase,tag,
                 memory_order_acq_rel,memory_order_acquire)) {
-            atomic_store_explicit(&s->rejected,0u,memory_order_release);
-            atomic_store_explicit(&s->closed,1u,memory_order_release);
+            if(pre_native && !was_closed && atomic_load_explicit(&s->closed,memory_order_acquire)==0u) {
+                atomic_store_explicit(&s->rejected,1u,memory_order_release);
+            } else {
+                atomic_store_explicit(&s->rejected,0u,memory_order_release);
+                atomic_store_explicit(&s->closed,1u,memory_order_release);
+            }
             atomic_store_explicit(&s->phase,FX_RTOS_REVOKED,memory_order_release);
             return;
         }
@@ -409,11 +428,11 @@ uint32_t fx_rtos_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t 
         memset(frame.vector_result,0,sizeof(frame.vector_result));
         FxPtp *p=fx_native_rtos_profile.ptp();
         if(!p || !atomic_load_explicit(&p->enabled,memory_order_acquire))return FX_PTP_CLOSED;
+        uint32_t task_rc=ensure_worker_task(s);
+        if(task_rc!=FX_PTP_OK)return task_rc;
         s->address=address;s->ext_call=frame;
         s->session=atomic_load_explicit(&p->backend_session,memory_order_acquire);
         s->generation=atomic_load_explicit(&p->generation,memory_order_acquire);
-        uint32_t task_rc=ensure_worker_task(s);
-        if(task_rc!=FX_PTP_OK)return task_rc;
         s->kind=2u;s->timeout_ms=timeout;s->result=0;s->deadline=0;
         atomic_store(&s->output_bytes,0u);atomic_store(&s->dropped,0u);
         if(++s->job==0u)++s->job;
@@ -428,19 +447,22 @@ uint32_t fx_rtos_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t 
     if(phase!=FX_RTOS_IDLE || atomic_load(&s->closed))return FX_PTP_BUSY;
     if(kind==0u) {
         if(!bytes || bytes>=sizeof(s->command))return FX_PTP_ARGUMENT;
-        memcpy(s->command,in,bytes);s->command[bytes]=0;
     } else {
         if(bytes!=72u)return FX_PTP_ARGUMENT;
+    }
+    FxPtp *p=fx_native_rtos_profile.ptp();
+    if(!p || !atomic_load_explicit(&p->enabled,memory_order_acquire))return FX_PTP_CLOSED;
+    uint32_t task_rc=ensure_worker_task(s);
+    if(task_rc!=FX_PTP_OK)return task_rc;
+    if(kind==0u) {
+        memcpy(s->command,in,bytes);s->command[bytes]=0;
+    } else {
         uint64_t address=fx_ptp_get64(in);
         s->address=address;
         for(uint32_t i=0;i<8u;++i)s->args[i]=fx_ptp_get64(in+8u+i*8u);
     }
-    FxPtp *p=fx_native_rtos_profile.ptp();
-    if(!p || !atomic_load_explicit(&p->enabled,memory_order_acquire))return FX_PTP_CLOSED;
     s->session=atomic_load_explicit(&p->backend_session,memory_order_acquire);
     s->generation=atomic_load_explicit(&p->generation,memory_order_acquire);
-    uint32_t task_rc=ensure_worker_task(s);
-    if(task_rc!=FX_PTP_OK)return task_rc;
     s->kind=kind;s->timeout_ms=timeout;s->result=0;
     s->deadline=0; /* Timeout is metadata, never an automatic cancellation policy. */
     atomic_store(&s->output_bytes,0u);atomic_store(&s->dropped,0u);

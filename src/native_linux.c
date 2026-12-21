@@ -263,7 +263,7 @@ static void reclaim_stage_if_quiesced(FxLinuxBridge *s) {
     if(raw && agent_quiesced(s)) {
         uint32_t old_span=((s->stage_cap+4095u)&~4095u)+4096u;
         fx_native_linux_profile.release(raw);
-        fx_allocation_observe(s->observer,old_span,FX_ALLOC_FREE_PENDING);
+        fx_allocation_observe(s->observer,old_span,FX_ALLOC_FREE_PUBLISHED);
         __atomic_store_n(&s->stage_raw,0,__ATOMIC_SEQ_CST);
         s->stage_buf=0;s->stage_cap=0u;s->stage_bytes=0u;
     }
@@ -308,8 +308,7 @@ uint32_t fx_linux_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t
             invalidate(s->shared+FX_LINUX_STATUS_OFF,64u);
             if(s->nonce==nonce && !atomic_load((_Atomic uint32_t *)(s->shared+72))){*n=0;return FX_PTP_OK;}
             /* Never recycle memory while a former Linux process may map it. */
-            if(atomic_load_explicit((_Atomic uint32_t *)(s->shared+72),memory_order_seq_cst))
-                reclaim_stage_if_quiesced(s);
+            reclaim_stage_if_quiesced(s);
             if(!fx_linux_quiesced())return FX_PTP_BUSY;
         } else {
             /* A failed native span remains owned, but never gets replaced by
@@ -365,7 +364,7 @@ uint32_t fx_linux_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t
             if(old_raw) {
                 uint32_t old_span=((s->stage_cap+4095u)&~4095u)+4096u;
                 fx_native_linux_profile.release(old_raw);
-                fx_allocation_observe(s->observer,old_span,FX_ALLOC_FREE_PENDING);
+                fx_allocation_observe(s->observer,old_span,FX_ALLOC_FREE_PUBLISHED);
                 __atomic_store_n(&s->stage_raw,0,__ATOMIC_SEQ_CST);
                 s->stage_buf=0;s->stage_cap=0u;s->stage_bytes=0u;
             }
