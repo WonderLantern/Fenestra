@@ -21,6 +21,8 @@ typedef struct {
     uint8_t owned_record[FX_STARTUP_RECORD];
     uint32_t record_identity;
 } FxStartup;
+/* Optional bounded diagnostic sink. Implementations may ignore failures. */
+typedef void (*FxStartupDiagFn)(void *context, const char *stage, FxResult result, uint64_t time_ms);
 void fx_startup_init(FxStartup *,int default_auto);
 /* Existing C110 records retain identity110. Other platforms must opt in to
  * their own identity so a shared card cannot enable another camera's config. */
