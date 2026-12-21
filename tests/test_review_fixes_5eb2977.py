@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / 'host'))
 import ptp_linux  # noqa: E402
 import ptp_observe  # noqa: E402
 import ptp_wpd  # noqa: E402
-from _native_runner import default_tmp_root, ensure_tsan_ready, run_cmd, to_runner_path, tool_available, tsan_available, tsan_exec_prefix
+from _native_runner import default_tmp_root, ensure_tsan_ready, require_sanitizers, run_cmd, to_runner_path, tsan_exec_prefix
 from platform_profiles import PROFILES  # noqa: E402
 
 TMP_ROOT = default_tmp_root()
@@ -34,6 +34,8 @@ def _find_cc() -> str | None:
 def _compile_run(d: Path, name: str, sources: list[Path], code: str, extra_flags: list[str] | None = None) -> subprocess.CompletedProcess[str]:
     cc = _find_cc()
     if not cc:
+        if require_sanitizers():
+            raise AssertionError('host C compiler required (FENESTRA_REQUIRE_SANITIZERS=1)')
         raise unittest.SkipTest('host C compiler unavailable')
     src = d / f'{name}.c'
     exe = d / (f'{name}.exe' if os.name == 'nt' else name)

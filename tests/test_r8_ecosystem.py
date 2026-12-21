@@ -21,11 +21,14 @@ import module_manifest
 import platform_profiles
 import ptp_contract
 import ptp_identity
+from _native_runner import require_sanitizers
 
 
 def _compiler() -> str:
     cc = shutil.which('clang') or shutil.which('gcc')
     if not cc:
+        if require_sanitizers():
+            raise AssertionError('clang or gcc required (FENESTRA_REQUIRE_SANITIZERS=1)')
         raise unittest.SkipTest('clang or gcc required')
     return cc
 

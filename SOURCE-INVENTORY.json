@@ -2164,8 +2164,8 @@
     },
     {
       "path": "src/resident.c",
-      "bytes": 25221,
-      "sha256": "42d1c4dcc87c4cf5d296913a34bc6daa146627e902a6f02fbe2fc3af9e1f66ff"
+      "bytes": 25868,
+      "sha256": "9db0ddd1714f0f4242f292f951054585200abfd4a7d1d68600157f0b78f378a9"
     },
     {
       "path": "src/resident_native.c",
@@ -2399,13 +2399,13 @@
     },
     {
       "path": "tests/test_model_resident_wake.py",
-      "bytes": 32790,
-      "sha256": "ff237f4043260c1f53e6273769b9f604228477fc9259532e9e067bb2b97ca2c7"
+      "bytes": 37843,
+      "sha256": "0e75df63b320b3d02c9cfee128266173c1386ed4475c5156979988cab060a994"
     },
     {
       "path": "tests/test_model_segments_and_text_lock.py",
-      "bytes": 14456,
-      "sha256": "cd72e11f316f66ec5218ab2987f7d3f40526d8b99d1b685438276324bef29a60"
+      "bytes": 14919,
+      "sha256": "160d97acaae335928f89d59ef22ee1b13a49458f6fccb49e477ca25a90ea5271"
     },
     {
       "path": "tests/test_multi_camera_card.py",
@@ -2499,8 +2499,8 @@
     },
     {
       "path": "tests/test_r8_ecosystem.py",
-      "bytes": 58126,
-      "sha256": "30ce14b59fa85228d6453757129852ebddffc33cdf5676ebd5f3f47f732f701f"
+      "bytes": 58295,
+      "sha256": "dbd7602c1fdad5855e95180de5210a0fba2cbc0dd31bd0c490a09f64733b96c4"
     },
     {
       "path": "tests/test_resident_runtime.c",
@@ -2514,8 +2514,8 @@
     },
     {
       "path": "tests/test_review_fixes_5eb2977.py",
-      "bytes": 31079,
-      "sha256": "2c2b8c7f64e33fb13835dc81d484469b6313a3875cf95b0b42f734d529f33c40"
+      "bytes": 31193,
+      "sha256": "88264ad4b2b85841daa7e5493b6e7dfb4b10a232689cf909d376003dee440c0a"
     },
     {
       "path": "tests/test_review_fixes_5f5e81b.py",

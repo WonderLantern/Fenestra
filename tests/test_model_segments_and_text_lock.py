@@ -198,12 +198,15 @@ typedef struct {{
     int accounting;
 }} State;
 static uintptr_t g_font_root, g_attr_root;
+static State g_state;
+static _Atomic int g_waiter_entered;
 static int32_t test_tick_delay(void) {{
+    if (atomic_load_explicit(&g_state.menu_attached, memory_order_acquire) == 1u)
+        atomic_store_explicit(&g_waiter_entered, 1, memory_order_release);
     struct timespec ts = {{0, 1000000L}};
     nanosleep(&ts, NULL);
     return 0;
 }}
-static State g_state;
 static _Atomic int g_go;
 static _Atomic int g_force_fail;
 static void *map_allocate(void *c, uint32_t n) {{ (void)c; return malloc(n ? n : 1u); }}
@@ -262,12 +265,16 @@ int main(void) {{
     atomic_store(&g_state.menu_attached, 0u);
     assert(text_ensure(&g_state, 700u) == 0 && atomic_load(&g_state.text_lock) == 0u);
     /* L-01: cover the IN-LOCK menu_attached re-check (detached while waiting for text_lock). */
+    atomic_store_explicit(&g_waiter_entered, 0, memory_order_release);
     atomic_store(&g_state.menu_attached, 1u);
     atomic_store(&g_state.text_lock, 1u);
     pthread_t waiter;
     assert(pthread_create(&waiter, NULL, detach_waiter, NULL) == 0);
-    struct timespec hold_ts = {{0, 3000000L}};
-    nanosleep(&hold_ts, NULL);
+    for (int w = 0; w < 200 && !atomic_load_explicit(&g_waiter_entered, memory_order_acquire); ++w) {{
+        struct timespec hold_ts = {{0, 1000000L}};
+        nanosleep(&hold_ts, NULL);
+    }}
+    assert(atomic_load_explicit(&g_waiter_entered, memory_order_acquire) == 1);
     atomic_store_explicit(&g_state.menu_attached, 0u, memory_order_release);
     atomic_store_explicit(&g_state.text_lock, 0u, memory_order_release);
     assert(pthread_join(waiter, NULL) == 0);
