@@ -1229,8 +1229,8 @@
     },
     {
       "path": "linux/fenestra_file_overlay.c",
-      "bytes": 19694,
-      "sha256": "24f90982613a853f417326b66d661e11a8e0bff71312973d0b7bca9193bc072b"
+      "bytes": 20562,
+      "sha256": "2bb0e179a404d129b7616ee0caf7c7719bb29e6ab71a83ee7c9983272b596f04"
     },
     {
       "path": "modules/demo/module.c",
@@ -1339,8 +1339,8 @@
     },
     {
       "path": "src/extensions.c",
-      "bytes": 31890,
-      "sha256": "f8648dbb666075ed43208295440c76560e54d48eebcb1f2b5915946bdf11ab7a"
+      "bytes": 32311,
+      "sha256": "2faf3b469bf96ad5124ce896639ce53158b2cd38e28dc28e51e3d1fdba8e26bf"
     },
     {
       "path": "src/extensions_native.c",
@@ -1474,8 +1474,8 @@
     },
     {
       "path": "src/native_modules.c",
-      "bytes": 11147,
-      "sha256": "52f96c95ac737be1f764e6e35c0b2ffe0930943b030424d11e02eb50f982bf95"
+      "bytes": 9888,
+      "sha256": "d56e024ef7a0e340e420da8eec0b9d738b4cab2a99ad50e329b57b5875ba479a"
     },
     {
       "path": "src/native_nor.c",

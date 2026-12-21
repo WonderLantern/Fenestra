@@ -687,6 +687,8 @@ void fx_extensions_pulse(FxPlatformOwner *o, uint64_t now) {
         fx_platform_wake(o);
 }
 FxResult fx_extensions_stop(FxPlatformOwner *o) {
+    if (!o)
+        return FX_ARGUMENT;
     Client *c = (void *)atomic_load_explicit(&o->extensions, memory_order_acquire);
     if (!c)
         return FX_OK;
@@ -697,10 +699,21 @@ FxResult fx_extensions_stop(FxPlatformOwner *o) {
         c->timers_armed = 0u;
         atomic_fetch_sub(&o->tick_subscriptions, 1u);
     }
-    for (Timer *t = c->timers; t; t = t->next)
-        t->info.armed = 0u;
+    FxLogRecord *old_logs = c->logs;
+    uint32_t old_log_cap = c->log_capacity;
+    c->logs = NULL;
+    c->log_capacity = 0u;
+    Timer *old_timers = c->timers;
+    c->timers = NULL;
     unlock(&c->lock);
     FxExtensionDomain *d = c->domain;
+    if (old_logs)
+        release_unlocked(d, old_logs, old_log_cap * (uint32_t)sizeof(FxLogRecord));
+    while (old_timers) {
+        Timer *next = old_timers->next;
+        release_unlocked(d, old_timers, (uint32_t)sizeof(*old_timers));
+        old_timers = next;
+    }
     if (!lock(&d->lock))
         return FX_BUSY;
     uint32_t busy = 0u;
