@@ -1411,11 +1411,14 @@ FxResult fx_platform_stop(FxPlatformOwner *s, uint32_t panic) {
         return FX_ARGUMENT;
     uint32_t phase=atomic_load(&s->phase);
     if(phase==FX_OWNER_QUIESCED)return FX_OK;
+    int wake_edge = 0;
     if(panic) {
         /* Latch before attempting either lock: native callbacks can report a
          * fault while the GUI or a resource call owns them. BUSY defers only
          * provider notification, never publication of the fault itself. */
-        if(!fx_owner_latch_fault(s,FX_STATE))return FX_OK;
+        int latched = fx_owner_latch_fault(s,FX_STATE);
+        if(!latched)return FX_OK;
+        wake_edge = (latched == 1);
     } else {
         if(phase==FX_OWNER_FAULT)return FX_STATE;
         if(!lock(s))return FX_BUSY;
@@ -1424,11 +1427,15 @@ FxResult fx_platform_stop(FxPlatformOwner *s, uint32_t panic) {
             if(phase==FX_OWNER_FAULT || phase==FX_OWNER_QUIESCED) {
                 unlock(s);return phase==FX_OWNER_FAULT?FX_STATE:FX_OK;
             }
-            if(atomic_compare_exchange_strong(&s->phase,&phase,FX_OWNER_STOPPING))break;
+            if(phase==FX_OWNER_STOPPING)break;
+            if(atomic_compare_exchange_strong(&s->phase,&phase,FX_OWNER_STOPPING)) {
+                wake_edge = 1;
+                break;
+            }
         }
         unlock(s);
     }
-    fx_platform_wake(s);
+    if(wake_edge)fx_platform_wake(s);
     if (!bind_lock(s))
         return FX_BUSY;
     FxResult result = fx_extensions_stop(s);

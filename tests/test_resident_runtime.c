@@ -189,13 +189,23 @@ int main(void) {
         assert(fx_resident_poll(r) == FX_OK);
         assert(fx_resident_phase(r) == FX_RESIDENT_STOPPED && fx_resident_poll(r) == FX_OK &&
                notifications == 2u);
+        /* Terminal STOPPED must stay STOPPED and never re-notify on late panic. */
         fx_resident_request_stop(r, 1u);
-        assert(fx_resident_poll(r) == FX_OK && notifications == 3u);
+        assert(fx_resident_poll(r) == FX_OK && fx_resident_phase(r) == FX_RESIDENT_STOPPED &&
+               fx_resident_error(r) == FX_OK && notifications == 2u);
+        /* Separate RUNNING resident handles request_stop(1u) -> FAULT with non-OK error. */
+        r = 0;
+        protections = entries = notifications = 0u;
+        assert(fx_resident_start(&r, &platform, &discovered, 1u, 4u, &io, host) == FX_OK);
+        fx_resident_request_stop(r, 1u);
+        assert(fx_resident_poll(r) == FX_BUSY && notifications == 1u);
+        assert(fx_resident_poll(r) == FX_STATE && fx_resident_phase(r) == FX_RESIDENT_FAULT &&
+               fx_resident_error(r) == FX_STATE && notifications == 2u);
         r = 0;
         protections = entries = notifications = 0u;
         assert(fx_resident_start(&r, &platform, &discovered, 1u, 2u, &io, host) == FX_OK);
         assert(saved->fault(saved->context, FX_IO, 77u) == FX_IO);
-        assert(saved->fault(saved->context, FX_TIMEOUT, 88u) == FX_TIMEOUT);
+        assert(saved->fault(saved->context, FX_TIMEOUT, 88u) == FX_IO);
         assert(fx_resident_error(r) == FX_IO && fx_resident_detail(r) == 77u);
         r = 0;
         discovered.digest[0] ^= 1u;
@@ -203,7 +213,7 @@ int main(void) {
         assert(fx_resident_start(&r, &platform, &discovered, 1u, 3u, &io, host) == FX_INTEGRITY && !r &&
                !protections && !entries);
     }
-    assert(reads == 6u);
+    assert(reads == 8u);
     for (uint32_t i = 0u; i < count; ++i)
         if (allocations[i])
             free(allocations[i]);

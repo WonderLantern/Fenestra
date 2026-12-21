@@ -27,6 +27,7 @@ extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
 #include "module_worker.h"
 #include "fenestra_resident.h"
 #include "fenestra_resources.h"
+#include "fenestra_native_scene.h"
 #include "menu_data.h"
 #include "services.h"
 #include "fenestra_accounting_service.h"
@@ -215,15 +216,24 @@ void fx_native_module_fault(FxPlatformOwner *owner,FxResult error) {
     if(!latched)return;
     State *s=state();if(!s || !owner)return;
     uint32_t count=atomic_load_explicit(&s->modules,memory_order_acquire);
+    int found=0,stop_edge=0;
     for(uint32_t i=0u;i<count;++i) {
         if(s->owners && s->owners[i]==owner) {
+            found=1;
             if(s->residents && s->residents[i])
-                fx_resident_request_stop(s->residents[i],1u);
+                stop_edge=fx_resident_request_stop_edge(s->residents[i],1u);
             else if(s->workers && s->workers[i])
                 fx_z9_worker_shutdown(s->workers[i]);
-            if(latched==1)
-                fx_platform_wake(owner);
-            return;
+            break;
+        }
+    }
+    if(latched==1 || stop_edge || !found) {
+        uintptr_t cb=atomic_load_explicit(&owner->wake_callback,memory_order_acquire);
+        if(cb && owner->wake_context==&s->loader_wait) {
+            fx_platform_wake(owner);
+        } else {
+            if(s->loader_wait.initialized)fx_worker_wait_signal(&s->loader_wait);
+            if(cb)fx_platform_wake(owner);
         }
     }
 }
@@ -774,7 +784,10 @@ static void load_once(State *s) {
                 FxResult mod_r=fx_resident_start(&s->residents[i],platform,entry,i+1u,1u,&io,host);
                 if(s->residents[i])s->owners[i]=fx_resident_owner(s->residents[i]);
                 atomic_store_explicit(&s->modules,i+1u,memory_order_release);
-                if(mod_r!=FX_OK && s->residents[i])fx_resident_request_stop(s->residents[i],1u);
+                if(s->residents[i] && (mod_r!=FX_OK || atomic_load_explicit(&s->owners[i]->phase,memory_order_acquire)==FX_OWNER_FAULT)) {
+                    fx_resident_request_stop(s->residents[i],1u);
+                    if(s->loader_wait.initialized)fx_worker_wait_signal(&s->loader_wait);
+                }
                 continue;
             }
             FxExecLayout layout;
@@ -959,16 +972,15 @@ static void loader(void *context) {
         }
         fx_z9_ptp_poll();
         uint32_t count = atomic_load_explicit(&s->modules, memory_order_acquire);
+        uint64_t n_cnt,hz_cnt;__asm__ volatile("mrs %0,cntpct_el0; mrs %1,cntfrq_el0":"=r"(n_cnt),"=r"(hz_cnt));
+        uint64_t now_ms=hz_cnt?(n_cnt/hz_cnt*1000u+n_cnt%hz_cnt*1000u/hz_cnt):0u;
+        int shutting_now=fx_startup_service_shutting_down(&s->startup);
+        uint32_t res_period=s->loader_wait.period_ms?s->loader_wait.period_ms:10u;
+        int loop_yield=0;
         for(uint32_t i=0u;i<count;++i)if(s->residents[i]) {
-            FxPlatformOwner *owner=s->owners[i];
-            uint64_t n,hz;__asm__ volatile("mrs %0,cntpct_el0; mrs %1,cntfrq_el0":"=r"(n),"=r"(hz));
-            if(hz)fx_platform_pulse(owner,n/hz*1000u+n%hz*1000u/hz);
-            if(fx_startup_service_shutting_down(&s->startup))fx_resident_request_stop(s->residents[i],0u);
-            FxResult result=fx_resident_poll(s->residents[i]);
-            if(result!=FX_OK && result!=FX_BUSY) {
-                fx_resident_request_stop(s->residents[i],1u);
-                fx_native_module_fault(owner,result);
-            }
+            if(fx_resident_step(s->residents[i],now_ms,res_period,shutting_now,
+                hz_cnt?fx_platform_pulse:0,fx_native_scene_poll,fx_native_module_fault))
+                loop_yield=1;
         }
         for (uint32_t i = 0; i < count; ++i)
             if (s->workers[i]) {
@@ -1000,7 +1012,9 @@ static void loader(void *context) {
         } else {
             ptp_hot = 0u;
         }
-        if(s->loader_wait.initialized) {
+        if(loop_yield) {
+            (void)fx_z9_task_delay_ticks(1u);
+        } else if(s->loader_wait.initialized) {
             uint32_t expired=0u;
             if(fx_worker_wait_step(&s->loader_wait,loop_ticket,delay,&expired)!=FX_OK)
                 (void)fx_z9_task_delay_ticks(delay);

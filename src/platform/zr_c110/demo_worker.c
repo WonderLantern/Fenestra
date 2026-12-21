@@ -654,7 +654,10 @@ static void launch_children(FxC110Demo *d,FxModuleInventory *catalog) {
             host.context=d;host.prepare_owner=resident_owner_ready;FxModuleDirectory io={.read=resident_read};
             r=fx_resident_start(&d->residents[i],platform,e,i+1u,1u,&io,host);
             atomic_store_explicit(&d->child_count,i+1u,memory_order_release);
-            if(r!=FX_OK && d->residents[i])fx_resident_request_stop(d->residents[i],1u);
+            if(d->residents[i] && (r!=FX_OK || atomic_load_explicit(&fx_resident_owner(d->residents[i])->phase,memory_order_acquire)==FX_OWNER_FAULT)) {
+                fx_resident_request_stop(d->residents[i],1u);
+                if(d->wait.initialized)fx_worker_wait_signal(&d->wait);
+            }
             continue;
         }
         FxC110Demo *child=0;
@@ -743,14 +746,36 @@ static void worker(void *argument) {
         atomic_store_explicit(&d->public.phase,ACTIVE,memory_order_release);
 #endif
     }
+    uint64_t last_ext_pulse=0u;int ext_pulse_valid=0;
     for(;;) {
         uint64_t loop_ticket=fx_worker_wait_ticket(&d->wait);
-        if(d->generic){FxPlatformOwner *owner=atomic_load_explicit(&d->native.platform,memory_order_acquire);if(owner && atomic_load_explicit(&owner->extensions,memory_order_acquire))fx_extensions_pulse(owner,now());}
+        uint64_t loop_now=now();
+        int loop_yield=0,residents_pending=0;
+        if(d->generic){
+            FxPlatformOwner *owner=atomic_load_explicit(&d->native.platform,memory_order_acquire);
+            uint32_t ext_period=d->wait.period_ms?d->wait.period_ms:33u;
+            if(owner && atomic_load_explicit(&owner->extensions,memory_order_acquire) &&
+               (!ext_pulse_valid || loop_now<last_ext_pulse || loop_now-last_ext_pulse>=ext_period)) {
+                last_ext_pulse=loop_now;ext_pulse_valid=1;
+                fx_extensions_pulse(owner,loop_now);
+                loop_yield=1;
+            }
+        }
+        int shutting_now=atomic_load_explicit(&d->stopping,memory_order_acquire)!=0u || fx_c110_demo_phase(d)==PANICKED;
+        uint32_t res_period=d->wait.period_ms?d->wait.period_ms:33u;
         for(uint32_t i=0u;d->residents && i<atomic_load_explicit(&d->child_count,memory_order_acquire);++i)if(d->residents[i]) {
-            uint32_t stopping=atomic_load_explicit(&d->stopping,memory_order_acquire);
-            if(stopping || fx_c110_demo_phase(d)==PANICKED)fx_resident_request_stop(d->residents[i],stopping==2u || fx_c110_demo_phase(d)==PANICKED);
-            fx_platform_pulse(fx_resident_owner(d->residents[i]),now());FxResult status=fx_resident_poll(d->residents[i]);
-            if(status!=FX_OK && status!=FX_BUSY)fx_resident_request_stop(d->residents[i],1u);
+            if(shutting_now)
+                fx_resident_request_stop(d->residents[i],atomic_load_explicit(&d->stopping,memory_order_acquire)==2u || fx_c110_demo_phase(d)==PANICKED);
+            if(fx_resident_step(d->residents[i],loop_now,res_period,shutting_now,fx_platform_pulse,
+#ifdef FX_NATIVE_SCENE
+                fx_c110_scene_poll,
+#else
+                0,
+#endif
+                0)) {
+                loop_yield=1;
+                if(shutting_now)residents_pending=1;
+            }
         }
         uint32_t observer_fault=atomic_exchange_explicit(&d->observer_fault,0u,memory_order_acquire);
         if(observer_fault)fail(d,(FxResult)observer_fault);
@@ -802,13 +827,11 @@ static void worker(void *argument) {
                 if(r!=FX_OK && r!=FX_INTERRUPTED)fail(d,r);
             }
             display_restore(d);
-            int children_stopped=1;
+            int children_stopped=!residents_pending;
             for(uint32_t i=0;i<atomic_load_explicit(&d->child_count,memory_order_acquire);++i)
                 if(d->residents && d->residents[i]){
-                    FxResident *res=d->residents[i];
-                    FxResult pr=fx_resident_poll(res);
-                    uint32_t rph=fx_resident_phase(res);
-                    if(pr==FX_BUSY || (rph!=FX_RESIDENT_STOPPED && rph!=FX_RESIDENT_FAULT))children_stopped=0;
+                    uint32_t rph=fx_resident_phase(d->residents[i]);
+                    if(rph!=FX_RESIDENT_STOPPED && rph!=FX_RESIDENT_FAULT)children_stopped=0;
                 }
                 else if(d->children && !fx_c110_demo_shutdown(atomic_load_explicit(&d->children[i],memory_order_acquire)))children_stopped=0;
             int services_stopped=!d->generic || d->service.stop_state==FX_SERVICE_STOP_DONE ||
@@ -853,7 +876,7 @@ static void worker(void *argument) {
                 if(r!=FX_OK && r!=FX_BUSY)fail(d,r);
                 services_stopped=r==FX_OK;
             }
-            if((fx_c110_demo_phase(d)!=PANICKED || d->generic) && !d->extension.loader.runtime.outstanding && children_stopped && services_stopped)
+            if(!d->extension.loader.runtime.outstanding && children_stopped && services_stopped)
                 atomic_store_explicit(&d->stopped,1u,memory_order_release);
             (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(33u);
             continue;
@@ -1051,8 +1074,10 @@ static void worker(void *argument) {
         if(atomic_load_explicit(&d->public.phase,memory_order_acquire)==PANICKED) {
             atomic_fetch_add_explicit(&d->panic.idle_ticks,1u,memory_order_relaxed);
         }
-        /* Event-backed sleep when initialized so shutdown/fault wakes promptly. */
-        if(d->wait.initialized)park(d,loop_ticket,33u);
+        /* Event-backed sleep when initialized so shutdown/fault wakes promptly.
+         * Yield >=1 tick after a self-generated pulse/busy step to avoid zero-sleep loops. */
+        if(loop_yield)(void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(1u);
+        else if(d->wait.initialized)park(d,loop_ticket,33u);
         else (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(33u);
     }
 }
@@ -1184,6 +1209,8 @@ void fx_c110_demo_fault_owner(FxC110Demo *d,FxPlatformOwner *owner,FxResult erro
             return;
         }
     }
+    if(latched==1 && d->wait.initialized)
+        fx_worker_wait_signal(&d->wait);
 }
 uint32_t fx_c110_module_menu(FxC110Demo *d,uint32_t index,char label[32],uint32_t *value,int *enabled) {
     if(!d || !d->children || index>=atomic_load_explicit(&d->child_count,memory_order_acquire))return 0;

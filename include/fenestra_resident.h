@@ -69,6 +69,13 @@ uint64_t fx_resident_detail(const FxResident *);
 void fx_resident_request_stop(FxResident *, uint32_t panic);
 int fx_resident_request_stop_edge(FxResident *, uint32_t panic);
 FxResult fx_resident_poll(FxResident *);
+/* Shared controller step for one resident: throttles pulse() to period_ms,
+ * polls scene cleanup, advances shutdown/fault polling, and returns 1 when
+ * the controller should yield >= 1 tick instead of re-checking its wait ticket. */
+int fx_resident_step(FxResident *, uint64_t now_ms, uint32_t period_ms, int shutting_down,
+                     void (*pulse)(FxPlatformOwner *, uint64_t),
+                     void (*poll_scene)(FxPlatformOwner *),
+                     void (*on_fault)(FxPlatformOwner *, FxResult));
 /* Verified original RTOS functions, shared across camera profiles. */
 FxResult fx_native_resident_protect(void *, FxPlatformOwner *, uint8_t *, uint32_t, uint32_t);
 FxResidentHost fx_native_resident_host(const FxPlatform *);

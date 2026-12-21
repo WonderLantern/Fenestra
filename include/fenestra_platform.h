@@ -225,9 +225,8 @@ static inline int fx_owner_latch_fault(FxPlatformOwner *owner, FxResult error) {
     for (;;) {
         if (phase == FX_OWNER_QUIESCED) return 0;
         if (phase == FX_OWNER_FAULT) {
-            uint32_t zero = 0u;
-            (void)atomic_compare_exchange_strong_explicit(&owner->first_error, &zero, (uint32_t)error,
-                memory_order_release, memory_order_relaxed);
+            /* Only the transition winner (latched == 1) may publish first_error;
+             * secondary observers must not race to poison an empty slot with FX_STATE. */
             return 2;
         }
         if (atomic_compare_exchange_weak_explicit(&owner->phase, &phase, FX_OWNER_FAULT,

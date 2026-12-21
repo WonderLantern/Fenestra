@@ -1109,12 +1109,14 @@ typedef struct {{
     FxPlatformOwner **owners;
     FxResident **residents;
     FxZ9ModuleWorker **workers;
+    FxWorkerWait loader_wait;
 }} Z9State;
 typedef struct {{
     _Atomic uint32_t modules;
     FxPlatformOwner **owners;
     FxResident **residents;
     FxZ63ModuleWorker **workers;
+    FxWorkerWait loader_wait;
 }} Z63State;
 static Z9State g_z9;
 static Z63State g_z63;
