@@ -10,7 +10,7 @@ CC BY-NC-SA 4.0 does not contain software-specific source-delivery requirements 
 
 ## Submitting changes
 
-Describe the problem, reproduction conditions, resulting behavior, and relevant validation in a pull request. Evaluate shared-core changes for both ZR and Z9. Put platform differences in profiles or platform adapters. Modules should use existing services where possible. New interfaces need explicit versions, capability queries, ownership, error codes, concurrency rules, and interrupt-context requirements.
+Describe the problem, reproduction conditions, resulting behavior, and relevant validation in a pull request. Evaluate shared-core changes for ZR, Z9, and Z6III. Put platform differences in profiles or platform adapters. Modules should use existing services where possible. New interfaces need explicit versions, capability queries, ownership, error codes, concurrency rules, and interrupt-context requirements.
 
 Update headers, packers, tests, and tutorials together when changing an interface or format. Use synthetic inputs in examples and tests. If reproduction requires original firmware, document its identity digest and local input steps without committing the firmware.
 

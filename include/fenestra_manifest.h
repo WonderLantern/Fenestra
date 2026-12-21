@@ -10,7 +10,7 @@
  * Intended for module-bus publication and diagnostics; zero Core boot scan cost. */
 #define FX_MANIFEST_ABI      1u
 #define FX_FEATURE_ID_MAX    64u
-#define FX_PACKAGE_ID_MAX    16u
+#define FX_PACKAGE_ID_MAX    32u
 #define FX_SERVICE_NAME_MAX  64u
 
 enum {
@@ -65,7 +65,7 @@ typedef struct {
     char service[FX_SERVICE_NAME_MAX];
 } FxModuleDependencyStatus;
 
-_Static_assert(sizeof(FxModuleIdentityRecord) == 184u, "FxModuleIdentityRecord ABI");
-_Static_assert(sizeof(FxModuleDependencyStatus) == 200u, "FxModuleDependencyStatus ABI");
+_Static_assert(sizeof(FxModuleIdentityRecord) == 200u, "FxModuleIdentityRecord ABI");
+_Static_assert(sizeof(FxModuleDependencyStatus) == 216u, "FxModuleDependencyStatus ABI");
 
 #endif

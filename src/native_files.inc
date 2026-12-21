@@ -34,7 +34,8 @@ static int card_path_n(char out[280], const char *name, uint32_t name_cap) {
             uint32_t slen = i - seg_start;
             if (!slen) return 0;
             if ((slen == 1u && name[seg_start] == '.') ||
-                (slen == 2u && name[seg_start] == '.' && name[seg_start + 1u] == '.'))
+                (slen == 2u && name[seg_start] == '.' && name[seg_start + 1u] == '.') ||
+                name[i - 1u] == '.')
                 return 0;
             if (dst >= 279u) return 0;
             out[dst++] = '\\';
@@ -64,7 +65,8 @@ static int card_path_n(char out[280], const char *name, uint32_t name_cap) {
     }
     uint32_t last_len = len - seg_start;
     if (!last_len || (last_len == 1u && name[seg_start] == '.') ||
-        (last_len == 2u && name[seg_start] == '.' && name[seg_start + 1u] == '.'))
+        (last_len == 2u && name[seg_start] == '.' && name[seg_start + 1u] == '.') ||
+        name[len - 1u] == '.')
         return 0;
     out[dst] = 0;
     return 1;

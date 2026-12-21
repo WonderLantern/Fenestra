@@ -652,14 +652,16 @@ int main(void) {
         fixture = r'''
 #include "fenestra_version.h"
 #include "fenestra_manifest.h"
+#include "fenestra_module_index.h"
 #include <assert.h>
 
 int main(void) {
     assert(FX_SDK_VERSION_AT_LEAST(1u, 0u));
     assert(!FX_SDK_VERSION_AT_LEAST(1u, 1u));
     assert(!FX_SDK_VERSION_AT_LEAST(2u, 0u));
-    assert(sizeof(FxModuleIdentityRecord) == 184u);
-    assert(sizeof(FxModuleDependencyStatus) == 200u);
+    assert(FX_PACKAGE_ID_MAX == FX_MODULE_ID_BYTES);
+    assert(sizeof(FxModuleIdentityRecord) == 200u);
+    assert(sizeof(FxModuleDependencyStatus) == 216u);
     return 0;
 }
 '''
@@ -724,6 +726,18 @@ int main(void) {
             self.assertEqual(mf['provides_services'], ['example.meter.v1'])
             self.assertEqual(mf['conflicts'], ['com.example.legacy'])
 
+            # Verify exported standalone SDK compiles directly for Z9 and Z6III too (P2-4).
+            for tgt in ('z9-c532', 'z63-c201'):
+                tgt_out = tmp_path / f'out-{tgt}'
+                res_t = subprocess.run([
+                    sys.executable, '-B', str(sdk_out / 'build_module.py'),
+                    '--target', tgt, '--id', f'mod_{tgt[:2]}', '--output-dir', str(tgt_out), str(mod_c),
+                ], cwd=tmp_path, capture_output=True, text=True, timeout=120)
+                self.assertEqual(res_t.returncode, 0, res_t.stdout + res_t.stderr)
+                t_meta = json.loads((tgt_out / 'module.json').read_text(encoding='utf-8'))
+                self.assertEqual(t_meta['target'], tgt)
+                self.assertEqual(t_meta['preflight_targets'][tgt]['entry_abi'], 1)
+
     def test_road01_road04_manifest_resolver_edge_cases(self):
         """ROAD-01 / ROAD-04: multi-target same-feature_id coexistence, deps, services, conflicts, cycles, FAT32 stems."""
         raw_zr = module_manifest.build_manifest(
@@ -763,6 +777,15 @@ int main(void) {
         self.assertIn('MISSING_NOR_OVERLAY', {e['code'] for e in missing_nor['errors']})
 
         # Duplicate feature_id on same target fails.
+        # MEDIUM-1/2: reject trailing-dot path segments while permitting internal double dots across manifest & nor_file.
+        import nor_file  # noqa: E402
+        self.assertEqual(module_manifest._check_safe_rel_path('NOR/a..b.nor', 'p'), 'NOR/a..b.nor')
+        self.assertEqual(nor_file.validate_nor_relpath('NOR/a..b.nor'), 'NOR/a..b.nor')
+        for bad_rel in ('foo./a.nor', 'NOR/foo.', 'foo./bar/a.nor'):
+            with self.assertRaises(ValueError):
+                module_manifest._check_safe_rel_path(bad_rel, 'p')
+            with self.assertRaises(ValueError):
+                nor_file.validate_nor_relpath(bad_rel)
         dup_feat = module_manifest.build_manifest(
             package_id='raw_port', feature_id='com.example.raw', version='1.0.0', target='portable',
         )

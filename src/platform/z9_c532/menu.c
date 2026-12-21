@@ -1193,6 +1193,8 @@ static void try_install_menu(void) {
         *(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT = prev_font_root;
         *(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT = prev_attr_root;
         __asm__ volatile("dmb ish" ::: "memory");
+        /* Retain bank intentionally: root pointers were already published above;
+         * releasing without a global GUI quiesce barrier would risk UAF. */
         atomic_store_explicit(&s->menu_claiming, 0u, memory_order_release);
         return;
     }

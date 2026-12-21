@@ -47,7 +47,7 @@ def _check_safe_rel_path(path: str, name: str) -> str:
     if not isinstance(path, str) or not path or '\\' in path or ':' in path or path.startswith('/'):
         raise ValueError(f'invalid {name}: {path!r}')
     parts = path.split('/')
-    if any(not part or part in ('.', '..') for part in parts):
+    if any(not part or part in ('.', '..') or part.endswith('.') for part in parts):
         raise ValueError(f'invalid {name}: {path!r}')
     return path
 

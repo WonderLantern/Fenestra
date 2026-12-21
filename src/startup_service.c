@@ -90,7 +90,7 @@ void fx_startup_service_tick(FxStartupService *s) {
         atomic_store_explicit(&s->phase,s->journal.phase,memory_order_release);
         /* Keep s->command non-zero until journal I/O and state publication
          * complete so Saving reflects active I/O and overlapping requests
-         * consistently return FX_BUSY across both ZR and Z9 ports (START-06). */
+         * consistently return FX_BUSY across ZR, Z9, and Z6III ports (START-06). */
         if(command)atomic_store_explicit(&s->command,0u,memory_order_release);
         return;
     }

@@ -1,5 +1,5 @@
 /* Included by native_resources.c: the same owner lock and named bindings
- * serve both targets. No native event is created before an explicit CREATE. */
+ * serve all targets. No native event is created before an explicit CREATE. */
 int64_t fx_native_event_signal(uintptr_t cookie,uint32_t bits) {
     Event *e=(Event *)cookie;
     int32_t irq=((int32_t (*)(void))e->context)();

@@ -8,7 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-from file_io import replace_dir_atomic
+from file_io import replace_dir_atomic, rmtree_force
 from pack_module import pack
 from nor_file import parse_nor
 from target_c110 import PACKAGE_SHA256, require_module_target
@@ -62,6 +62,7 @@ def main(argv=None):
     p.add_argument('--library', type=Path, action='append', default=[])
     p.add_argument('--debug', action='store_true', help='keep source line information and frame pointers')
     p.add_argument('--source', dest='support', type=Path, action='append', default=[], help='additional owned C/C++/asm (.c/.cpp/.cc/.S/.s) translation unit')
+    p.add_argument('--simd-source', dest='simd_support', type=Path, action='append', default=[], help='additional C/C++ (.c/.cpp/.cc) translation unit compiled with FP/Advanced SIMD enabled (isolates NEON for --optional 0x400000 builds; .S/.a inputs are not scanned for FP/NEON)')
     p.add_argument('--nor', action='append', default=[], help='declare external .nor file relative to FENESTRA/ (repeatable; portable requires multi-target FNOR v2)')
     p.add_argument('--nor-pin', type=Path, action='append', default=[], help='optional local .nor file(s) to pin exact SHA-256')
     p.add_argument('--nor-optional', action='store_true', help='mark declared .nor files as optional if missing on card')
@@ -98,6 +99,10 @@ def main(argv=None):
         args.required = 0x370000 if args.portable else 0x3f0000
     if args.simd:
         args.required |= 0x400000
+    req_simd = bool(args.required & 0x400000)
+    opt_simd = bool(args.optional & 0x400000)
+    if args.simd_support and not (req_simd or opt_simd):
+        p.error('--simd-source requires FX_SDK_SIMD (0x400000) via --simd/--required or --optional')
     if args.portable and (args.native or (args.required & 0x80000)):
         p.error('--portable cannot be combined with --native or FX_SDK_NATIVE (0x80000)')
     if args.nor_pin and len(args.nor_pin) != len(args.nor):
@@ -114,14 +119,20 @@ def main(argv=None):
     if not args.overwrite and (out.exists() or out.is_symlink()):
         raise FileExistsError(f'output directory already exists: {out}')
     support = [f.resolve(strict=True) for f in args.support]
-    if any(f.suffix not in support_exts for f in support) or len(set([source, *support])) != 1 + len(support):
+    simd_support = [f.resolve(strict=True) for f in args.simd_support]
+    if any(f.suffix not in support_exts for f in support) or any(f.suffix not in entry_exts for f in simd_support):
+        raise ValueError('distinct owned C/C++/assembly support sources (.c/.cpp/.cc/.S/.s) and C/C++ --simd-source files (.c/.cpp/.cc) required')
+    memory_c = (ROOT / 'src/memory.c').resolve(strict=True)
+    if len(set([source, *support, *simd_support, memory_c])) != 2 + len(support) + len(simd_support):
         raise ValueError('distinct owned C/C++/assembly support sources (.c/.cpp/.cc/.S/.s) required')
+    simd_support_set = set(simd_support)
     include_dirs = [directory.resolve(strict=True) for directory in args.include_dir]
     libraries = [f.resolve(strict=True) for f in args.library]
     if any(f.suffix != '.a' for f in libraries):
         p.error('static .a libraries required')
     row = dict(id=args.id, file=args.id + '.wlm', sha256='00' * 32, bytes=129,
                required=args.required, optional=args.optional, enabled=True)
+    # v1.x discovery and runtime masks are 32-bit (see include/fenestra_services.h:26-27).
     if (not args.id or len(args.id) > 31 or args.id in _WINDOWS_RESERVED_IDS or
         any(c not in 'abcdefghijklmnopqrstuvwxyz0123456789_-' for c in args.id) or
         not 0 <= args.required <= 0xffffffff or
@@ -137,7 +148,7 @@ def main(argv=None):
     if not args.no_werror:
         warn_flags.insert(2, '-Werror')
     common_arch = [clang, '--target=aarch64-none-elf', '-O' + args.optimize,
-                   '-ffreestanding', '-fno-builtin', *([] if args.simd else ['-mgeneral-regs-only']),
+                   '-ffreestanding', '-fno-builtin',
                    '-mstrict-align', '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
                    '-fpie', '-ffunction-sections', '-fdata-sections', '-DFX_FREESTANDING=1',
                    *(('-DFX_PORTABLE=1',) if args.portable else ()), '-I', str(ROOT / 'include')]
@@ -145,8 +156,10 @@ def main(argv=None):
         common_arch += ['-I', str(directory)]
     if args.debug:
         common_arch += ['-g', '-fno-omit-frame-pointer']
-    c_flags = [*common_arch, '-std=c11', *warn_flags]
-    cpp_flags = [*common_arch, '-std=c++17', '-fno-exceptions', '-fno-rtti', '-fno-threadsafe-statics', *warn_flags]
+    c_flags_scalar = [*common_arch, '-mgeneral-regs-only', '-std=c11', *warn_flags]
+    c_flags_simd = [*common_arch, '-std=c11', *warn_flags]
+    cpp_flags_scalar = [*common_arch, '-mgeneral-regs-only', '-std=c++17', '-fno-exceptions', '-fno-rtti', '-fno-threadsafe-statics', *warn_flags]
+    cpp_flags_simd = [*common_arch, '-std=c++17', '-fno-exceptions', '-fno-rtti', '-fno-threadsafe-statics', *warn_flags]
     asm_flags = [clang, '--target=aarch64-none-elf', '-fpie', '-DFX_FREESTANDING=1',
                  *(('-DFX_PORTABLE=1',) if args.portable else ()), '-I', str(ROOT / 'include')]
     for directory in include_dirs:
@@ -159,15 +172,20 @@ def main(argv=None):
         obj, elf = stage / 'module.o', stage / 'module.elf'
         objects = []
         dependencies = set()
-        for i, path in enumerate([source, *support, ROOT / 'src/memory.c']):
+        for i, path in enumerate([source, *support, *simd_support, ROOT / 'src/memory.c']):
             destination = obj if i == 0 else stage / f'support-{i}.o'
             objects.append(destination)
             dep = stage / f'support-{i}.d'
             suf = path.suffix
+            # For optional-SIMD builds, only --simd-source TUs drop -mgeneral-regs-only so
+            # entry/runtime checks and src/memory.c never emit FP/NEON when CPACR_EL1.FPEN=0b01.
+            use_simd_tu = req_simd or (path in simd_support_set)
             if suf == '.c':
-                cmd = [*c_flags, '-MMD', '-MF', str(dep), '-MT', 'fx_module', '-c', str(path), '-o', str(destination)]
+                flags = c_flags_simd if use_simd_tu else c_flags_scalar
+                cmd = [*flags, '-MMD', '-MF', str(dep), '-MT', 'fx_module', '-c', str(path), '-o', str(destination)]
             elif suf in ('.cpp', '.cc'):
-                cmd = [*cpp_flags, '-MMD', '-MF', str(dep), '-MT', 'fx_module', '-c', str(path), '-o', str(destination)]
+                flags = cpp_flags_simd if use_simd_tu else cpp_flags_scalar
+                cmd = [*flags, '-MMD', '-MF', str(dep), '-MT', 'fx_module', '-c', str(path), '-o', str(destination)]
             elif suf == '.S':
                 cmd = [*asm_flags, '-MMD', '-MF', str(dep), '-MT', 'fx_module', '-c', str(path), '-o', str(destination)]
             else:
@@ -194,7 +212,7 @@ def main(argv=None):
                     if args.portable:
                         if parsed_nor.get('version', 1) < 2 or not parsed_nor.get('targets'):
                             raise ValueError('--portable --nor-pin requires a multi-target FNOR v2 file')
-                    elif parsed_nor.get('target_sha256') != expected_app_sha:
+                    elif str(parsed_nor.get('target_sha256') or '').lower() != expected_app_sha.lower():
                         targets_raw = parsed_nor.get('targets') or ()
                         if isinstance(targets_raw, dict):
                             target_shas = {k.lower() for k in targets_raw}
@@ -230,10 +248,11 @@ def main(argv=None):
             preflight_targets = {args.target: preflight}
         row.update(sha256=hashlib.sha256(data).hexdigest(), bytes=len(data), portable=bool(args.portable))
         (stage / row['file']).write_bytes(data)
-        sources = [source, *support, *libraries, *sorted(dependencies),
+        sources = [source, *support, *simd_support, *libraries, *sorted(dependencies),
                    ROOT / 'host/build_sdk_module.py', ROOT / 'host/file_io.py', ROOT / 'host/pack_module.py', ROOT / 'host/nor_file.py',
                    ROOT / 'host/target_c110.py', ROOT / 'host/module_header.py', ROOT / 'host/platform_profiles.py', ROOT / 'src/memory.c']
         source_map = {}
+        path_keys = {}
         for f in sources:
             raw_bytes = f.read_bytes()
             digest_hex = hashlib.sha256(raw_bytes).hexdigest()
@@ -242,8 +261,10 @@ def main(argv=None):
             else:
                 key = f'external/{digest_hex[:12]}/{f.name}'
             source_map[key] = digest_hex
+            path_keys[f] = key
         report = dict(modules=[row], target='portable' if args.portable else args.target, portable=bool(args.portable),
-                      preflight=preflight, preflight_targets=preflight_targets, simd=args.simd, optimize=args.optimize,
+                      preflight=preflight, preflight_targets=preflight_targets, simd=req_simd, optional_simd=opt_simd,
+                      simd_sources=[path_keys[f] for f in simd_support], optimize=args.optimize,
                       sources=source_map)
         want_manifest = bool(args.emit_manifest or args.feature_id or args.requires or args.provides or args.conflicts or args.sdk_min or args.sdk_max or args.version != '1.0.0')
         if want_manifest:
@@ -280,7 +301,7 @@ def main(argv=None):
         (stage / 'module.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
         replace_dir_atomic(stage, out, overwrite=args.overwrite)
     except BaseException:
-        shutil.rmtree(stage, ignore_errors=True)
+        rmtree_force(stage, ignore_errors=True)
         raise
     print(json.dumps(report, indent=2))
 

@@ -244,14 +244,19 @@ FxResult fx_resident_error(const FxResident *r) {
 uint64_t fx_resident_detail(const FxResident *r) {
     return r && atomic_load_explicit(&r->error, memory_order_acquire) ? r->detail : 0u;
 }
-void fx_resident_request_stop(FxResident *r, uint32_t panic) {
+int fx_resident_request_stop_edge(FxResident *r, uint32_t panic) {
     if (!r)
-        return;
+        return 0;
     uint32_t request_value = panic ? 2u : 1u, old = atomic_load_explicit(&r->stop, memory_order_acquire);
-    while (old < request_value &&
-           !atomic_compare_exchange_weak_explicit(&r->stop, &old, request_value, memory_order_release,
-                                                  memory_order_relaxed)) {
+    while (old < request_value) {
+        if (atomic_compare_exchange_weak_explicit(&r->stop, &old, request_value, memory_order_release,
+                                                  memory_order_relaxed))
+            return 1;
     }
+    return 0;
+}
+void fx_resident_request_stop(FxResident *r, uint32_t panic) {
+    (void)fx_resident_request_stop_edge(r, panic);
 }
 FxResult fx_resident_poll(FxResident *r) {
     if (!r)

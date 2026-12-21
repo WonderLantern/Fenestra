@@ -3,12 +3,13 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import shutil
 import tempfile
-from file_io import replace_dir_atomic
+from file_io import replace_dir_atomic, rmtree_force
 from platform_profiles import FENESTRA_RELEASE, FENESTRA_VERSION
 
 ROOT=Path(__file__).resolve().parents[1]
+# Z9/Z6III target definitions live in host/platform_profiles.py (already exported);
+# targets/nikon-zr.json is retained for legacy host/target_c110.py callers.
 FILES=('LICENSE','EXCEPTIONS.md','NOTICE','docs/compatibility.md',
        'src/memory.c','src/stream.c','src/audio.c','src/frame_broker.c','src/hud.c',
        'host/build_sdk_module.py','host/file_io.py','host/module_manifest.py','host/pack_module.py','host/nor_file.py','host/module_header.py','host/symbolize_module.py',
@@ -99,11 +100,15 @@ def export(output,*,overwrite=False):
         'Requires Python 3.11+ and LLVM clang/ld.lld. No original firmware or keys are needed.\n\n'
         'Build an external project:\n\n'
         '    python build_module.py /path/to/project/module.c --target zr-c110 --id my_module --output-dir /path/to/new/build\n'
+        '    python build_module.py /path/to/project/module.c --target z9-c532 --id my_module --output-dir /path/to/new/build\n'
+        '    python build_module.py /path/to/project/module.c --target z63-c201 --id my_module --output-dir /path/to/new/build\n'
         '    python build_module.py /path/to/project/module.c --portable --id my_module --output-dir /path/to/new/build\n\n'
         'Add `--portable` for cross-camera EL0 SDK modules, `--native` for target-pinned `fenestra_native_entry`, '
         '`--nor <relpath.nor>` to declare external `.nor` overlays, '
         '`--native-stack-bytes` / `--user-stack-bytes` for v3 stack sizing, '
-        '`--source` for additional C translation units, '
+        '`--source` for additional scalar C/C++/asm translation units, '
+        '`--optional 0x400000 --simd-source <file.c>` to isolate FP/NEON code behind runtime `FX_SDK_SIMD` checks '
+        '(scalar entry/support/`src/memory.c` remain `-mgeneral-regs-only`; `.S`/`.a` inputs are not scanned), '
         '`--library` for static archives, `--include-dir` for external headers, and `--debug` for local symbols. '
         'Include `fenestra_version.h` for version/ABI macros (see `docs/compatibility.md`), '
         'use `src/stream.c` (`fx_stream_*_bounded`), `src/audio.c`, `src/frame_broker.c` (zero-copy multi-consumer leases), '
@@ -123,7 +128,7 @@ def export(output,*,overwrite=False):
             raise ValueError('SDK output must be a new directory')
         replace_dir_atomic(stage, output, overwrite=overwrite)
     except BaseException:
-        shutil.rmtree(stage,ignore_errors=True)
+        rmtree_force(stage,ignore_errors=True)
         raise
     return manifest
 

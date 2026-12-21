@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import stat
 import sys
 import tempfile
 
@@ -101,6 +102,67 @@ def atomic_new(path: Path | str, data: bytes | bytearray | memoryview) -> None:
             os.unlink(temporary)
 
 
+def rmtree_force(path: Path | str, *, ignore_errors: bool = False) -> None:
+    """Remove a directory tree without following symlinks or chmodding outside target."""
+    target = Path(path)
+    if not os.path.lexists(target):
+        return
+    def _is_link_or_junction(p: str) -> bool:
+        try:
+            if os.path.islink(p):
+                return True
+            if hasattr(os.path, 'isjunction') and os.path.isjunction(p):
+                return True
+            if os.name == 'nt' and hasattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT'):
+                return bool(os.lstat(p).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        except OSError:
+            return True
+        return False
+
+    if _is_link_or_junction(str(target)) or not target.is_dir():
+        try:
+            if not _is_link_or_junction(str(target)):
+                os.chmod(target, os.lstat(target).st_mode | stat.S_IWRITE | stat.S_IREAD)
+            target.unlink()
+        except OSError:
+            if not ignore_errors:
+                raise
+        return
+
+    dir_mode = stat.S_IWRITE | stat.S_IREAD | (0 if os.name == 'nt' else stat.S_IEXEC)
+    file_mode = stat.S_IWRITE | stat.S_IREAD
+
+    def _chmod_safe(p: str, mode: int) -> None:
+        try:
+            if not _is_link_or_junction(p):
+                os.chmod(p, os.lstat(p).st_mode | mode)
+        except OSError:
+            pass
+
+    # Iterative non-symlink/non-junction unlock handles arbitrary-depth 0o000/0o300/read-only trees.
+    stack = [str(target)]
+    while stack:
+        cur = stack.pop()
+        if _is_link_or_junction(cur):
+            continue
+        _chmod_safe(cur, dir_mode)
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    try:
+                        if entry.is_symlink() or _is_link_or_junction(entry.path):
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        else:
+                            _chmod_safe(entry.path, file_mode)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    shutil.rmtree(target, ignore_errors=ignore_errors)
+
+
 def replace_dir_atomic(stage: Path | str, dest: Path | str, *, overwrite: bool = False) -> None:
     """Publish a prepared sibling staging directory to dest without losing dest on failure.
 
@@ -134,9 +196,9 @@ def replace_dir_atomic(stage: Path | str, dest: Path | str, *, overwrite: bool =
             except OSError as restore_exc:
                 exc.add_note(f'backup retained at {backup} after restore failure: {restore_exc}')
         if not moved or restored:
-            shutil.rmtree(backup_dir, ignore_errors=True)
+            rmtree_force(backup_dir, ignore_errors=True)
         raise
-    shutil.rmtree(backup_dir, ignore_errors=True)
+    rmtree_force(backup_dir, ignore_errors=True)
 
 
 def prepare_output_dir(
@@ -157,7 +219,7 @@ def prepare_output_dir(
         if out.is_symlink() or out.is_file():
             out.unlink()
         else:
-            shutil.rmtree(out)
+            rmtree_force(out)
     if create:
         out.mkdir(parents=True, exist_ok=False)
     return out

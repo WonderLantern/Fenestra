@@ -249,15 +249,15 @@ Source: [fenestra_video_sdk.h](../include/fenestra_video_sdk.h)
 
 The following table lists native function bindings. Composite services such as `camera.display.scene` are registered by the shared runtime; this table is not a complete runtime service enumeration.
 
-| Name | ZR C1.10 | Z9 C5.32 |
-|---|---|---|
-| `camera.card.close` | Available | Available |
-| `camera.card.directory.close` | Available | Available |
-| `camera.card.directory.next` | Available | Available |
-| `camera.card.directory.open` | Available | Available |
-| `camera.card.open` | Available | Available |
-| `camera.card.read` | Available | Available |
-| `camera.card.rename` | Available | Available |
+| Name | ZR C1.10 | Z9 C5.32 | Z6III C2.01 |
+|---|---|---|---|
+| `camera.card.close` | Available | Available | Available |
+| `camera.card.directory.close` | Available | Available | Available |
+| `camera.card.directory.next` | Available | Available | Available |
+| `camera.card.directory.open` | Available | Available | Available |
+| `camera.card.open` | Available | Available | Available |
+| `camera.card.read` | Available | Available | Available |
+| `camera.card.rename` | Available | Available | Available |
 | `camera.card.seek64` | Available | Available |
 | `camera.card.write` | Available | Available |
 | `camera.menu.page.get` | Available | Available |

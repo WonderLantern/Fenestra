@@ -14,6 +14,8 @@ bindings are generated. `host/inspect_nor_access.py` additionally checks the
 mutex creation/store, the five request wrappers' address construction and
 lock/completion/unlock calls, and the poll function's return conventions.
 
+The following bindings illustrate ZR C1.10 and Z9 C5.32; Z6III C2.01 supplies the same 8-route contract from `host/platform_profiles.py` (with its independently pinned application hash and inspectors).
+
 | Binding | ZR C1.10 | Z9 C5.32 |
 | --- | --- | --- |
 | Request mutex RAM slot | `0xa030f0348` | `0xa02f3faf8` |

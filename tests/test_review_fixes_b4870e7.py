@@ -152,6 +152,7 @@ def _run_unicorn_rtos_ext(
     simd_flag: int = 1,
     stack_bytes: int = 0,
     mutate_drop_wipe: bool = False,
+    mutate_poison_rejected: bool = False,
 ) -> tuple[int, bytes, int]:
     """Compile real src/native_call_a64.S + src/native_rtos.c + src/native_rtos_monitor.c
     for AArch64 and run FX_RTOS_OP_CALL_EXT + FX_RTOS_OP_CALL_EXT_RESULT in Unicorn."""
@@ -263,13 +264,19 @@ uint32_t run_test(void) {
     g_out_n = 0;
     r = fx_rtos_debug(q12, 8u, g_out, &g_out_n);
     if (r != FX_PTP_OK) {
-        /* CPACR_EL1 without FPEN=bit20 must revoke without calling ext_target
-         * and allow op=10 recovery. */
-        if (r == FX_PTP_BUSY && g_rtos.phase == FX_RTOS_REVOKED && g_rtos.closed == 0u && g_callee_hits == 0u) {
+        /* CPACR_EL1 without FPEN=bit20 must revoke without calling ext_target,
+         * stay quiesced across fx_rtos_revoke() (no Safe mode stall), block new
+         * jobs until op=10, and allow op=10 recovery. */
+        if (r == FX_PTP_BUSY && g_rtos.phase == FX_RTOS_REVOKED && g_rtos.closed == 0u &&
+            g_rtos.rejected == 1u && g_callee_hits == 0u && fx_rtos_quiesced() == 1) {
+            fx_rtos_revoke();
+            if (g_rtos.closed != 0u || fx_rtos_quiesced() != 1) return 96u;
+            if (fx_rtos_debug(g_req, (uint32_t)sizeof(g_req), g_out, &g_out_n) != FX_PTP_BUSY) return 97u;
             uint8_t q10[4];
             fx_ptp_put32(q10, FX_RTOS_OP_RECOVER);
             uint32_t rn = 0;
-            if (fx_rtos_debug(q10, 4u, g_out, &rn) == FX_PTP_OK && g_rtos.phase == FX_RTOS_IDLE)
+            if (fx_rtos_debug(q10, 4u, g_out, &rn) == FX_PTP_OK &&
+                g_rtos.phase == FX_RTOS_IDLE && g_rtos.rejected == 0u && fx_rtos_quiesced() == 1)
                 return 99u;
         }
         return 20u + r;
@@ -299,12 +306,22 @@ uint32_t run_test(void) {
             '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
         ]
         rtos_src = ROOT / 'src/native_rtos.c'
-        if mutate_drop_wipe:
+        if mutate_drop_wipe or mutate_poison_rejected:
             r_text = rtos_src.read_text(encoding='utf-8')
-            old_w = 'memset(frame.result,0,sizeof(frame.result));\n        memset(frame.vector_result,0,sizeof(frame.vector_result));'
-            assert old_w in r_text
+            if mutate_drop_wipe:
+                old_w = 'memset(frame.result,0,sizeof(frame.result));\n        memset(frame.vector_result,0,sizeof(frame.vector_result));'
+                assert old_w in r_text
+                r_text = r_text.replace(old_w, '', 1)
+            if mutate_poison_rejected:
+                old_r = '    if(phase==FX_RTOS_EXPIRED &&'
+                assert old_r in r_text
+                r_text = r_text.replace(
+                    old_r,
+                    '    if(phase==FX_RTOS_REVOKED) atomic_store_explicit(&s->closed,1u,memory_order_release);\n    if(phase==FX_RTOS_EXPIRED &&',
+                    1,
+                )
             rtos_src = d / 'native_rtos_bad.c'
-            rtos_src.write_text(r_text.replace(old_w, '', 1), encoding='utf-8', newline='\n')
+            rtos_src.write_text(r_text, encoding='utf-8', newline='\n')
         monitor_src = ROOT / 'src/native_rtos_monitor.c'
         if mutate_block_op12:
             m_text = monitor_src.read_text(encoding='utf-8')
@@ -562,6 +579,15 @@ int main(void) {
     assert(fx_ptp_get64(out) == 42u);
     assert(fx_ptp_get64(out + 8) == 0u);
     for (int i = 16; i < 80; ++i) assert(out[i] == 0u);
+    assert(offsetof(FxRtos, rejected) == 44u && offsetof(FxRtos, session) == 48u);
+    /* Positive control: revoking a genuinely RUNNING job MUST poison closed=1 and NOT quiesce. */
+    g_rtos.rejected = 0u;
+    g_rtos.closed = 0u;
+    g_rtos.worker_busy = 1u;
+    g_rtos.phase = FX_RTOS_RUNNING;
+    fx_rtos_revoke();
+    assert(g_rtos.phase == FX_RTOS_REVOKED && g_rtos.closed == 1u && g_rtos.rejected == 0u);
+    assert(fx_rtos_quiesced() == 0);
     puts("ITEM2_PASS");
     return 0;
 }
@@ -582,6 +608,166 @@ int main(void) {
             )
             self.assertIn('ITEM2_PASS', res.stdout)
 
+            # HIGH-2 TSan stress: op=10 recovery vs concurrent fx_rtos_revoke() and fx_rtos_quiesced()
+            # after CPACR_EL1 preflight rejection MUST never poison closed=1 on IDLE or rejected REVOKED.
+            race_harness = r"""
+#define _DEFAULT_SOURCE
+#include "fenestra_native_rtos.h"
+#include "fenestra_ptp.h"
+#include "fenestra_memory.h"
+#include <assert.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+
+static FxRtos g_rtos;
+static FxPtp g_ptp;
+static FxRtos *get_rtos(void) { return &g_rtos; }
+static FxPtp *get_ptp(void) { return &g_ptp; }
+static void cmd_stub(const char *a, char *b) { (void)a;(void)b; }
+static int32_t fmt_stub(char *a, uint64_t b, const char *c, const void *d) { (void)a;(void)b;(void)c;(void)d; return 0; }
+static int32_t create_stub(const FxRtosNativeTask *t) { (void)t; return 9; }
+static int32_t resume_stub(int32_t id) { (void)id; return 0; }
+static int32_t delay_stub(uint32_t ms) { (void)ms; return 0; }
+const FxNativeRtosProfile fx_native_rtos_profile = {
+    get_rtos, get_ptp, cmd_stub, fmt_stub, create_stub, resume_stub, delay_stub, 0,0,0,0,0
+};
+static _Atomic int g_go;
+static _Atomic int g_bad;
+static void *t_revoke(void *arg) {
+    (void)arg;
+    while (!atomic_load_explicit(&g_go, memory_order_acquire)) {}
+    fx_rtos_revoke();
+    return NULL;
+}
+static void *t_recover(void *arg) {
+    (void)arg;
+    uint8_t q10[4], out[16];
+    fx_ptp_put32(q10, FX_RTOS_OP_RECOVER);
+    while (!atomic_load_explicit(&g_go, memory_order_acquire)) {}
+    uint32_t n = 0u;
+    (void)fx_rtos_request(q10, 4u, out, &n);
+    return NULL;
+}
+static void *t_quiesce(void *arg) {
+    (void)arg;
+    while (!atomic_load_explicit(&g_go, memory_order_acquire)) {}
+    (void)fx_rtos_quiesced();
+    return NULL;
+}
+static void *t_worker(void *arg) {
+    (void)arg;
+    while (!atomic_load_explicit(&g_go, memory_order_acquire)) {}
+    fx_rtos_worker_step(&g_rtos);
+    return NULL;
+}
+static uint64_t noop_fn(void) { return 7u; }
+int main(void) {
+    fx_ptp_init(&g_ptp);
+    g_rtos.task = 9;
+    g_rtos.kind = 1u;
+    g_rtos.address = (uint64_t)(uintptr_t)&noop_fn;
+    for (int i = 0; i < 4000; ++i) {
+        int mode = i % 3;
+        fx_ptp_enable(&g_ptp, mode == 2 ? 0 : 1);
+        atomic_store_explicit(&g_rtos.closed, 0u, memory_order_release);
+        atomic_store_explicit(&g_rtos.worker_busy, 0u, memory_order_release);
+        if (mode == 0) {
+            /* CPACR-rejected REVOKED racing revoke + op=10 + quiesced + worker_step. */
+            atomic_store_explicit(&g_rtos.rejected, 1u, memory_order_release);
+            atomic_store_explicit(&g_rtos.phase, FX_RTOS_REVOKED, memory_order_release);
+        } else {
+            /* QUEUED (enabled or disabled PTP!) racing worker_step + revoke + op=10 + quiesced. */
+            atomic_store_explicit(&g_rtos.rejected, 0u, memory_order_release);
+            atomic_store_explicit(&g_rtos.phase, FX_RTOS_QUEUED, memory_order_release);
+        }
+        atomic_store_explicit(&g_go, 0, memory_order_release);
+        pthread_t a, b, c, w;
+        assert(pthread_create(&a, NULL, t_revoke, NULL) == 0);
+        assert(pthread_create(&b, NULL, t_recover, NULL) == 0);
+        assert(pthread_create(&c, NULL, t_quiesce, NULL) == 0);
+        assert(pthread_create(&w, NULL, t_worker, NULL) == 0);
+        atomic_store_explicit(&g_go, 1, memory_order_release);
+        assert(pthread_join(a, NULL) == 0);
+        assert(pthread_join(b, NULL) == 0);
+        assert(pthread_join(c, NULL) == 0);
+        assert(pthread_join(w, NULL) == 0);
+        uint32_t cl = atomic_load_explicit(&g_rtos.closed, memory_order_acquire);
+        uint32_t ph = atomic_load_explicit(&g_rtos.phase, memory_order_acquire);
+        uint32_t rj = atomic_load_explicit(&g_rtos.rejected, memory_order_acquire);
+        /* Transient tags must never leak once all participating threads have joined. */
+        if ((ph & 0x300u) || (ph == FX_RTOS_IDLE && cl != 0u) ||
+            (ph == FX_RTOS_REVOKED && rj != 0u && cl != 0u) ||
+            (ph == FX_RTOS_REVOKED && rj == 0u && cl == 0u)) {
+            fprintf(stderr, "INVARIANT BROKEN iter=%d mode=%d ph=0x%x cl=%u rj=%u\n", i, mode, ph, cl, rj);
+            atomic_store_explicit(&g_bad, 1, memory_order_release);
+            break;
+        }
+    }
+    if (atomic_load(&g_bad)) return 42;
+    puts("ITEM2_TSAN_RACE_PASS");
+    return 0;
+}
+"""
+            rr = _compile_run_wsl(
+                d, 'i2_race_tsan',
+                [ROOT / 'src/native_rtos.c', ROOT / 'src/ptp.c', ROOT / 'src/memory.c'],
+                race_harness, 'tsan',
+            )
+            self.assertIn('ITEM2_TSAN_RACE_PASS', rr.stdout)
+            # Confirm old buggy REVOKED && !rejected branch in fx_rtos_revoke() triggers closed=1 race!
+            bad_rtos_text = (ROOT / 'src/native_rtos.c').read_text(encoding='utf-8').replace(
+                '    if(phase==FX_RTOS_EXPIRED &&',
+                '    if(phase==FX_RTOS_REVOKED && !atomic_load_explicit(&s->rejected,memory_order_acquire)) atomic_store_explicit(&s->closed,1u,memory_order_release);\n    if(phase==FX_RTOS_EXPIRED &&',
+                1,
+            )
+            bad_rtos_c = d / 'native_rtos_toctou.c'
+            bad_rtos_c.write_text(bad_rtos_text, encoding='utf-8', newline='\n')
+            # Run deterministic interleaving reproducing the exact HIGH-2 TOCTOU on the mutant.
+            det_harness = r"""
+#include "fenestra_native_rtos.h"
+#include "fenestra_ptp.h"
+#include "fenestra_memory.h"
+#include <assert.h>
+#include <stdio.h>
+static FxRtos g_rtos;
+static FxPtp g_ptp;
+static FxRtos *get_rtos(void) { return &g_rtos; }
+static FxPtp *get_ptp(void) { return &g_ptp; }
+static void cmd_stub(const char *a, char *b) { (void)a;(void)b; }
+static int32_t fmt_stub(char *a, uint64_t b, const char *c, const void *d) { (void)a;(void)b;(void)c;(void)d; return 0; }
+static int32_t create_stub(const FxRtosNativeTask *t) { (void)t; return 9; }
+static int32_t resume_stub(int32_t id) { (void)id; return 0; }
+static int32_t delay_stub(uint32_t ms) { (void)ms; return 0; }
+const FxNativeRtosProfile fx_native_rtos_profile = {
+    get_rtos, get_ptp, cmd_stub, fmt_stub, create_stub, resume_stub, delay_stub, 0,0,0,0,0
+};
+int main(void) {
+    fx_ptp_init(&g_ptp);
+    fx_ptp_enable(&g_ptp, 1);
+    /* Reproduce step 3..5: revoke read phase==REVOKED before op=10 cleared rejected/phase,
+     * then checks rejected after op=10 completed (simulated directly by stale phase==REVOKED, rejected==0). */
+    g_rtos.phase = FX_RTOS_REVOKED;
+    g_rtos.rejected = 0u;
+    g_rtos.closed = 0u;
+    fx_rtos_revoke();
+    /* Fixed fx_rtos_revoke() MUST NOT re-poison closed=1; mutant MUST poison closed=1! */
+    assert(g_rtos.closed == 0u);
+    puts("ITEM2_DET_PASS");
+    return 0;
+}
+"""
+            rdet = _compile_run_wsl(
+                d, 'i2_det_ok', [ROOT / 'src/native_rtos.c', ROOT / 'src/ptp.c', ROOT / 'src/memory.c'],
+                det_harness, 'asan',
+            )
+            self.assertIn('ITEM2_DET_PASS', rdet.stdout)
+            rdet_bad = _compile_run_wsl(
+                d, 'i2_det_mut', [bad_rtos_c, ROOT / 'src/ptp.c', ROOT / 'src/memory.c'],
+                det_harness, 'asan', expect_fail=True,
+            )
+            self.assertNotEqual(rdet_bad.returncode, 0, 'TOCTOU mutant did not poison closed=1')
+
         # AArch64 Unicorn test: fx_rtos_debug op=11/12 + fx_native_aapcs64_ext + x0/x1 + q0..q3
         # + CPACR_EL1 gate + positive-control mutant blocking op=12.
         rc_ok, out_ok, hits_ok = _run_unicorn_rtos_ext(cpacr_el1=(1 << 20))
@@ -593,6 +779,8 @@ int main(void) {
         rc_nofp, _, hits_nofp = _run_unicorn_rtos_ext(cpacr_el1=0)
         self.assertEqual(rc_nofp, 99)
         self.assertEqual(hits_nofp, 0)
+        rc_pois, _, _ = _run_unicorn_rtos_ext(cpacr_el1=0, mutate_poison_rejected=True)
+        self.assertEqual(rc_pois, 96)  # mutant poisons closed=1 and breaks shutdown quiesce
         rc_mut, _, _ = _run_unicorn_rtos_ext(cpacr_el1=(1 << 20), mutate_block_op12=True)
         self.assertEqual(rc_mut, 25)  # 20 + FX_PTP_UNSUPPORTED (5)
 
@@ -704,48 +892,178 @@ int main(void) {
     def test_item4_z9_z63_optional_simd_expression(self) -> None:
         if not _wsl_ready():
             self.skipTest('WSL GCC 13 required')
+        import pack_module  # noqa: E402
+
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
-        lines = []
-        for target in ('z9_c532', 'z63_c201'):
-            src = (ROOT / f'src/platform/{target}/module_session.c').read_text(encoding='utf-8')
-            match = [ln.strip() for ln in src.splitlines() if 's->exec.simd_enabled=' in ln]
-            self.assertEqual(len(match), 1, target)
-            lines.append((target, match[0]))
-        harness = f"""
-#include <stdint.h>
+        code = struct.pack('<I', 0xd65f03c0)  # ret
+        segs = [(0, code, 4096, 5, 4096)]  # FX_READ|FX_EXECUTE
+        targets_cfg = (
+            ('z9_c532', 'z9', 'z9-c532', 'FX_Z9_C532'),
+            ('z63_c201', 'z63', 'z63-c201', 'FX_Z63_C201'),
+        )
+        with tempfile.TemporaryDirectory(prefix='fenestra-rfix9-i4-', dir=TMP_ROOT) as td:
+            d = Path(td)
+            for folder, pref, prof_key, _guard in targets_cfg:
+                fw_id = bytes.fromhex(PROFILES[prof_key]['module_identity'])
+                pkgs = {
+                    'opt': pack_module._emit_package(segs, [], 0, fw_id, 0, entry_abi=1, explicit_stacks=False, optional_capabilities=0x400000),
+                    'req': pack_module._emit_package(segs, [], 0, fw_id, 0x400000, entry_abi=1, explicit_stacks=False),
+                    'none': pack_module._emit_package(segs, [], 0, fw_id, 0, entry_abi=1, explicit_stacks=False),
+                }
+                for k, blob in pkgs.items():
+                    (d / f'{pref}_{k}.wlm').write_bytes(blob)
+
+                inc_dir = d / f'inc_{pref}'
+                inc_dir.mkdir()
+                (inc_dir / 'platform_port_profile.h').write_text(
+                    '#pragma once\n'
+                    '#include <stdint.h>\n'
+                    '#define FX_PORT_DDR_MIN UINT64_C(1)\n'
+                    '#define FX_PORT_DDR_MAX UINT64_MAX\n'
+                    '#define FX_PORT_BOOT_DRIVE \'A\'\n',
+                    encoding='ascii', newline='\n',
+                )
+                (inc_dir / 'native_translation_impl.h').write_text(
+                    '#pragma once\n'
+                    '#include <stdint.h>\n'
+                    '#define FX_TRANSLATE_EL1_READ 0u\n'
+                    '#define FX_TRANSLATE_EL1_WRITE 1u\n'
+                    'static inline uint64_t fx_translation_probe(uint64_t va, uint32_t kind) { (void)kind; return (va & ~UINT64_C(4095)) | (UINT64_C(0xff) << 56); }\n',
+                    encoding='ascii', newline='\n',
+                )
+
+                sess_text = (ROOT / f'src/platform/{folder}/module_session.c').read_text(encoding='utf-8')
+                sess_text = sess_text.replace('#include "../../native_translation_impl.h"', '#include "native_translation_impl.h"')
+                sess_text = sess_text.replace('#define FN(a,t) ((t)(uintptr_t)(a))', 'extern void *test_fn_stub(uint64_t);\n#define FN(a,t) ((t)test_fn_stub(a))')
+                sess_text = sess_text.replace(
+                    '__asm__ volatile("mrs %0,cntpct_el0; mrs %1,cntfrq_el0":"=r"(count),"=r"(freq));',
+                    'count = 1000u; freq = 1000000u;',
+                )
+                sess_text = sess_text.replace(
+                    'static int worker_stack(const Fx' + ('Z9' if pref == 'z9' else 'Z63') + 'ModuleSession *s) {',
+                    'static int worker_stack(const Fx' + ('Z9' if pref == 'z9' else 'Z63') + 'ModuleSession *s) { (void)s; return 1; } static int _unused_ws(const Fx' + ('Z9' if pref == 'z9' else 'Z63') + 'ModuleSession *s) {',
+                )
+                sess_text = sess_text.replace('__asm__ volatile("mov %0,sp":"=r"(sp));', 'sp = (uintptr_t)s->native_stack + 32768u;')
+                sess_c = d / f'{pref}_session.c'
+                sess_c.write_text(sess_text, encoding='utf-8', newline='\n')
+
+                P = 'Z9' if pref == 'z9' else 'Z63'
+                pu = pref.upper()
+                harness = f"""
+#include "module_session.h"
+#include "fenestra_services.h"
 #include <assert.h>
 #include <stdio.h>
-#define FX_SDK_SIMD 0x400000u
-typedef struct {{ struct {{ struct {{ uint64_t required_capabilities, optional_capabilities; }} module; }} loader; }} Stage;
-typedef struct {{ Stage stage; struct {{ uint64_t simd_enabled; }} exec; }} Sess;
-static uint64_t eval_z9(uint64_t req, uint64_t opt, uint64_t caps) {{
-    Sess ss = {{{{{{{{req, opt}}}}}}, {{0}}}}; Sess *s = &ss;
-    {lines[0][1]}
-    return s->exec.simd_enabled;
+#include <stdlib.h>
+#include <string.h>
+
+static uint8_t g_pkg[8192];
+static uint32_t g_pkg_len, g_pos;
+static uint32_t g_exec_hits, g_last_simd;
+static void *h_alloc(uint32_t bytes, uint32_t pool) {{ (void)pool; return aligned_alloc(4096u, (bytes + 4095u) & ~4095u); }}
+static void h_free(void *p) {{ free(p); }}
+void *test_fn_stub(uint64_t addr) {{
+    if (addr == UINT64_C(0x40d30458) || addr == UINT64_C(0x40d32d00)) return (void *)h_alloc;
+    return (void *)h_free;
 }}
-static uint64_t eval_z63(uint64_t req, uint64_t opt, uint64_t caps) {{
-    Sess ss = {{{{{{{{req, opt}}}}}}, {{0}}}}; Sess *s = &ss;
-    {lines[1][1]}
-    return s->exec.simd_enabled;
+static int32_t s_open(void *c, const char *p, uint32_t m) {{ (void)c;(void)p;(void)m; g_pos = 0u; return 1; }}
+static uint32_t s_read(void *c, int32_t fd, void *buf, uint32_t n, uint32_t *done) {{
+    (void)c;(void)fd;
+    uint32_t rem = g_pkg_len - g_pos;
+    if (n > rem) n = rem;
+    if (n) memcpy(buf, g_pkg + g_pos, n);
+    g_pos += n;
+    *done = n;
+    return 0u;
+}}
+static uint32_t s_close(void *c, int32_t fd) {{ (void)c;(void)fd; return 0u; }}
+FxResult fx_{pref}_card_files(FxTextFiles *f, Fx{P}CardScope *sc) {{
+    memset(sc, 0, sizeof(*sc)); sc->fd = -1;
+    *f = (FxTextFiles){{sc, s_open, 0, s_read, s_close}};
+    return FX_OK;
+}}
+static uint64_t (*g_last_tables)[512];
+static uintptr_t g_img_va;
+static uint32_t g_space_hits, g_seal_hits;
+FxResult fx_{pref}_space_init(Fx{P}AddressSpace *sp, void *t, uint32_t lim, void *ctx, int (*id)(void *,uintptr_t,uint32_t)) {{
+    (void)lim;(void)ctx;(void)id; memset(sp, 0, sizeof(*sp)); sp->tables = (uint64_t (*)[512])t; sp->used = 4u;
+    ++g_space_hits;
+    g_last_tables = sp->tables;
+    if (g_img_va) {{
+        g_last_tables[0][(g_img_va >> 30) & 511u] = (uint64_t)(uintptr_t)&g_last_tables[1][0] | 3u;
+        g_last_tables[1][(g_img_va >> 21) & 511u] = (uint64_t)(uintptr_t)&g_last_tables[2][0] | 3u;
+    }}
+    return FX_OK;
+}}
+FxResult fx_{pref}_space_map(Fx{P}AddressSpace *sp, uintptr_t va, uint32_t bytes, uint32_t fl) {{ (void)sp;(void)va;(void)bytes;(void)fl; return FX_OK; }}
+FxResult fx_{pref}_space_map_resolved(Fx{P}AddressSpace *sp, uintptr_t va, uint32_t bytes, uint32_t fl, int (*r)(void *,uintptr_t,uint32_t,uint64_t *)) {{ (void)sp;(void)va;(void)bytes;(void)fl;(void)r; return FX_OK; }}
+FxResult fx_{pref}_space_seal(Fx{P}AddressSpace *sp, uintptr_t *root) {{ (void)sp; ++g_seal_hits; *root = 0x1000u; return FX_OK; }}
+FxResult fx_{pref}_exec_call(Fx{P}ExecContext *ctx, uintptr_t root, int (*op)(Fx{P}ExecContext *)) {{
+    (void)root;(void)op; ++g_exec_hits; g_last_simd = (uint32_t)ctx->simd_enabled; return FX_OK;
+}}
+int fx_{pref}_user_call(uintptr_t e, const void *a, uintptr_t r, uintptr_t sp, Fx{P}ExecContext *c) {{
+    (void)e;(void)a;(void)r;(void)sp;(void)c; return 0;
+}}
+const uint8_t fx_{pref}_user_return[4096] __attribute__((aligned(4096))) = {{0}};
+__asm__(".section .rodata.fxtest,\\\"a\\\",@progbits\\n.balign 4096\\n.global __fx_core_code_begin\\n__fx_core_code_begin:\\n.space 4096\\n.global __fx_core_code_end\\n__fx_core_code_end:\\n.text\\n");
+
+static void load_case(const char *path, uint64_t caps, FxResult want_r, uint32_t want_simd) {{
+    FILE *fp = fopen(path, "rb"); assert(fp);
+    g_pkg_len = (uint32_t)fread(g_pkg, 1u, sizeof(g_pkg), fp); fclose(fp);
+    assert(g_pkg_len > 128u);
+    FxExecLayout layout;
+    assert(fx_{pref}_session_layout(4096u, 8192u, &layout) == FX_OK);
+    uint32_t alloc_bytes = layout.bytes + 4096u;
+    void *mem = aligned_alloc(4096u, alloc_bytes); assert(mem); memset(mem, 0, alloc_bytes);
+    Fx{P}ModuleSession *s = 0; Fx{P}SessionBuffers bufs;
+    assert(fx_{pref}_session_init(mem, alloc_bytes, 4096u, 8192u, &s, &bufs) == FX_OK);
+    g_img_va = (uintptr_t)bufs.image;
+    g_exec_hits = 0u; g_space_hits = 0u; g_seal_hits = 0u; g_last_simd = 99u;
+    FxResult r = fx_{pref}_session_load(s, "A:\\\\FENESTRA\\\\test.wlm", "FENESTRA/test.wlm", g_pkg_len, NULL, caps);
+    if (r != want_r) {{
+        const Fx{P}ExecDiagnostics *dg = fx_{pref}_session_diagnostics(s);
+        fprintf(stderr, "%s: got %u want %u (pos=%u len=%u space=%u seal=%u exec=%u dg_err=%u tbl=%p img=%p)\\n",
+                path, (unsigned)r, (unsigned)want_r, g_pos, g_pkg_len, g_space_hits, g_seal_hits, g_exec_hits, dg ? dg->error : 99u,
+                (void *)g_last_tables, bufs.image);
+        abort();
+    }}
+    if (want_r == FX_OK) {{
+        assert(g_exec_hits == 1u && g_last_simd == want_simd);
+    }} else {{
+        assert(g_exec_hits == 0u);
+    }}
+    free(mem);
 }}
 int main(void) {{
-    assert(eval_z9(0u, 0u, FX_SDK_SIMD) == 0u);
-    assert(eval_z9(0u, FX_SDK_SIMD, 0u) == 0u);
-    assert(eval_z9(0u, FX_SDK_SIMD, FX_SDK_SIMD) == 1u);
-    assert(eval_z9(FX_SDK_SIMD, 0u, FX_SDK_SIMD) == 1u);
-    assert(eval_z9(FX_SDK_SIMD, 0u, 0u) == 0u);
-    assert(eval_z63(0u, 0u, FX_SDK_SIMD) == 0u);
-    assert(eval_z63(0u, FX_SDK_SIMD, 0u) == 0u);
-    assert(eval_z63(0u, FX_SDK_SIMD, FX_SDK_SIMD) == 1u);
-    assert(eval_z63(FX_SDK_SIMD, 0u, FX_SDK_SIMD) == 1u);
-    assert(eval_z63(FX_SDK_SIMD, 0u, 0u) == 0u);
-    puts("ITEM4_PASS");
+    load_case("{_to_wsl(d / f'{pref}_none.wlm')}", FX_SDK_CAPS, FX_OK, 0u);
+    load_case("{_to_wsl(d / f'{pref}_opt.wlm')}", FX_SDK_CAPS & ~(uint64_t)FX_SDK_SIMD, FX_OK, 0u);
+    load_case("{_to_wsl(d / f'{pref}_opt.wlm')}", FX_SDK_CAPS, FX_OK, 1u);
+    load_case("{_to_wsl(d / f'{pref}_req.wlm')}", FX_SDK_CAPS, FX_OK, 1u);
+    load_case("{_to_wsl(d / f'{pref}_req.wlm')}", FX_SDK_CAPS & ~(uint64_t)FX_SDK_SIMD, FX_CAPABILITY, 0u);
+    puts("ITEM4_{pu}_PASS");
     return 0;
 }}
 """
-        with tempfile.TemporaryDirectory(prefix='fenestra-rfix9-i4-', dir=TMP_ROOT) as td:
-            res = _compile_run_wsl(Path(td), 'i4_ok', [], harness, 'asan')
-            self.assertIn('ITEM4_PASS', res.stdout)
+                srcs = [
+                    sess_c,
+                    ROOT / f'src/platform/{folder}/module_stage.c',
+                    ROOT / 'src/module_load_buffer.c',
+                    ROOT / 'src/file_card.c',
+                    ROOT / 'src/card.c',
+                    ROOT / 'src/loader.c',
+                    ROOT / 'src/module.c',
+                    ROOT / 'src/runtime.c',
+                    ROOT / 'src/exec.c',
+                    ROOT / 'src/accounting.c',
+                    ROOT / 'src/sha256.c',
+                    ROOT / 'src/memory.c',
+                ]
+                res = _compile_run_wsl(
+                    d, f'i4_{pref}', srcs, harness, 'asan',
+                    extra_defs=['-Wno-unused-function'],
+                    extra_includes=[inc_dir, ROOT / f'src/platform/{folder}'],
+                )
+                self.assertIn(f'ITEM4_{pu}_PASS', res.stdout)
 
     def test_item5_owner_latch_fault_and_z9_z63_worker_stop(self) -> None:
         if not _wsl_ready():
@@ -753,17 +1071,36 @@ int main(void) {{
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
         z9_fn = _extract_c_function(ROOT / 'src/platform/z9_c532/menu.c', 'void fx_native_module_fault(')
         z63_fn = _extract_c_function(ROOT / 'src/platform/z63_c201/menu.c', 'void fx_native_module_fault(')
+        zr_obs_fn = _extract_c_function(ROOT / 'src/platform/zr_c110/demo_worker.c', 'void fx_c110_demo_observer_fault(')
+        zr_fault_fn = _extract_c_function(ROOT / 'src/platform/zr_c110/demo_worker.c', 'void fx_c110_demo_fault_owner(')
+        res_edge_fn = _extract_c_function(ROOT / 'src/resident.c', 'int fx_resident_request_stop_edge(')
+        res_stop_fn = _extract_c_function(ROOT / 'src/resident.c', 'void fx_resident_request_stop(')
         harness = f"""
 #define _DEFAULT_SOURCE
 #include "fenestra_platform.h"
+#include "fenestra_extensions.h"
+#include "fenestra_worker_wait.h"
 #include <assert.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 
-typedef struct {{ uint32_t stopped; }} FxResident;
+typedef struct {{ _Atomic uint32_t stop; uint32_t stopped; FxPlatformOwner owner; }} FxResident;
 typedef struct {{ uint32_t shutdown; }} FxZ9ModuleWorker;
 typedef struct {{ uint32_t shutdown; }} FxZ63ModuleWorker;
+enum {{ QUEUED, LOADING, ACTIVE, PLAYING, FINISHED, PANICKED }};
+typedef struct FxC110Demo {{
+    uint32_t generic;
+    struct {{ _Atomic uint32_t phase; }} public;
+    struct {{ _Atomic(FxPlatformOwner *) platform; }} native;
+    _Atomic uint32_t child_count;
+    FxResident **residents;
+    _Atomic(struct FxC110Demo *) *children;
+    _Atomic uint32_t observer_fault;
+    FxWorkerWait wait;
+}} FxC110Demo;
+static uint32_t fx_c110_demo_phase(FxC110Demo *d) {{ return atomic_load_explicit(&d->public.phase, memory_order_acquire); }}
+static FxPlatformOwner *fx_resident_owner(FxResident *r) {{ return &r->owner; }}
 typedef struct {{
     _Atomic uint32_t modules;
     FxPlatformOwner **owners;
@@ -780,9 +1117,13 @@ static Z9State g_z9;
 static Z63State g_z63;
 static uint32_t g_wakes;
 static void wake_cb(void *ctx) {{ (void)ctx; ++g_wakes; }}
-static void fx_resident_request_stop(FxResident *r, uint32_t panic) {{ (void)panic; r->stopped = 1u; }}
+{res_edge_fn}
+{res_stop_fn}
 static void fx_z9_worker_shutdown(FxZ9ModuleWorker *w) {{ w->shutdown = 1u; }}
 static void fx_z63_worker_shutdown(FxZ63ModuleWorker *w) {{ w->shutdown = 1u; }}
+
+{zr_obs_fn}
+{zr_fault_fn}
 
 static void z9_fault(FxPlatformOwner *owner, FxResult error) {{
     typedef Z9State State;
@@ -798,6 +1139,24 @@ static void z63_fault(FxPlatformOwner *owner, FxResult error) {{
     #undef state
 }}
 
+/* Exact two-step sequence used in src/hooks.c:135-137 and 153-155. */
+static void hooks_two_step_zr(FxC110Demo *ctrl, FxPlatformOwner *owner, FxResult error) {{
+    int latched = fx_owner_latch_fault(owner, error);
+    if (latched) fx_c110_demo_fault_owner(ctrl, owner, error);
+    if (latched == 1) fx_platform_wake(owner);
+}}
+static void hooks_two_step_z9(FxPlatformOwner *owner, FxResult error) {{
+    int latched = fx_owner_latch_fault(owner, error);
+    if (latched) z9_fault(owner, error);
+    if (latched == 1) fx_platform_wake(owner);
+}}
+static void hooks_two_step_z63(FxPlatformOwner *owner, FxResult error) {{
+    int latched = fx_owner_latch_fault(owner, error);
+    if (latched) z63_fault(owner, error);
+    if (latched == 1) fx_platform_wake(owner);
+}}
+
+FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) {{ (void)o; return 0; }}
 static FxPlatformOwner g_race_owner;
 static _Atomic int g_go;
 static void *racer_quiesce(void *arg) {{
@@ -839,20 +1198,68 @@ int main(void) {{
     z63_fault(&o1, FX_TIMEOUT);
     assert(atomic_load(&o1.phase) == FX_OWNER_QUIESCED && atomic_load(&o1.first_error) == 0u);
 
-    /* EL0 workers on both Z9 and Z6III MUST be shut down and woken. */
-    z9_fault(&o2, FX_INTEGRITY);
+    /* EL0 workers on both Z9 and Z6III MUST be shut down and woken via two-step hooks chain too. */
+    hooks_two_step_z9(&o2, FX_INTEGRITY);
     assert(atomic_load(&o2.phase) == FX_OWNER_FAULT && atomic_load(&o2.first_error) == FX_INTEGRITY);
     assert(w9.shutdown == 1u && g_wakes == 1u);
     /* Repeat call on already-FAULT owner MUST NOT re-wake (no wake storm!). */
-    z9_fault(&o2, FX_TIMEOUT);
+    hooks_two_step_z9(&o2, FX_TIMEOUT);
     assert(atomic_load(&o2.first_error) == FX_INTEGRITY && g_wakes == 1u);
-    z63_fault(&o3, FX_IO);
+    hooks_two_step_z63(&o3, FX_IO);
     assert(atomic_load(&o3.phase) == FX_OWNER_FAULT && atomic_load(&o3.first_error) == FX_IO);
     assert(w63.shutdown == 1u && g_wakes == 2u);
-    z63_fault(&o3, FX_TIMEOUT);
+    hooks_two_step_z63(&o3, FX_TIMEOUT);
     assert(g_wakes == 2u);
     assert(fx_owner_latch_fault(&o1, FX_IO) == 0);
     assert(fx_owner_latch_fault(&o2, FX_TIMEOUT) == 2);
+
+    /* ZR P1-1: hooks.c latches first (returns 1), then calls fx_c110_demo_fault_owner() (sees latched==2).
+     * Both EL0 observer_fault+wake AND resident stop+parent wait signal MUST fire! */
+    FxC110Demo zr_ctrl = {{0}}, zr_child = {{0}};
+    FxPlatformOwner zr_el0_owner = {{0}};
+    FxResident zr_res = {{0}};
+    atomic_init(&zr_el0_owner.phase, FX_OWNER_RUNNING);
+    atomic_init(&zr_res.owner.phase, FX_OWNER_RUNNING);
+    atomic_init(&zr_ctrl.wait.epoch, 1u); zr_ctrl.wait.initialized = 1u;
+    zr_child.generic = 1u;
+    atomic_init(&zr_child.public.phase, ACTIVE);
+    atomic_init(&zr_child.native.platform, &zr_el0_owner);
+    atomic_init(&zr_child.wait.epoch, 1u); zr_child.wait.initialized = 1u;
+    FxResident *zr_res_arr[2] = {{0, &zr_res}};
+    _Atomic(FxC110Demo *) zr_ch_arr[2] = {{&zr_child, 0}};
+    zr_ctrl.residents = zr_res_arr;
+    zr_ctrl.children = zr_ch_arr;
+    atomic_init(&zr_ctrl.child_count, 2u);
+    hooks_two_step_zr(&zr_ctrl, &zr_el0_owner, FX_IO);
+    assert(atomic_load(&zr_child.observer_fault) == FX_IO);
+    assert(atomic_load(&zr_child.wait.signals) == 1u);
+    /* Repeat call while observer_fault is already set MUST NOT bump child signals again. */
+    hooks_two_step_zr(&zr_ctrl, &zr_el0_owner, FX_TIMEOUT);
+    assert(atomic_load(&zr_child.wait.signals) == 1u);
+    /* Exercise real src/resident.c edge helper directly: NULL, 0->1, 1->2, 2->2. */
+    assert(fx_resident_request_stop_edge(NULL, 1u) == 0);
+    FxResident edge_r = {{0}};
+    assert(fx_resident_request_stop_edge(&edge_r, 0u) == 1 && atomic_load(&edge_r.stop) == 1u);
+    assert(fx_resident_request_stop_edge(&edge_r, 0u) == 0);
+    assert(fx_resident_request_stop_edge(&edge_r, 1u) == 1 && atomic_load(&edge_r.stop) == 2u);
+    assert(fx_resident_request_stop_edge(&edge_r, 1u) == 0);
+    fx_resident_request_stop(&edge_r, 1u);
+    assert(atomic_load(&edge_r.stop) == 2u);
+    /* Resident child via two-step hooks chain MUST stop and wake parent controller wait ONCE. */
+    hooks_two_step_zr(&zr_ctrl, &zr_res.owner, FX_INTEGRITY);
+    assert(atomic_load(&zr_res.stop) == 2u && atomic_load(&zr_ctrl.wait.signals) == 1u);
+    /* Repeat fault on already-stopped resident MUST NOT bump parent wait signals again (MEDIUM-1). */
+    hooks_two_step_zr(&zr_ctrl, &zr_res.owner, FX_TIMEOUT);
+    assert(atomic_load(&zr_ctrl.wait.signals) == 1u);
+    /* Direct single-step call (e.g. native_scene.c) MUST also work identically. */
+    FxC110Demo zr_child2 = {{0}}; FxPlatformOwner zr_el0_2 = {{0}};
+    atomic_init(&zr_el0_2.phase, FX_OWNER_RUNNING);
+    zr_child2.generic = 1u; atomic_init(&zr_child2.public.phase, ACTIVE);
+    atomic_init(&zr_child2.native.platform, &zr_el0_2);
+    atomic_init(&zr_child2.wait.epoch, 1u); zr_child2.wait.initialized = 1u;
+    zr_ch_arr[0] = &zr_child2;
+    fx_c110_demo_fault_owner(&zr_ctrl, &zr_el0_2, FX_STATE);
+    assert(atomic_load(&zr_child2.observer_fault) == FX_STATE && atomic_load(&zr_child2.wait.signals) == 1u);
 
     /* Concurrent race: QUIESCED must never retain a stale first_error. */
     for (int i = 0; i < 400; ++i) {{
@@ -876,8 +1283,39 @@ int main(void) {{
 }}
 """
         with tempfile.TemporaryDirectory(prefix='fenestra-rfix9-i5-', dir=TMP_ROOT) as td:
-            res = _compile_run_wsl(Path(td), 'i5_tsan', [], harness, 'tsan')
+            d = Path(td)
+            i5_srcs = [
+                ROOT / 'src/worker_wait.c', ROOT / 'src/capacity.c', ROOT / 'src/platform.c',
+                ROOT / 'src/binding_store.c', ROOT / 'src/services.c', ROOT / 'src/accounting.c',
+                ROOT / 'src/native_call.c', ROOT / 'src/slot_pool.c', ROOT / 'src/module.c',
+                ROOT / 'src/extensions.c', ROOT / 'src/stream.c', ROOT / 'src/module_bus.c',
+                ROOT / 'src/sha256.c', ROOT / 'src/memory.c',
+            ]
+            res = _compile_run_wsl(d, 'i5_tsan', i5_srcs, harness, 'tsan')
             self.assertIn('ITEM5_PASS', res.stdout)
+            # Separate positive-control mutants for BOTH ZR branches (EL0 and resident).
+            bad_zr_res = zr_fault_fn.replace(
+                'fx_worker_wait_signal(&d->wait);', 'if(latched==1)fx_worker_wait_signal(&d->wait);', 1
+            )
+            self.assertNotEqual(bad_zr_res, zr_fault_fn)
+            bad_r = _compile_run_wsl(
+                d, 'i5_mut_res', i5_srcs,
+                harness.replace(zr_fault_fn, bad_zr_res, 1), 'asan', expect_fail=True,
+            )
+            self.assertNotEqual(bad_r.returncode, 0, 'ZR resident latched==1 mutant unexpectedly passed')
+            bad_zr_el0 = zr_fault_fn.replace(
+                'fx_c110_demo_observer_fault(child,error);', 'if(latched==1)fx_c110_demo_observer_fault(child,error);', 1
+            )
+            self.assertNotEqual(bad_zr_el0, zr_fault_fn)
+            bad_e = _compile_run_wsl(
+                d, 'i5_mut_el0', i5_srcs,
+                harness.replace(zr_fault_fn, bad_zr_el0, 1), 'asan', expect_fail=True,
+            )
+            self.assertNotEqual(bad_e.returncode, 0, 'ZR EL0 latched==1 mutant unexpectedly passed')
+            # Confirm real src/resident.c exports fx_resident_request_stop_edge.
+            res_src = (ROOT / 'src/resident.c').read_text(encoding='utf-8')
+            self.assertIn('int fx_resident_request_stop_edge(', res_src)
+            self.assertIn('fx_resident_request_stop_edge(d->residents[i],1u)', zr_fault_fn)
 
     def test_item6_build_sdk_module_and_atomic_replace_and_exported_sdk(self) -> None:
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
@@ -978,6 +1416,298 @@ int main(void) {{
             self.assertEqual(r_unpin.returncode, 0, r_unpin.stdout + r_unpin.stderr)
             mf_unpin = json.loads((out_ok / 'v2pin.manifest.json').read_text(encoding='utf-8'))
             self.assertNotIn('sha256', mf_unpin['nor_overlays'][0])
+
+            # 4) P2-8: replace_dir_atomic removes Windows read-only files cleanly with 0 .backup-* residue.
+            import stat as _stat
+            ro_parent = d / 'ro_parent'
+            ro_parent.mkdir()
+            ro_dest = ro_parent / 'dist_ro'
+            ro_dest.mkdir()
+            ro_file = ro_dest / 'readonly.txt'
+            ro_file.write_text('old-ro', encoding='utf-8')
+            ro_file.chmod(_stat.S_IREAD)
+            ro_stage = ro_parent / 'stage_ro'
+            ro_stage.mkdir()
+            (ro_stage / 'fresh.txt').write_text('new', encoding='utf-8')
+            file_io.replace_dir_atomic(ro_stage, ro_dest, overwrite=True)
+            self.assertEqual((ro_dest / 'fresh.txt').read_text(encoding='utf-8'), 'new')
+            self.assertEqual(list(ro_parent.glob('.dist_ro.backup-*')), [])
+
+            # 4b) HIGH-1: rmtree_force must handle dangling symlinks, never chmod external symlink targets,
+            #     continue deleting siblings under ignore_errors=True, and unlock nested 0o000 dirs in POSIX Py 3.12.
+            ext_ro = d / 'ext_ro.txt'
+            ext_ro.write_text('outside', encoding='utf-8')
+            ext_ro.chmod(_stat.S_IREAD)
+            ext_mode_before = ext_ro.stat().st_mode
+            sym_tree = d / 'sym_tree'
+            sym_tree.mkdir()
+            try:
+                (sym_tree / 'dangling').symlink_to(d / 'does_not_exist')
+                (sym_tree / 'ext_link').symlink_to(ext_ro)
+                file_io.rmtree_force(sym_tree)
+                self.assertFalse(sym_tree.exists())
+                self.assertTrue(ext_ro.exists())
+                self.assertEqual(ext_ro.stat().st_mode, ext_mode_before)
+            except OSError:
+                # Windows without symlink privilege: still verify nested read-only tree & ignore_errors sibling walk.
+                nested_ro = sym_tree / 'a' / 'b'
+                nested_ro.mkdir(parents=True)
+                nf = nested_ro / 'ro.txt'
+                nf.write_text('ro', encoding='utf-8')
+                nf.chmod(_stat.S_IREAD)
+                file_io.rmtree_force(sym_tree)
+                self.assertFalse(sym_tree.exists())
+            ext_ro.chmod(_stat.S_IWRITE | _stat.S_IREAD)
+
+            ign_tree = d / 'ign_tree'
+            ign_tree.mkdir()
+            (ign_tree / 'a_fail.txt').write_text('a', encoding='utf-8')
+            (ign_tree / 'z_ok.txt').write_text('z', encoding='utf-8')
+            real_unlink = file_io.os.unlink
+            def _selective_unlink(p, *args, **kwargs):
+                if str(p).endswith('a_fail.txt'):
+                    raise PermissionError('simulated lock')
+                return real_unlink(p, *args, **kwargs)
+            with mock.patch.object(file_io.shutil.os, 'unlink', side_effect=_selective_unlink):
+                file_io.rmtree_force(ign_tree, ignore_errors=True)
+            self.assertTrue((ign_tree / 'a_fail.txt').exists())
+            self.assertFalse((ign_tree / 'z_ok.txt').exists())
+
+            if _wsl_ready():
+                wsl_py = subprocess.run([
+                    'wsl', '-d', 'ubuntu-noble', '--', 'python3', '-c',
+                    'import os, stat, sys, tempfile; '
+                    f'sys.path.insert(0, "{_to_wsl(ROOT / "host")}"); '
+                    'from file_io import rmtree_force; '
+                    'td = tempfile.mkdtemp(prefix="fx_rt_"); '
+                    'ext = os.path.join(td, "ext.txt"); open(ext, "w").write("x"); os.chmod(ext, 0o444); '
+                    'tree = os.path.join(td, "tree"); '
+                    'deep = os.path.join(tree, "a", "b", "c"); os.makedirs(deep); '
+                    'open(os.path.join(deep, "f.txt"), "w").write("y"); '
+                    'os.symlink(ext, os.path.join(tree, "link_ext")); '
+                    'os.symlink(os.path.join(td, "missing"), os.path.join(tree, "link_dangling")); '
+                    'os.chmod(os.path.join(deep, "f.txt"), 0o444); '
+                    'os.chmod(deep, 0o000); '
+                    'os.chmod(os.path.join(tree, "a", "b"), 0o000); '
+                    'os.chmod(os.path.join(tree, "a"), 0o000); '
+                    'rmtree_force(tree); '
+                    'assert not os.path.exists(tree); '
+                    'assert os.path.exists(ext) and (os.stat(ext).st_mode & 0o777) == 0o444; '
+                    'os.chmod(ext, 0o644); os.unlink(ext); os.rmdir(td); '
+                    'print("WSL_RMTREE_OK")',
+                ], capture_output=True, text=True, timeout=30)
+                self.assertEqual(wsl_py.returncode, 0, wsl_py.stdout + wsl_py.stderr)
+                self.assertIn('WSL_RMTREE_OK', wsl_py.stdout)
+
+            # 5) P2-7: FNOR v1 uppercase target_sha256 matches case-insensitively (and mismatch still rejected).
+            v1_nor = d / 'v1.nor'
+            v1_nor.write_bytes(nor_file.pack_nor(zr_sha, [(0x160000, b'\xaa\xbb\xcc\xdd', None)], version=1))
+            orig_parse_nor = nor_file.parse_nor
+            parse_calls = {'n': 0}
+            def _upper_parse_nor(raw):
+                parse_calls['n'] += 1
+                parsed = orig_parse_nor(raw)
+                if parsed.get('target_sha256'):
+                    parsed = dict(parsed, target_sha256=parsed['target_sha256'].upper())
+                return parsed
+            import build_sdk_module  # noqa: E402
+            out_v1 = d / 'mod_v1_upper'
+            with mock.patch.object(build_sdk_module, 'parse_nor', side_effect=_upper_parse_nor):
+                build_sdk_module.main([
+                    str(mod_c), '--id', 'v1up', '--target', 'zr-c110',
+                    '--nor', 'v1.nor', '--nor-pin', str(v1_nor), '--output-dir', str(out_v1),
+                ])
+            self.assertEqual(parse_calls['n'], 1)
+            self.assertTrue((out_v1 / 'v1up.wlm').is_file())
+            v1_bad = d / 'v1_bad.nor'
+            v1_bad.write_bytes(nor_file.pack_nor(bytes([0x55] * 32), [(0x160000, b'\xaa\xbb\xcc\xdd', None)], version=1))
+            with mock.patch.object(build_sdk_module, 'parse_nor', side_effect=_upper_parse_nor):
+                with self.assertRaises(ValueError):
+                    build_sdk_module.main([
+                        str(mod_c), '--id', 'v1bad', '--target', 'zr-c110',
+                        '--nor', 'v1.nor', '--nor-pin', str(v1_bad), '--output-dir', str(d / 'mod_v1_bad'),
+                    ])
+            self.assertEqual(parse_calls['n'], 2)
+
+            # 6) P1-2: --required 0x7f0000 (without --simd), --optional 0x400000 --simd-source
+            #    TU isolation (verified across the ENTIRE executable segment including src/memory.c!),
+            #    and positive-control check proving reqsimd.wlm DOES emit FP/NEON outside simd_dot.
+            neon_k = d / 'simd_k.c'
+            neon_k.write_text(
+                '#include <stdint.h>\n'
+                'typedef float v4f __attribute__((vector_size(16)));\n'
+                '__attribute__((noinline)) int simd_dot(const float *a, const float *b) {\n'
+                '    v4f x = {a[0],a[1],a[2],a[3]}, y = {b[0],b[1],b[2],b[3]};\n'
+                '    v4f z = x * y;\n'
+                '    return (int)(z[0]+z[1]+z[2]+z[3]);\n'
+                '}\n',
+                encoding='ascii',
+            )
+            opt_entry = d / 'opt_entry.c'
+            opt_entry.write_text(
+                '#include "fenestra_sdk.h"\n'
+                '#include "fenestra_memory.h"\n'
+                'int simd_dot(const float *a, const float *b);\n'
+                'static unsigned char g_src[128], g_dst[128];\n'
+                'int fenestra_module_entry(const FxServiceModule *api) {\n'
+                '    fx_memset(g_src, (int)(api ? api->generation : 7u), sizeof(g_src));\n'
+                '    fx_memcpy(g_dst, g_src, sizeof(g_dst));\n'
+                '    if (api && (api->capabilities & FX_SDK_SIMD)) {\n'
+                '        const float a[4] = {1.f,2.f,3.f,4.f}, b[4] = {2.f,3.f,4.f,5.f};\n'
+                '        return simd_dot(a, b) + (int)g_dst[0] - (int)g_dst[1];\n'
+                '    }\n'
+                '    return (int)g_dst[42] - (int)g_src[42];\n'
+                '}\n',
+                encoding='ascii',
+            )
+            def _build_capture_elf(cli_args: list[str], saved_elf: Path) -> None:
+                real_run = subprocess.run
+                def _spy(cmd, *a, **kw):
+                    res_s = real_run(cmd, *a, **kw)
+                    if res_s.returncode == 0 and isinstance(cmd, (list, tuple)) and '-o' in cmd:
+                        out_p = Path(cmd[list(cmd).index('-o') + 1])
+                        if out_p.name == 'module.elf' and out_p.is_file():
+                            shutil.copy2(out_p, saved_elf)
+                    return res_s
+                with mock.patch.object(build_sdk_module.subprocess, 'run', side_effect=_spy):
+                    build_sdk_module.main(cli_args)
+
+            req_out = d / 'mod_req_simd'
+            req_elf = d / 'reqsimd.elf'
+            _build_capture_elf([
+                str(opt_entry), '--source', str(neon_k), '--id', 'reqsimd',
+                '--target', 'zr-c110', '--required', '0x7f0000', '--output-dir', str(req_out),
+            ], req_elf)
+            req_meta = json.loads((req_out / 'module.json').read_text(encoding='utf-8'))
+            self.assertTrue(req_meta['simd'])
+            self.assertTrue(req_elf.is_file())
+
+            opt_out = d / 'mod_opt_simd'
+            opt_elf = d / 'optsimd.elf'
+            _build_capture_elf([
+                str(opt_entry), '--simd-source', str(neon_k), '--id', 'optsimd',
+                '--target', 'zr-c110', '--optional', '0x400000', '--output-dir', str(opt_out),
+            ], opt_elf)
+            opt_meta = json.loads((opt_out / 'module.json').read_text(encoding='utf-8'))
+            self.assertTrue(opt_elf.is_file())
+            self.assertFalse(opt_meta['simd'])
+            self.assertTrue(opt_meta['optional_simd'])
+            self.assertEqual(len(opt_meta['simd_sources']), 1)
+            self.assertTrue(opt_meta['simd_sources'][0].endswith('/simd_k.c'))
+            wlm_bytes = (opt_out / 'optsimd.wlm').read_bytes()
+            hdr_req = struct.unpack_from('<Q', wlm_bytes, 108)[0]
+            hdr_opt = struct.unpack_from('<Q', wlm_bytes, 128)[0]
+            self.assertEqual(hdr_req & 0x400000, 0)
+            self.assertEqual(hdr_opt & 0x400000, 0x400000)
+
+            # Negative controls: --simd-source without SIMD flag; 64-bit --required rejected.
+            r_bad1 = subprocess.run([
+                sys.executable, '-B', str(sdk_dir / 'build_module.py'),
+                str(opt_entry), '--simd-source', str(neon_k), '--id', 'badsimd',
+                '--target', 'zr-c110', '--output-dir', str(d / 'mod_bad_simd'),
+            ], capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(r_bad1.returncode, 0)
+            r_bad2 = subprocess.run([
+                sys.executable, '-B', str(sdk_dir / 'build_module.py'),
+                str(mod_c), '--id', 'badreq', '--target', 'zr-c110',
+                '--required', '0x100000000', '--output-dir', str(d / 'mod_bad_req'),
+            ], capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(r_bad2.returncode, 0)
+
+            # Functional Unicorn execution of optsimd.wlm:
+            # 1) caps=0 -> returns 0; 2) caps=FX_SDK_SIMD (offset 36 in FxServiceModule) -> NEON dot product = 40.
+            # (Unicorn 2.1.4 does not trap EL1 FP/NEON on CPACR_EL1=0, so instruction-level llvm-objdump below is authoritative.)
+            import unicorn
+            import unicorn.arm64_const as uc
+            hdr_bytes = struct.unpack_from('<I', wlm_bytes, 12)[0]
+            img_bytes, entry_off, seg_cnt, rel_cnt = struct.unpack_from('<IIII', wlm_bytes, 92)
+            base = 0x50000000
+            mu = unicorn.Uc(unicorn.UC_ARCH_ARM64, unicorn.UC_MODE_ARM)
+            mu.mem_map(base, ((img_bytes + 4095) & ~4095) + 0x20000)
+            mu.mem_map(0x60000000, 0x10000)
+            for si in range(seg_cnt):
+                off_s = hdr_bytes + si * 24
+                ioff, foff, fsz, _msz, _fl, _al = struct.unpack_from('<6I', wlm_bytes, off_s)
+                if fsz:
+                    mu.mem_write(base + ioff, wlm_bytes[foff:foff + fsz])
+            for ri in range(rel_cnt):
+                off_r = hdr_bytes + seg_cnt * 24 + ri * 16
+                roff, rkind, radd = struct.unpack_from('<IIQ', wlm_bytes, off_r)
+                if rkind == 1:
+                    mu.mem_write(base + roff, struct.pack('<Q', base + radd))
+            ret_va = base + ((img_bytes + 4095) & ~4095) + 0x10000
+            for cpacr_val, caps_val, want_x0 in ((0x100000, 0, 0), (0x300000, 0x400000, 40)):
+                mu.mem_write(0x60000000, b'\x00' * 0x200)
+                mu.mem_write(0x60000000 + 36, struct.pack('<I', caps_val))
+                mu.reg_write(uc.UC_ARM64_REG_CPACR_EL1, cpacr_val)
+                mu.reg_write(uc.UC_ARM64_REG_X0, 0x60000000)
+                mu.reg_write(uc.UC_ARM64_REG_SP, 0x6000f000)
+                mu.reg_write(uc.UC_ARM64_REG_X30, ret_va)
+                mu.emu_start(base + entry_off, ret_va, timeout=2_000_000)
+                self.assertEqual(mu.reg_read(uc.UC_ARM64_REG_X0), want_x0)
+
+            # Authoritative symbol-level disassembly of the EXACT unstripped module.elf
+            # linked by build_sdk_module.py (no stripped-image guessing or circular whitelist!).
+            import re as _re
+            objdump = shutil.which('llvm-objdump')
+            self.assertTrue(objdump, 'llvm-objdump required to verify optional-SIMD TU isolation')
+            fp_re = _re.compile(r'\b([vqdsbh]\d+\.|[vqdsbh]\d+|fpcr|fpsr|fmul|fadd|fsub|fmov|fcvt|movi|dup|uzp|zip)\b')
+
+            def _scan_elf_symbols(elf_path: Path) -> dict[str, list[str]]:
+                dis = subprocess.check_output([objdump, '-d', str(elf_path)], text=True, timeout=30)
+                by_sym: dict[str, list[str]] = {}
+                cur = None
+                for ln in dis.splitlines():
+                    mh = _re.match(r'^[0-9a-f]+\s+<([^>]+)>:\s*$', ln)
+                    if mh:
+                        cur = mh.group(1)
+                        by_sym.setdefault(cur, [])
+                        continue
+                    mi = _re.match(r'^\s*[0-9a-f]+:\s+[0-9a-f]+\s+(.*)', ln)
+                    if mi and cur is not None:
+                        asm = mi.group(1).split('//', 1)[0].split('#', 1)[0]
+                        asm = _re.sub(r'<[^>]*>', '', asm)
+                        if fp_re.search(asm):
+                            by_sym[cur].append(asm.strip())
+                return by_sym
+
+            opt_syms = _scan_elf_symbols(opt_elf)
+            for req_sym in ('fenestra_module_entry', 'fx_memset', 'fx_memcpy', 'simd_dot'):
+                self.assertIn(req_sym, opt_syms, f'missing symbol {req_sym} in optsimd.elf')
+            self.assertTrue(opt_syms['simd_dot'], 'simd_dot TU emitted zero FP/NEON instructions')
+            leaked = {k: v for k, v in opt_syms.items() if k != 'simd_dot' and v}
+            self.assertEqual(leaked, {}, f'FP/NEON leaked into scalar symbols: {leaked}')
+
+            # Positive control: exact same sources under --required 0x7f0000 MUST emit FP/NEON
+            # inside BOTH single-ret fx_memset AND fx_memcpy (proving checker catches any leak!).
+            req_syms = _scan_elf_symbols(req_elf)
+            self.assertTrue(req_syms.get('fx_memset'), 'positive control failed: reqsimd fx_memset had 0 FP/NEON')
+            self.assertTrue(req_syms.get('fx_memcpy'), 'positive control failed: reqsimd fx_memcpy had 0 FP/NEON')
+
+            # MEDIUM-1: verify real src/native_files.inc card_path_n() rejects trailing-dot segments.
+            if _wsl_ready():
+                cpn = _extract_c_function(ROOT / 'src/native_files.inc', 'static int card_path_n(')
+                cpn_harness = f"""
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#define FX_FILE_PATH_BYTES 256u
+static char fx_port_active_drive(void) {{ return 'A'; }}
+{cpn}
+int main(void) {{
+    char out[280];
+    assert(card_path_n(out, "a..b.txt", 64u) == 1 && strcmp(out, "A:\\\\FENESTRA\\\\a..b.txt") == 0);
+    assert(card_path_n(out, "dir/x..y.bin", 64u) == 1);
+    assert(card_path_n(out, "foo./bar.txt", 64u) == 0);
+    assert(card_path_n(out, "foo.", 64u) == 0);
+    assert(card_path_n(out, "a/../b.txt", 64u) == 0);
+    puts("CPN_PASS");
+    return 0;
+}}
+"""
+                rcpn = _compile_run_wsl(d, 'i6_cpn', [], cpn_harness, 'asan')
+                self.assertIn('CPN_PASS', rcpn.stdout)
 
     def test_item7_native_resources_detach_continues_and_no_double_delete(self) -> None:
         if not _wsl_ready():
@@ -1390,9 +2120,10 @@ int main(void) {{
             ['wsl', '-d', 'ubuntu-noble', '--', 'which', 'clang'], capture_output=True, text=True, timeout=10
         ).returncode == 0
         req_fn = _extract_c_function(ROOT / 'src/platform/zr_c110/frame_debug.c', 'static uint32_t request(')
-        if wsl_clang:
-            TMP_ROOT.mkdir(parents=True, exist_ok=True)
-            harness = f"""
+        if not wsl_clang:
+            self.skipTest('WSL clang required for -fsanitize=unsigned-integer-overflow check')
+        TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        harness = f"""
 #include "fenestra_ptp.h"
 #include "fenestra_memory.h"
 #include "fenestra_c110_observation.h"
@@ -1433,46 +2164,46 @@ int main(void) {{
     return 0;
 }}
 """
-            with tempfile.TemporaryDirectory(prefix='fenestra-rfix9-i10-', dir=TMP_ROOT) as td:
-                d = Path(td)
-                hp = d / 'i10.c'
-                hp.write_text(harness, encoding='ascii', newline='\n')
-                exe = d / 'i10.elf'
-                comp = subprocess.run([
-                    'wsl', '-d', 'ubuntu-noble', '--', 'clang', '-std=c11', '-Werror',
-                    '-fsanitize=undefined,unsigned-integer-overflow',
-                    '-fsanitize-trap=undefined,unsigned-integer-overflow',
-                    '-I', _to_wsl(ROOT / 'include'), '-I', _to_wsl(ROOT / 'src'),
-                    '-I', _to_wsl(ROOT / 'src/platform/zr_c110'),
-                    _to_wsl(hp), _to_wsl(ROOT / 'src/ptp.c'), _to_wsl(ROOT / 'src/memory.c'), '-o', _to_wsl(exe),
-                ], capture_output=True, text=True, timeout=60)
-                self.assertEqual(comp.returncode, 0, comp.stdout + comp.stderr)
-                run = subprocess.run(['wsl', '-d', 'ubuntu-noble', '--', _to_wsl(exe)],
+        with tempfile.TemporaryDirectory(prefix='fenestra-rfix9-i10-', dir=TMP_ROOT) as td:
+            d = Path(td)
+            hp = d / 'i10.c'
+            hp.write_text(harness, encoding='ascii', newline='\n')
+            exe = d / 'i10.elf'
+            comp = subprocess.run([
+                'wsl', '-d', 'ubuntu-noble', '--', 'clang', '-std=c11', '-Werror',
+                '-fsanitize=undefined,unsigned-integer-overflow',
+                '-fsanitize-trap=undefined,unsigned-integer-overflow',
+                '-I', _to_wsl(ROOT / 'include'), '-I', _to_wsl(ROOT / 'src'),
+                '-I', _to_wsl(ROOT / 'src/platform/zr_c110'),
+                _to_wsl(hp), _to_wsl(ROOT / 'src/ptp.c'), _to_wsl(ROOT / 'src/memory.c'), '-o', _to_wsl(exe),
+            ], capture_output=True, text=True, timeout=60)
+            self.assertEqual(comp.returncode, 0, comp.stdout + comp.stderr)
+            run = subprocess.run(['wsl', '-d', 'ubuntu-noble', '--', _to_wsl(exe)],
+                                 capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn('ITEM10_PASS', run.stdout)
+            # Positive control: computing (w*bpp+7u)/8u before w>FX_FS_MAX_ROI MUST trap!
+            bad_fn = fn.replace(
+                'uint32_t row_bytes=source==1u?count:(w*bpp+7u)/8u;', '', 1
+            ).replace(
+                'if((source!=1u && source!=2u) || ',
+                'uint32_t row_bytes=source==1u?count:(w*bpp+7u)/8u;\n        if((source!=1u && source!=2u) || ', 1,
+            )
+            hp_bad = d / 'i10_bad.c'
+            hp_bad.write_text(harness.replace(fn, bad_fn, 1), encoding='ascii', newline='\n')
+            exe_bad = d / 'i10_bad.elf'
+            comp_bad = subprocess.run([
+                'wsl', '-d', 'ubuntu-noble', '--', 'clang', '-std=c11', '-Werror',
+                '-fsanitize=undefined,unsigned-integer-overflow',
+                '-fsanitize-trap=undefined,unsigned-integer-overflow',
+                '-I', _to_wsl(ROOT / 'include'), '-I', _to_wsl(ROOT / 'src'),
+                '-I', _to_wsl(ROOT / 'src/platform/zr_c110'),
+                _to_wsl(hp_bad), _to_wsl(ROOT / 'src/ptp.c'), _to_wsl(ROOT / 'src/memory.c'), '-o', _to_wsl(exe_bad),
+            ], capture_output=True, text=True, timeout=60)
+            self.assertEqual(comp_bad.returncode, 0, comp_bad.stdout + comp_bad.stderr)
+            run_bad = subprocess.run(['wsl', '-d', 'ubuntu-noble', '--', _to_wsl(exe_bad)],
                                      capture_output=True, text=True, timeout=30)
-                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-                self.assertIn('ITEM10_PASS', run.stdout)
-                # Positive control: computing (w*bpp+7u)/8u before w>FX_FS_MAX_ROI MUST trap!
-                bad_fn = fn.replace(
-                    'uint32_t row_bytes=source==1u?count:(w*bpp+7u)/8u;', '', 1
-                ).replace(
-                    'if((source!=1u && source!=2u) || ',
-                    'uint32_t row_bytes=source==1u?count:(w*bpp+7u)/8u;\n        if((source!=1u && source!=2u) || ', 1,
-                )
-                hp_bad = d / 'i10_bad.c'
-                hp_bad.write_text(harness.replace(fn, bad_fn, 1), encoding='ascii', newline='\n')
-                exe_bad = d / 'i10_bad.elf'
-                comp_bad = subprocess.run([
-                    'wsl', '-d', 'ubuntu-noble', '--', 'clang', '-std=c11', '-Werror',
-                    '-fsanitize=undefined,unsigned-integer-overflow',
-                    '-fsanitize-trap=undefined,unsigned-integer-overflow',
-                    '-I', _to_wsl(ROOT / 'include'), '-I', _to_wsl(ROOT / 'src'),
-                    '-I', _to_wsl(ROOT / 'src/platform/zr_c110'),
-                    _to_wsl(hp_bad), _to_wsl(ROOT / 'src/ptp.c'), _to_wsl(ROOT / 'src/memory.c'), '-o', _to_wsl(exe_bad),
-                ], capture_output=True, text=True, timeout=60)
-                self.assertEqual(comp_bad.returncode, 0, comp_bad.stdout + comp_bad.stderr)
-                run_bad = subprocess.run(['wsl', '-d', 'ubuntu-noble', '--', _to_wsl(exe_bad)],
-                                         capture_output=True, text=True, timeout=30)
-                self.assertNotEqual(run_bad.returncode, 0, 'positive control did not trap on unsigned overflow')
+            self.assertNotEqual(run_bad.returncode, 0, 'positive control did not trap on unsigned overflow')
         self.assertIn('w>FX_FS_MAX_ROI', full)
 
 

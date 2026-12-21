@@ -402,6 +402,7 @@ int main(void) {{
 #include "fenestra_extensions.h"
 #include "fenestra_overlay.h"
 #include "fenestra_overlay_file.h"
+#include "fenestra_nor_file.h"
 #include "fenestra_capacity.h"
 #include "fenestra_machine.h"
 #include "fenestra_slot_pool.h"
@@ -722,9 +723,42 @@ int main(void) {
     FxOverlayActor actor = { 1u, 1u };
     assert(fx_overlay_card_begin(&cload, ov, actor, &csrc, "../escape.bin", &cimg) == FX_ARGUMENT);
     assert(fx_overlay_card_begin(&cload, ov, actor, &csrc, "profiles/../escape.bin", &cimg) == FX_ARGUMENT);
+    assert(fx_overlay_card_begin(&cload, ov, actor, &csrc, "..", &cimg) == FX_ARGUMENT);
+    assert(fx_overlay_card_begin(&cload, ov, actor, &csrc, "profiles/..", &cimg) == FX_ARGUMENT);
+    assert(fx_overlay_card_begin(&cload, ov, actor, &csrc, "foo./bar.txt", &cimg) == FX_ARGUMENT);
+    assert(fx_overlay_card_begin(&cload, ov, actor, &csrc, "foo.", &cimg) == FX_ARGUMENT);
+    assert(fx_overlay_card_begin(&cload, ov, actor, &csrc, "a..b.txt", &cimg) == FX_OK);
+    assert(strcmp(g_last_overlay_path, "A:\\FENESTRA\\a..b.txt") == 0);
+    assert(fx_overlay_card_reset(&cload) == FX_BUSY);
+    assert(fx_overlay_card_begin(&cload, ov, actor, &csrc, "profiles/x..y.bin", &cimg) == FX_BUSY);
+    assert(fx_overlay_card_begin(&cload, ov, actor, &csrc, "profiles/\xe4\xb8\xad\xe6\x96\x87/config.bin", &cimg) == FX_BUSY);
+    free(ov);
+    ov = (FxOverlay *)calloc(1u, sizeof(*ov));
+    fx_overlay_init(ov, 1u, 4096u, ovm, ovp);
+    assert(fx_overlay_register(ov, &spec) == FX_OK);
+    assert(fx_overlay_activate(ov) == FX_OK);
+    cload = (FxOverlayCardLoad){0};
+    assert(fx_overlay_card_begin(&cload, ov, actor, &csrc, "profiles/x..y.bin", &cimg) == FX_OK);
+    assert(strcmp(g_last_overlay_path, "A:\\FENESTRA\\profiles\\x..y.bin") == 0);
+    free(ov);
+    ov = (FxOverlay *)calloc(1u, sizeof(*ov));
+    fx_overlay_init(ov, 1u, 4096u, ovm, ovp);
+    assert(fx_overlay_register(ov, &spec) == FX_OK);
+    assert(fx_overlay_activate(ov) == FX_OK);
+    cload = (FxOverlayCardLoad){0};
     assert(fx_overlay_card_begin(&cload, ov, actor, &csrc, "profiles/\xe4\xb8\xad\xe6\x96\x87/config.bin", &cimg) == FX_OK);
     assert(strcmp(g_last_overlay_path, "A:\\FENESTRA\\profiles\\\xe4\xb8\xad\xe6\x96\x87\\config.bin") == 0);
     free(ov);
+    /* MEDIUM-1: verify fenestra_nor_file.h rejects intermediate trailing-dot segments. */
+    {
+        char nor_in[FX_NOR_DECL_PATH_BYTES] = {0}, nor_out[160] = {0};
+        memcpy(nor_in, "NOR/a..b.nor", 12u);
+        assert(fx_nor_decl_native_path_drive('A', nor_in, nor_out) == 1);
+        assert(strcmp(nor_out, "A:\\FENESTRA\\NOR\\a..b.nor") == 0);
+        memset(nor_in, 0, sizeof(nor_in));
+        memcpy(nor_in, "foo./a.nor", 10u);
+        assert(fx_nor_decl_native_path_drive('A', nor_in, nor_out) == 0);
+    }
 
     /* 8. startup_service progress-lease renewal (SL-37) */
     assert(FX_STARTUP_MAX_ATTEMPTS == 600u);

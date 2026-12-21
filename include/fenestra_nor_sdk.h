@@ -29,7 +29,7 @@ FxResult fx_native_nor_bulk_read(const void *,uint64_t offset,void *destination,
 /* camera.nor.api/v1: read-only native TABLE. The SDK binding descriptor
  * exposes its address; check abi and bytes before using its typed callbacks.
  * This is the native AArch64 C ABI, not a serialized host message. Append
- * future fields; never change existing signatures in version 1. Both Ports
+ * future fields; never change existing signatures in version 1. All Ports
  * expose this same Core table, so modules need not link a private NOR stack. */
 typedef struct {
     uint32_t abi,bytes;

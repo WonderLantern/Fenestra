@@ -3,7 +3,7 @@
 #include "fenestra_native_menu.h"
 
 /* Raw original byte editor, resolved through camera.ui.editor.*. It is a
- * singleton on both profiles. Run on original.ui with a live native page;
+ * singleton across camera profiles. Run on original.ui with a live native page;
  * never initialize it over another stock/module editing session. All native
  * pages, callbacks and configuration references must outlive that session.
  * This is NOT a copied FxUiControl or an independent editor per owner. */

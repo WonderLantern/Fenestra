@@ -1,4 +1,4 @@
-/* Legacy entry names; both targets execute the shared retained-job engine. */
+/* Legacy entry names; all camera targets execute the shared retained-job engine. */
 #include "fenestra_c110_rtos.h"
 #include "fenestra_nor_cpu_native.h"
 #define FN(a,t) ((t)(uintptr_t)(a))

@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import uuid
@@ -12,7 +11,7 @@ import uuid
 from build_card_fenestra import build_core as build_card_core, build_port as build_card_port
 from build_card_loader import CONTROL, LOADER, build as build_loader
 from card_payload import ADDRESS, CAPACITY, PIE_MAX_BYTES
-from file_io import atomic_new, prepare_output_dir, replace_dir_atomic, sha
+from file_io import atomic_new, prepare_output_dir, replace_dir_atomic, rmtree_force, sha
 from platform_profiles import (
     FENESTRA_VERSION,
     PROFILES,
@@ -85,7 +84,7 @@ def build_embedded(
         atomic_new(out / 'zplugin.json', (json.dumps(receipt, indent=2) + '\n').encode('utf-8'))
         return receipt
     except BaseException:
-        shutil.rmtree(out, ignore_errors=True)
+        rmtree_force(out, ignore_errors=True)
         raise
 
 
@@ -239,7 +238,7 @@ def build_dist(
                     nvm_persistence_guard=False,
                 ))
 
-        shutil.rmtree(work)
+        rmtree_force(work)
         boot_drives = sorted({p['boot_drive'] for p in plugin_entries if p['kind'] == 'card-loader'})
         manifest = dict(
             schema='fenestra.anyzcam-dist/v1',
@@ -282,4 +281,4 @@ def build_dist(
         return manifest
     finally:
         if not published:
-            shutil.rmtree(staging, ignore_errors=True)
+            rmtree_force(staging, ignore_errors=True)

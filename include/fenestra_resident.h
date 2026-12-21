@@ -67,8 +67,9 @@ uint32_t fx_resident_phase(const FxResident *);
 FxResult fx_resident_error(const FxResident *);
 uint64_t fx_resident_detail(const FxResident *);
 void fx_resident_request_stop(FxResident *, uint32_t panic);
+int fx_resident_request_stop_edge(FxResident *, uint32_t panic);
 FxResult fx_resident_poll(FxResident *);
-/* Verified original RTOS functions, shared by both profiles. */
+/* Verified original RTOS functions, shared across camera profiles. */
 FxResult fx_native_resident_protect(void *, FxPlatformOwner *, uint8_t *, uint32_t, uint32_t);
 FxResidentHost fx_native_resident_host(const FxPlatform *);
 #endif

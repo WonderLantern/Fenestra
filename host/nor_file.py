@@ -45,7 +45,7 @@ def validate_nor_relpath(path: str) -> str:
         raise ValueError(f"disallowed character in .nor path: {path!r}")
     norm = path.replace("\\", "/")
     parts = norm.split("/")
-    if any(not p or p in (".", "..") for p in parts):
+    if any(not p or p in (".", "..") or p.endswith(".") for p in parts):
         raise ValueError(f"invalid path segment in .nor path: {path!r}")
     if len(parts[-1]) <= 4:
         raise ValueError(f"empty filename stem before .nor: {path!r}")

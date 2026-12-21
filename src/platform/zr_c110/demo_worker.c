@@ -1152,13 +1152,13 @@ void fx_c110_demo_fault_owner(FxC110Demo *d,FxPlatformOwner *owner,FxResult erro
     uint32_t count=atomic_load_explicit(&d->child_count,memory_order_acquire);
     for(uint32_t i=0u;i<count;++i) {
         if(d->residents && d->residents[i] && fx_resident_owner(d->residents[i])==owner) {
-            fx_resident_request_stop(d->residents[i],1u);
-            if(latched==1)fx_worker_wait_signal(&d->wait);
+            if(fx_resident_request_stop_edge(d->residents[i],1u))
+                fx_worker_wait_signal(&d->wait);
             return;
         }
         FxC110Demo *child=d->children?atomic_load_explicit(&d->children[i],memory_order_acquire):0;
         if(child && atomic_load_explicit(&child->native.platform,memory_order_acquire)==owner) {
-            if(latched==1)fx_c110_demo_observer_fault(child,error);
+            fx_c110_demo_observer_fault(child,error);
             return;
         }
     }

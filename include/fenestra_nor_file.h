@@ -114,7 +114,8 @@ static inline int fx_nor_decl_native_path_drive(char drive, const char path[FX_N
             uint32_t seg_len = i - seg_start;
             if (!seg_len) return 0;
             if ((seg_len == 1u && path[seg_start] == '.') ||
-                (seg_len == 2u && path[seg_start] == '.' && path[seg_start + 1u] == '.'))
+                (seg_len == 2u && path[seg_start] == '.' && path[seg_start + 1u] == '.') ||
+                path[i - 1u] == '.')
                 return 0;
             out[12u + i] = '\\';
             seg_start = i + 1u;

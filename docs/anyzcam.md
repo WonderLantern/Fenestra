@@ -69,7 +69,7 @@ Once the loader `.zplugin` is installed, normal daily Fenestra card-boot operati
 1. Download **ZFlashKit** from [github.com/AnyZcam/ZFlashKit](https://github.com/AnyZcam/ZFlashKit) or [anyz.cam](https://anyz.cam).
 2. Use a fully charged battery. Insert a compatible MBR memory card into your computer and click **Prepare Card** in ZFlashKit to write `SAPPLED.BIN`.
 3. Insert the card into the camera, connect the camera to the computer via USB, and follow ZFlashKit's on-screen prompt to enter AnyZCam service mode (`USB VID:PID 1209:0001`).
-4. Select **Install Plugin** and choose `zr-fenestra-c110-loader.zplugin` (or `z9-fenestra-c532-loader.zplugin`), or the standalone embedded `.zplugin`.
+4. Select **Install Plugin** and choose `zr-fenestra-c110-loader.zplugin`, `z9-fenestra-c532-loader.zplugin`, or `z6iii-fenestra-c201-loader.zplugin` (or the corresponding standalone embedded `.zplugin`).
 5. Power off the camera, copy the `FENESTRA/` folder (`card/FENESTRA/*`) to the root of your memory card, and power on normally.
 
 ### Using ZFlashCli (CLI)

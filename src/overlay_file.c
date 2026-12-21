@@ -35,13 +35,12 @@ static FxResult card_path(const char *directory,const char *name,char *path,uint
             uint32_t slen=i-seg_start;
             if(!slen)return FX_ARGUMENT;
             if((slen==1u && name[seg_start]=='.') ||
-               (slen==2u && name[seg_start]=='.' && name[seg_start+1u]=='.'))
+               (slen==2u && name[seg_start]=='.' && name[seg_start+1u]=='.') ||
+               name[i-1u]=='.')
                 return FX_ARGUMENT;
             path[n++]=sep;
             ++i;seg_start=i;
         } else if(c<0x80u) {
-            if(c=='.' && i==seg_start && (!name[i+1u] || name[i+1u]=='/' || name[i+1u]=='\\'))return FX_ARGUMENT;
-            if(c=='.' && name[i+1u]=='.')return FX_ARGUMENT;
             path[n++]=(char)c;++i;
         } else {
             uint32_t cp=c,extra=0u,min_cp=0u;
