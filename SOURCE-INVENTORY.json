@@ -19,28 +19,28 @@
     },
     {
       "path": "EXCEPTIONS.md",
-      "bytes": 2464,
-      "sha256": "7ba3d420953bf8e88bdb1a1d5c6585d414118752bb6a73478ca42ebbc0e51b58"
+      "bytes": 3114,
+      "sha256": "9126f416239534cb98457b08f3b3afa6465bb739b3404e8e373b1c3b51841ded"
     },
     {
       "path": "LICENSE",
-      "bytes": 20850,
-      "sha256": "e66c269d4819aaab34b49ef5220c4ddab6756f21bb5180761a4eb8561f2b7bbd"
+      "bytes": 4563,
+      "sha256": "c0ea4a896d2c8c394b29f9427589996db826cd501c512279ff0ed3ef48fabbe5"
     },
     {
       "path": "NOTICE",
-      "bytes": 694,
-      "sha256": "62fa5f06a1dc08812041546907eb6c6abbcb6cfe7ec90c64275d4795e6f9ce1a"
+      "bytes": 888,
+      "sha256": "ba9c71fbb81e4c9ad66b5d9609bfc415d0ec984d71f21fb2111f2fa770c19e83"
     },
     {
       "path": "PUBLICATION.json",
-      "bytes": 221,
-      "sha256": "ebe30351b8dde2a399d3bcc740a4a1f791449819d7526d908bf6ab3addfa543f"
+      "bytes": 234,
+      "sha256": "497af1c4ec64ffe2fc46a26d073fadca2d726a5bac606304af4591b1f9bfa0d0"
     },
     {
       "path": "README.md",
-      "bytes": 10137,
-      "sha256": "5310d11f0b8591227a09c19f8ae456514ffc70ac07ef6be7fa20eec42b98b25f"
+      "bytes": 10267,
+      "sha256": "3637a9abecf000a90a847ca638e09aad0d5ff8b8186bccc6606a282167dd781f"
     },
     {
       "path": "docs/anyzcam.md",
@@ -119,8 +119,8 @@
     },
     {
       "path": "docs/publication.md",
-      "bytes": 3842,
-      "sha256": "dff6be9853530a5e70b8163ebd4f5aeadfeecf1ce7d83dfde32b75384de8b542"
+      "bytes": 4361,
+      "sha256": "ba6ebbbbdd502bc181cf3e176bb0656fedb903790b6d7f8bef10d2b48c473d28"
     },
     {
       "path": "docs/validation.md",

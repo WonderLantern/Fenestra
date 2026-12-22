@@ -76,4 +76,4 @@ For a module targeting an already supported profile, begin with [Module developm
 
 ## License
 
-[CC BY-NC-SA 4.0](LICENSE), with a separate [commercial photography permission](EXCEPTIONS.md). Commercial photography, filmmaking, and paid shooting assignments are permitted. The permission does not authorize selling covered software or modules, or providing paid flashing services to third parties. Separately licensed dependencies retain their own terms.
+[PolyForm Noncommercial 1.0.0](LICENSE), with a separate [commercial photography permission](EXCEPTIONS.md). Commercial photography, filmmaking, and paid shooting assignments are permitted. The permission does not authorize selling covered software or modules, or providing paid flashing services to third parties; derivative `.wlm` modules incorporating Fenestra code remain under PolyForm Noncommercial 1.0.0 and `EXCEPTIONS.md`. Separately licensed dependencies retain their own terms.
