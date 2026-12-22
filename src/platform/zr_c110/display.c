@@ -9,6 +9,7 @@
 #include "fenestra_native_text.h"
 #include "fenestra_native_ui_callbacks.h"
 #include "platform_port_profile.h"
+#include "zr_target_addrs.h"
 #define FN(a,t) ((t)(uintptr_t)(a))
 #define GUI_LOCK FX_PORT_GUI_MUTEX
 extern int fx_c110_menu_ui_ready(void);
@@ -21,24 +22,24 @@ static int native_ram(const void *p,uint32_t bytes) {
 static void invalidate(void *object,uint32_t depth,uint32_t *budget) {
     if(!*budget || depth>8u || !native_ram(object,0xc0u)) return;
     --*budget;
-    FN(UINT64_C(0x40401060),void (*)(void *,uint32_t))(object,1u);
+    FN(UINT64_C(FX_ZR_GUI_MARK_DIRTY),void (*)(void *,uint32_t))(object,1u);
     uintptr_t callback=*(uintptr_t *)((uint8_t *)object+0x48u);
     uint32_t offset,wrapped;
-    if(callback==UINT64_C(0x40331e74)) { offset=0xc8u;wrapped=0u; }
-    else if(callback==UINT64_C(0x4032fd24) || callback==UINT64_C(0x403353f0)) {
+    if(callback==UINT64_C(FX_ZR_GUI_DRAW_BODY)) { offset=0xc8u;wrapped=0u; }
+    else if(callback==UINT64_C(FX_ZR_GUI_COMPOUND_DRAW) || callback==UINT64_C(FX_ZR_GUI_COMPOUND2_DRAW)) {
         offset=0xd8u;wrapped=1u;
-    } else if(callback==UINT64_C(0x4032b258)) {
+    } else if(callback==UINT64_C(FX_ZR_GUI_ROW_DRAW)) {
         /* Native row widgets contain cached image/text children, including
          * sidebar icons. Marking only the row cannot repaint those children. */
         offset=0x130u;wrapped=0u;
     } else return;
     if(!native_ram(object,offset+32u)) return;
     void *list=(uint8_t *)object+offset;
-    uint32_t count=FN(UINT64_C(0x40e7aaa4),uint32_t (*)(void *))(list);
+    uint32_t count=FN(UINT64_C(FX_ZR_GUI_LIST_COUNT),uint32_t (*)(void *))(list);
     if(count>256u) return;
-    void *cursor=FN(UINT64_C(0x40e7ae54),void *(*)(void *))(list);
+    void *cursor=FN(UINT64_C(FX_ZR_GUI_LIST_BEGIN),void *(*)(void *))(list);
     for(uint32_t i=0u;i<count && *budget;++i) {
-        void *child=FN(UINT64_C(0x40e7ac10),void *(*)(void *,void **))(list,&cursor);
+        void *child=FN(UINT64_C(FX_ZR_GUI_LIST_NEXT),void *(*)(void *,void **))(list,&cursor);
         if(wrapped) {
             if(!native_ram(child,8u)) return;
             child=*(void **)child;
@@ -47,8 +48,8 @@ static void invalidate(void *object,uint32_t depth,uint32_t *budget) {
     }
 }
 static const FxNativeTextProfile ui_text_profile={
-    FX_PORT_GUI_CURRENT_PAGE,FX_PORT_GUI_FIND_ROW,FX_PORT_GUI_ROW_CHILD,0x40401090u,0x404010d0u,
-    0x40337eecu,0x4032b258u,FX_PORT_GUI_VALUE_CHILD_ID,FX_PORT_GUI_ROW_STRIDE,FX_PORT_GUI_VALUE_STRIDE,0x404012a4u,0x4032a618u,0x4032a4f4u};
+    FX_PORT_GUI_CURRENT_PAGE,FX_PORT_GUI_FIND_ROW,FX_PORT_GUI_ROW_CHILD,FX_ZR_GUI_OBJ_DISABLED,FX_ZR_GUI_OBJ_CONTENT,
+    FX_ZR_GUI_TEXT_CACHE_REL,FX_ZR_GUI_ROW_DRAW,FX_PORT_GUI_VALUE_CHILD_ID,FX_PORT_GUI_ROW_STRIDE,FX_PORT_GUI_VALUE_STRIDE,FX_ZR_GUI_TEXT_ALIGN,FX_ZR_GUI_TEXT_MEASURE,FX_ZR_GUI_BOUNDS_GET};
 static FxResult update_menu_text_locked(void *page,uint32_t row_id,uint32_t text_id,int repaint) {
     if(!native_ram(page,96u)) return FX_STATE;
     if(FN(FX_PORT_GUI_CURRENT_PAGE,void *(*)(void))()!=page) { return FX_STATE; }
@@ -57,13 +58,13 @@ static FxResult update_menu_text_locked(void *page,uint32_t row_id,uint32_t text
     /* Native row lookup and text-cache release; the next original draw reads
      * the current menu getter, rather than reusing the entry-time string. */
     void *row=FN(FX_PORT_GUI_FIND_ROW,void *(*)(uint32_t,void *))(row_id,content);
-    if(!native_ram(row,FX_PORT_GUI_ROW_STRIDE) || *(uintptr_t *)((uint8_t *)row+0x48u)!=UINT64_C(0x4032b258)) {
+    if(!native_ram(row,FX_PORT_GUI_ROW_STRIDE) || *(uintptr_t *)((uint8_t *)row+0x48u)!=UINT64_C(FX_ZR_GUI_ROW_DRAW)) {
         return FX_STATE;
     }
     void *list=(uint8_t *)row+0x130u;
-    uint32_t count=FN(UINT64_C(0x40e7aaa4),uint32_t (*)(void *))(list);
+    uint32_t count=FN(UINT64_C(FX_ZR_GUI_LIST_COUNT),uint32_t (*)(void *))(list);
     if(count>128u) { return FX_BOUNDS; }
-    void *cursor=FN(UINT64_C(0x40e7ae54),void *(*)(void *))(list);
+    void *cursor=FN(UINT64_C(FX_ZR_GUI_LIST_BEGIN),void *(*)(void *))(list);
     uint32_t found=0u;
     FxNativeUi *ui=fx_native_ui_find_page(((FxNativePage *)page)->identity>>16);
     int enabled=1;uint32_t value_id=ui?fx_native_ui_value(ui,row_id,&enabled):fx_c110_menu_row_state(row_id,&enabled);
@@ -78,12 +79,12 @@ static FxResult update_menu_text_locked(void *page,uint32_t row_id,uint32_t text
     uint32_t *row_words=row;
     if(row_words[2]==text_id && row_words[3]==2u)++found;
     for(uint32_t i=0u;i<count;++i) {
-        void *child=FN(UINT64_C(0x40e7ac10),void *(*)(void *,void **))(list,&cursor);
+        void *child=FN(UINT64_C(FX_ZR_GUI_LIST_NEXT),void *(*)(void *,void **))(list,&cursor);
         if(!native_ram(child,0x80u)) { return FX_STATE; }
         uint32_t *words=child;
         if(words[2]==text_id && words[3]==2u) {
-            (void)FN(UINT64_C(0x40337eec),uint32_t (*)(void *))(child);
-            FN(UINT64_C(0x40401060),void (*)(void *,uint32_t))(child,1u);
+            (void)FN(UINT64_C(FX_ZR_GUI_TEXT_CACHE_REL),uint32_t (*)(void *))(child);
+            FN(UINT64_C(FX_ZR_GUI_MARK_DIRTY),void (*)(void *,uint32_t))(child,1u);
             ++found;
         }
     }
@@ -92,10 +93,10 @@ static FxResult update_menu_text_locked(void *page,uint32_t row_id,uint32_t text
         void *surface=*(void **)((uint8_t *)page+24u);
         if(native_ram(surface,0x118u)) {
             invalidate(surface,0u,&budget);
-            (void)FN(UINT64_C(0x40332694),uint32_t (*)(void *,void *,void *))(surface,0,0);
+            (void)FN(UINT64_C(FX_ZR_GUI_OBJ_DISPATCH),uint32_t (*)(void *,void *,void *))(surface,0,0);
         }
         invalidate(content,0u,&budget);
-        (void)FN(UINT64_C(0x40332694),uint32_t (*)(void *,void *,void *))(content,0,0);
+        (void)FN(UINT64_C(FX_ZR_GUI_OBJ_DISPATCH),uint32_t (*)(void *,void *,void *))(content,0,0);
     }
     return found?FX_OK:FX_STATE;
 }
@@ -141,7 +142,7 @@ FxResult fx_c110_display_refresh_page(void *context,FxResult (*prepare)(void *,v
              * receive unchanged rows/chrome too. Never dirty/redraw unrelated
              * ancestors, and use the lock-free dispatch under our GUI lock. */
             if(result==FX_OK && changed) {
-                FxNativeMenuDrawProfile draw={0x40406418u,0x40332694u,0x404005a0u,0x40404684u,0x40e7c614u,0x40400330u,0x4fb7u,(uintptr_t)fx_native_backdrop_restore};
+                FxNativeMenuDrawProfile draw={FX_ZR_GUI_DIRTY_CANVAS,FX_ZR_GUI_OBJ_DISPATCH,FX_ZR_GUI_GLOBAL_TARGET,FX_ZR_GUI_DRAW_REFRESH,FX_ZR_GUI_LIST_ADD,FX_ZR_GUI_FIND_ROW,0x4fb7u,(uintptr_t)fx_native_backdrop_restore};
                 if(changed&FX_NATIVE_UI_STRUCTURE)draw.restore=(uintptr_t)fx_native_menu_restore;
                 result=fx_native_menu_draw(&draw,page);
             }

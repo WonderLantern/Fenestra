@@ -1,4 +1,5 @@
 #include "fenestra_resident.h"
+#include "zr_target_addrs.h"
 #include "fenestra_native_ui_dispatch.h"
 /* C1.10 card demonstration. A normal native RTOS task owns storage,
  * Loader and animation. GUI callbacks only create/notify this bounded worker.
@@ -491,11 +492,11 @@ static void fail(FxC110Demo *d,FxResult r) {
 static void *load_allocate(void *context,uint32_t bytes) {
     /* C1.10 independently initializes Heap at index 1; package scratch never
      * becomes executable. The original release wrapper selects its pool. */
-    (void)context;return FN(UINT64_C(0x40f41084),void *(*)(uint32_t,uint32_t))(bytes,1u);
+    (void)context;return FN(UINT64_C(FX_ZR_HEAP_ALLOC),void *(*)(uint32_t,uint32_t))(bytes,1u);
 }
 static void *account_allocate(void *context,uint32_t bytes) {
     /* Account rows outlive loading; keep them out of the temporary pool. */
-    (void)context;return FN(UINT64_C(0x40f41084),void *(*)(uint32_t,uint32_t))(bytes,0u);
+    (void)context;return FN(UINT64_C(FX_ZR_HEAP_ALLOC),void *(*)(uint32_t,uint32_t))(bytes,0u);
 }
 static FxAccountRow *controller_account(const char *name) {
 #ifdef FX_PLATFORM_PROFILE
@@ -505,7 +506,7 @@ static FxAccountRow *controller_account(const char *name) {
 #endif
 }
 static void load_release(void *context,void *data) {
-    (void)context;FN(UINT64_C(0x40f410c4),void (*)(void *))(data);
+    (void)context;FN(UINT64_C(FX_ZR_HEAP_FREE),void (*)(void *))(data);
 }
 static FxResult load_prepare(FxC110Demo *d) {
     FxResult r;
@@ -615,7 +616,7 @@ static FxFileObserver c110_file_observer(void) {
 }
 static void single_open_close(SingleOpenCtx *sc) {
     if(sc->fd>=0) {
-        uint32_t closed=FN(UINT64_C(0x402e889c),uint32_t (*)(int32_t))(sc->fd);
+        uint32_t closed=FN(UINT64_C(FX_ZR_CARD_CLOSE),uint32_t (*)(int32_t))(sc->fd);
         fx_file_observe_close(sc->observer,&sc->claim,closed);
         sc->fd=-1;
     }
@@ -634,7 +635,7 @@ static FxResult single_open_preflight(SingleOpenCtx *sc,FxDiscoveredModule *entr
 #ifdef FX_PLATFORM_PROFILE
     sc->fd=fx_port_card_open(p,0u,0u);
 #else
-    sc->fd=FN(UINT64_C(0x402e883c),int32_t (*)(const char *,uint32_t,uint32_t))(p,0u,0u);
+    sc->fd=FN(UINT64_C(FX_ZR_CARD_OPEN),int32_t (*)(const char *,uint32_t,uint32_t))(p,0u,0u);
 #endif
     sc->claim=fx_file_observe_open(sc->observer,sc->fd);
     if(sc->fd<0)return FX_IO;
@@ -643,7 +644,7 @@ static FxResult single_open_preflight(SingleOpenCtx *sc,FxDiscoveredModule *entr
     while(sc->hdr_bytes<want) {
         if(++calls>FX_READ_CALL_LIMIT){single_open_close(sc);return FX_IO;}
         uint32_t done=0u,room=want-sc->hdr_bytes;
-        uint32_t err=FN(UINT64_C(0x402e8a0c),uint32_t (*)(int32_t,void *,uint32_t,uint32_t *))(sc->fd,sc->hdr+sc->hdr_bytes,room,&done);
+        uint32_t err=FN(UINT64_C(FX_ZR_CARD_READ),uint32_t (*)(int32_t,void *,uint32_t,uint32_t *))(sc->fd,sc->hdr+sc->hdr_bytes,room,&done);
         if(err || done>room){single_open_close(sc);return FX_IO;}
         if(!done)break;
         sc->hdr_bytes+=done;
@@ -677,12 +678,12 @@ static FxResult single_open_read(void *context,const char *file,uint8_t *out,uin
     while(*bytes<capacity) {
         if(++calls>FX_READ_CALL_LIMIT*64u){error=1u;break;}
         uint32_t done=0u,room=capacity-*bytes;
-        error=FN(UINT64_C(0x402e8a0c),uint32_t (*)(int32_t,void *,uint32_t,uint32_t *))(sc->fd,out+*bytes,room,&done);
+        error=FN(UINT64_C(FX_ZR_CARD_READ),uint32_t (*)(int32_t,void *,uint32_t,uint32_t *))(sc->fd,out+*bytes,room,&done);
         if(error || done>room){error=1u;break;}
         *bytes+=done;
         if(!done)break;
     }
-    uint32_t closed=FN(UINT64_C(0x402e889c),uint32_t (*)(int32_t))(sc->fd);
+    uint32_t closed=FN(UINT64_C(FX_ZR_CARD_CLOSE),uint32_t (*)(int32_t))(sc->fd);
     fx_file_observe_close(sc->observer,&sc->claim,closed);
     sc->fd=-1;
     return closed?FX_CLOSE:error?FX_IO:FX_OK;
@@ -695,7 +696,7 @@ static FxResult load_yield(void *context){
         uint32_t expired=0u;
         if(fx_worker_wait_step(&wait->parent->wait,wait->ticket,10u,&expired)==FX_OK)return FX_OK;
     }
-    return FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(1u)?FX_IO:FX_OK;
+    return FN(UINT64_C(FX_ZR_TASK_DELAY),int32_t (*)(uint32_t))(1u)?FX_IO:FX_OK;
 }
 static FxResult load_poll(void *context) {
     LoadWait *wait=context;
@@ -755,7 +756,7 @@ static FxResult prepare_and_latch_catalog(FxC110Demo *d,FxModuleInventory *catal
     }
     if(catalog->count) {
         uint32_t bytes=catalog->count*2u*(uint32_t)sizeof(*d->children);
-        d->children=FN(UINT64_C(0x40f41084),void *(*)(uint32_t,uint32_t))(bytes,0u);
+        d->children=FN(UINT64_C(FX_ZR_HEAP_ALLOC),void *(*)(uint32_t,uint32_t))(bytes,0u);
         if(!d->children){single_open_close(keep);fx_modules_destroy(catalog);return FX_BUDGET;}
         FxAllocationObserver observer=fx_account_observer(controller_account("loader.storage"));
         fx_allocation_observe(observer,bytes,FX_ALLOC_REQUESTED);
@@ -868,7 +869,7 @@ static int demo_any_scene_needs_poll(FxC110Demo *d) {
 }
 static void park(FxC110Demo *d,uint64_t ticket,uint32_t ticks) {
     uint32_t expired=0u;FxResult r=fx_worker_wait_step(&d->wait,ticket,ticks,&expired);
-    if(r!=FX_OK)(void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(ticks==UINT32_MAX?100u:ticks>1000u?1000u:ticks);
+    if(r!=FX_OK)(void)FN(UINT64_C(FX_ZR_TASK_DELAY),int32_t (*)(uint32_t))(ticks==UINT32_MAX?100u:ticks>1000u?1000u:ticks);
 }
 static void worker(void *argument) {
     FxC110Demo *d=argument;
@@ -941,7 +942,7 @@ static void worker(void *argument) {
             FxPlatformOwner *owner=atomic_load_explicit(&d->native.platform,memory_order_acquire);
             if(owner && atomic_load_explicit(&owner->phase,memory_order_acquire)==FX_OWNER_FAULT && fx_c110_demo_phase(d)!=PANICKED) {
                 uint32_t err=atomic_load_explicit(&owner->first_error,memory_order_acquire);
-                if(!err){(void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(1u);err=atomic_load_explicit(&owner->first_error,memory_order_acquire);}
+                if(!err){(void)FN(UINT64_C(FX_ZR_TASK_DELAY),int32_t (*)(uint32_t))(1u);err=atomic_load_explicit(&owner->first_error,memory_order_acquire);}
                 fail(d,err?(FxResult)err:FX_INTEGRITY);
             }
             if(fx_c110_demo_phase(d)==PANICKED && d->service.stop_state!=FX_SERVICE_STOP_FAULT_PENDING)
@@ -975,7 +976,7 @@ static void worker(void *argument) {
                 if(d->generic && d->service.stop_state!=FX_SERVICE_STOP_FAULT_PENDING) {
                     atomic_store_explicit(&d->stopped,1u,memory_order_release);
                     park(d,loop_ticket,demo_any_scene_needs_poll(d)?1u:UINT32_MAX);
-                } else (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(33u);
+                } else (void)FN(UINT64_C(FX_ZR_TASK_DELAY),int32_t (*)(uint32_t))(33u);
                 continue;
             }
             /* Finish ONLY an existing interrupted invocation. Do not acquire
@@ -1049,7 +1050,7 @@ static void worker(void *argument) {
                         d->stop_notified=2u;
                     }
                     if(d->stop_notified<2u){
-                        (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(1u);
+                        (void)FN(UINT64_C(FX_ZR_TASK_DELAY),int32_t (*)(uint32_t))(1u);
                         continue;
                     }
                 } else if(d->stop_notified<2u) {
@@ -1064,7 +1065,7 @@ static void worker(void *argument) {
             if((!d->extension.loader.runtime.outstanding || d->stop_grace_expired) && children_stopped && services_stopped &&
                !demo_any_scene_needs_poll(d))
                 atomic_store_explicit(&d->stopped,1u,memory_order_release);
-            (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(33u);
+            (void)FN(UINT64_C(FX_ZR_TASK_DELAY),int32_t (*)(uint32_t))(33u);
             continue;
         }
 #ifdef FX_C110_FAULT_TEST
@@ -1128,11 +1129,11 @@ static void worker(void *argument) {
             }
             if(d->wait.armed)continue;
             if(pacing==FX_WORKER_CONTINUE && fx_c110_demo_phase(d)==ACTIVE)continue;
-            if(d->user_context[34])(void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(1u);
+            if(d->user_context[34])(void)FN(UINT64_C(FX_ZR_TASK_DELAY),int32_t (*)(uint32_t))(1u);
             else if(fx_c110_demo_phase(d)!=ACTIVE) {
-                if(d->service.stop_state==FX_SERVICE_STOP_FAULT_PENDING)(void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(10u);
+                if(d->service.stop_state==FX_SERVICE_STOP_FAULT_PENDING)(void)FN(UINT64_C(FX_ZR_TASK_DELAY),int32_t (*)(uint32_t))(10u);
                 else park(d,loop_ticket,demo_any_scene_needs_poll(d)?10u:UINT32_MAX);
-            } else (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(pacing==FX_WORKER_YIELD?1u:10u);
+            } else (void)FN(UINT64_C(FX_ZR_TASK_DELAY),int32_t (*)(uint32_t))(pacing==FX_WORKER_YIELD?1u:10u);
             continue;
         }
 #ifdef FX_C110_FAULT_TEST
@@ -1225,7 +1226,7 @@ static void worker(void *argument) {
                 if(now()>=d->invocation_deadline)fail(d,FX_TIMEOUT);
                 /* Restoring native DAIF delivers the unacknowledged IRQ to
                  * Nikon. Its scheduler runs on its ORIGINAL tables/vectors. */
-                (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(1u);
+                (void)FN(UINT64_C(FX_ZR_TASK_DELAY),int32_t (*)(uint32_t))(1u);
                 continue;
             }
             if(r!=FX_OK || d->public.faults) fail(d,r);
@@ -1262,9 +1263,9 @@ static void worker(void *argument) {
         }
         /* Event-backed sleep when initialized so shutdown/fault wakes promptly.
          * Yield >=1 tick after a self-generated pulse/busy step to avoid zero-sleep loops. */
-        if(loop_yield)(void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(1u);
+        if(loop_yield)(void)FN(UINT64_C(FX_ZR_TASK_DELAY),int32_t (*)(uint32_t))(1u);
         else if(d->wait.initialized)park(d,loop_ticket,33u);
-        else (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(33u);
+        else (void)FN(UINT64_C(FX_ZR_TASK_DELAY),int32_t (*)(uint32_t))(33u);
     }
 }
 static FxResult start_module(FxSettings *settings,FxC110Demo **out,void *page,void *text_page,uint32_t selection,
@@ -1293,7 +1294,7 @@ static FxResult start_module(FxSettings *settings,FxC110Demo **out,void *page,vo
         planned=fx_exec_layout_stacks((uint32_t)sizeof(FxC110Demo),package,image,FX_SERVICE_EXCHANGE_BYTES,extra,stacks,&layout);
     if(planned!=FX_OK)return planned;
     FxAllocationObserver controller=entry?(FxAllocationObserver){0}:fx_account_observer(controller_account("loader.storage"));
-    void *allocation=FN(UINT64_C(0x40f41084),void *(*)(uint32_t,uint32_t))(layout.bytes+4096u,0u);
+    void *allocation=FN(UINT64_C(FX_ZR_HEAP_ALLOC),void *(*)(uint32_t,uint32_t))(layout.bytes+4096u,0u);
     if(!allocation) return FX_BUDGET;
     fx_allocation_observe(controller,layout.bytes+4096u,FX_ALLOC_REQUESTED);
     uintptr_t base=align((uintptr_t)allocation,4096u);
@@ -1338,10 +1339,10 @@ static FxResult start_module(FxSettings *settings,FxC110Demo **out,void *page,vo
         d->service.wake_context=&d->wait;d->service.wake_callback=fx_worker_wait_signal;
         uint32_t id=0;
         FxResult r=fx_service_region(&d->service,"module.scratch",d->service_memory,sizeof(d->service_memory),7u,&id);
-        if(r!=FX_OK){FN(UINT64_C(0x40f410c4),void (*)(void *))(allocation);return r;}
+        if(r!=FX_OK){FN(UINT64_C(FX_ZR_HEAP_FREE),void (*)(void *))(allocation);return r;}
         (void)fx_service_event(&d->service,FX_EVENT_INIT,0u);
         FxResult account=fx_runtime_accounts_init(&d->accounting,owner,1u,(FxIndexMemory){0,account_allocate,load_release});
-        if(account!=FX_OK){FN(UINT64_C(0x40f410c4),void (*)(void *))(allocation);return account;}
+        if(account!=FX_OK){FN(UINT64_C(FX_ZR_HEAP_FREE),void (*)(void *))(allocation);return account;}
         (void)fx_account_acquire(&d->accounting.allocation,layout.bytes+4096u,1u,1u);
         (void)fx_module_load_buffer_account(&d->load_buffer,&d->accounting.source);
         d->native.accounting=&d->accounting;
@@ -1360,11 +1361,11 @@ static FxResult start_module(FxSettings *settings,FxC110Demo **out,void *page,vo
     NativeTask task={0u,0u,(uintptr_t)d,(uintptr_t)worker,28u,0u,layout.native_stack_bytes,
         (uintptr_t)d->stack,1u,UINT32_MAX};
     fx_allocation_observe(controller,layout.bytes+4096u,FX_ALLOC_PUBLISHED);
-    int32_t id=FN(UINT64_C(0x4018507c),int32_t (*)(const NativeTask *))(&task);
+    int32_t id=FN(UINT64_C(FX_ZR_TASK_CREATE),int32_t (*)(const NativeTask *))(&task);
     d->public.task_id=id;
     if(id<=0) { atomic_store_explicit(&d->stopped,1u,memory_order_release);fail(d,FX_CAPABILITY);*out=d;return FX_CAPABILITY; }
     *out=d;
-    int32_t started=FN(UINT64_C(0x401855f8),int32_t (*)(int32_t))(id);
+    int32_t started=FN(UINT64_C(FX_ZR_TASK_RESUME),int32_t (*)(int32_t))(id);
     if(started<0) { atomic_store_explicit(&d->stopped,1u,memory_order_release);fail(d,FX_STATE);return FX_STATE; }
     return FX_OK;
 }

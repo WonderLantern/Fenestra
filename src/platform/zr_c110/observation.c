@@ -5,6 +5,7 @@
 #include "fenestra_ptp.h"
 #include "fenestra_memory.h"
 #include "c110_debug_identity.h"
+#include "zr_target_addrs.h"
 #include <stddef.h>
 #ifdef FX_C110_SENSOR_TRACE
 #include "sensor_trace_native.h"
@@ -27,11 +28,11 @@ static int read_normal(void *context,uint64_t address,uint32_t bytes,uint8_t *ou
     (void)context;return fx_c110_rtos_read_normal(address,bytes,out,par);
 }
 static const FxObservationSegment zr_segments[FX_OBS_SEGMENTS]={
-    {UINT64_C(0xa02b6f4c8),408,0},{UINT64_C(0xa057b2250),100,0},
-    {UINT64_C(0xa03df3d8c),4,0},{UINT64_C(0xa02be8df8),32,0},
-    {UINT64_C(0xa03df2938),192,0},{UINT64_C(0xa03def068),64,0},
-    {UINT64_C(0xa057b0a20),128,0},{UINT64_C(0xa057b0eec),18,0},
-    {UINT64_C(0xa02b6f4c8),408,0},{UINT64_C(0xa03df2938),192,0}
+    {UINT64_C(FX_ZR_OBS_SEG0),408,0},{UINT64_C(FX_ZR_OBS_SEG1),100,0},
+    {UINT64_C(FX_ZR_OBS_SEG2),4,0},{UINT64_C(FX_ZR_OBS_SEG3),32,0},
+    {UINT64_C(FX_ZR_OBS_SEG4),192,0},{UINT64_C(FX_ZR_OBS_SEG5),64,0},
+    {UINT64_C(FX_ZR_OBS_SEG6),128,0},{UINT64_C(FX_ZR_OBS_SEG7),18,0},
+    {UINT64_C(FX_ZR_OBS_SEG0),408,0},{UINT64_C(FX_ZR_OBS_SEG4),192,0}
 };
 static int zr_verify(const uint8_t *const *payloads,uint32_t count) {
     if(count!=FX_OBS_SEGMENTS)return 0;
@@ -40,7 +41,7 @@ static int zr_verify(const uint8_t *const *payloads,uint32_t count) {
         fx_ptp_get32(pool+8)==0x8a3400u && fx_ptp_get32(pool+12)==120u &&
         fx_ptp_get64(pool+16)==UINT64_C(0x8af5d9c00) &&
         fx_ptp_get32(pool+24)==1u && fx_ptp_get32(pool+28)==7u &&
-        fx_ptp_get32(manager)==1u && fx_ptp_get64(manager+16)==UINT64_C(0x41239374);
+        fx_ptp_get32(manager)==1u && fx_ptp_get64(manager+16)==UINT64_C(FX_ZR_OBS_MGR_ENTRY);
     /* Bit 1 reports equality of two time-separated observations, not atomicity. */
     int eq=!memcmp(payloads[0],payloads[8],408u) && !memcmp(payloads[4],payloads[9],192u);
     return (ok?1:0)|(eq?2:0);
@@ -71,7 +72,7 @@ static void worker(void *argument) {
         fx_c110_event_trace_step(&current,admitted());
         fx_c110_frame_step(&current,admitted());
 #endif
-        (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(10u);
+        (void)FN(UINT64_C(FX_ZR_TASK_DELAY),int32_t (*)(uint32_t))(10u);
     }
 }
 void fx_c110_observation_init(FxC110Observation *s) {
@@ -110,10 +111,10 @@ static int start(FxC110Observation *s) {
     if(atomic_load_explicit(&s->task,memory_order_acquire)>0)return 1;
     uint32_t zero=0;if(!atomic_compare_exchange_strong(&s->created,&zero,1u))return 0;
     Task task={0,0,(uintptr_t)s,(uintptr_t)worker,28,0,sizeof(s->stack),(uintptr_t)s->stack,1,UINT32_MAX};
-    int32_t id=FN(UINT64_C(0x4018507c),int32_t (*)(const Task *))(&task);
+    int32_t id=FN(UINT64_C(FX_ZR_TASK_CREATE),int32_t (*)(const Task *))(&task);
     if(id<=0)return 0;
     atomic_store_explicit(&s->task,id,memory_order_release);
-    if(FN(UINT64_C(0x401855f8),int32_t (*)(int32_t))(id)<0){atomic_store(&s->task,-1);return 0;}
+    if(FN(UINT64_C(FX_ZR_TASK_RESUME),int32_t (*)(int32_t))(id)<0){atomic_store(&s->task,-1);return 0;}
     return 1;
 }
 uint32_t fx_c110_observation_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t *n) {
