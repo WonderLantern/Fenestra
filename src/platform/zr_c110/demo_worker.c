@@ -790,7 +790,7 @@ static void launch_children(FxC110Demo *d,FxModuleInventory *catalog,SingleOpenC
             uint64_t t_res=fx_load_ticks_now();
             r=fx_resident_start(&d->residents[i],platform,e,i+1u,1u,&io,host);
             d->load_timing.start_ticks+=fx_load_ticks_now()-t_res;
-            if(use){single_open_close(use);++d->load_timing.single_open_hits;}
+            if(use){single_open_close(use);if(r==FX_OK)++d->load_timing.single_open_hits;}
             atomic_store_explicit(&d->child_count,i+1u,memory_order_release);
             if(d->residents[i] && (r!=FX_OK || atomic_load_explicit(&fx_resident_owner(d->residents[i])->phase,memory_order_acquire)==FX_OWNER_FAULT)) {
                 fx_resident_request_stop(d->residents[i],1u);
@@ -1310,9 +1310,12 @@ static FxResult start_module(FxSettings *settings,FxC110Demo **out,void *page,vo
     d->table=layout.tables?(uint64_t (*)[512])(base+layout.private_tables):0;
     d->user_table=layout.tables?(uint64_t (*)[512])(base+layout.user_tables):0;
     d->stack=(uint8_t *)(base+layout.native_stack);
+    memset(d->stack,0,layout.native_stack_bytes);
     if(layout.tables) {
         d->user_services=(FxFaultServices *)(base+layout.api);d->exchange=(FxServiceExchange *)(base+layout.exchange);
         d->user_stack=(uint8_t *)(base+layout.user_stack);d->image=(uint8_t *)(base+layout.image);
+        memset(d->user_services,0,4096u);
+        memset(d->user_stack,0,layout.user_stack_bytes);
     }
 #ifdef FX_C110_FAULT_TEST
     d->user_stats=(FxDemoStats *)d->exchange;

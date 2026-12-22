@@ -127,6 +127,8 @@ FxResult fx_z9_session_init_stacks(void *allocation,uint32_t bytes,uint32_t pack
     s->native_stack=(uint8_t *)(base+layout.native_stack);s->api=(uint8_t *)(base+layout.api);
     s->exchange=(uint8_t *)(base+layout.exchange);s->user_stack=(uint8_t *)(base+layout.user_stack);
     s->image=(uint8_t *)(base+layout.image);
+    memset(s->native_stack,0,layout.native_stack_bytes);
+    memset(s->user_stack,0,layout.user_stack_bytes);
     memset(s->api,0,4096u);memset(s->exchange,0,EXCHANGE);
     s->exec.diagnostics.magic=0x465a3953u;s->exec.diagnostics.version=1u;
     *buffers=(FxZ9SessionBuffers){s->api,s->exchange,s->native_stack,EXCHANGE,layout.native_stack_bytes,&s->stage.loader.module,s->image,layout.image_bytes};

@@ -45,7 +45,7 @@ FxResult fx_file_card_load_observed(FxFileCard *c,const FxTextFiles *files,const
     c->buffer=buffer;c->module_path=module_path;
     int32_t fd=files->open(files->context,native_path,FX_TEXT_READ);
     FxCapacityClaim claim=fx_file_observe_open(observer,fd);
-    if(fd<0) { c->native_error=(uint32_t)fd;c->result=FX_IO;return c->result; }
+    if(fd<0) { c->native_error=(uint32_t)fd;c->result=FX_IO;memset(buffer,0,expected+1u);return c->result; }
     uint32_t total=0u;FxResult result=FX_OK;
     /* The extra byte proves EOF instead of trusting the expected package size.
      * Each short transfer consumes a bounded call; native callbacks themselves
