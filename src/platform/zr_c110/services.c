@@ -83,7 +83,7 @@ static char active_drive(void) {
 #endif
 }
 static int path(char out[128],const char *file) {
-    if(!fx_service_name(file,FX_MODULE_FILE_BYTES,1))return 0;
+    if(!fx_module_name(file,FX_MODULE_FILE_BYTES,1))return 0;
     static const char suffix[]=":\\FENESTRA\\";
     out[0]=active_drive();
     memcpy(out+1u,suffix,sizeof(suffix)-1u);
@@ -168,7 +168,7 @@ FxResult fx_c110_modules_read(FxModuleInventory *out,uint8_t *scratch,uint32_t c
 }
 static int file_name(const FxC110Services *s,const uint8_t *data,char file[FX_MODULE_FILE_BYTES]) {
     memset(file,0,FX_MODULE_FILE_BYTES);memcpy(file,data,32u);
-    if(!fx_service_name(file,32u,1))return 0;
+    if(!fx_module_name(file,32u,1))return 0;
     uint32_t n=0;while(n<FX_MODULE_ID_BYTES && s->id[n])++n;
     return n && n<FX_MODULE_ID_BYTES && n<31u && !memcmp(file,s->id,n) && file[n]=='-' && file[n+1u]!=0;
 }

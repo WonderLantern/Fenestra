@@ -38,7 +38,7 @@ static uintptr_t function(const FxNativeModules *m,const char *name) {
     return 0;
 }
 static int path(char out[96],const char *file) {
-    if(!fx_service_name(file,FX_MODULE_FILE_BYTES,1))return 0;
+    if(!fx_module_name(file,FX_MODULE_FILE_BYTES,1))return 0;
     memset(out,0,96u);memcpy(out,"A:\\FENESTRA\\",12u);out[0]=fx_port_active_drive();uint32_t n=0;
     while(n<FX_MODULE_FILE_BYTES && file[n])++n;
     memcpy(out+12u,file,n+1u);return 1;
@@ -62,7 +62,7 @@ static FxResult next_directory(void *ctx,FxModuleDirectoryEntry *out) {
      * the module catalog enumeration (A:\FENESTRA), leaving public card.files raw. */
     fx_port_translate_module_dirent(data);
     memset(out,0,sizeof(*out));out->attributes=data[0x20e];out->bytes=(uint64_t)u32(data+0x218)|(uint64_t)u32(data+0x21c)<<32;
-    /* Module filenames are bounded printable ASCII (matching fx_service_name()
+    /* Module filenames are bounded printable ASCII (matching fx_module_name()
      * and narrow PrFILE2 open/rename); control chars, non-ASCII, separators,
      * and overlong entries are skipped instead of colliding or decoding UTF-8.
      * Manager UI search filter (FX_MANAGER_FILTER_BYTES) remains UTF-8. */

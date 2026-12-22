@@ -19,7 +19,7 @@ Running `python fenestra.py dist` produces two AnyZCam installation modes under 
   - `FENESTRA/PORTS/P_606D61.BIN` (`zr-c110`)
   - `FENESTRA/PORTS/P_6380DE.BIN` (`z9-c532`)
   - `FENESTRA/PORTS/P_D78E4D.BIN` (`z63-c201`)
-  - Optional `.wlm` modules (target-pinned or `--portable` EL0 modules; keep stems `<= 8` chars for FAT32) and `.nor` overlays
+  - Optional `.wlm` modules (target-pinned or `--portable` EL0 modules; keep stems `<= 8` chars for FAT32 to keep module IDs stable; FAT32 8.3 `~`-mangled `.WLM` short names are also recognized) and `.nor` overlays
 
 Why card-boot mode is recommended:
 

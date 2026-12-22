@@ -61,8 +61,8 @@ This document records behaviors of Fenestra v1.0 that are **deliberate design ch
 
 ## 10. Strict `A:\FENESTRA\` scoping and ASCII `8.3` rules for the FAT32 module shim
 
-- **Behavior:** Mapping disabled modules between `<stem>.wlm.disabled` (exFAT) and `<stem>.off` (FAT32) applies **only** to direct children of `A:\FENESTRA\` in the Fenestra module-catalog/Port shim (`include/fenestra_port_card_shim.h`, `src/native_modules.c`). Public `camera.card.*` module bindings point to unmodified raw firmware file APIs. FAT32 short-name-mangled `.wlm` entries containing `~` and macOS AppleDouble `._*.wlm` entries are skipped during discovery. Duplicate `<id>.wlm` + `<id>.wlm.disabled` pairs are isolated (neither copy activates, regardless of enumeration order).
-- **Why:** Rewriting `.off` globally would break unrelated user or camera files on `A:` or `B:`. Skipping `~`-mangled SFNs prevents ambiguous truncation aliasing on FAT32 cards (keep `.wlm` stems `<= 8` ASCII characters on FAT32).
+- **Behavior:** Mapping disabled modules between `<stem>.wlm.disabled` (exFAT) and `<stem>.off` (FAT32) applies **only** to direct children of `A:\FENESTRA\` in the Fenestra module-catalog/Port shim (`include/fenestra_port_card_shim.h`, `src/native_modules.c`). Public `camera.card.*` module bindings point to unmodified raw firmware file APIs. FAT32 8.3 short-name-mangled `.wlm` entries containing `~` (for example `DEBUGB~1.WLM`) are accepted by the module filename/identity validator while `fx_service_name()` remains strict for service names, and macOS AppleDouble `._*.wlm` entries are skipped during discovery. Duplicate `<id>.wlm` + `<id>.wlm.disabled` pairs are isolated (neither copy activates, regardless of enumeration order).
+- **Why:** Rewriting `.off` globally would break unrelated user or camera files on `A:` or `B:`. Accepting `~` only in module filenames/identities lets FAT32 cards expose their 8.3 short names without weakening service-name validation (keep `.wlm` stems `<= 8` ASCII characters on FAT32 to avoid truncation aliasing).
 
 ## 11. Keyless `FNB3+FPI1` PIE DDR payloads, no `FNB1`/`FNB2` fallback, and semantic Core/Port ABI decoupling
 

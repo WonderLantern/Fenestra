@@ -6,17 +6,25 @@ _Static_assert(sizeof(FxServiceRequest)==816u,"service request wire layout");
 _Static_assert(sizeof(FxServiceReply)==816u,"service reply wire layout");
 _Static_assert(sizeof(FxServiceExchange)<=4096u,"service exchange page");
 
-int fx_service_name(const char *s,uint32_t n,int dot) {
+static int name_valid(const char *s,uint32_t n,int dot,int tilde) {
     if(!s || !n || !s[0])return 0;
     uint32_t i=0;
     for(;i<n && s[i];++i) {
         char c=s[i];
-        if(!((c>='a' && c<='z') || (c>='0' && c<='9') || c=='_' || c=='-' || (dot && c=='.')))return 0;
+        if(!((c>='a' && c<='z') || (c>='0' && c<='9') || c=='_' || c=='-' || (dot && c=='.') ||
+             (tilde && c=='~')))return 0;
         if(c=='.' && (!i || s[i-1u]=='.'))return 0;
     }
     if(i==n || s[i-1u]=='.')return 0;
     for(;i<n;++i)if(s[i])return 0;
     return 1;
+}
+int fx_service_name(const char *s,uint32_t n,int dot) {
+    return name_valid(s,n,dot,0);
+}
+/* Module filenames/identities may carry a FAT32 8.3 numeric-tail '~'. */
+int fx_module_name(const char *s,uint32_t n,int dot) {
+    return name_valid(s,n,dot,1);
 }
 FxResult fx_module_directory_inspect(const FxModuleDirectory *io,const char *name,uint64_t size,
         const uint8_t firmware[32],uint64_t capabilities,FxIndexMemory memory,uint8_t *scratch,
@@ -30,7 +38,7 @@ static FxResult inspect_directory_entry(const FxModuleDirectory *io,const char *
     if(!io || !io->read || !firmware || !out || !name)return FX_ARGUMENT;
     char copied_name[FX_MODULE_FILE_BYTES]={0};uint32_t name_bytes=0;
     while(name_bytes<FX_MODULE_FILE_BYTES-1u && name[name_bytes]){copied_name[name_bytes]=name[name_bytes];++name_bytes;}
-    if(name[name_bytes] || !fx_service_name(copied_name,FX_MODULE_FILE_BYTES,1))return FX_ARGUMENT;
+    if(name[name_bytes] || !fx_module_name(copied_name,FX_MODULE_FILE_BYTES,1))return FX_ARGUMENT;
     if(size<=FX_MODULE_HEADER || size>FX_NATIVE_MODULE_PACKAGE_LIMIT)return FX_BOUNDS;
     uint32_t room=(uint32_t)size+1u;uint8_t *buffer=scratch;int temporary=0;
     /* 128-byte header preflight before allocating/reading a multi-MB package (P0-15).
@@ -70,7 +78,7 @@ static FxResult preflight_directory_entry(const FxModuleDirectory *io,const char
     if(!io || !io->read || !firmware || !out || !name)return FX_ARGUMENT;
     char copied_name[FX_MODULE_FILE_BYTES]={0};uint32_t name_bytes=0;
     while(name_bytes<FX_MODULE_FILE_BYTES-1u && name[name_bytes]){copied_name[name_bytes]=name[name_bytes];++name_bytes;}
-    if(name[name_bytes] || !fx_service_name(copied_name,FX_MODULE_FILE_BYTES,1))return FX_ARGUMENT;
+    if(name[name_bytes] || !fx_module_name(copied_name,FX_MODULE_FILE_BYTES,1))return FX_ARGUMENT;
     if(size<=FX_MODULE_HEADER || size>FX_NATIVE_MODULE_PACKAGE_LIMIT)return FX_BOUNDS;
     uint8_t hdr[FX_MODULE_HEADER_MAX];
     uint32_t want=size<FX_MODULE_HEADER_MAX?(uint32_t)size:FX_MODULE_HEADER_MAX;
@@ -119,7 +127,7 @@ static uint32_t loadord_rank(const char id[FX_MODULE_ID_BYTES],const uint8_t *da
             uint8_t c=data[start+i];
             tok[i]=(char)(c>='A' && c<='Z'?c+32u:c);
         }
-        if(!fx_service_name(tok,FX_MODULE_ID_BYTES,0))continue;
+        if(!fx_module_name(tok,FX_MODULE_ID_BYTES,0))continue;
         ++ordinal;
         if(memcmp(tok,id,FX_MODULE_ID_BYTES)==0)return ordinal;
     }
@@ -199,13 +207,13 @@ FxResult fx_modules_discover_accounted_ex(const FxModuleDirectory *io,const uint
         uint32_t disabled=n>9u && !memcmp(item.name+n-9u,".disabled",9u);
         uint32_t end=n-(disabled?9u:0u);
         if(end<5u || memcmp(item.name+end-4u,".wlm",4u))continue;
-        /* Skip unrelated/FAT32 SFN-mangled or overly long .wlm filenames
-         * instead of aborting discovery of all valid modules on the card. */
-        if(!fx_service_name(item.name,FX_MODULE_FILE_BYTES,1))continue;
+        /* Skip unrelated, invalid, or overly long .wlm filenames instead of
+         * aborting discovery of all valid modules on the card. */
+        if(!fx_module_name(item.name,FX_MODULE_FILE_BYTES,1))continue;
         uint32_t id_bytes=end-4u;
         if(id_bytes>=FX_MODULE_ID_BYTES)continue;
         char identity[FX_MODULE_ID_BYTES]={0};memcpy(identity,item.name,id_bytes);
-        if(!fx_service_name(identity,FX_MODULE_ID_BYTES,0))continue;
+        if(!fx_module_name(identity,FX_MODULE_ID_BYTES,0))continue;
         uint32_t identity_slot;
         result=fx_module_index_add(&seen,identity,&identity_slot);
         if(result==FX_INTEGRITY) {
@@ -476,7 +484,7 @@ static int index_name(const char *name,char out[FX_MODULE_ID_BYTES]) {
     if(!name)return 0;
     memset(out,0,FX_MODULE_ID_BYTES);uint32_t n=0u;
     while(n<FX_MODULE_ID_BYTES && name[n]){out[n]=name[n];++n;}
-    return n && n<FX_MODULE_ID_BYTES && fx_service_name(out,FX_MODULE_ID_BYTES,0);
+    return n && n<FX_MODULE_ID_BYTES && fx_module_name(out,FX_MODULE_ID_BYTES,0);
 }
 static uint32_t index_hash(const char id[FX_MODULE_ID_BYTES]) {
     uint32_t hash=2166136261u;
