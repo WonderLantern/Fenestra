@@ -668,10 +668,9 @@ static uint32_t about_page_closed(Page *p) {
 typedef struct { FxAboutState *ab; uint32_t option; } AboutReaderStep;
 static FxResult prepare_about_reader(void *ctx,void *page,uint32_t *changed) {
     AboutReaderStep *step=ctx;FxAboutState *ab=step->ab;
-    if(!ab || page!=&ab->reader.page)return FX_EMPTY;
-    if(!ab->pending && !fx_about_reader_step(ab,step->option))return FX_EMPTY;
+    if(!ab || page!=&ab->reader.page || !fx_about_reader_step(ab,step->option))return FX_EMPTY;
     FxResult rr=fx_about_reader_refresh(ab,&ui_reader_profile);
-    if(rr==FX_BUSY || rr==FX_STATE)return rr;
+    if(rr!=FX_OK)return rr;
     (void)fx_native_title_prepare(&ui_title,&ab->reader.page);
     *changed=3u;
     return FX_OK;
@@ -680,12 +679,10 @@ static uint32_t about_reader_opened(Page *p) {
     State *s=state();FxAboutState *ab=s?atomic_load_explicit(&s->about,memory_order_acquire):0;
     if(ab && atomic_load_explicit(&ab->initialized,memory_order_acquire)) {
         (void)fx_native_backdrop_open(&ab->reader.page);
-        if(ab->pending) {
-            void *mutex=(void *)(uintptr_t)FX_PORT_GUI_MUTEX;
-            FN(FX_PORT_GUI_LOCK_FN,void (*)(void *))(mutex);
-            (void)fx_about_reader_refresh(ab,&ui_reader_profile);
-            FN(FX_PORT_GUI_UNLOCK_FN,void (*)(void *))(mutex);
-        }
+        void *mutex=(void *)(uintptr_t)FX_PORT_GUI_MUTEX;
+        FN(FX_PORT_GUI_LOCK_FN,void (*)(void *))(mutex);
+        if(ab->pending)(void)fx_about_reader_refresh(ab,&ui_reader_profile);
+        FN(FX_PORT_GUI_UNLOCK_FN,void (*)(void *))(mutex);
     }
     return page_opened(p);
 }

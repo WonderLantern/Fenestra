@@ -203,16 +203,20 @@ static inline void fx_about_select_doc(FxAboutState *ab, uint32_t kind, const ch
 }
 
 static inline int fx_about_reader_enabled(const FxAboutState *ab, uint32_t option) {
-    if (!ab) return 0;
-    if (ab->retry) return option == 1u;
-    if (!ab->ready || ab->pending) return 0;
+    if (!ab || option > 1u) return 0;
+    if (!ab->ready) return ab->retry && ab->pending == 1u && option == 1u;
+    if (ab->pending) return 0;
     if (option == 0u) return ab->history_len > 0u;
-    if (option == 1u) return ab->next < ab->doc_bytes && ab->history_len < FX_ABOUT_HISTORY_MAX;
-    return 0;
+    return ab->next < ab->doc_bytes && ab->history_len < FX_ABOUT_HISTORY_MAX;
 }
 
 static inline int fx_about_reader_step(FxAboutState *ab, uint32_t option) {
     if (!fx_about_reader_enabled(ab, option)) return 0;
+    if (!ab->ready) {
+        /* Initial load retry: keep pending=1u so success does not push fake history. */
+        ab->pending = 1u;
+        return 1;
+    }
     ab->pending = option ? 2u : 3u;
     return 1;
 }
@@ -235,6 +239,21 @@ static inline FxResult fx_about_measure_cb(void *context, const uint16_t *text, 
     return FX_OK;
 }
 
+static inline void fx_about_finish_refresh_error(FxAboutState *ab, FxResult r) {
+    if (ab->ready) {
+        /* Preserve the already-valid current page and button states on any step failure. */
+        ab->pending = 0u;
+        ab->retry = 0u;
+    } else if (r == FX_BUSY || r == FX_STATE) {
+        ab->pending = 1u;
+        ab->retry = 1u;
+    } else {
+        /* Never fabricate ready=1 with offset=0, next=0 on a terminal initial error. */
+        ab->pending = 0u;
+        ab->retry = 0u;
+    }
+}
+
 static inline FxResult fx_about_reader_refresh(FxAboutState *ab, const FxNativeUiReaderProfile *profile) {
     if (!ab || !profile || !profile->measure || !profile->bounds) return FX_ARGUMENT;
     if (!ab->pending) return FX_EMPTY;
@@ -242,7 +261,7 @@ static inline FxResult fx_about_reader_refresh(FxAboutState *ab, const FxNativeU
     void *object = 0;
     FxResult r = fx_native_title_object(&profile->title, page, &object);
     if (r != FX_OK) {
-        if (r == FX_BUSY || r == FX_STATE) ab->retry = 1u;
+        fx_about_finish_refresh_error(ab, r);
         return r;
     }
     int16_t bounds[4] = {0, 0, 0, 0};
@@ -251,20 +270,22 @@ static inline FxResult fx_about_reader_refresh(FxAboutState *ab, const FxNativeU
     } else {
         ((void (*)(void *, int16_t *))(uintptr_t)profile->bounds)(object, bounds);
     }
+    int32_t width = (int32_t)bounds[2] - bounds[0];
+    int32_t height = (int32_t)bounds[3] - bounds[1];
+    if (width <= 0 || height <= 0) {
+        (void)((uint32_t (*)(void *))(uintptr_t)profile->title.release_text)(object);
+        fx_about_finish_refresh_error(ab, FX_STATE);
+        return FX_STATE;
+    }
     uint32_t offset = ab->offset;
     if (ab->pending == 2u) offset = ab->next;
     else if (ab->pending == 3u && ab->history_len > 0u) offset = ab->history[ab->history_len - 1u];
     FxAboutMeasureCtx m = {ab, profile, object};
     ab->measuring = 1u;
-    r = fx_text_page(&ab->work, ab->doc_buf, ab->doc_bytes, offset,
-                     (int32_t)bounds[2] - bounds[0], (int32_t)bounds[3] - bounds[1],
+    r = fx_text_page(&ab->work, ab->doc_buf, ab->doc_bytes, offset, width, height,
                      fx_about_measure_cb, &m);
     ab->measuring = 0u;
     (void)((uint32_t (*)(void *))(uintptr_t)profile->title.release_text)(object);
-    if (r == FX_BUSY) {
-        ab->retry = 1u;
-        return r;
-    }
     if (r == FX_OK) {
         if (ab->pending == 2u && ab->history_len < FX_ABOUT_HISTORY_MAX) {
             ab->history[ab->history_len++] = ab->offset;
@@ -274,10 +295,12 @@ static inline FxResult fx_about_reader_refresh(FxAboutState *ab, const FxNativeU
         memcpy(ab->display_text, ab->work.text, (ab->work.units + 1u) * sizeof(uint16_t));
         ab->offset = offset;
         ab->next = ab->work.next;
+        ab->pending = 0u;
+        ab->ready = 1u;
+        ab->retry = 0u;
+    } else {
+        fx_about_finish_refresh_error(ab, r);
     }
-    ab->pending = 0u;
-    ab->ready = 1u;
-    ab->retry = 0u;
     return r;
 }
 

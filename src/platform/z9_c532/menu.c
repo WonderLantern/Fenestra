@@ -1263,12 +1263,10 @@ static uint32_t about_reader_opened(void *context) {
     State *s=state();FxAboutState *ab=s?atomic_load_explicit(&s->about,memory_order_acquire):0;
     if(ab && atomic_load_explicit(&ab->initialized,memory_order_acquire)) {
         (void)fx_native_backdrop_open(&ab->reader.page);
-        if(ab->pending) {
-            void *mutex=(void *)(uintptr_t)FX_PORT_GUI_MUTEX;
-            FN(FX_PORT_GUI_LOCK_FN,void (*)(void *))(mutex);
-            (void)fx_about_reader_refresh(ab,&ui_reader_profile);
-            FN(FX_PORT_GUI_UNLOCK_FN,void (*)(void *))(mutex);
-        }
+        void *mutex=(void *)(uintptr_t)FX_PORT_GUI_MUTEX;
+        FN(FX_PORT_GUI_LOCK_FN,void (*)(void *))(mutex);
+        if(ab->pending)(void)fx_about_reader_refresh(ab,&ui_reader_profile);
+        FN(FX_PORT_GUI_UNLOCK_FN,void (*)(void *))(mutex);
     }
     return page_opened(context);
 }
@@ -1282,19 +1280,20 @@ static uint32_t about_reader_step(uint32_t option) {
     void *mutex=(void *)(uintptr_t)FX_PORT_GUI_MUTEX;
     FN(FX_PORT_GUI_LOCK_FN,void (*)(void *))(mutex);
     if(FN(FX_PORT_GUI_CURRENT_PAGE,void *(*)(void))()==&ab->reader.page &&
-       (ab->pending || fx_about_reader_step(ab,option))) {
-        FxResult rr=fx_about_reader_refresh(ab,&ui_reader_profile);
-        if(rr!=FX_BUSY && rr!=FX_STATE) {
-            (void)fx_native_title_prepare(&ui_title,&ab->reader.page);
-            const FxNativeDescriptor *d=(const FxNativeDescriptor *)ab->reader.page.descriptor;
-            const FxNativeRow *rows=(const FxNativeRow *)d->rows;
-            for(uint32_t i=0u;i<d->count;++i) {
-                uint32_t row_id=rows[i].word[6];
-                int enabled=fx_about_reader_enabled(ab,row_id==FX_ABOUT_READER_NEXT?1u:0u);
-                (void)fx_native_text_prepare(&ui_text_profile,&ab->reader.page,row_id,rows[i].word[0],0u,enabled,0);
-                void *row=FN(FX_PORT_GUI_FIND_ROW,void *(*)(uint32_t,void *))(row_id,fx_native_page_rows(&ab->reader.page));
-                if(row)FN(FX_PORT_GUI_MARK_DIRTY,void (*)(void *,uint32_t))(row,1u);
-            }
+       fx_about_reader_step(ab,option) &&
+       fx_about_reader_refresh(ab,&ui_reader_profile)==FX_OK) {
+        (void)fx_native_title_prepare(&ui_title,&ab->reader.page);
+        const FxNativeDescriptor *d=(const FxNativeDescriptor *)ab->reader.page.descriptor;
+        const FxNativeRow *rows=(const FxNativeRow *)d->rows;
+        int repaint=1;
+        for(uint32_t i=0u;i<d->count;++i) {
+            uint32_t row_id=rows[i].word[6];
+            int enabled=fx_about_reader_enabled(ab,row_id==FX_ABOUT_READER_NEXT?1u:0u);
+            if(fx_native_text_prepare(&ui_text_profile,&ab->reader.page,row_id,rows[i].word[0],0u,enabled,0)!=FX_OK){repaint=0;break;}
+            void *row=FN(FX_PORT_GUI_FIND_ROW,void *(*)(uint32_t,void *))(row_id,fx_native_page_rows(&ab->reader.page));
+            if(row)FN(FX_PORT_GUI_MARK_DIRTY,void (*)(void *,uint32_t))(row,1u);
+        }
+        if(repaint) {
             FxNativeMenuDrawProfile draw={0x403f196cu,0x403266ecu,0x403ebfb8u,0x403efcecu,0x40c7cb34u,FX_PORT_GUI_FIND_ROW,FX_PORT_GUI_TITLE_CHILD_ID,(uintptr_t)fx_native_backdrop_restore};
             if(fx_native_menu_draw(&draw,&ab->reader.page)==FX_OK)
                 FN(FX_PORT_GUI_COMPOSITOR_SUBMIT,void (*)(void *,uint32_t,uint32_t))

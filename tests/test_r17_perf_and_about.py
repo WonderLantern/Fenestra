@@ -412,6 +412,8 @@ static int g_vg_draw_img_calls = 0;
 static int g_remove_calls = 0;
 static int g_insert_calls = 0;
 static int g_measure_busy = 1;
+static int16_t g_modal_w = 300;
+static int16_t g_modal_h = 120;
 static int g_vg_next_img = 1;
 static _Alignas(8) uint8_t g_modal_obj[0x100];
 
@@ -453,7 +455,7 @@ static void *stub_find_row_keep(uint32_t id, void *parent) {
     w[0] = id; w[2] = 4007u; w[3] = 2u;
     uintptr_t dtor = (uintptr_t)stub_dummy;
     memcpy(g_modal_obj + 0x58u, &dtor, sizeof(dtor));
-    int16_t b[4] = {0, 0, 300, 120};
+    int16_t b[4] = {0, 0, g_modal_w, g_modal_h};
     memcpy(g_modal_obj + 0xd0, b, sizeof(b));
     return g_modal_obj;
 }
@@ -463,10 +465,23 @@ static void m_rect(uint32_t a, uint32_t b, uint32_t c, void *o) { (void)a;(void)
 static uint32_t m_empty(const void *r) { (void)r; return 1u; }
 static uint32_t m_dispatch_shade(void *o, void *a, void *b) { (void)o;(void)a;(void)b; g_observed_shade = g_modal_obj[0xceu]; return 1u; }
 static uint32_t stub_release_text(void *o) { (void)o; return 1u; }
+static FxAboutState *g_ab_c3 = NULL;
 static uint32_t stub_measure(void *o, int16_t sz[2]) {
     (void)o;
     if (g_measure_busy) return 0u;
-    sz[0] = 120; sz[1] = 24;
+    uint32_t col = 0u, max_col = 0u, lines = 1u;
+    for (uint32_t i = 0u; g_ab_c3 && i < g_ab_c3->work.units; ++i) {
+        if (g_ab_c3->work.text[i] == '\n') {
+            if (col > max_col) max_col = col;
+            col = 0u;
+            ++lines;
+        } else {
+            ++col;
+        }
+    }
+    if (col > max_col) max_col = col;
+    sz[0] = (int16_t)(max_col * 10u);
+    sz[1] = (int16_t)(lines * 24u);
     return 1u;
 }
 static void stub_bounds(void *o, int16_t b[4]) { (void)o; b[0] = 0; b[1] = 0; b[2] = 300; b[3] = 120; }
@@ -478,7 +493,7 @@ static void *stub_find_row(uint32_t id, void *parent) {
     w[0] = id; w[2] = 4007u; w[3] = 2u;
     uintptr_t dtor = (uintptr_t)stub_dummy;
     memcpy(g_modal_obj + 0x58u, &dtor, sizeof(dtor));
-    int16_t b[4] = {0, 0, 300, 120};
+    int16_t b[4] = {0, 0, g_modal_w, g_modal_h};
     memcpy(g_modal_obj + 0xd0, b, sizeof(b));
     return g_modal_obj;
 }
@@ -552,6 +567,7 @@ int main(void) {
     };
     FxAboutState *ab = (FxAboutState *)calloc(1, sizeof(*ab));
     assert(ab != NULL);
+    g_ab_c3 = ab;
     uintptr_t acts[6] = {(uintptr_t)stub_dummy,(uintptr_t)stub_dummy,(uintptr_t)stub_dummy,(uintptr_t)stub_dummy,(uintptr_t)stub_dummy,(uintptr_t)stub_dummy};
     uintptr_t cbs[5] = {(uintptr_t)stub_dummy,(uintptr_t)stub_dummy,(uintptr_t)stub_dummy,(uintptr_t)stub_dummy,(uintptr_t)stub_dummy};
     assert(fx_about_build_pages(ab, &prof, &dlg, &rprof, 4000u, 3900u, 3901u, 3902u,
@@ -580,7 +596,8 @@ int main(void) {
     assert(g_remove_calls == 1);
     assert(g_touch_calls == 0);
 
-    /* Reader FX_BUSY sets retry=1 and keeps Next/Retry enabled until retry succeeds (H1c/F2) */
+    /* Exhaustive FxAboutState reader state-machine checks (R20 findings 1 & 2):
+     * (a) initial load + FX_BUSY -> retry=1, step(1) keeps pending=1u (no fake history!) */
     fx_about_select_doc(ab, FX_ABOUT_DOC_LICENSE, "Nikon ZR", "2.00", 200u);
     ab->reader.page.surface = (uintptr_t)g_surface;
     g_cur_page = &ab->reader.page;
@@ -588,9 +605,72 @@ int main(void) {
     assert(fx_about_reader_refresh(ab, &rprof) == FX_BUSY);
     assert(ab->pending == 1u && ab->ready == 0u && ab->retry == 1u);
     assert(fx_about_reader_enabled(ab, 0u) == 0 && fx_about_reader_enabled(ab, 1u) == 1);
-    g_measure_busy = 0;
+    assert(fx_about_reader_step(ab, 0u) == 0);
+    assert(fx_about_reader_step(ab, 1u) == 1 && ab->pending == 1u);
+    /* (b) initial load + zero modal bounds -> FX_STATE, stays ready=0 retry=1 */
+    g_measure_busy = 0; g_modal_w = 0; g_modal_h = 0;
+    assert(fx_about_reader_refresh(ab, &rprof) == FX_STATE);
+    assert(ab->pending == 1u && ab->ready == 0u && ab->retry == 1u && ab->history_len == 0u);
+    /* (c) initial load + valid bounds -> FX_OK, ready=1 pending=0 retry=0 history_len=0 */
+    g_modal_w = 300; g_modal_h = 120;
     assert(fx_about_reader_refresh(ab, &rprof) == FX_OK);
-    assert(ab->pending == 0u && ab->ready == 1u && ab->retry == 0u);
+    assert(ab->pending == 0u && ab->ready == 1u && ab->retry == 0u && ab->history_len == 0u && ab->offset == 0u);
+    /* (d) page 1 -> step Next -> FX_BUSY rolls back cleanly (pending=0, retry=0, buttons intact) */
+    uint32_t p2 = ab->next;
+    assert(p2 > 0u && p2 < ab->doc_bytes);
+    assert(fx_about_reader_step(ab, 1u) == 1 && ab->pending == 2u);
+    g_measure_busy = 1;
+    assert(fx_about_reader_refresh(ab, &rprof) == FX_BUSY);
+    assert(ab->pending == 0u && ab->ready == 1u && ab->retry == 0u && ab->offset == 0u && ab->history_len == 0u);
+    assert(fx_about_reader_enabled(ab, 0u) == 0 && fx_about_reader_enabled(ab, 1u) == 1);
+    /* (e) step to page 2, then try Next -> FX_BUSY, then step Prev MUST go back to page 1 (not page 3!) */
+    g_measure_busy = 0;
+    assert(fx_about_reader_step(ab, 1u) == 1 && fx_about_reader_refresh(ab, &rprof) == FX_OK);
+    assert(ab->offset == p2 && ab->history_len == 1u);
+    assert(fx_about_reader_enabled(ab, 0u) == 1 && fx_about_reader_enabled(ab, 1u) == 1);
+    uint32_t p3 = ab->next;
+    assert(p3 > p2 && p3 < ab->doc_bytes);
+    assert(fx_about_reader_step(ab, 1u) == 1);
+    g_measure_busy = 1;
+    assert(fx_about_reader_refresh(ab, &rprof) == FX_BUSY);
+    assert(ab->pending == 0u && ab->retry == 0u && ab->offset == p2 && ab->history_len == 1u);
+    g_measure_busy = 0;
+    assert(fx_about_reader_step(ab, 0u) == 1 && fx_about_reader_refresh(ab, &rprof) == FX_OK);
+    assert(ab->offset == 0u && ab->history_len == 0u);
+    /* (f) advance to final page, try Prev -> FX_STATE (zero bounds): Prev stays enabled, Next stays disabled */
+    uint32_t guard = 0u;
+    while (fx_about_reader_enabled(ab, 1u) && guard++ < 16u) {
+        assert(fx_about_reader_step(ab, 1u) == 1 && fx_about_reader_refresh(ab, &rprof) == FX_OK);
+    }
+    assert(fx_about_reader_enabled(ab, 0u) == 1 && fx_about_reader_enabled(ab, 1u) == 0);
+    uint32_t last_off = ab->offset, last_hist = ab->history_len;
+    assert(fx_about_reader_step(ab, 0u) == 1);
+    g_modal_w = 0;
+    assert(fx_about_reader_refresh(ab, &rprof) == FX_STATE);
+    assert(ab->pending == 0u && ab->retry == 0u && ab->offset == last_off && ab->history_len == last_hist);
+    assert(fx_about_reader_enabled(ab, 0u) == 1 && fx_about_reader_enabled(ab, 1u) == 0);
+    /* (g) terminal initial error (FX_ARGUMENT via offset > doc_bytes) never fabricates ready=1 */
+    g_modal_w = 300;
+    fx_about_select_doc(ab, FX_ABOUT_DOC_OVERVIEW, "Nikon ZR", "2.00", 200u);
+    ab->doc_bytes = 0u;
+    ab->offset = 1u;
+    assert(fx_about_reader_refresh(ab, &rprof) == FX_ARGUMENT);
+    assert(ab->ready == 0u && ab->pending == 0u && ab->retry == 0u);
+    assert(fx_about_reader_enabled(ab, 0u) == 0 && fx_about_reader_enabled(ab, 1u) == 0);
+    /* (h) select_doc clears retry cleanly */
+    fx_about_select_doc(ab, FX_ABOUT_DOC_OVERVIEW, "Nikon ZR", "2.00", 200u);
+    ab->retry = 1u;
+    fx_about_select_doc(ab, FX_ABOUT_DOC_CREDITS, "Nikon ZR", "2.00", 200u);
+    assert(ab->retry == 0u && ab->pending == 1u && ab->ready == 0u);
+    /* (i) initial load via FX_STATE (no current page) -> retry=1, then open succeeds */
+    g_cur_page = NULL;
+    assert(fx_about_reader_refresh(ab, &rprof) == FX_STATE);
+    assert(ab->ready == 0u && ab->pending == 1u && ab->retry == 1u);
+    assert(fx_about_reader_enabled(ab, 1u) == 1 && fx_about_reader_enabled(ab, 0u) == 0);
+    g_cur_page = &ab->reader.page;
+    assert(fx_about_reader_step(ab, 1u) == 1 && ab->pending == 1u);
+    assert(fx_about_reader_refresh(ab, &rprof) == FX_OK);
+    assert(ab->ready == 1u && ab->pending == 0u && ab->retry == 0u && ab->history_len == 0u);
 
     /* fx_native_menu_draw() with backdrop.image == 0 suppresses modal body +0xce shade alpha (F3) */
     g_modal_obj[0xceu] = 0x80u;
@@ -890,6 +970,14 @@ int main(void) {
             self.assertLess(txt.index("fx_about_build_pages("), txt.index("atomic_compare_exchange_strong_explicit(&s->about"))
         zr_txt = (ROOT / "src/platform/zr_c110/menu.c").read_text(encoding="utf-8")
         self.assertIn("fx_c110_display_refresh_page(&step,prepare_about_reader,0)", zr_txt)
+        for rel in ("src/platform/zr_c110/menu.c", "src/platform/z9_c532/menu.c", "src/platform/z63_c201/menu.c"):
+            t = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertNotIn("ab->pending ||", t)
+            self.assertNotIn("!ab->pending &&", t)
+            self.assertIn("if(ab->pending)(void)fx_about_reader_refresh", t)
+        for rel in ("src/platform/z9_c532/menu.c", "src/platform/z63_c201/menu.c"):
+            t = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("!=FX_OK){repaint=0;break;}", t)
         zr_disp = (ROOT / "src/platform/zr_c110/display.c").read_text(encoding="utf-8")
         self.assertIn("FX_ZR_GUI_DIRTY_CANVAS", zr_disp)
         self.assertIn("fx_native_backdrop_restore", zr_disp)
@@ -1079,7 +1167,7 @@ int main(void) {
     assert(g_locked == 0 && g_dispatch_calls == 0 && g_submit_calls == 0);
 
     /* 2. FX_OK updates rows, suppresses shade alpha +0xce when backdrop empty, single non-recursive lock */
-            assert(fx_c110_display_refresh_page(NULL, prep_ok, NULL) == FX_OK);
+    assert(fx_c110_display_refresh_page(NULL, prep_ok, NULL) == FX_OK);
     assert(g_locked == 0 && g_max_depth == 1 && g_dispatch_calls >= 1 && g_submit_calls == 1);
     assert(g_observed_shade == 0 && g_modal[0xceu] == 0x80u);
     puts("ZR_NONREC_LOCK_OK");
