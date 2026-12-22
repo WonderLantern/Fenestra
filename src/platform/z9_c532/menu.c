@@ -98,6 +98,7 @@ typedef struct {
     FxNativeApps apps_storage;
     _Atomic uint32_t boot_settled, task_start_error, loader_started;
     FxWorkerWait loader_wait;
+    FxLoadTiming load_timing;
 
 } State;
 static FxNativePage *stock(uint32_t group, uint32_t id) {
@@ -699,11 +700,91 @@ static FxResult module_read(void *context, const char *file, uint8_t *out, uint3
 }
 static void *index_allocate(void *context,uint32_t bytes){(void)context;return allocate(bytes);}
 static void index_release(void *context,void *memory){(void)context;FN(FX_PORT_HEAP_RELEASE,void (*)(void *))(memory);}
-typedef struct {State *state;FxZ9ModuleWorker *worker;FxPlatformOwner *owner;} LoadWait;
+typedef struct {
+    Directory *dir;
+    const char *file;
+    int32_t fd;
+    FxCapacityClaim claim;
+    uint8_t hdr[FX_MODULE_HEADER_MAX];
+    uint32_t hdr_bytes;
+} SingleOpenCtx;
+static void single_open_close(SingleOpenCtx *sc) {
+    if(sc->fd>=0) {
+        uint32_t closed=FN(FX_PORT_CARD_CLOSE,uint32_t (*)(int32_t))(sc->fd);
+        fx_file_observe_close(sc->dir->observer,&sc->claim,closed);
+        sc->fd=-1;
+    }
+}
+static FxResult single_open_preflight(SingleOpenCtx *sc,Directory *dir,FxDiscoveredModule *entry,
+                                      const uint8_t firmware[32],uint64_t capabilities) {
+    memset(sc,0,sizeof(*sc));sc->dir=dir;sc->file=entry->file;sc->fd=-1;
+    if(!fx_service_name(entry->file,FX_MODULE_FILE_BYTES,1) ||
+       entry->bytes<=FX_MODULE_HEADER || entry->bytes>FX_NATIVE_MODULE_PACKAGE_LIMIT)return FX_ARGUMENT;
+    char path[96]="A:\\FENESTRA\\";
+    path[0]=fx_port_active_drive();
+    uint32_t n=0;while(n<FX_MODULE_FILE_BYTES && entry->file[n])++n;
+    memcpy(path+12u,entry->file,n+1u);
+    sc->fd=fx_port_card_open(path,0,0);
+    sc->claim=fx_file_observe_open(dir->observer,sc->fd);
+    if(sc->fd<0)return FX_IO;
+    uint32_t want=entry->bytes<FX_MODULE_HEADER_MAX?entry->bytes:FX_MODULE_HEADER_MAX;
+    uint32_t calls=0u;
+    while(sc->hdr_bytes<want) {
+        if(++calls>FX_READ_CALL_LIMIT){single_open_close(sc);return FX_IO;}
+        uint32_t done=0u,room=want-sc->hdr_bytes;
+        uint32_t err=FN(FX_PORT_CARD_READ,uint32_t (*)(int32_t,void *,uint32_t,uint32_t *))(sc->fd,sc->hdr+sc->hdr_bytes,room,&done);
+        if(err || done>room){single_open_close(sc);return FX_IO;}
+        if(!done)break;
+        sc->hdr_bytes+=done;
+    }
+    if(sc->hdr_bytes<FX_MODULE_HEADER){single_open_close(sc);return FX_BOUNDS;}
+    FxModule meta;
+    FxResult chk=fx_module_preflight_metadata(sc->hdr,sc->hdr_bytes,entry->bytes,firmware,capabilities,&meta,0);
+    if(chk!=FX_OK || (meta.entry_abi!=FX_MODULE_ENTRY_SERVICES && meta.entry_abi!=FX_MODULE_ENTRY_NATIVE) ||
+       (meta.required_capabilities&~capabilities)!=0u) {
+        single_open_close(sc);
+        return chk!=FX_OK?chk:FX_CAPABILITY;
+    }
+    entry->image_bytes=meta.bytes;entry->required=(uint32_t)meta.required_capabilities;
+    entry->optional=meta.optional_capabilities;entry->stacks=meta.stacks;entry->entry_abi=meta.entry_abi;
+    entry->period_ms=meta.period_ms?meta.period_ms:FX_MODULE_PERIOD_DEFAULT;
+    entry->budget_ms=meta.budget_ms?meta.budget_ms:FX_MODULE_BUDGET_DEFAULT;
+    entry->preflight_only=1u;
+    return FX_OK;
+}
+static FxResult single_open_read(void *context,const char *file,uint8_t *out,uint32_t capacity,uint32_t *bytes) {
+    SingleOpenCtx *sc=context;*bytes=0u;
+    if(sc->fd<0 || !file || strcmp(file,sc->file)!=0 || capacity<sc->hdr_bytes)
+        return module_read(sc->dir,file,out,capacity,bytes);
+    memcpy(out,sc->hdr,sc->hdr_bytes);*bytes=sc->hdr_bytes;
+    uint32_t error=0u,calls=0u;
+    while(*bytes<capacity) {
+        if(++calls>FX_READ_CALL_LIMIT*64u){error=1u;break;}
+        uint32_t done=0u,room=capacity-*bytes;
+        error=FN(FX_PORT_CARD_READ,uint32_t (*)(int32_t,void *,uint32_t,uint32_t *))(sc->fd,out+*bytes,room,&done);
+        if(error || done>room){error=1u;break;}
+        *bytes+=done;
+        if(!done)break;
+    }
+    uint32_t closed=FN(FX_PORT_CARD_CLOSE,uint32_t (*)(int32_t))(sc->fd);
+    fx_file_observe_close(sc->dir->observer,&sc->claim,closed);
+    sc->fd=-1;
+    return closed?FX_CLOSE:error?FX_IO:FX_OK;
+}
+typedef struct {State *state;FxZ9ModuleWorker *worker;FxPlatformOwner *owner;uint64_t ticket;} LoadWait;
 static int load_cancelled(void *context){LoadWait *wait=context;return fx_startup_service_shutting_down(&wait->state->startup);}
-static FxResult load_yield(void *context){(void)context;return fx_z9_task_delay_ticks(1u);}
+static FxResult load_yield(void *context){
+    LoadWait *wait=context;
+    if(wait->state->loader_wait.initialized) {
+        uint32_t expired=0u;
+        if(fx_worker_wait_step(&wait->state->loader_wait,wait->ticket,10u,&expired)==FX_OK)return FX_OK;
+    }
+    return fx_z9_task_delay_ticks(1u);
+}
 static FxResult load_poll(void *context) {
-    LoadWait *wait=context;uint32_t phase=fx_z9_worker_phase(wait->worker);
+    LoadWait *wait=context;
+    if(wait->state->loader_wait.initialized)wait->ticket=fx_worker_wait_ticket(&wait->state->loader_wait);
+    uint32_t phase=fx_z9_worker_phase(wait->worker);
     if(phase==FX_Z9_WORKER_LOADING)return FX_BUSY;
     if(phase==FX_Z9_WORKER_FAULT) {
         FxResult error=(FxResult)fx_z9_worker_error(wait->worker);
@@ -755,8 +836,12 @@ static void load_once(State *s) {
     Directory directory = {.fd=-1,.observer=fx_capacity_file_observer(&s->capacity_registry)};
     FxModuleDirectory io = {&directory, dir_open, dir_next, dir_close, module_read};
     const FxPlatform *platform = fx_platform_target();
+    s->load_timing=(FxLoadTiming){.cntfrq_hz=fx_load_frq_hz()};
+    uint64_t t_disc=fx_load_ticks_now();
     FxResult r = fx_modules_discover_accounted_ex(&io, platform->module_identity, FX_SDK_CAPS, s->scratch, sizeof(s->scratch),
-        &inventory,(FxIndexMemory){0,index_allocate,index_release},fx_account_observer(&s->accounting.indexes),fx_account_observer(&s->accounting.inspect),FX_DISCOVER_PREFLIGHT);
+        &inventory,(FxIndexMemory){0,index_allocate,index_release},fx_account_observer(&s->accounting.indexes),fx_account_observer(&s->accounting.inspect),FX_DISCOVER_ENUMERATE_ONLY);
+    s->load_timing.discover_ticks=fx_load_ticks_now()-t_disc;
+    s->load_timing.modules_enumerated=inventory.count;
     if(r==FX_OK && inventory.count>FX_MODULE_OWNER_LIMIT)r=FX_BUDGET;
     if(r==FX_OK && inventory.count) {
         uint32_t bytes=inventory.count*4u*(uint32_t)sizeof(uintptr_t);
@@ -778,19 +863,30 @@ static void load_once(State *s) {
                 atomic_store_explicit(&s->modules,i+1u,memory_order_release);
                 continue;
             }
-            if (entry->required & ~FX_SDK_CAPS) {
+            SingleOpenCtx sc;
+            uint64_t t_pre=fx_load_ticks_now();
+            FxResult pre_r=single_open_preflight(&sc,&directory,entry,platform->module_identity,FX_SDK_CAPS);
+            s->load_timing.preflight_ticks+=fx_load_ticks_now()-t_pre;
+            if(pre_r!=FX_OK) {
                 atomic_store_explicit(&s->modules,i+1u,memory_order_release);
                 continue;
             }
+            ++s->load_timing.modules_accepted;
             int nvm_rc=fx_port_nvm_guard_latch();
             if(nvm_rc!=FX_OK) {
+                single_open_close(&sc);
                 atomic_store(&s->error,(uint32_t)nvm_rc);
                 atomic_store(&s->phase,3u);
                 break;
             }
             if(entry->entry_abi==FX_MODULE_ENTRY_NATIVE) {
                 FxResidentHost host=fx_native_resident_host(platform);host.context=s;host.prepare_owner=resident_owner_ready;
-                FxResult mod_r=fx_resident_start(&s->residents[i],platform,entry,i+1u,1u,&io,host);
+                FxModuleDirectory single_io={&sc,dir_open,dir_next,dir_close,single_open_read};
+                uint64_t t_res=fx_load_ticks_now();
+                FxResult mod_r=fx_resident_start(&s->residents[i],platform,entry,i+1u,1u,&single_io,host);
+                s->load_timing.start_ticks+=fx_load_ticks_now()-t_res;
+                single_open_close(&sc);
+                ++s->load_timing.single_open_hits;
                 if(s->residents[i])s->owners[i]=fx_resident_owner(s->residents[i]);
                 atomic_store_explicit(&s->modules,i+1u,memory_order_release);
                 if(s->residents[i] && (mod_r!=FX_OK || atomic_load_explicit(&s->owners[i]->phase,memory_order_acquire)==FX_OWNER_FAULT)) {
@@ -799,6 +895,7 @@ static void load_once(State *s) {
                 }
                 continue;
             }
+            single_open_close(&sc);
             FxExecLayout layout;
             FxResult mod_r=fx_z9_session_layout_stacks(entry->bytes,entry->image_bytes,entry->stacks,&layout);
             if(mod_r!=FX_OK){atomic_store_explicit(&s->modules,i+1u,memory_order_release);continue;}
@@ -815,7 +912,7 @@ static void load_once(State *s) {
                 continue;
             }
             memset(w, 0, bytes);
-            memset(session, 0, session_bytes);
+            /* fx_z9_session_init_stacks zeroes header/api/exchange; skip multi-MB image zeroing (O5). */
             memset(services, 0, sizeof(*services));
             uint32_t caps = (entry->required | entry->optional) & FX_SDK_CAPS;
             s->owners[i]=&services->platform;
@@ -833,9 +930,11 @@ static void load_once(State *s) {
                 fx_native_module_fault(&services->platform, mod_r);
                 continue;
             }
-            mod_r = fx_z9_worker_start(w, bytes, session, session_bytes, entry, i + 1u, 1u, caps,
-                                   (FxServiceBackend){services, fx_z9_service_call, fx_z9_service_stop},
-                                   &s->workers[i]);
+            uint64_t t_st=fx_load_ticks_now();
+            mod_r = fx_z9_worker_start_wait(w, bytes, session, session_bytes, entry, i + 1u, 1u, caps,
+                                    (FxServiceBackend){services, fx_z9_service_call, fx_z9_service_stop},
+                                    &s->loader_wait, &s->workers[i]);
+            s->load_timing.start_ticks+=fx_load_ticks_now()-t_st;
             atomic_store_explicit(&s->modules,i+1u,memory_order_release);
             if(mod_r!=FX_OK) {
                 fx_native_module_fault(&services->platform, mod_r);
@@ -843,8 +942,10 @@ static void load_once(State *s) {
             }
             /* Package scratch has been released before ACTIVE. Keep startup
              * scratch bounded even when two large native reads would overlap. */
-            LoadWait wait={s,s->workers[i],&services->platform};
+            LoadWait wait={s,s->workers[i],&services->platform,0u};
+            uint64_t t_wt=fx_load_ticks_now();
             mod_r=fx_load_sequence_wait((FxLoadSequence){&wait,load_poll,load_yield,load_cancelled});
+            s->load_timing.wait_ticks+=fx_load_ticks_now()-t_wt;
             if(mod_r==FX_INTERRUPTED && fx_startup_service_shutting_down(&s->startup))break;
         }
         uint32_t loading=1u;

@@ -41,12 +41,8 @@ FxResult fx_z9_space_map_resolved(FxZ9AddressSpace *s,uintptr_t begin,uint32_t b
     if(s->sealed)return FX_STATE;
     uintptr_t pool=(uintptr_t)s->tables,pool_end=pool+(uintptr_t)s->capacity*PAGE;
     if((flags&(FX_Z9_MAP_USER|FX_Z9_MAP_EXECUTE)) && begin<pool_end && pool<begin+bytes)return FX_CAPABILITY;
-    for(uintptr_t va=begin;va<begin+bytes;va+=PAGE) {
-        if(resolve) {
-            uint64_t pa=0u;
-            if(!resolve(s->context,va,flags,&pa) || (pa&(PAGE-1u)) || pa>=(UINT64_C(1)<<48))return FX_CAPABILITY;
-        } else if(!s->owned_identity(s->context,va,flags))return FX_CAPABILITY;
-    }
+    /* Single-pass validate+map avoids duplicate AT S1E1R probes per page (O5). */
+    uint32_t used_before=s->used;
     /* MAIR0=0xff in the private gate: normal WB, inner-shareable, AF, non-global (ASID-scoped). */
     uint64_t attributes=UINT64_C(3)|(UINT64_C(3)<<8)|(UINT64_C(1)<<10)|(UINT64_C(1)<<11)|UXN|PXN;
     if(!(flags&FX_Z9_MAP_WRITE))attributes|=UINT64_C(2)<<6;
@@ -54,8 +50,14 @@ FxResult fx_z9_space_map_resolved(FxZ9AddressSpace *s,uintptr_t begin,uint32_t b
     if(flags&FX_Z9_MAP_EXECUTE)attributes&=~((flags&FX_Z9_MAP_USER)?UXN:PXN);
     for(uintptr_t va=begin;va<begin+bytes;va+=PAGE) {
         uint64_t pa=va;
-        if(resolve && (!resolve(s->context,va,flags,&pa) || (pa&(PAGE-1u)) || pa>=(UINT64_C(1)<<48))) {
-            s->sealed=2u;return FX_CAPABILITY;
+        if(resolve) {
+            if(!resolve(s->context,va,flags,&pa) || (pa&(PAGE-1u)) || pa>=(UINT64_C(1)<<48)) {
+                if(va!=begin || s->used!=used_before)s->sealed=2u;
+                return FX_CAPABILITY;
+            }
+        } else if(!s->owned_identity(s->context,va,flags)) {
+            if(va!=begin || s->used!=used_before)s->sealed=2u;
+            return FX_CAPABILITY;
         }
         uint64_t *pte=leaf(s,va);
         /* Failure poisons the unpublished view; the caller must discard it.

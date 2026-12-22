@@ -25,6 +25,7 @@ struct FxZ9ModuleWorker {
     uint32_t return_valid;
     FxWorkerWait wait;uint64_t tick_due;FxWorkerPace pace;
     uint32_t stop_notified,stop_steps;uint64_t stop_grace_deadline;
+    FxWorkerWait *ready_wait;
 };
 const uint32_t fx_native_load_owner_metadata[]={0x46584c4fu,1u,offsetof(FxZ9ModuleWorker,session)};
 static uint64_t clock_ms(void) {
@@ -57,6 +58,7 @@ static void fault_worker(FxZ9ModuleWorker *w,FxResult result) {
      * Close native hardware admission before recording the public phase. */
     fx_service_fault(&w->service);(void)fx_z9_session_close(w->session);
     atomic_store_explicit(&w->phase,FX_Z9_WORKER_FAULT,memory_order_release);
+    if(w->ready_wait)fx_worker_wait_signal(w->ready_wait);
 }
 static void park(FxZ9ModuleWorker *w,uint64_t ticket,uint32_t ticks) {
     uint32_t expired=0u;FxResult r=fx_worker_wait_step(&w->wait,ticket,ticks,&expired);
@@ -93,6 +95,7 @@ static void run(void *context) {
     else {
         w->next_due=clock_ms();w->tick_due=w->next_due;
         atomic_store_explicit(&w->phase,FX_Z9_WORKER_ACTIVE,memory_order_release);
+        if(w->ready_wait)fx_worker_wait_signal(w->ready_wait);
     }
     for(;;) {
         uint64_t loop_ticket=fx_worker_wait_ticket(&w->wait);
@@ -166,6 +169,7 @@ static void run(void *context) {
             if(r==FX_OK) {
                 (void)fx_z9_session_close(w->session);
                 atomic_store_explicit(&w->phase,FX_Z9_WORKER_QUIESCED,memory_order_release);
+                if(w->ready_wait)fx_worker_wait_signal(w->ready_wait);
                 for(;;) {
                     fx_native_scene_poll(owner);
                     park(w,fx_worker_wait_ticket(&w->wait),fx_native_scene_needs_poll(owner)?1u:UINT32_MAX);
@@ -235,9 +239,9 @@ static void run(void *context) {
     }
 }
 uint32_t fx_z9_worker_bytes(void){return (uint32_t)sizeof(FxZ9ModuleWorker);}
-FxResult fx_z9_worker_start(void *allocation,uint32_t bytes,void *session_allocation,uint32_t session_bytes,
+FxResult fx_z9_worker_start_wait(void *allocation,uint32_t bytes,void *session_allocation,uint32_t session_bytes,
                           const FxDiscoveredModule *entry,uint32_t owner,uint32_t generation,uint32_t capabilities,
-                          FxServiceBackend backend,FxZ9ModuleWorker **out) {
+                          FxServiceBackend backend,FxWorkerWait *ready_wait,FxZ9ModuleWorker **out) {
     if(!out || *out || !entry || !owner || owner>65535u || !generation || !backend.call || !backend.stop ||
        !callback((uintptr_t)backend.call) || !callback((uintptr_t)backend.stop) ||
        !native_ram(allocation,bytes) || bytes<sizeof(FxZ9ModuleWorker) ||
@@ -245,6 +249,7 @@ FxResult fx_z9_worker_start(void *allocation,uint32_t bytes,void *session_alloca
        overlap(allocation,bytes,session_allocation,session_bytes) ||
        overlap(allocation,bytes,entry,sizeof(*entry)) || overlap(session_allocation,session_bytes,entry,sizeof(*entry)) ||
        overlap(allocation,bytes,out,sizeof(*out)) || overlap(session_allocation,session_bytes,out,sizeof(*out)) ||
+       (ready_wait && (overlap(allocation,bytes,ready_wait,sizeof(*ready_wait)) || overlap(session_allocation,session_bytes,ready_wait,sizeof(*ready_wait)))) ||
        !entry->enabled || !fx_module_stacks_valid(entry->stacks) || entry->bytes<=128u || entry->bytes>FX_NATIVE_MODULE_PACKAGE_LIMIT || !entry->image_bytes || entry->image_bytes>FX_NATIVE_MODULE_IMAGE_LIMIT || entry->period_ms<FX_MODULE_PERIOD_MIN || entry->period_ms>FX_MODULE_PERIOD_MAX ||
        !entry->budget_ms || entry->budget_ms>FX_MODULE_BUDGET_MAX || (entry->required&~capabilities) ||
        !fx_service_name(entry->file,sizeof(entry->file),1))return FX_ARGUMENT;
@@ -252,7 +257,7 @@ FxResult fx_z9_worker_start(void *allocation,uint32_t bytes,void *session_alloca
     if(n<5u || n>=sizeof(entry->file) || memcmp(entry->file+n-4u,".wlm",4u))return FX_ARGUMENT;
     FxZ9ModuleWorker *w=allocation;
     if(w->magic==MAGIC)return FX_BUSY;
-    memset(w,0,sizeof(*w));w->magic=MAGIC;w->entry=*entry;w->module_result=INT32_MIN;
+    memset(w,0,sizeof(*w));w->magic=MAGIC;w->entry=*entry;w->module_result=INT32_MIN;w->ready_wait=ready_wait;
     w->native_path[0]=fx_port_active_drive();
     memcpy(w->native_path+1u,":\\FENESTRA\\",11u);memcpy(w->native_path+12u,entry->file,n+1u);
     memcpy(w->logical_path,"FENESTRA/",9u);memcpy(w->logical_path+9u,entry->file,n+1u);
@@ -265,6 +270,11 @@ FxResult fx_z9_worker_start(void *allocation,uint32_t bytes,void *session_alloca
     r=fx_z9_task_start(&w->task,run,w,w->buffers.kernel_stack,w->buffers.stack_bytes);
     if(r!=FX_OK)fault_worker(w,r);
     return r;
+}
+FxResult fx_z9_worker_start(void *allocation,uint32_t bytes,void *session_allocation,uint32_t session_bytes,
+                          const FxDiscoveredModule *entry,uint32_t owner,uint32_t generation,uint32_t capabilities,
+                          FxServiceBackend backend,FxZ9ModuleWorker **out) {
+    return fx_z9_worker_start_wait(allocation,bytes,session_allocation,session_bytes,entry,owner,generation,capabilities,backend,0,out);
 }
 FxResult fx_z9_worker_action(FxZ9ModuleWorker *w,uint32_t action) {
     if(!w || w->magic!=MAGIC || !action)return FX_ARGUMENT;
