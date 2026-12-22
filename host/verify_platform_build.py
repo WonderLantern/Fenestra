@@ -66,7 +66,7 @@ def main():
         verify((build/desc['candidate_file']).read_bytes(),build/'build.json')
         # Both direct official-input builds and historical analysis transfers
         # reconstruct the exact independently pinned original image.
-        checks=['existing exact native image/source verification','explicit original C1.10 application identity']
+        checks=['existing exact native image/source verification',f'explicit original {a.target} application identity']
         if report.get('source_kind')=='official-c110-eg':
             from native_binding_check import binding_evidence,verify_binding_windows
             if (build/'candidate.json').is_file():

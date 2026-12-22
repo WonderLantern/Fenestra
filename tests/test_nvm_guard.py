@@ -180,7 +180,7 @@ class NvmGuardTests(unittest.TestCase):
         self.assertNotIn('fx_c110_ptp_poll(', zr_worker)
         self.assertIn('fx_c110_ptp_poll(', zr_startup)
         self.assertIn('fx_port_nvm_guard_latch()', zr_worker)
-        self.assertIn('if(nvm_rc!=FX_OK){fx_modules_destroy(catalog);return (FxResult)nvm_rc;}', zr_worker)
+        self.assertIn('if(nvm_rc!=FX_OK){single_open_close(&sc);fx_modules_destroy(catalog);return (FxResult)nvm_rc;}', zr_worker)
         self.assertIn('fx_port_nvm_guard_latch()', z9_menu)
         self.assertIn('if(nvm_rc!=FX_OK)', z9_menu)
         self.assertIn('fx_port_nvm_guard_latch()', z63_menu)
@@ -269,14 +269,14 @@ class NvmGuardTests(unittest.TestCase):
         # Verify ZR worker latches NVM guard BEFORE ACTIVE, then launches children AFTER ACTIVE (HIGH-2).
         zr_worker = (ROOT / 'src/platform/zr_c110/demo_worker.c').read_text(encoding='utf-8')
         branch = zr_worker.split('    else {\n#ifndef FX_C110_FAULT_TEST\n', 1)[1].split('\n#else\n', 1)[0]
-        self.assertIn('r=prepare_and_latch_catalog(d,&catalog);', branch)
+        self.assertIn('r=prepare_and_latch_catalog(d,&catalog,&keep);', branch)
         self.assertIn('if(r!=FX_OK) {', branch)
         self.assertIn('fail(d,r);', branch)
         self.assertIn('atomic_load_explicit(&d->stopping,memory_order_acquire)', branch)
-        self.assertLess(branch.index('r=prepare_and_latch_catalog(d,&catalog);'),
+        self.assertLess(branch.index('r=prepare_and_latch_catalog(d,&catalog,&keep);'),
                         branch.index('atomic_store_explicit(&d->public.phase,ACTIVE'))
         self.assertLess(branch.index('atomic_store_explicit(&d->public.phase,ACTIVE'),
-                        branch.index('launch_children(d,&catalog);'))
+                        branch.index('launch_children(d,&catalog,&keep);'))
 
 
 if __name__ == '__main__':

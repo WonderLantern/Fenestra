@@ -116,7 +116,7 @@ def _make_wsl_services_copy(src: Path, dst: Path, mutate_overflow: bool = False)
     text = text.replace('#define FN(a,t) ((t)(uintptr_t)(a))', 'extern void *test_fn_stub(uint64_t);\n#define FN(a,t) ((t)test_fn_stub(a))')
     # Replace the EL1 translation probe only (not file/path logic).
     text = text.replace(
-        'uint64_t par=fx_translation_probe(UINT64_C(0xa02c54178),FX_TRANSLATE_EL1_READ);',
+        'uint64_t par=fx_translation_probe(FX_ZR_U64(FX_ZR_SVC_GEOM_BASE),FX_TRANSLATE_EL1_READ);',
         'uint64_t par=1u;',
     )
     if mutate_overflow:
@@ -463,7 +463,7 @@ int main(void) {
                 [svc_ok, ROOT / 'src/services.c', ROOT / 'src/module.c', ROOT / 'src/sha256.c',
                  ROOT / 'src/memory.c', ROOT / 'src/capacity.c', ROOT / 'src/accounting.c',
                  ROOT / 'src/platform.c', ROOT / 'src/binding_store.c', ROOT / 'src/native_call.c'],
-                harness, 'asan',
+                harness, 'asan', extra_includes=[ROOT / 'src/platform/zr_c110'],
             )
             self.assertIn('ITEM1_PASS', res.stdout)
             # FX_PLATFORM_PROFILE=1 path of fx_c110_service_stop(): non-BUSY fx_platform_stop
@@ -472,6 +472,7 @@ int main(void) {
             stop_h = f"""
 #include "fenestra_c110_services.h"
 #include "fenestra_memory.h"
+#include "zr_target_addrs.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -503,7 +504,7 @@ int main(void) {{
     return 0;
 }}
 """
-            res_p = _compile_run_wsl(d, 'i1_prof', [ROOT / 'src/memory.c'], stop_h, 'asan', extra_defs=['-DFX_PLATFORM_PROFILE=1'])
+            res_p = _compile_run_wsl(d, 'i1_prof', [ROOT / 'src/memory.c'], stop_h, 'asan', extra_defs=['-DFX_PLATFORM_PROFILE=1'], extra_includes=[ROOT / 'src/platform/zr_c110'])
             self.assertIn('ITEM1_PROFILE_STOP_PASS', res_p.stdout)
             # Positive control: reverting to char file[32] MUST trigger ASan stack-buffer-overflow.
             svc_bad = _make_wsl_services_copy(ROOT / 'src/platform/zr_c110/services.c', d / 'services_bad.c', mutate_overflow=True)
@@ -512,7 +513,7 @@ int main(void) {{
                 [svc_bad, ROOT / 'src/services.c', ROOT / 'src/module.c', ROOT / 'src/sha256.c',
                  ROOT / 'src/memory.c', ROOT / 'src/capacity.c', ROOT / 'src/accounting.c',
                  ROOT / 'src/platform.c', ROOT / 'src/binding_store.c', ROOT / 'src/native_call.c'],
-                harness, 'asan', extra_defs=['-Wno-stringop-overflow'], expect_fail=True,
+                harness, 'asan', extra_defs=['-Wno-stringop-overflow'], extra_includes=[ROOT / 'src/platform/zr_c110'], expect_fail=True,
             )
             self.assertNotEqual(bad.returncode, 0)
             self.assertIn('stack-buffer-overflow', bad.stderr)
@@ -913,12 +914,14 @@ int main(void) {
 
                 inc_dir = d / f'inc_{pref}'
                 inc_dir.mkdir()
+                fw_id_init = '{' + ','.join(str(b) for b in fw_id) + '}'
                 (inc_dir / 'platform_port_profile.h').write_text(
                     '#pragma once\n'
                     '#include <stdint.h>\n'
                     '#define FX_PORT_DDR_MIN UINT64_C(1)\n'
                     '#define FX_PORT_DDR_MAX UINT64_MAX\n'
-                    '#define FX_PORT_BOOT_DRIVE \'A\'\n',
+                    '#define FX_PORT_BOOT_DRIVE \'A\'\n'
+                    f'#define FX_PORT_TARGET_IDENTITY {fw_id_init}\n',
                     encoding='ascii', newline='\n',
                 )
                 (inc_dir / 'native_translation_impl.h').write_text(

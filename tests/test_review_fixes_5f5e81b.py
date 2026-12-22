@@ -43,15 +43,15 @@ def _run_c(tc: unittest.TestCase, sources: list[str], code: str, extra_flags: li
 class ReviewFixes5f5e81bTests(unittest.TestCase):
     def test_static_port_fixes_c01_h01_m08_l02_l05(self) -> None:
         z63_menu = (ROOT / 'src/platform/z63_c201/menu.c').read_text(encoding='utf-8')
-        # C-01: all 4 back_event slots use 0x2b2u while editor cancel (MENU key) keeps 0x2abu.
-        self.assertEqual(z63_menu.count('0x3f2u,0x2b2u,'), 3)
+        # C-01: all 4+1 (incl. About page) back_event slots use 0x2b2u while editor cancel (MENU key) keeps 0x2abu.
+        self.assertEqual(z63_menu.count('0x3f2u,0x2b2u,'), 4)
         self.assertIn('nav, 0x3f2u, 0x2b2u,', z63_menu)
         self.assertIn('12u,0x2dcu,0x2abu,0x338u,', z63_menu)
         self.assertNotIn('0x3f2u,0x2abu', z63_menu)
         self.assertNotIn('0x3f2u, 0x2abu', z63_menu)
-        # H-01: no Z9 0x403b2748 callback remains in Z6III menu.c; Z6III uses 0x403c32c8.
+        # H-01: no Z9 0x403b2748 callback remains in Z6III menu.c; Z6III uses 0x403c32c8 (3 existing + 2 About page callbacks).
         self.assertNotIn('0x403b2748', z63_menu)
-        self.assertEqual(z63_menu.count('0x403c32c8'), 3)
+        self.assertEqual(z63_menu.count('0x403c32c8'), 5)
         # M-08: text_ensure() emits dmb ish BEFORE publishing FONT_MAP_ROOT/TEXT_ATTR_ROOT.
         for port in ('zr_c110', 'z9_c532', 'z63_c201'):
             txt = (ROOT / f'src/platform/{port}/menu.c').read_text(encoding='utf-8')
