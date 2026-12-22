@@ -1,6 +1,7 @@
 /* Independently inspected C1.10 filesystem wrappers, native RTOS view only.
  * No raw sectors, host filesystem, QEMU register or physical camera command. */
 #include "fenestra_text.h"
+#include "zr_target_addrs.h"
 #if defined(FX_PLATFORM_PROFILE) && !defined(FX_C110_FILE_POLICY_TEST)
 #include "platform_port_profile.h"
 #include "fenestra_port_card_shim.h"
@@ -52,7 +53,7 @@ static int32_t open_file(void *context,const char *path,uint32_t mode) {
 #if defined(FX_PLATFORM_PROFILE) && !defined(FX_C110_FILE_POLICY_TEST)
     int32_t fd=fx_port_card_open(path,mode==FX_TEXT_CREATE?0x101u:0u,0u);
 #else
-    int32_t fd=FN(UINT64_C(0x402e883c),int32_t (*)(const char *,uint32_t,uint32_t))
+    int32_t fd=FN(UINT64_C(FX_ZR_CARD_OPEN),int32_t (*)(const char *,uint32_t,uint32_t))
         (path,mode==FX_TEXT_CREATE?0x101u:0u,0u);
 #endif
     if(fd>=0) { s->fd=fd;s->mode=mode; }
@@ -63,7 +64,7 @@ static uint32_t write_file(void *context,int32_t fd,const void *data,uint32_t si
     if(done) *done=0u;
     if(!s || s->uncertain || fd<0 || fd!=s->fd || s->mode!=FX_TEXT_CREATE || !data || !done ||
        !size || size>sizeof(FX_TEXT_CONTENT)-1u) return DENIED;
-    return FN(UINT64_C(0x402e8ad0),uint32_t (*)(int32_t,const void *,uint32_t,uint32_t *,void *))
+    return FN(UINT64_C(FX_ZR_CARD_WRITE),uint32_t (*)(int32_t,const void *,uint32_t,uint32_t *,void *))
         (fd,data,size,done,0);
 }
 static uint32_t read_file(void *context,int32_t fd,void *data,uint32_t size,uint32_t *done) {
@@ -71,12 +72,12 @@ static uint32_t read_file(void *context,int32_t fd,void *data,uint32_t size,uint
     if(done) *done=0u;
     if(!s || s->uncertain || fd<0 || fd!=s->fd || s->mode!=FX_TEXT_READ || !data || !done ||
        !size || size>65536u) return DENIED;
-    return FN(UINT64_C(0x402e8a0c),uint32_t (*)(int32_t,void *,uint32_t,uint32_t *))(fd,data,size,done);
+    return FN(UINT64_C(FX_ZR_CARD_READ),uint32_t (*)(int32_t,void *,uint32_t,uint32_t *))(fd,data,size,done);
 }
 static uint32_t close_file(void *context,int32_t fd) {
     FxC110FileScope *s=context;
     if(!s || s->uncertain || fd<0 || fd!=s->fd) return DENIED;
-    uint32_t result=FN(UINT64_C(0x402e889c),uint32_t (*)(int32_t))(fd);
+    uint32_t result=FN(UINT64_C(FX_ZR_CARD_CLOSE),uint32_t (*)(int32_t))(fd);
     if(result)s->uncertain=1u;
     else {s->fd=-1;s->mode=0u;}
     return result;

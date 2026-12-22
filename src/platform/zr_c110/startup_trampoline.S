@@ -1,3 +1,4 @@
+#include "zr_target_addrs.h"
 .text
 .global fx_c110_system_original
 .type fx_c110_system_original,%function
@@ -6,7 +7,7 @@ fx_c110_system_original:
     ldr x16,1f
     br x16
     .balign 8
-1:  .quad 0x40f760f4
+1:  .quad FX_ZR_SYS_DISPATCH_CONT
 .global fx_c110_navigate_original
 .type fx_c110_navigate_original,%function
 fx_c110_navigate_original:
@@ -14,4 +15,4 @@ fx_c110_navigate_original:
     ldr x16,2f
     br x16
     .balign 8
-2:  .quad 0x403bba88
+2:  .quad FX_ZR_NAVIGATE_CONT

@@ -1,3 +1,4 @@
 #include "fenestra_native_ui_dispatch.h"
-const FxNativeUiDispatchProfile fx_native_ui_dispatch_profile={0x403e8e8cu,0x403e429cu,0x403e4418u,16u,0u,
-    0x403e8a5cu,0x403e8b28u,0x200000u,0u};
+#include "zr_target_addrs.h"
+const FxNativeUiDispatchProfile fx_native_ui_dispatch_profile={FX_ZR_UI_CUR_PAGE,FX_ZR_UI_POLL,FX_ZR_UI_WAIT,16u,0u,
+    FX_ZR_UI_EV_GROUP,FX_ZR_UI_EV_SET,0x200000u,0u};
