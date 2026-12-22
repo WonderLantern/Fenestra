@@ -611,10 +611,14 @@ static uint32_t about_reader_opened(Page *);
 static uint32_t about_reader_closed(Page *);
 static uint32_t about_reader_prev(void *);
 static uint32_t about_reader_next(void *);
+static FxAboutState *about_register(State *s,FxAboutState *ab) {
+    if(!s || !ab)return 0;
+    return fx_native_text_regions_add(&s->text_regions,&s->about_text_region,ab,sizeof(*ab))==FX_OK?ab:0;
+}
 static FxAboutState *about_ensure(State *s) {
     if(!s)return 0;
     FxAboutState *ab=atomic_load_explicit(&s->about,memory_order_acquire);
-    if(ab)return ab;
+    if(ab)return about_register(s,ab);
     ab=ui_allocate((uint32_t)sizeof(*ab));if(!ab)return 0;
     memset(ab,0,sizeof(*ab));
     static const FxNativeDialogStyle about_dialog={
@@ -633,10 +637,9 @@ static FxAboutState *about_ensure(State *s) {
     FxAboutState *zero=0;
     if(!atomic_compare_exchange_strong_explicit(&s->about,&zero,ab,memory_order_acq_rel,memory_order_acquire)) {
         map_release(0,ab);
-        return zero;
+        return about_register(s,zero);
     }
-    (void)fx_native_text_regions_add(&s->text_regions,&s->about_text_region,ab,sizeof(*ab));
-    return ab;
+    return about_register(s,ab);
 }
 static uint32_t about_select(uint32_t kind) {
     State *s=state();FxAboutState *ab=about_ensure(s);if(!ab)return 0u;
@@ -662,34 +665,29 @@ static uint32_t about_page_closed(Page *p) {
         fx_native_display_detach(&ab->display);
     return 1u;
 }
-static void about_reader_redraw(FxAboutState *ab,int restore_backdrop) {
-    void *mutex=(void *)(uintptr_t)FX_PORT_GUI_MUTEX;
-    FN(FX_PORT_GUI_LOCK_FN,void (*)(void *))(mutex);
-    if(FN(FX_PORT_GUI_CURRENT_PAGE,FxNativePage *(*)(void))()==&ab->reader.page) {
-        if(restore_backdrop)(void)fx_native_backdrop_restore(&ab->reader.page);
-        (void)page_opened(&ab->reader.page);
-        void *canvases[2]={(void *)ab->reader.page.surface,(void *)ab->reader.page.content};
-        for(uint32_t i=0u;i<2u;++i)if(canvases[i]) {
-            FN(FX_ZR_GUI_DIRTY_CANVAS,void (*)(void *,uint32_t))(canvases[i],1u);
-            (void)FN(FX_ZR_GUI_OBJ_DISPATCH,uint32_t (*)(void *,void *,void *))(canvases[i],0,0);
-        }
-        FN(FX_PORT_GUI_COMPOSITOR_SUBMIT,void (*)(void *,uint32_t,uint32_t))
-            ((void *)(uintptr_t)FX_PORT_GUI_COMPOSITOR_CTX,3u,7u);
-    }
-    FN(FX_PORT_GUI_UNLOCK_FN,void (*)(void *))(mutex);
+typedef struct { FxAboutState *ab; uint32_t option; } AboutReaderStep;
+static FxResult prepare_about_reader(void *ctx,void *page,uint32_t *changed) {
+    AboutReaderStep *step=ctx;FxAboutState *ab=step->ab;
+    if(!ab || page!=&ab->reader.page)return FX_EMPTY;
+    if(!ab->pending && !fx_about_reader_step(ab,step->option))return FX_EMPTY;
+    FxResult rr=fx_about_reader_refresh(ab,&ui_reader_profile);
+    if(rr==FX_BUSY || rr==FX_STATE)return rr;
+    (void)fx_native_title_prepare(&ui_title,&ab->reader.page);
+    *changed=3u;
+    return FX_OK;
 }
 static uint32_t about_reader_opened(Page *p) {
     State *s=state();FxAboutState *ab=s?atomic_load_explicit(&s->about,memory_order_acquire):0;
-    int ready=ab && atomic_load_explicit(&ab->initialized,memory_order_acquire);
-    int pre_refreshed=0;
-    if(ready) {
+    if(ab && atomic_load_explicit(&ab->initialized,memory_order_acquire)) {
         (void)fx_native_backdrop_open(&ab->reader.page);
-        if(ab->pending && fx_about_reader_refresh(ab,&ui_reader_profile)==FX_OK)pre_refreshed=1;
+        if(ab->pending) {
+            void *mutex=(void *)(uintptr_t)FX_PORT_GUI_MUTEX;
+            FN(FX_PORT_GUI_LOCK_FN,void (*)(void *))(mutex);
+            (void)fx_about_reader_refresh(ab,&ui_reader_profile);
+            FN(FX_PORT_GUI_UNLOCK_FN,void (*)(void *))(mutex);
+        }
     }
-    uint32_t ret=page_opened(p);
-    if(ready && !pre_refreshed && ab->pending && fx_about_reader_refresh(ab,&ui_reader_profile)==FX_OK)
-        about_reader_redraw(ab,ab->reader.backdrop.image!=0u);
-    return ret;
+    return page_opened(p);
 }
 static uint32_t about_reader_closed(Page *p) {
     fx_native_backdrop_close((FxNativePage *)p);
@@ -698,9 +696,8 @@ static uint32_t about_reader_closed(Page *p) {
 static uint32_t about_reader_step(uint32_t option) {
     State *s=state();FxAboutState *ab=s?atomic_load_explicit(&s->about,memory_order_acquire):0;
     if(!ab || !atomic_load_explicit(&ab->initialized,memory_order_acquire))return 1u;
-    if(!ab->pending && !fx_about_reader_step(ab,option))return 1u;
-    (void)fx_about_reader_refresh(ab,&ui_reader_profile);
-    about_reader_redraw(ab,1);
+    AboutReaderStep step={ab,option};
+    (void)fx_c110_display_refresh_page(&step,prepare_about_reader,0);
     return 1u;
 }
 static uint32_t about_reader_prev(void *p){(void)p;return about_reader_step(0u);}
@@ -1326,7 +1323,7 @@ Page *fx_c110_menu_page(uint32_t group,uint32_t id) {
     if(group==2u && id>=PAGE_ID && id<FX_NATIVE_EXTENSION_PAGE_LIMIT && !custom)return 0;
     if(group==2u && custom && fx_native_apps_is_page(id))return (Page *)apps_page(custom,id);
     if(group==2u && custom && id==FX_NATIVE_ABOUT_PAGE){FxAboutState *ab=about_ensure(custom);return ab?(Page *)&ab->menu.page:0;}
-    if(group==2u && custom && id==FX_NATIVE_ABOUT_READER_PAGE){FxAboutState *ab=atomic_load_explicit(&custom->about,memory_order_acquire);return ab && ab->initialized?(Page *)&ab->reader.page:0;}
+    if(group==2u && custom && id==FX_NATIVE_ABOUT_READER_PAGE){FxAboutState *ab=atomic_load_explicit(&custom->about,memory_order_acquire);return ab && atomic_load_explicit(&ab->initialized,memory_order_acquire)?(Page *)&ab->reader.page:0;}
     if(group==2u && id>=FX_NATIVE_MANAGER_PAGE_BASE && id<FX_NATIVE_MANAGER_PAGE_BASE+FX_NATIVE_UI_PAGES) {
         FxNativeUi *u=module_ui(UINT32_MAX,0);return u?(Page *)fx_native_ui_page(u,id):0;
     }

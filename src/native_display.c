@@ -392,10 +392,12 @@ static uint32_t draw_body(void *object,void *progress) {
     d->error=0u;
     if(!d->scene->count) return 1u;
     bind(d);
-    /* The Nikon paint service also establishes the graphics-service target;
-     * GUI object binding alone only updates the GUI's selection metadata.
-     * Use a 1x1 touch instead of a full-screen fill because vgClear() below
-     * performs the real full-surface opaque or transparent clear (P0-06, P2-1). */
+    /* Full-surface draws use a 1x1 touch rectangle to ensure the native paint
+     * service selects the surface before vgClear() performs the actual clear.
+     * Transparent overlays with preserve_backdrop=1 skip both touch_rect and
+     * vgClear() so underlying pixels stay intact (relying on bind(d) and the
+     * host page's active graphics target; cache-hit target switching still
+     * requires hardware/QEMU confirmation). */
     uint32_t transparent=d->scene->commands[0].scale==FX_SCENE_CLEAR_TRANSPARENT;
     uint32_t preserve=transparent && atomic_load_explicit(&d->preserve_backdrop,memory_order_acquire);
     if(!preserve) {

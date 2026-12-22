@@ -57,7 +57,7 @@ typedef struct FxAboutState {
     uint32_t doc_kind, doc_bytes;
     uint32_t offset, next, history_len;
     uint32_t history[FX_ABOUT_HISTORY_MAX];
-    uint32_t pending, ready, measuring;
+    uint32_t pending, ready, measuring, retry;
     _Atomic uint32_t initialized;
 } FxAboutState;
 
@@ -192,6 +192,7 @@ static inline void fx_about_select_doc(FxAboutState *ab, uint32_t kind, const ch
     ab->history_len = 0u;
     ab->pending = 1u;
     ab->ready = 0u;
+    ab->retry = 0u;
     fx_about_format_document(kind, model, version, record_identity, ab->doc_buf, sizeof(ab->doc_buf), &ab->doc_bytes);
     uint32_t n = 0u;
     while (n < ab->doc_bytes && n < FX_TEXT_PAGE_UNITS - 1u) {
@@ -202,7 +203,9 @@ static inline void fx_about_select_doc(FxAboutState *ab, uint32_t kind, const ch
 }
 
 static inline int fx_about_reader_enabled(const FxAboutState *ab, uint32_t option) {
-    if (!ab || !ab->ready || ab->pending) return 0;
+    if (!ab) return 0;
+    if (ab->retry) return option == 1u;
+    if (!ab->ready || ab->pending) return 0;
     if (option == 0u) return ab->history_len > 0u;
     if (option == 1u) return ab->next < ab->doc_bytes && ab->history_len < FX_ABOUT_HISTORY_MAX;
     return 0;
@@ -238,7 +241,10 @@ static inline FxResult fx_about_reader_refresh(FxAboutState *ab, const FxNativeU
     FxNativePage *page = &ab->reader.page;
     void *object = 0;
     FxResult r = fx_native_title_object(&profile->title, page, &object);
-    if (r != FX_OK) return r;
+    if (r != FX_OK) {
+        if (r == FX_BUSY || r == FX_STATE) ab->retry = 1u;
+        return r;
+    }
     int16_t bounds[4] = {0, 0, 0, 0};
     if (fx_native_page_modal(page)) {
         memcpy(bounds, (const uint8_t *)object + 0xd0u, sizeof(bounds));
@@ -255,7 +261,10 @@ static inline FxResult fx_about_reader_refresh(FxAboutState *ab, const FxNativeU
                      fx_about_measure_cb, &m);
     ab->measuring = 0u;
     (void)((uint32_t (*)(void *))(uintptr_t)profile->title.release_text)(object);
-    if (r == FX_BUSY) return r;
+    if (r == FX_BUSY) {
+        ab->retry = 1u;
+        return r;
+    }
     if (r == FX_OK) {
         if (ab->pending == 2u && ab->history_len < FX_ABOUT_HISTORY_MAX) {
             ab->history[ab->history_len++] = ab->offset;
@@ -268,6 +277,7 @@ static inline FxResult fx_about_reader_refresh(FxAboutState *ab, const FxNativeU
     }
     ab->pending = 0u;
     ab->ready = 1u;
+    ab->retry = 0u;
     return r;
 }
 

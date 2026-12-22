@@ -447,6 +447,21 @@ static void m_vg_draw_img(uint32_t h) { (void)h; ++g_vg_draw_img_calls; }
 static void *m_cur_page(void) { return g_cur_page; }
 static void m_rgba_float(uint32_t rgba, void *out) { (void)rgba; memset(out, 0, 16u); }
 static uint32_t stub_dummy(void *p) { (void)p; return 1u; }
+static void *stub_find_row_keep(uint32_t id, void *parent) {
+    (void)parent;
+    uint32_t *w = (uint32_t *)(void *)g_modal_obj;
+    w[0] = id; w[2] = 4007u; w[3] = 2u;
+    uintptr_t dtor = (uintptr_t)stub_dummy;
+    memcpy(g_modal_obj + 0x58u, &dtor, sizeof(dtor));
+    int16_t b[4] = {0, 0, 300, 120};
+    memcpy(g_modal_obj + 0xd0, b, sizeof(b));
+    return g_modal_obj;
+}
+static int g_observed_shade = -1;
+static uint32_t m_device(uint32_t x) { (void)x; return 0u; }
+static void m_rect(uint32_t a, uint32_t b, uint32_t c, void *o) { (void)a;(void)b;(void)c; memset(o, 0, 8u); }
+static uint32_t m_empty(const void *r) { (void)r; return 1u; }
+static uint32_t m_dispatch_shade(void *o, void *a, void *b) { (void)o;(void)a;(void)b; g_observed_shade = g_modal_obj[0xceu]; return 1u; }
 static uint32_t stub_release_text(void *o) { (void)o; return 1u; }
 static uint32_t stub_measure(void *o, int16_t sz[2]) {
     (void)o;
@@ -565,17 +580,29 @@ int main(void) {
     assert(g_remove_calls == 1);
     assert(g_touch_calls == 0);
 
-    /* Reader FX_BUSY keeps pending=1 and disables Prev/Next until retry succeeds (H1c) */
+    /* Reader FX_BUSY sets retry=1 and keeps Next/Retry enabled until retry succeeds (H1c/F2) */
     fx_about_select_doc(ab, FX_ABOUT_DOC_LICENSE, "Nikon ZR", "2.00", 200u);
     ab->reader.page.surface = (uintptr_t)g_surface;
     g_cur_page = &ab->reader.page;
     g_measure_busy = 1;
     assert(fx_about_reader_refresh(ab, &rprof) == FX_BUSY);
-    assert(ab->pending == 1u && ab->ready == 0u);
-    assert(fx_about_reader_enabled(ab, 0u) == 0 && fx_about_reader_enabled(ab, 1u) == 0);
+    assert(ab->pending == 1u && ab->ready == 0u && ab->retry == 1u);
+    assert(fx_about_reader_enabled(ab, 0u) == 0 && fx_about_reader_enabled(ab, 1u) == 1);
     g_measure_busy = 0;
     assert(fx_about_reader_refresh(ab, &rprof) == FX_OK);
-    assert(ab->pending == 0u && ab->ready == 1u);
+    assert(ab->pending == 0u && ab->ready == 1u && ab->retry == 0u);
+
+    /* fx_native_menu_draw() with backdrop.image == 0 suppresses modal body +0xce shade alpha (F3) */
+    g_modal_obj[0xceu] = 0x80u;
+    g_observed_shade = -1;
+    ab->reader.backdrop.image = 0u;
+    FxNativeMenuDrawProfile draw_prof = {
+        (uintptr_t)stub_mark_dirty, (uintptr_t)m_dispatch_shade,
+        (uintptr_t)m_device, (uintptr_t)m_rect, (uintptr_t)m_empty,
+        (uintptr_t)stub_find_row_keep, 0x4fc0u, (uintptr_t)fx_native_backdrop_restore
+    };
+    assert(fx_native_menu_draw(&draw_prof, &ab->reader.page) == FX_OK);
+    assert(g_observed_shade == 0 && g_modal_obj[0xceu] == 0x80u); /* suppressed during draw, restored after */
 
     free(ab);
     puts("DISPLAY_PRESERVE_AND_BUSY_OK");
@@ -760,8 +787,8 @@ int main(void) {
             self.assertEqual((t1 - t0) // 4 - 1, platform_profiles.PROFILES["zr-c200"]["port"]["STOCK_TEXT_COUNT"])
             tbl = 0x43e42ca0
             pairs = {}
-            for i in range(40):
-                ev, cb = struct.unpack_from("<QQ", buf, tbl + i * 16 - base)
+            for i in range(20):
+                ev, cb, _cond, _nxt = struct.unpack_from("<QQQQ", buf, tbl + i * 32 - base)
                 if ev == 0x3fe:
                     break
                 if ev:
@@ -770,6 +797,7 @@ int main(void) {
             self.assertEqual(pairs[spec["EV_2E2"]], spec["ED_CB_2E2"])
             self.assertEqual(pairs[spec["EV_334"]], spec["ED_CB_334"])
             self.assertEqual(pairs[spec["EV_336"]], spec["ED_CB_336"])
+            print("ZR200_ROM_VERIFIED=1")
 
     def test_dist_and_sdk_license_files_and_targets(self):
         from unittest import mock
@@ -842,25 +870,229 @@ int main(void) {
                 self.assertEqual((dist_dir / name).read_bytes(), (ROOT / name).read_bytes())
 
     def test_z9_z63_menu_source_wiring_sanity(self):
-        # Quick static check that z9/z63/zr all wire About, text_regions, build-before-CAS, and single-open.
+        # Quick static check that z9/z63/zr all wire About, text_regions, build-before-CAS,
+        # non-reentrant refresh/draw (F1/F2/F3), and single-open.
         for rel in ("src/platform/zr_c110/menu.c", "src/platform/z9_c532/menu.c", "src/platform/z63_c201/menu.c"):
             txt = (ROOT / rel).read_text(encoding="utf-8")
             self.assertIn("FX_NATIVE_ABOUT_PAGE", txt)
             self.assertIn("FX_NATIVE_ABOUT_READER_PAGE", txt)
             self.assertIn("fx_about_build_pages", txt)
             self.assertIn("fx_about_menu_text", txt)
-            self.assertIn("about_text_region", txt)
+            self.assertIn("about_register", txt)
             self.assertIn("fx_native_backdrop_open(&ab->reader.page)", txt)
             self.assertIn("fx_native_backdrop_close(", txt)
-            self.assertIn("fx_native_backdrop_restore(&ab->reader.page)", txt)
+            if "z9_c532" in rel or "z63_c201" in rel:
+                self.assertIn("fx_native_backdrop_restore", txt)
+            self.assertIn("fx_native_title_prepare(&ui_title,&ab->reader.page)", txt)
+            self.assertNotIn("about_reader_redraw", txt)
+            import re
+            self.assertIsNone(re.search(r"(?<!&)ab->initialized\b", txt), f"non-atomic ab->initialized read in {rel}")
             self.assertLess(txt.index("fx_about_build_pages("), txt.index("atomic_compare_exchange_strong_explicit(&s->about"))
-        self.assertIn("FX_ZR_GUI_DIRTY_CANVAS", (ROOT / "src/platform/zr_c110/menu.c").read_text(encoding="utf-8"))
-        self.assertNotIn("FX_PORT_GUI_MARK_DIRTY,void (*)(void *,uint32_t))(canvases[i]", (ROOT / "src/platform/zr_c110/menu.c").read_text(encoding="utf-8"))
+        zr_txt = (ROOT / "src/platform/zr_c110/menu.c").read_text(encoding="utf-8")
+        self.assertIn("fx_c110_display_refresh_page(&step,prepare_about_reader,0)", zr_txt)
+        zr_disp = (ROOT / "src/platform/zr_c110/display.c").read_text(encoding="utf-8")
+        self.assertIn("FX_ZR_GUI_DIRTY_CANVAS", zr_disp)
+        self.assertIn("fx_native_backdrop_restore", zr_disp)
         for rel in ("src/platform/z9_c532/menu.c", "src/platform/z63_c201/menu.c", "src/platform/zr_c110/services.c"):
             txt = (ROOT / rel).read_text(encoding="utf-8")
             self.assertIn("FX_DISCOVER_ENUMERATE_ONLY", txt)
         self.assertIn("single_open_preflight", (ROOT / "src/platform/zr_c110/demo_worker.c").read_text(encoding="utf-8"))
         self.assertIn("single_open_read", (ROOT / "src/platform/zr_c110/demo_worker.c").read_text(encoding="utf-8"))
+
+    def test_zr_about_reader_nonrecursive_lock(self):
+        # Compile real src/platform/zr_c110/display.c + src/native_menu.c with a strictly
+        # non-recursive GUI_MUTEX mock to verify F1 (zero re-entrant lock) and F3 (shade suppression).
+        with tempfile.TemporaryDirectory(prefix="fx_zr_lock_inc_", dir=str(default_tmp_root())) as inc_td:
+            inc_dir = Path(inc_td)
+            (inc_dir / "platform_port_profile.h").write_text(
+                "#pragma once\n#include <stdint.h>\n"
+                "extern void test_gui_lock(void *);\nextern void test_gui_unlock(void *);\n"
+                "extern void *test_cur_page(void);\nextern void *test_find_row(uint32_t, void *);\n"
+                "extern void *test_row_child(void *, uint32_t);\nextern void test_mark_dirty(void *, uint32_t);\n"
+                "extern uint32_t test_dummy_u32(void *, void *, void *);\n"
+                "extern void test_submit(void *, uint32_t, uint32_t);\n"
+                "extern int g_test_gui_mutex;\n"
+                "#define FX_PORT_DDR_MIN UINT64_C(0)\n"
+                "#define FX_PORT_DDR_MAX UINT64_C(0x7fffffffffff)\n"
+                "#define FX_PORT_GUI_MUTEX ((uintptr_t)&g_test_gui_mutex)\n"
+                "#define FX_PORT_GUI_LOCK_FN ((uintptr_t)test_gui_lock)\n"
+                "#define FX_PORT_GUI_UNLOCK_FN ((uintptr_t)test_gui_unlock)\n"
+                "#define FX_PORT_GUI_CURRENT_PAGE ((uintptr_t)test_cur_page)\n"
+                "#define FX_PORT_GUI_FIND_ROW ((uintptr_t)test_find_row)\n"
+                "#define FX_PORT_GUI_ROW_CHILD ((uintptr_t)test_row_child)\n"
+                "#define FX_PORT_GUI_MARK_DIRTY ((uintptr_t)test_mark_dirty)\n"
+                "#define FX_PORT_GUI_COMPOSITOR_SUBMIT ((uintptr_t)test_submit)\n"
+                "#define FX_PORT_GUI_COMPOSITOR_CTX ((uintptr_t)&g_test_gui_mutex)\n"
+                "#define FX_PORT_GUI_VALUE_CHILD_ID 0x4fb1u\n"
+                "#define FX_PORT_GUI_ROW_STRIDE 0x148u\n"
+                "#define FX_PORT_GUI_VALUE_STRIDE 0x120u\n",
+                encoding="ascii", newline="\n",
+            )
+            (inc_dir / "zr_target_addrs.h").write_text(
+                "#pragma once\n#include <stdint.h>\n"
+                "#define FX_ZR_U64(x) ((uint64_t)(x))\n"
+                "extern void test_mark_dirty(void *, uint32_t);\n"
+                "extern uint32_t test_obj_dispatch(void *, void *, void *);\n"
+                "extern uint32_t test_list_count(void *);\n"
+                "extern void *test_list_begin(void *);\n"
+                "extern void *test_list_next(void *, void **);\n"
+                "extern uint32_t test_rel_cache(void *);\n"
+                "extern void test_void1(void *);\n"
+                "extern void test_void2(void *, uint32_t);\n"
+                "extern uint32_t test_measure(void *, int16_t *);\n"
+                "extern void test_bounds(void *, int16_t *);\n"
+                "extern uint32_t test_device(uint32_t);\n"
+                "extern void test_rect(uint32_t, uint32_t, uint32_t, void *);\n"
+                "extern uint32_t test_empty(const void *);\n"
+                "#define FX_ZR_GUI_MARK_DIRTY ((uintptr_t)test_mark_dirty)\n"
+                "#define FX_ZR_GUI_DIRTY_CANVAS ((uintptr_t)test_mark_dirty)\n"
+                "#define FX_ZR_GUI_OBJ_DISPATCH ((uintptr_t)test_obj_dispatch)\n"
+                "#define FX_ZR_GUI_DRAW_BODY ((uintptr_t)1u)\n"
+                "#define FX_ZR_GUI_COMPOUND_DRAW ((uintptr_t)2u)\n"
+                "#define FX_ZR_GUI_COMPOUND2_DRAW ((uintptr_t)3u)\n"
+                "#define FX_ZR_GUI_ROW_DRAW ((uintptr_t)test_void1)\n"
+                "#define FX_ZR_GUI_LIST_COUNT ((uintptr_t)test_list_count)\n"
+                "#define FX_ZR_GUI_LIST_BEGIN ((uintptr_t)test_list_begin)\n"
+                "#define FX_ZR_GUI_LIST_NEXT ((uintptr_t)test_list_next)\n"
+                "#define FX_ZR_GUI_LIST_ADD ((uintptr_t)test_empty)\n"
+                "#define FX_ZR_GUI_OBJ_DISABLED ((uintptr_t)test_void2)\n"
+                "#define FX_ZR_GUI_OBJ_CONTENT ((uintptr_t)test_void2)\n"
+                "#define FX_ZR_GUI_TEXT_CACHE_REL ((uintptr_t)test_rel_cache)\n"
+                "#define FX_ZR_GUI_TEXT_ALIGN ((uintptr_t)test_void2)\n"
+                "#define FX_ZR_GUI_TEXT_MEASURE ((uintptr_t)test_measure)\n"
+                "#define FX_ZR_GUI_BOUNDS_GET ((uintptr_t)test_bounds)\n"
+                "#define FX_ZR_GUI_GLOBAL_TARGET ((uintptr_t)test_device)\n"
+                "#define FX_ZR_GUI_DRAW_REFRESH ((uintptr_t)test_rect)\n"
+                "#define FX_ZR_GUI_FIND_ROW ((uintptr_t)test_find_row)\n",
+                encoding="ascii", newline="\n",
+            )
+            disp_src = (ROOT / "src/platform/zr_c110/display.c").read_text(encoding="utf-8")
+            disp_file = inc_dir / "zr_display_host.c"
+            disp_file.write_text(disp_src, encoding="utf-8", newline="\n")
+            harness = r"""
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "fenestra_c110_display.h"
+#include "fenestra_native_menu.h"
+#include "fenestra_native_display.h"
+#include "fenestra_native_ui_callbacks.h"
+#include "fenestra_native_text.h"
+
+int g_test_gui_mutex = 0;
+static int g_locked = 0;
+static int g_max_depth = 0;
+static int g_submit_calls = 0;
+static int g_dispatch_calls = 0;
+static int g_observed_shade = -1;
+static _Alignas(8) uint8_t g_surface[0x140];
+static _Alignas(8) uint8_t g_modal[0x100];
+static _Alignas(8) uint8_t g_row[0x160];
+static FxNativeDescriptor g_desc;
+static FxNativeRow g_rows[2];
+static FxNativePage g_page;
+
+void test_gui_lock(void *m) {
+    (void)m;
+    assert(g_locked == 0); /* Strictly non-recursive: self-deadlock fails immediately! */
+    g_locked = 1;
+    g_max_depth = 1;
+}
+void test_gui_unlock(void *m) {
+    (void)m;
+    assert(g_locked == 1);
+    g_locked = 0;
+}
+void *test_cur_page(void) { return &g_page; }
+void test_void1(void *p) { (void)p; }
+void test_void2(void *p, uint32_t v) { (void)p; (void)v; }
+void *test_find_row(uint32_t id, void *p) {
+    (void)p;
+    if (id == 0x4fb7u) return g_modal;
+    return g_row;
+}
+void *test_row_child(void *r, uint32_t id) { (void)r; (void)id; return NULL; }
+void test_mark_dirty(void *o, uint32_t f) { (void)o; (void)f; }
+uint32_t test_obj_dispatch(void *o, void *a, void *b) {
+    (void)o; (void)a; (void)b;
+    assert(g_locked == 1);
+    g_observed_shade = g_modal[0xceu];
+    ++g_dispatch_calls;
+    return 1u;
+}
+uint32_t test_list_count(void *l) { (void)l; return 0u; }
+void *test_list_begin(void *l) { (void)l; return NULL; }
+void *test_list_next(void *l, void **c) { (void)l; (void)c; return NULL; }
+uint32_t test_rel_cache(void *o) { (void)o; return 1u; }
+uint32_t test_measure(void *o, int16_t *s) { (void)o; s[0] = 10; s[1] = 10; return 1u; }
+void test_bounds(void *o, int16_t *b) { (void)o; b[0] = 0; b[1] = 0; b[2] = 100; b[3] = 20; }
+uint32_t test_device(uint32_t x) { (void)x; return 0u; }
+void test_rect(uint32_t a, uint32_t b, uint32_t c, void *o) { (void)a;(void)b;(void)c; memset(o, 0, 8u); }
+uint32_t test_empty(const void *r) { (void)r; return 1u; }
+void test_submit(void *c, uint32_t a, uint32_t b) { (void)c; (void)a; (void)b; assert(g_locked == 1); ++g_submit_calls; }
+
+int fx_c110_menu_ui_ready(void) { return 1; }
+uint32_t fx_c110_menu_row_state(uint32_t row_id, int *enabled) { (void)row_id; *enabled = 1; return 0u; }
+FxNativeUi *fx_native_ui_find_page(uint32_t id) { (void)id; return NULL; }
+uint32_t fx_native_ui_value(FxNativeUi *u, uint32_t r, int *en) { (void)u;(void)r; *en = 1; return 0u; }
+FxResult fx_native_text_prepare(const FxNativeTextProfile *p, FxNativePage *pg, uint32_t r, uint32_t l, uint32_t v, int en, FxNativeUi *u) {
+    (void)p;(void)pg;(void)r;(void)l;(void)v;(void)en;(void)u; assert(g_locked == 1); return FX_OK;
+}
+FxResult fx_native_backdrop_restore(const FxNativePage *p) { (void)p; return FX_EMPTY; }
+FxResult fx_native_menu_restore(const FxNativePage *p) { (void)p; return FX_EMPTY; }
+FxResult fx_native_row_reflow(const FxNativeLayoutProfile *p, FxNativePage *pg) { (void)p;(void)pg; return FX_OK; }
+FxNativeView fx_native_current_view(void) { return (FxNativeView){0}; }
+FxResult fx_native_display_attach_global(FxNativeDisplay *d, const FxDemoScene *s) { (void)d;(void)s; return FX_CAPABILITY; }
+FxResult fx_native_display_attach(FxNativeDisplay *d, void *p, const FxDemoScene *s) { (void)d;(void)p;(void)s; return FX_CAPABILITY; }
+FxResult fx_native_display_present(FxNativeDisplay *d, const FxDemoScene *s) { (void)d;(void)s; return FX_CAPABILITY; }
+void fx_native_display_detach(FxNativeDisplay *d) { (void)d; }
+void *fx_native_display_current_page(uint32_t id) { (void)id; return NULL; }
+
+static FxResult prep_busy(void *ctx, void *pg, uint32_t *chg) {
+    (void)ctx; (void)pg; (void)chg;
+    assert(g_locked == 1);
+    return FX_BUSY;
+}
+static FxResult prep_ok(void *ctx, void *pg, uint32_t *chg) {
+    (void)ctx; (void)pg;
+    assert(g_locked == 1);
+    *chg = 3u;
+    return FX_OK;
+}
+
+int main(void) {
+    uintptr_t row_cb = (uintptr_t)test_void1;
+    memcpy(g_row + 0x48u, &row_cb, sizeof(row_cb));
+    ((uint32_t *)(void *)g_row)[2] = 3900u;
+    ((uint32_t *)(void *)g_row)[3] = 2u;
+    g_rows[0].word[0] = 3900u; g_rows[0].word[6] = 0x7fe6u;
+    g_rows[1].word[0] = 3900u; g_rows[1].word[6] = 0x7fe7u;
+    g_desc = (FxNativeDescriptor){0x80000008u, 0u, 0u, (uintptr_t)g_rows, 0u, 2u, {0}};
+    g_page.identity = (0x7003u << 16) | 2u;
+    g_page.surface = (uintptr_t)g_surface;
+    g_page.descriptor = (uintptr_t)&g_desc;
+    g_modal[0xceu] = 0x80u;
+
+    /* 1. FX_BUSY leaves modal untouched (no redraw, no button lockout), single lock */
+    assert(fx_c110_display_refresh_page(NULL, prep_busy, NULL) == FX_BUSY);
+    assert(g_locked == 0 && g_dispatch_calls == 0 && g_submit_calls == 0);
+
+    /* 2. FX_OK updates rows, suppresses shade alpha +0xce when backdrop empty, single non-recursive lock */
+            assert(fx_c110_display_refresh_page(NULL, prep_ok, NULL) == FX_OK);
+    assert(g_locked == 0 && g_max_depth == 1 && g_dispatch_calls >= 1 && g_submit_calls == 1);
+    assert(g_observed_shade == 0 && g_modal[0xceu] == 0x80u);
+    puts("ZR_NONREC_LOCK_OK");
+    return 0;
+}
+"""
+            run = _run_c_harness(
+                "zr_nonrec_lock",
+                harness,
+                ["src/native_menu.c", "src/memory.c"],
+                extra_flags=[str(disp_file), "-I", str(inc_dir)],
+            )
+            self.assertIn("ZR_NONREC_LOCK_OK", run.stdout)
 
 
 if __name__ == "__main__":
