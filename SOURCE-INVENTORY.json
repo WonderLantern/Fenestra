@@ -489,8 +489,8 @@
     },
     {
       "path": "include/fenestra_about.h",
-      "bytes": 15979,
-      "sha256": "226d6764e3dca0007c3cfac425bba24d8e0eb38cb4708ced10bcb287fa7b1989"
+      "bytes": 16876,
+      "sha256": "ae8f28c1605fedf77f70a79c16f1c4f56ec751ed33e9d9c2510759d2fa6bd42b"
     },
     {
       "path": "include/fenestra_accounting.h",
@@ -1704,8 +1704,8 @@
     },
     {
       "path": "src/platform/z63_c201/menu.c",
-      "bytes": 96623,
-      "sha256": "de8f317a8570363dc6c8b54ec271130bc2c4a0f993a02360677e67e0c632f0a6"
+      "bytes": 96550,
+      "sha256": "520d5be81ed6ef427850e8a679d930b7ef6f5d055d1e52ffb728e8494b1460e9"
     },
     {
       "path": "src/platform/z63_c201/menu_data.h",
@@ -1854,8 +1854,8 @@
     },
     {
       "path": "src/platform/z9_c532/menu.c",
-      "bytes": 96402,
-      "sha256": "d6bc9e0261a7ce82def58ab2b4ffc054e8c7b7566fcfc5bc3dda1adb78a0f9ef"
+      "bytes": 96329,
+      "sha256": "074feb7a5f7a8d852ec15ba59f39d61eac197d4ee5faba1792d0065339f83fba"
     },
     {
       "path": "src/platform/z9_c532/menu_data.h",
@@ -2039,8 +2039,8 @@
     },
     {
       "path": "src/platform/zr_c110/menu.c",
-      "bytes": 88584,
-      "sha256": "ec051d9fc2b898ecf574c8edbd3d02138f3b41e137b7c4dac513db7069660309"
+      "bytes": 88492,
+      "sha256": "1c1c9c7e28457b549380bd08eb91f880244a2c4191e632c2f2964765240a561e"
     },
     {
       "path": "src/platform/zr_c110/observation.c",
@@ -2529,8 +2529,8 @@
     },
     {
       "path": "tests/test_r17_perf_and_about.py",
-      "bytes": 53840,
-      "sha256": "ee9e2de572d3aa07d008979b7484cd3b75c8f1fe3c9559ca697e78c769c0d67b"
+      "bytes": 59046,
+      "sha256": "f5e6c40c77a1f1f01174db6e0daf29beb09df96f1330c3b1b8d6faaa8c656ae3"
     },
     {
       "path": "tests/test_r8_ecosystem.py",
