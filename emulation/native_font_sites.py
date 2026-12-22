@@ -20,6 +20,12 @@ PROFILES = {
         line_probe=0x402ed94c,measure=0x4088f2a0,set_layout=0x4088ea2c,
         enter=[0x402ecc3c, 0x402ecf88, 0x402ed0a0, 0x402edf50, 0x402ee098,
                0x402ee1f4, 0x402ee3ac, 0x402ee5f8, 0x402ee6b4]),
+    'z9-c533': dict(
+        sha256='21ee53fe528b05099719723396134c8adf76a4491c33de61cc89c0ce4a872010',
+        prefix='fx_z9_font_', lock=0x402e4364, unlock=0x402e4378,
+        line_probe=0x402ed94c,measure=0x4088f2a0,set_layout=0x4088ea2c,
+        enter=[0x402ecc3c, 0x402ecf88, 0x402ed0a0, 0x402edf50, 0x402ee098,
+               0x402ee1f4, 0x402ee3ac, 0x402ee5f8, 0x402ee6b4]),
     'z63-c201': dict(
         sha256='d78e4d0358f550d9f3a3a9da3a8beee314a3b90de8bcc13117e029f7821cf252',
         prefix='fx_z63_font_', lock=0x402ee264, unlock=0x402ee278,
