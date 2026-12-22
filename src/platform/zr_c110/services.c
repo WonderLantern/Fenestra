@@ -164,7 +164,7 @@ FxResult fx_c110_modules_read(FxModuleInventory *out,uint8_t *scratch,uint32_t c
     shared=fx_native_shared_accounts();
 #endif
     return fx_modules_discover_accounted_ex(&io,firmware,FX_SDK_CAPS,scratch,capacity,out,(FxIndexMemory){0,index_allocate,index_release},
-        fx_account_observer(fx_shared_account_row(shared,"module.indexes")),fx_account_observer(fx_shared_account_row(shared,"module.inspect")),FX_DISCOVER_PREFLIGHT);
+        fx_account_observer(fx_shared_account_row(shared,"module.indexes")),fx_account_observer(fx_shared_account_row(shared,"module.inspect")),FX_DISCOVER_ENUMERATE_ONLY);
 }
 static int file_name(const FxC110Services *s,const uint8_t *data,char file[FX_MODULE_FILE_BYTES]) {
     memset(file,0,FX_MODULE_FILE_BYTES);memcpy(file,data,32u);
