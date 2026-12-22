@@ -202,7 +202,8 @@
 #define FX_ZR_DIALOG_ROWS 0x43d3075c
 #define FX_ZR_PAGE_EVENT_CB2 0x403be9b4
 
-/* UI event IDs (shifted +1 on ZR C2.00; 0x334/0x336 editor events verified per-ROM) */
+/* UI event IDs (shifted +1 on ZR C2.00; EV_334/EV_336 and ED_CB_334/ED_CB_336
+ * map to each ROM's exact editor event table entries: 0x334/0x336 on C1.10, 0x335/0x337 on C2.00). */
 #define FX_ZR_EV_2B4 0x2b4
 #define FX_ZR_EV_2B5 0x2b5
 #define FX_ZR_EV_2B6 0x2b6
