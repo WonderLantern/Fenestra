@@ -29,6 +29,33 @@ CAPTURE_HOOKS={a:'fx_c110_capture_'+n for a,n in (
     (0x403fa808,'lookup'),(0x4109079c,'initialize'),(0x410908e0,'restart'),
     (0x41090a24,'build'),(0x41091c04,'job'),(0x412d2608,'properties'),(0x412d22ac,'property'))}
 OFFICIAL_EG_SHA='606d6116dc8e1560fb1608743a18840e0f7ab2617d11bcf02af025405aca1542'
+TARGET_CONFIGS={
+    'zr-c110':dict(
+        version='C 1.10',sha=OFFICIAL_EG_SHA,bytes=88157349,
+        hooks=HOOKS,ptp_hooks=PTP_HOOKS,ptp_info_hooks=PTP_INFO_HOOKS,
+        startup_hooks=STARTUP_HOOKS,rtos_hooks=RTOS_HOOKS,navigation_hooks=NAVIGATION_HOOKS,
+        ui_dispatch_hooks=UI_DISPATCH_HOOKS,font_scope_hooks=FONT_SCOPE_HOOKS,
+        font_line_probe=(0x402f9f00,'fx_c110_font_line_metrics'),
+    ),
+    'zr-c200':dict(
+        version='C 2.00',sha='3816aedfb282d43a789621a7ace741ef3c2696ea318c35a29f2fdac214682978',bytes=89067221,
+        hooks={0x403e8a24:'fx_c110_menu_page',0x4033a7a0:'fx_c110_menu_text',0x401a0000:'emulator_reserved_menu_rom'},
+        ptp_hooks={0x4083a960:'fx_c110_ptp_lookup',0x40839390:'fx_c110_ptp_session'},
+        ptp_info_hooks={0x40363a68:'fx_c110_ptp_operations'},
+        startup_hooks={0x40f777fc:'fx_c110_system_dispatch'},
+        rtos_hooks={0x40e05710:'fx_c110_rtos_printf'},
+        navigation_hooks={0x403bbd20:'fx_c110_menu_navigate'},
+        ui_dispatch_hooks={a:'fx_native_ui_'+kind+'_native' for a,kind in (
+            (0x4040fcf8,'wait'),(0x4040fd4c,'poll'),(0x40413174,'wait'),(0x404131bc,'poll'),
+            (0x40528d34,'wait'),(0x40528d74,'poll'),(0x4064b094,'wait'),(0x4064b154,'poll'),
+            (0x4064d5d4,'wait'),(0x4064d62c,'poll'))},
+        font_scope_hooks={a+d:'fx_c110_font_'+n for a in
+            (0x402f92e0,0x402f962c,0x402f9744,0x402fa5f4,0x402fa73c,
+             0x402fa898,0x402faa50,0x402fac9c,0x402fad58)
+            for d,n in ((0,'enter'),(28,'leave'))},
+        font_line_probe=(0x402f9ff0,'fx_c110_font_line_metrics'),
+    ),
+}
 CAPTURE_METADATA_HOOKS={0x407063a0:'fx_c110_capture_movie_metadata'}
 CAPTURE_QUICK_HOOKS={a:'fx_c110_capture_'+n for a,n in (
     (0x4050d200,'quick_template'),(0x404e769c,'quick_control'),(0x404f79dc,'quick_initialize'),
@@ -71,8 +98,11 @@ def verify(payload,manifest_path):
     if ui_dispatch not in (0,1):raise ValueError('unknown native UI dispatch version')
     font_scope=manifest.get('font_scope_hook_version',0)
     if font_scope not in (0,1,2):raise ValueError('unknown native font scope version')
-    font_hooks=dict(FONT_SCOPE_HOOKS) if font_scope else {}
-    if font_scope>=2:font_hooks[0x402f9f00]='fx_c110_font_line_metrics'
+    target=manifest.get('target','zr-c110')
+    if target not in TARGET_CONFIGS:raise ValueError('unknown ZR menu image target')
+    cfg=TARGET_CONFIGS[target]
+    font_hooks=dict(cfg['font_scope_hooks']) if font_scope else {}
+    if font_scope>=2:font_hooks[cfg['font_line_probe'][0]]=cfg['font_line_probe'][1]
     capture=manifest.get('capture_hook_version',0)
     limit=reservation(manifest)
     event=manifest.get('event_trace_hook_version',0)
@@ -90,24 +120,28 @@ def verify(payload,manifest_path):
     if capture not in (0,1,2,3):raise ValueError('unknown capture hook version')
     if capture and manifest.get('qemu_test_only') is not True and manifest.get('capture_runtime_build')!='native-c110-v1':
         raise ValueError('capture runtime is not qualified for release')
-    hooks={**HOOKS,**(PTP_HOOKS if version else {}),**(STARTUP_HOOKS if startup else {}),
-           **(PTP_INFO_HOOKS if version>=2 else {}),
-           **(RTOS_HOOKS if rtos else {}),**(NAVIGATION_HOOKS if navigation else {}),**(CAPTURE_HOOKS if capture else {}),
+    if target!='zr-c110' and (capture or event or manifest.get('sensor_trace_hook_version')):
+        raise ValueError('capture/trace hooks are only defined for zr-c110')
+    hooks={**cfg['hooks'],**(cfg['ptp_hooks'] if version else {}),**(cfg['startup_hooks'] if startup else {}),
+           **(cfg['ptp_info_hooks'] if version>=2 else {}),
+           **(cfg['rtos_hooks'] if rtos else {}),**(cfg['navigation_hooks'] if navigation else {}),**(CAPTURE_HOOKS if capture else {}),
            **(CAPTURE_METADATA_HOOKS if capture>=2 else {}),
            **(CAPTURE_QUICK_HOOKS if capture>=3 else {}),
            **(SENSOR_TRACE_HOOKS if manifest.get('sensor_trace_hook_version') else {}),
-           **(UI_DISPATCH_HOOKS if ui_dispatch else {}),**font_hooks,**event_hooks}
+           **(cfg['ui_dispatch_hooks'] if ui_dispatch else {}),**font_hooks,**event_hooks}
     kind=manifest.get('source_kind','analysis-capture')
     if kind not in ('analysis-capture','official-c110-eg'):raise ValueError('unknown C1.10 program source kind')
-    source_sha=OFFICIAL_EG_SHA if kind=='official-c110-eg' else SOURCE_SHA
-    source_bytes=88157349 if kind=='official-c110-eg' else 88157336
-    if (manifest.get("target_version")!="C 1.10" or manifest.get("flashable") is not False or
+    if target!='zr-c110' and kind!='official-c110-eg':raise ValueError('only official EG images supported for '+target)
+    source_sha=cfg['sha'] if kind=='official-c110-eg' else SOURCE_SHA
+    source_bytes=cfg['bytes'] if kind=='official-c110-eg' else 88157336
+    if (manifest.get("target_version")!=cfg['version'] or manifest.get("flashable") is not False or
         manifest.get("base_sha256")!=source_sha or manifest.get("original_bytes")!=source_bytes or
         manifest.get("code_address")!="0x401a0000" or
         not 0<manifest.get("code_bytes",0)<=limit or
         len(payload)!=source_bytes or
         hashlib.sha256(payload).hexdigest()!=manifest.get("sha256")):
         raise ValueError("fixed native menu experiment pin differs")
+    narrow_set=set(SENSOR_TRACE_HOOKS)|set(event_hooks)|set(cfg['ui_dispatch_hooks'])|set(font_hooks)
     restored=bytearray(payload);seen=set()
     for change in manifest["changes"]:
         address=int(change["address"],16)
@@ -117,7 +151,7 @@ def verify(payload,manifest_path):
         before,after=bytes.fromhex(change["before"]),bytes.fromhex(change["after"])
         count=len(before)
         if ((address==0x401a0000 and (count!=manifest['code_bytes'] or any(before))) or
-            (address!=0x401a0000 and count!=(4 if address in SENSOR_TRACE_HOOKS or address in event_hooks or address in UI_DISPATCH_HOOKS or address in font_hooks else 16)) or len(after)!=count or payload[at:at+count]!=after):
+            (address!=0x401a0000 and count!=(4 if address in narrow_set else 16)) or len(after)!=count or payload[at:at+count]!=after):
             raise ValueError("menu build patch bytes differ")
         if address in UI_DISPATCH_HOOKS or address in font_hooks:
             target=int(manifest['symbols'][{**UI_DISPATCH_HOOKS,**font_hooks}[address]],16)

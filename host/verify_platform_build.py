@@ -70,9 +70,9 @@ def main():
         if report.get('source_kind')=='official-c110-eg':
             from native_binding_check import binding_evidence,verify_binding_windows
             if (build/'candidate.json').is_file():
-                binding_evidence(report,json.loads((build/'candidate.json').read_text()),original,build_dir=build)
+                binding_evidence(report,json.loads((build/'candidate.json').read_text()),original,build_dir=build,target=a.target)
             else:
-                verify_binding_windows(report,original,build_dir=build)
+                verify_binding_windows(report,original,build_dir=build,target=a.target)
                 code=(build/desc['bin_file']).read_bytes()
                 if (len(code)!=report['code_bytes'] or
                     (build/desc['candidate_file']).read_bytes()[0x40000:0x40000+len(code)]!=code):
