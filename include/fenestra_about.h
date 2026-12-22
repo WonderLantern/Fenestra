@@ -6,6 +6,7 @@
 #include "fenestra_native_display.h"
 #include "fenestra_text_page.h"
 #include "fenestra_memory.h"
+#include <stdatomic.h>
 
 #define FX_ABOUT_VERSION_STRING "1.0.0"
 #define FX_ABOUT_TEXT_COUNT 8u
@@ -57,7 +58,7 @@ typedef struct FxAboutState {
     uint32_t offset, next, history_len;
     uint32_t history[FX_ABOUT_HISTORY_MAX];
     uint32_t pending, ready, measuring;
-    uint32_t initialized;
+    _Atomic uint32_t initialized;
 } FxAboutState;
 
 static inline void fx_about_render_logo_rgba8(uint32_t out[FX_ABOUT_LOGO_SIZE * FX_ABOUT_LOGO_SIZE]) {
@@ -151,6 +152,7 @@ static inline void fx_about_format_document(uint32_t kind, const char *model, co
     } else if (kind == FX_ABOUT_DOC_LICENSE) {
         fx_about_append(out, cap, &pos,
             "PolyForm Noncommercial License 1.0.0\n"
+            "https://polyformproject.org/licenses/noncommercial/1.0.0\n"
             "with Commercial Photography Permission (EXCEPTIONS.md)\n\n"
             "Summary (full verbatim terms in LICENSE and EXCEPTIONS.md):\n"
             "- Noncommercial restriction is waived to install, run, internally reproduce, "
@@ -310,7 +312,7 @@ static inline FxResult fx_about_build_pages(FxAboutState *ab, const FxNativeMenu
                                             const uintptr_t list_callbacks[5], const uintptr_t reader_callbacks[5]) {
     if (!ab || !list_profile || !dialog || !reader_profile || !row_actions || !list_callbacks || !reader_callbacks)
         return FX_ARGUMENT;
-    if (ab->initialized) return FX_OK;
+    if (atomic_load_explicit(&ab->initialized, memory_order_acquire)) return FX_OK;
     FxNativeMenuProfile about_prof = *list_profile;
     about_prof.back = FX_NATIVE_FENESTRA_PAGE;
     FxNativeEntry rows[FX_ABOUT_ROW_COUNT] = {
@@ -339,7 +341,8 @@ static inline FxResult fx_about_build_pages(FxAboutState *ab, const FxNativeMenu
     memset(&ab->display, 0, sizeof(ab->display));
     ab->display.object_id = FX_ABOUT_LOGO_OBJ;
     ab->display.exact_colors = 1u;
-    ab->initialized = 1u;
+    atomic_store_explicit(&ab->display.preserve_backdrop, 1u, memory_order_release);
+    atomic_store_explicit(&ab->initialized, 1u, memory_order_release);
     return FX_OK;
 }
 

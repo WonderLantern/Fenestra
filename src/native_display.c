@@ -886,7 +886,9 @@ void fx_native_display_detach(FxNativeDisplay *d) {
             /* Clear pixels while target is bound BEFORE object removal; finalize
              * global_surface/visibility/redraw STRICTLY AFTER removal succeeds (HIGH-1). */
             clear_global_surface_locked(d,1,0);
-        } else if(!d->global_overlay && fx_native_display_profile.native_transparent_clear_rectangle) {
+        } else if(!d->global_overlay &&
+                  !atomic_load_explicit(&d->preserve_backdrop,memory_order_acquire) &&
+                  fx_native_display_profile.native_transparent_clear_rectangle) {
             FN(native_transparent_clear_rectangle,void (*)(const uint16_t *,const uint32_t *,void *))(rect,&size,0);
         }
         uint32_t obj_id=d->object_id?d->object_id:0x7fe0u;
