@@ -45,8 +45,13 @@ fi
 trap 'rm -rf "$TD"' EXIT
 
 HEAD="${FENESTRA_HEAD:-$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)}"
-STATUS="${FENESTRA_STATUS:-$(git -C "$REPO_ROOT" status -s 2>/dev/null || true)}"
-[[ -n "$STATUS" ]] || STATUS="<clean>"
+if [[ -n "${FENESTRA_STATUS+x}" ]]; then
+  STATUS="${FENESTRA_STATUS:-<clean>}"
+elif RAW_STATUS="$(git -C "$REPO_ROOT" status -s 2>/dev/null)"; then
+  STATUS="${RAW_STATUS:-<clean>}"
+else
+  STATUS="<unknown>"
+fi
 
 run_suite() {
   echo "HEAD=$HEAD"
