@@ -50,6 +50,8 @@ static FxResult platform_call(FxC110Services *s,const FxServiceRequest *q,FxServ
         fx_native_ui_refresh_owner(p);
     return result;
 }
+#else
+#include "fenestra_port_card_shim.h"
 #endif
 FxResult fx_c110_service_bind(FxC110Services *s) {
     if(!s)return FX_ARGUMENT;
@@ -139,15 +141,8 @@ static FxResult directory_next(void *context,FxModuleDirectoryEntry *out) {
     memset(out,0,sizeof(*out));out->attributes=data[0x20e];
     out->bytes=(uint64_t)directory_u32(data+0x218u)|(uint64_t)directory_u32(data+0x21cu)<<32;
     /* Native record: 14-byte SFN, then 256 UTF-16 code units. Only bounded
-     * ASCII module filenames belong to this ABI; unrelated names are skipped. */
-    uint32_t length=0;
-    for(;length<256u;++length) {
-        uint32_t ch=(uint32_t)data[14u+2u*length]|(uint32_t)data[15u+2u*length]<<8;
-        if(!ch)break;
-        if(length>=FX_MODULE_FILE_BYTES-1u || ch>127u){out->name[0]=0;return FX_OK;}
-        out->name[length]=(char)(ch>='A' && ch<='Z'?ch+('a'-'A'):ch);
-    }
-    if(!length)for(uint32_t i=0;i<13u && data[i];++i)out->name[i]=(char)(data[i]>='A' && data[i]<='Z'?data[i]+('a'-'A'):data[i]);
+     * printable ASCII module filenames belong to this ABI; unrelated names are skipped. */
+    fx_port_decode_module_dirent_name(data,out->name,FX_MODULE_FILE_BYTES);
     return FX_OK;
 }
 static FxResult directory_close(void *context) {
@@ -175,7 +170,7 @@ static int file_name(const FxC110Services *s,const uint8_t *data,char file[FX_MO
     memset(file,0,FX_MODULE_FILE_BYTES);memcpy(file,data,32u);
     if(!fx_service_name(file,32u,1))return 0;
     uint32_t n=0;while(n<FX_MODULE_ID_BYTES && s->id[n])++n;
-    return n && n<FX_MODULE_ID_BYTES && n<31u && !memcmp(file,s->id,n) && file[n]=='-';
+    return n && n<FX_MODULE_ID_BYTES && n<31u && !memcmp(file,s->id,n) && file[n]=='-' && file[n+1u]!=0;
 }
 FxResult fx_c110_service_stop(void *context,uint32_t panic) {
     FxC110Services *s=context;if(!s)return FX_ARGUMENT;s->io_revoked=1u;

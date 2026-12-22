@@ -113,23 +113,34 @@ static inline void fx_port_translate_module_dirent(void *entry) {
     static const char suffix[] = ".wlm.disabled";
     if (d[14] == 0u && d[15] == 0u) {
         size_t n = 0u;
-        for (; n < 13u && d[n]; ++n) {
-            if (d[n] >= 'A' && d[n] <= 'Z') d[n] = (uint8_t)(d[n] + 32u);
+        int ascii = 1;
+        for (; n < 12u && d[n]; ++n) {
+            uint8_t c = d[n];
+            if (c < 0x20u || c >= 0x7fu || c == '\\' || c == '/') {
+                ascii = 0;
+                break;
+            }
         }
-        if (n >= 5u && n <= 12u &&
-            d[n - 4u] == '.' && d[n - 3u] == 'o' && d[n - 2u] == 'f' && d[n - 1u] == 'f') {
-            size_t stem = n - 4u;
-            size_t pos = 0u;
-            for (size_t i = 0u; i < stem; ++i, ++pos) {
-                d[14u + pos * 2u] = d[i];
+        if (ascii && n > 0u && d[n] == 0u) {
+            for (size_t i = 0u; i < n; ++i) {
+                d[i] = (uint8_t)fx_port_ascii_lower((char)d[i]);
+            }
+            if (n >= 5u &&
+                d[n - 4u] == '.' && d[n - 3u] == 'o' &&
+                d[n - 2u] == 'f' && d[n - 1u] == 'f') {
+                size_t stem = n - 4u;
+                size_t pos = 0u;
+                for (size_t i = 0u; i < stem; ++i, ++pos) {
+                    d[14u + pos * 2u] = d[i];
+                    d[15u + pos * 2u] = 0u;
+                }
+                for (size_t i = 0u; i < 13u; ++i, ++pos) {
+                    d[14u + pos * 2u] = (uint8_t)suffix[i];
+                    d[15u + pos * 2u] = 0u;
+                }
+                d[14u + pos * 2u] = 0u;
                 d[15u + pos * 2u] = 0u;
             }
-            for (size_t i = 0u; i < 13u; ++i, ++pos) {
-                d[14u + pos * 2u] = (uint8_t)suffix[i];
-                d[15u + pos * 2u] = 0u;
-            }
-            d[14u + pos * 2u] = 0u;
-            d[15u + pos * 2u] = 0u;
         }
     } else {
         /* Also translate UTF-16LE LFN "<stem>.off" -> "<stem>.wlm.disabled" (stem <= 31). */
@@ -138,7 +149,7 @@ static inline void fx_port_translate_module_dirent(void *entry) {
         while (n < 40u) {
             uint16_t ch = (uint16_t)((uint16_t)d[14u + n * 2u] | ((uint16_t)d[15u + n * 2u] << 8u));
             if (!ch) break;
-            if (ch > 127u) { ascii = 0; break; }
+            if (ch < 0x20u || ch >= 0x7fu || ch == '\\' || ch == '/') { ascii = 0; break; }
             ++n;
         }
         if (ascii && n >= 5u && n <= 35u &&
@@ -157,6 +168,42 @@ static inline void fx_port_translate_module_dirent(void *entry) {
             d[14u + (stem + 13u) * 2u] = 0u;
             d[15u + (stem + 13u) * 2u] = 0u;
         }
+    }
+}
+
+/* Decode a Nikon directory record (14-byte SFN + 256 UTF-16LE LFN units) into a
+ * strictly bounded printable-ASCII lowercase module filename. Control chars,
+ * non-ASCII OEM bytes, path separators, and overlong/unterminated SFNs yield "". */
+static inline void fx_port_decode_module_dirent_name(const uint8_t data[0x220], char *out, size_t out_cap) {
+    if (!data || !out || !out_cap) return;
+    out[0] = '\0';
+    size_t out_n = 0u;
+    for (; out_n < 256u; ++out_n) {
+        uint32_t ch = (uint32_t)data[14u + 2u * out_n] | ((uint32_t)data[15u + 2u * out_n] << 8u);
+        if (!ch) break;
+        if (out_n >= out_cap - 1u || ch < 0x20u || ch >= 0x7fu || ch == '\\' || ch == '/') {
+            out[0] = '\0';
+            return;
+        }
+        out[out_n] = (char)fx_port_ascii_lower((char)ch);
+    }
+    if (out_n) {
+        out[out_n] = '\0';
+        return;
+    }
+    if (data[0]) {
+        size_t j = 0u;
+        int sfn_ok = 1;
+        for (; j < 12u && j < out_cap - 1u && data[j]; ++j) {
+            uint8_t c = data[j];
+            if (c < 0x20u || c >= 0x7fu || c == '\\' || c == '/') {
+                sfn_ok = 0;
+                break;
+            }
+            out[j] = (char)fx_port_ascii_lower((char)c);
+        }
+        if (!sfn_ok || !j || data[j]) out[0] = '\0';
+        else out[j] = '\0';
     }
 }
 

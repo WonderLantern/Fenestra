@@ -654,20 +654,7 @@ static FxResult dir_next(void *context, FxModuleDirectoryEntry *out) {
     memset(out, 0, sizeof(*out));
     out->attributes = data[0x20e];
     out->bytes = (uint64_t)u32(data + 0x218) | (uint64_t)u32(data + 0x21c) << 32;
-    uint32_t i = 0;
-    for (; i < 256u; ++i) {
-        uint32_t ch = (uint32_t)data[14u + i * 2u] | (uint32_t)data[15u + i * 2u] << 8;
-        if (!ch)
-            break;
-        if (i >= FX_MODULE_FILE_BYTES - 1u || ch > 127u) {
-            out->name[0] = 0;
-            return FX_OK;
-        }
-        out->name[i] = (char)(ch >= 'A' && ch <= 'Z' ? ch + 32u : ch);
-    }
-    if (!i)
-        for (i = 0; i < 13u && data[i]; ++i)
-            out->name[i] = (char)(data[i] >= 'A' && data[i] <= 'Z' ? data[i] + 32u : data[i]);
+    fx_port_decode_module_dirent_name(data, out->name, FX_MODULE_FILE_BYTES);
     return FX_OK;
 }
 static FxResult dir_close(void *context) {

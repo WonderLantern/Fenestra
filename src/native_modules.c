@@ -62,26 +62,11 @@ static FxResult next_directory(void *ctx,FxModuleDirectoryEntry *out) {
      * the module catalog enumeration (A:\FENESTRA), leaving public card.files raw. */
     fx_port_translate_module_dirent(data);
     memset(out,0,sizeof(*out));out->attributes=data[0x20e];out->bytes=(uint64_t)u32(data+0x218)|(uint64_t)u32(data+0x21c)<<32;
-    /* Module filenames are bounded ASCII (matching fx_service_name() and
-     * narrow PrFILE2 open/rename); non-ASCII or overlong entries are skipped
-     * instead of decoding unreachable UTF-8 or truncating into a collision.
+    /* Module filenames are bounded printable ASCII (matching fx_service_name()
+     * and narrow PrFILE2 open/rename); control chars, non-ASCII, separators,
+     * and overlong entries are skipped instead of colliding or decoding UTF-8.
      * Manager UI search filter (FX_MANAGER_FILTER_BYTES) remains UTF-8. */
-    uint32_t out_n=0u;
-    for(;out_n<256u;++out_n) {
-        uint32_t ch=(uint32_t)data[14u+2u*out_n]|(uint32_t)data[15u+2u*out_n]<<8;
-        if(!ch)break;
-        if(out_n>=FX_MODULE_FILE_BYTES-1u || ch<0x20u || ch>=0x7fu){out->name[0]=0;return FX_OK;}
-        out->name[out_n]=(char)(ch>='A' && ch<='Z'?ch+32u:ch);
-    }
-    if(!out_n && data[0]) {
-        uint32_t j=0u;int sfn_ok=1;
-        for(;j<12u && data[j];++j) {
-            uint8_t c=data[j];
-            if(c<0x20u || c>=0x7fu || c=='\\' || c=='/'){sfn_ok=0;break;}
-            out->name[j]=(char)(c>='A' && c<='Z'?c+32u:c);
-        }
-        if(!sfn_ok || !j || data[j])out->name[0]=0;
-    }
+    fx_port_decode_module_dirent_name(data,out->name,FX_MODULE_FILE_BYTES);
     return FX_OK;
 }
 static FxResult close_directory(void *ctx) {
