@@ -233,6 +233,9 @@ def build_dist(
                 ))
 
         rmtree_force(work)
+        license_files = ('LICENSE', 'EXCEPTIONS.md', 'NOTICE')
+        for lic_name in license_files:
+            atomic_new(staging / lic_name, (ROOT / lic_name).read_bytes())
         boot_drives = sorted({p['boot_drive'] for p in plugin_entries if p['kind'] == 'card-loader'})
         manifest = dict(
             schema='fenestra.anyzcam-dist/v1',
@@ -247,6 +250,7 @@ def build_dist(
             targets=sorted(targets_firmwares.keys()),
             core_sha256=core_report['core_sha256'],
             core_bytes=core_report['core_bytes'],
+            license_files=list(license_files),
             arena_budget=dict(
                 address=ADDRESS,
                 capacity=CAPACITY,
