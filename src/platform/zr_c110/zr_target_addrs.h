@@ -1,6 +1,11 @@
 #ifndef FX_ZR_TARGET_ADDRS_H
 #define FX_ZR_TARGET_ADDRS_H
 
+#ifndef __ASSEMBLER__
+#define FX_ZR_U64_(x) UINT64_C(x)
+#define FX_ZR_U64(x) FX_ZR_U64_(x)
+#endif
+
 #ifdef FX_ZR_TARGET_GEN_HEADER
 #include "zr_gen_addrs.h"
 #else

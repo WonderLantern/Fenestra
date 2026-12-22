@@ -19,14 +19,14 @@ extern uint32_t fx_c110_ptp_original_operations(uint8_t *,uint32_t,const uint8_t
 static void disconnect(void) {fx_c110_observation_disconnect();fx_c110_usb_revoke();}
 const FxNativePtpProfile fx_native_ptp_profile={
     fx_c110_menu_ptp,fx_c110_menu_ptp_active,
-    FN(UINT64_C(FX_ZR_PTP_BUF_FN),uint8_t *(*)(void)),
-    FN(UINT64_C(FX_ZR_PTP_LEN_FN),uint32_t (*)(void)),
-    FN(UINT64_C(FX_ZR_PTP_HDR_FN),const uint8_t *(*)(void)),
-    FN(UINT64_C(FX_ZR_PTP_SEND_FN),void (*)(const uint8_t *,uint32_t,uint32_t,const void *,uint32_t)),
-    FN(UINT64_C(FX_ZR_PTP_RECV_FN),uint32_t (*)(const uint8_t *,const uint8_t *,uint32_t,uint32_t)),
+    FN(FX_ZR_U64(FX_ZR_PTP_BUF_FN),uint8_t *(*)(void)),
+    FN(FX_ZR_U64(FX_ZR_PTP_LEN_FN),uint32_t (*)(void)),
+    FN(FX_ZR_U64(FX_ZR_PTP_HDR_FN),const uint8_t *(*)(void)),
+    FN(FX_ZR_U64(FX_ZR_PTP_SEND_FN),void (*)(const uint8_t *,uint32_t,uint32_t,const void *,uint32_t)),
+    FN(FX_ZR_U64(FX_ZR_PTP_RECV_FN),uint32_t (*)(const uint8_t *,const uint8_t *,uint32_t,uint32_t)),
     fx_c110_ptp_original_lookup,fx_c110_ptp_original_session,fx_c110_ptp_original_operations,disconnect,
-    (const volatile uint32_t *)(uintptr_t)UINT64_C(FX_ZR_PTP_STATE_PTR),
-    (const uint8_t *)(uintptr_t)UINT64_C(FX_ZR_PTP_RESP_BUF),0x200u};
+    (const volatile uint32_t *)(uintptr_t)FX_ZR_U64(FX_ZR_PTP_STATE_PTR),
+    (const uint8_t *)(uintptr_t)FX_ZR_U64(FX_ZR_PTP_RESP_BUF),0x200u};
 const FxNativePtpDescriptor *fx_c110_ptp_lookup(uint32_t opcode) {return fx_native_ptp_lookup(opcode);}
 void fx_c110_ptp_session(uint32_t session) {fx_native_ptp_session(session);}
 static uint32_t backend(void *context,uint16_t op,const uint8_t *in,uint32_t bytes,

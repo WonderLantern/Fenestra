@@ -19,7 +19,7 @@
 static FxResult platform_owner(FxC110Services *s,FxPlatformOwner **out) {
     FxPlatformOwner *p=atomic_load_explicit(&s->platform,memory_order_acquire);
     if(!p) {
-        p=((void *(*)(uint32_t,uint32_t))(uintptr_t)UINT64_C(FX_ZR_HEAP_ALLOC))((uint32_t)sizeof(*p),0u);
+        p=((void *(*)(uint32_t,uint32_t))(uintptr_t)FX_ZR_U64(FX_ZR_HEAP_ALLOC))((uint32_t)sizeof(*p),0u);
         if(!p)return FX_BUDGET;
         if(s->accounting)(void)fx_account_acquire(&s->accounting->allocation,sizeof(*p),1u,0u);
         memset(p,0,sizeof(*p));
@@ -33,7 +33,7 @@ static FxResult platform_owner(FxC110Services *s,FxPlatformOwner **out) {
             if(p->nor_auto_cookie) (void)fx_platform_stop(p,0);
             /* Retain p if global .nor auto-apply left an uncertain cookie. */
             if(!p->nor_auto_cookie) {
-                ((void (*)(void *))(uintptr_t)UINT64_C(FX_ZR_HEAP_FREE))(p);
+                ((void (*)(void *))(uintptr_t)FX_ZR_U64(FX_ZR_HEAP_FREE))(p);
                 if(s->accounting)(void)fx_account_release(&s->accounting->allocation,sizeof(*p),1u,0u);
             }
             return r;
@@ -100,7 +100,7 @@ FxResult fx_c110_module_read(const char *file,uint8_t *data,uint32_t capacity,ui
 #ifdef FX_PLATFORM_PROFILE
     int32_t fd=fx_port_card_open(p,0u,0u);
 #else
-    int32_t fd=FN(UINT64_C(FX_ZR_CARD_OPEN),int32_t (*)(const char *,uint32_t,uint32_t))(p,0u,0u);
+    int32_t fd=FN(FX_ZR_U64(FX_ZR_CARD_OPEN),int32_t (*)(const char *,uint32_t,uint32_t))(p,0u,0u);
 #endif
     FxFileObserver observer=file_observer();FxCapacityClaim claim=fx_file_observe_open(observer,fd);
     if((uint32_t)fd==UINT32_C(0x80000010))return FX_EMPTY;
@@ -109,11 +109,11 @@ FxResult fx_c110_module_read(const char *file,uint8_t *data,uint32_t capacity,ui
     while(*bytes<capacity) {
         if(++calls>FX_READ_CALL_LIMIT*64u){r=1u;break;}
         uint32_t done=0,n=capacity-*bytes;
-        r=FN(UINT64_C(FX_ZR_CARD_READ),uint32_t (*)(int32_t,void *,uint32_t,uint32_t *))(fd,data+*bytes,n,&done);
+        r=FN(FX_ZR_U64(FX_ZR_CARD_READ),uint32_t (*)(int32_t,void *,uint32_t,uint32_t *))(fd,data+*bytes,n,&done);
         if(r || done>n) {r=1u;break;}
         *bytes+=done;if(!done)break;
     }
-    uint32_t closed=FN(UINT64_C(FX_ZR_CARD_CLOSE),uint32_t (*)(int32_t))(fd);
+    uint32_t closed=FN(FX_ZR_U64(FX_ZR_CARD_CLOSE),uint32_t (*)(int32_t))(fd);
     fx_file_observe_close(observer,&claim,closed);
     return closed?FX_CLOSE:r?FX_IO:FX_OK;
 }
@@ -128,7 +128,7 @@ static FxResult directory_open(void *context) {
 #ifdef FX_PLATFORM_PROFILE
     uint32_t r=fx_port_card_dir_open(dir,&d->fd);
 #else
-    uint32_t r=FN(UINT64_C(FX_ZR_CARD_DIR_OPEN),uint32_t (*)(const char *,int32_t *))(dir,&d->fd);
+    uint32_t r=FN(FX_ZR_U64(FX_ZR_CARD_DIR_OPEN),uint32_t (*)(const char *,int32_t *))(dir,&d->fd);
 #endif
     if(r==UINT32_C(0x80000010))return FX_EMPTY;
     return r || d->fd<0?FX_IO:FX_OK;
@@ -138,7 +138,7 @@ static FxResult directory_next(void *context,FxModuleDirectoryEntry *out) {
 #ifdef FX_PLATFORM_PROFILE
     uint32_t r=fx_port_card_dir_next(d->fd,data);
 #else
-    uint32_t r=FN(UINT64_C(FX_ZR_CARD_DIR_NEXT),uint32_t (*)(int32_t,void *))(d->fd,data);
+    uint32_t r=FN(FX_ZR_U64(FX_ZR_CARD_DIR_NEXT),uint32_t (*)(int32_t,void *))(d->fd,data);
 #endif
     if(r==UINT32_C(0x80000030))return FX_EMPTY;
     if(r)return FX_IO;
@@ -150,16 +150,16 @@ static FxResult directory_next(void *context,FxModuleDirectoryEntry *out) {
     return FX_OK;
 }
 static FxResult directory_close(void *context) {
-    Directory *d=context;uint32_t r=FN(UINT64_C(FX_ZR_CARD_DIR_CLOSE),uint32_t (*)(int32_t))(d->fd);d->fd=-1;return r?FX_CLOSE:FX_OK;
+    Directory *d=context;uint32_t r=FN(FX_ZR_U64(FX_ZR_CARD_DIR_CLOSE),uint32_t (*)(int32_t))(d->fd);d->fd=-1;return r?FX_CLOSE:FX_OK;
 }
 static FxResult directory_read(void *context,const char *file,uint8_t *data,uint32_t capacity,uint32_t *bytes) {
     (void)context;return fx_c110_module_read(file,data,capacity,bytes);
 }
 static void *index_allocate(void *context,uint32_t bytes) {
-    (void)context;return FN(UINT64_C(FX_ZR_HEAP_ALLOC),void *(*)(uint32_t,uint32_t))(bytes,0u);
+    (void)context;return FN(FX_ZR_U64(FX_ZR_HEAP_ALLOC),void *(*)(uint32_t,uint32_t))(bytes,0u);
 }
 static void index_release(void *context,void *memory) {
-    (void)context;FN(UINT64_C(FX_ZR_HEAP_FREE),void (*)(void *))(memory);
+    (void)context;FN(FX_ZR_U64(FX_ZR_HEAP_FREE),void (*)(void *))(memory);
 }
 FxResult fx_c110_modules_read(FxModuleInventory *out,uint8_t *scratch,uint32_t capacity,const uint8_t firmware[32]) {
     Directory d={-1};FxModuleDirectory io={&d,directory_open,directory_next,directory_close,directory_read};
@@ -198,7 +198,7 @@ FxResult fx_c110_service_stop(void *context,uint32_t panic) {
     }
     for(uint32_t i=0;i<FX_C110_FILE_STREAMS;++i)if(s->streams[i].id) {
         if(s->streams[i].failed==2u){if(err==FX_OK)err=FX_CLOSE;continue;}
-        uint32_t error=FN(UINT64_C(FX_ZR_CARD_CLOSE),uint32_t (*)(int32_t))(s->streams[i].fd);
+        uint32_t error=FN(FX_ZR_U64(FX_ZR_CARD_CLOSE),uint32_t (*)(int32_t))(s->streams[i].fd);
         fx_file_observe_close(file_observer(),&s->streams[i].claim,error);
         if(error){s->last_native_error=error;s->streams[i].failed=2u;s->close_uncertain=1u;if(err==FX_OK)err=FX_CLOSE;continue;}
         memset(&s->streams[i],0,sizeof(s->streams[i]));
@@ -217,7 +217,7 @@ static FxResult stream_call(FxC110Services *s,const FxServiceRequest *q,FxServic
     #ifdef FX_PLATFORM_PROFILE
     int32_t fd=fx_port_card_open(p,0u,0u);
 #else
-    int32_t fd=FN(UINT64_C(FX_ZR_CARD_OPEN),int32_t (*)(const char *,uint32_t,uint32_t))(p,0u,0u);
+    int32_t fd=FN(FX_ZR_U64(FX_ZR_CARD_OPEN),int32_t (*)(const char *,uint32_t,uint32_t))(p,0u,0u);
 #endif
         FxCapacityClaim claim=fx_file_observe_open(file_observer(),fd);
         if((uint32_t)fd==UINT32_C(0x80000010))return FX_EMPTY;
@@ -233,7 +233,7 @@ static FxResult stream_call(FxC110Services *s,const FxServiceRequest *q,FxServic
     if(q->operation==FX_S_FILE_CLOSE) {
         if(q->arg[1])return FX_ARGUMENT;
         if(stream->failed==2u)return FX_STATE;
-        uint32_t error=FN(UINT64_C(FX_ZR_CARD_CLOSE),uint32_t (*)(int32_t))(stream->fd);
+        uint32_t error=FN(FX_ZR_U64(FX_ZR_CARD_CLOSE),uint32_t (*)(int32_t))(stream->fd);
         fx_file_observe_close(file_observer(),&stream->claim,error);
         if(error){s->last_native_error=error;stream->failed=2u;s->io_revoked=1u;s->close_uncertain=1u;return FX_CLOSE;}
         memset(stream,0,sizeof(*stream));return FX_OK;
@@ -242,7 +242,7 @@ static FxResult stream_call(FxC110Services *s,const FxServiceRequest *q,FxServic
     if(stream->failed)return FX_STATE;
     uint32_t done=0;
     if(!stream->eof) {
-        uint32_t error=FN(UINT64_C(FX_ZR_CARD_READ),uint32_t (*)(int32_t,void *,uint32_t,uint32_t *))
+        uint32_t error=FN(FX_ZR_U64(FX_ZR_CARD_READ),uint32_t (*)(int32_t,void *,uint32_t,uint32_t *))
             (stream->fd,a->data,(uint32_t)q->arg[1],&done);
         if(error || done>q->arg[1] || done>FX_OVERLAY_OBJECT_LIMIT-stream->position) {
             s->last_native_error=error;stream->failed=1u;return error?FX_IO:FX_BOUNDS;
@@ -281,7 +281,7 @@ FxResult fx_c110_service_call(void *context,const FxServiceRequest *q,FxServiceR
     if(q->operation==FX_S_NATIVE) {
         if(q->arg[0]==1u) {
             if(q->bytes>=FX_SERVICE_BYTES || q->data[q->bytes])return FX_ARGUMENT;
-            a->value[0]=FN(UINT64_C(FX_ZR_STRLEN),uint64_t (*)(const char *))((const char *)q->data);
+            a->value[0]=FN(FX_ZR_U64(FX_ZR_STRLEN),uint64_t (*)(const char *))((const char *)q->data);
         } else if(q->arg[0]==2u) {
             FxC110View v=fx_c110_current_view();a->value[0]=v.id;a->value[1]=v.state;
         } else return FX_CAPABILITY;
@@ -319,12 +319,12 @@ FxResult fx_c110_service_call(void *context,const FxServiceRequest *q,FxServiceR
             memcpy(a->data,text,sizeof(text));a->bytes=sizeof(text);a->value[0]=1u;return FX_OK;
         }
         if(q->arg[0]!=1u)return FX_CAPABILITY;
-        uint64_t par=fx_translation_probe(UINT64_C(FX_ZR_SVC_GEOM_BASE),FX_TRANSLATE_EL1_READ);
+        uint64_t par=fx_translation_probe(FX_ZR_U64(FX_ZR_SVC_GEOM_BASE),FX_TRANSLATE_EL1_READ);
         if(par&1u)return FX_CAPABILITY;
-        a->value[0]=*(volatile uint16_t *)(uintptr_t)UINT64_C(FX_ZR_SVC_GEOM_BASE);
-        a->value[1]=*(volatile uint16_t *)(uintptr_t)(UINT64_C(FX_ZR_SVC_GEOM_BASE)+2u);
-        a->value[2]=*(volatile uint16_t *)(uintptr_t)(UINT64_C(FX_ZR_SVC_GEOM_BASE)+0x2cu);
-        a->value[3]=*(volatile uint16_t *)(uintptr_t)(UINT64_C(FX_ZR_SVC_GEOM_BASE)+0x2eu);
+        a->value[0]=*(volatile uint16_t *)(uintptr_t)FX_ZR_U64(FX_ZR_SVC_GEOM_BASE);
+        a->value[1]=*(volatile uint16_t *)(uintptr_t)(FX_ZR_U64(FX_ZR_SVC_GEOM_BASE)+2u);
+        a->value[2]=*(volatile uint16_t *)(uintptr_t)(FX_ZR_U64(FX_ZR_SVC_GEOM_BASE)+0x2cu);
+        a->value[3]=*(volatile uint16_t *)(uintptr_t)(FX_ZR_U64(FX_ZR_SVC_GEOM_BASE)+0x2eu);
         return FX_OK;
     }
     if(q->operation==FX_S_FILE_READ || q->operation==FX_S_FILE_CREATE) {
@@ -342,14 +342,14 @@ FxResult fx_c110_service_call(void *context,const FxServiceRequest *q,FxServiceR
 #ifdef FX_PLATFORM_PROFILE
         int32_t fd=fx_port_card_open(p,0x101u,0u);
 #else
-        int32_t fd=FN(UINT64_C(FX_ZR_CARD_OPEN),int32_t (*)(const char *,uint32_t,uint32_t))(p,0x101u,0u);
+        int32_t fd=FN(FX_ZR_U64(FX_ZR_CARD_OPEN),int32_t (*)(const char *,uint32_t,uint32_t))(p,0x101u,0u);
 #endif
         FxFileObserver observer=file_observer();FxCapacityClaim claim=fx_file_observe_open(observer,fd);
         if(fd<0){s->last_native_error=(uint32_t)fd;return FX_IO;}
         uint32_t n=q->bytes-32u,done=0;
-        uint32_t r=FN(UINT64_C(FX_ZR_CARD_WRITE),uint32_t (*)(int32_t,const void *,uint32_t,uint32_t *,void *))
+        uint32_t r=FN(FX_ZR_U64(FX_ZR_CARD_WRITE),uint32_t (*)(int32_t,const void *,uint32_t,uint32_t *,void *))
             (fd,q->data+32u,n,&done,0);
-        uint32_t closed=FN(UINT64_C(FX_ZR_CARD_CLOSE),uint32_t (*)(int32_t))(fd);
+        uint32_t closed=FN(FX_ZR_U64(FX_ZR_CARD_CLOSE),uint32_t (*)(int32_t))(fd);
         fx_file_observe_close(observer,&claim,closed);
         if(closed)return FX_CLOSE;
         if(r || done!=n)return FX_IO;

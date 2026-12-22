@@ -2,7 +2,7 @@
 #include "fenestra_native_display.h"
 #include "platform_port_profile.h"
 #include "zr_target_addrs.h"
-#define FN(a) ((uintptr_t)UINT64_C(a))
+#define FN(a) ((uintptr_t)FX_ZR_U64(a))
 const FxNativeDisplayProfile fx_native_display_profile={
     .ram_begin=(uintptr_t)FX_PORT_DDR_MIN,.ram_end=(uintptr_t)FX_PORT_DDR_MAX,.native_menu_progress=FN(FX_ZR_GUI_COMP_CTX),
     .compound_draw=FN(FX_ZR_GUI_COMPOUND_DRAW),
