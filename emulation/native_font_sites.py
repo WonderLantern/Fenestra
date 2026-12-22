@@ -14,6 +14,12 @@ PROFILES = {
         line_probe=0x402f9f00,measure=0x408e2050,set_layout=0x408e17dc,
         enter=[0x402f91f0, 0x402f953c, 0x402f9654, 0x402fa504, 0x402fa64c,
                0x402fa7a8, 0x402fa960, 0x402fabac, 0x402fac68]),
+    'zr-c200': dict(
+        sha256='3816aedfb282d43a789621a7ace741ef3c2696ea318c35a29f2fdac214682978',
+        prefix='fx_c110_font_', lock=0x402f09e8, unlock=0x402f09fc,
+        line_probe=0x402f9ff0,measure=0x408e3ed0,set_layout=0x408e365c,
+        enter=[0x402f92e0, 0x402f962c, 0x402f9744, 0x402fa5f4, 0x402fa73c,
+               0x402fa898, 0x402faa50, 0x402fac9c, 0x402fad58]),
     'z9-c532': dict(
         sha256='6380ded18395ce11cb327c766721274c85127d2cf1a1e887ee60e3d156810bdd',
         prefix='fx_z9_font_', lock=0x402e4364, unlock=0x402e4378,
