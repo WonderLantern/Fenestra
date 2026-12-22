@@ -489,8 +489,8 @@
     },
     {
       "path": "include/fenestra_about.h",
-      "bytes": 15761,
-      "sha256": "b5327ce00804c05e83f0b9e5299d2c589a4f41360fd4bf42c769d1ca0598a0bd"
+      "bytes": 15979,
+      "sha256": "226d6764e3dca0007c3cfac425bba24d8e0eb38cb4708ced10bcb287fa7b1989"
     },
     {
       "path": "include/fenestra_accounting.h",
@@ -1439,8 +1439,8 @@
     },
     {
       "path": "src/native_display.c",
-      "bytes": 56982,
-      "sha256": "65222e387c94d64aa6267856f8cb726f69fb47d35769be508bb1c164e66a4c62"
+      "bytes": 57107,
+      "sha256": "97b46d468e11d78572b4d0c0aaf903d8c1495e498f269d7f670d6b3705360221"
     },
     {
       "path": "src/native_editor.c",
@@ -1704,8 +1704,8 @@
     },
     {
       "path": "src/platform/z63_c201/menu.c",
-      "bytes": 95914,
-      "sha256": "06189163236df42b0310622527a125f4473b1a1e2e84a8222eb238b01e3522a2"
+      "bytes": 96623,
+      "sha256": "de8f317a8570363dc6c8b54ec271130bc2c4a0f993a02360677e67e0c632f0a6"
     },
     {
       "path": "src/platform/z63_c201/menu_data.h",
@@ -1854,8 +1854,8 @@
     },
     {
       "path": "src/platform/z9_c532/menu.c",
-      "bytes": 95693,
-      "sha256": "12ee90badd3c0332edd6093e71a1e58a6b5c3dc7bcd728481e191425d2588746"
+      "bytes": 96402,
+      "sha256": "d6bc9e0261a7ce82def58ab2b4ffc054e8c7b7566fcfc5bc3dda1adb78a0f9ef"
     },
     {
       "path": "src/platform/z9_c532/menu_data.h",
@@ -2039,8 +2039,8 @@
     },
     {
       "path": "src/platform/zr_c110/menu.c",
-      "bytes": 88852,
-      "sha256": "42db9f0c0a900ef81861ff86cc0664f68b260a7d77f7cf9bb6facda6d037226f"
+      "bytes": 88584,
+      "sha256": "ec051d9fc2b898ecf574c8edbd3d02138f3b41e137b7c4dac513db7069660309"
     },
     {
       "path": "src/platform/zr_c110/observation.c",
@@ -2529,8 +2529,8 @@
     },
     {
       "path": "tests/test_r17_perf_and_about.py",
-      "bytes": 41368,
-      "sha256": "fafac9676993a89d9aff7a2162764b6f519e83573dc1b79836236e7f49ffbb7d"
+      "bytes": 53840,
+      "sha256": "ee9e2de572d3aa07d008979b7484cd3b75c8f1fe3c9559ca697e78c769c0d67b"
     },
     {
       "path": "tests/test_r8_ecosystem.py",
