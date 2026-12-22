@@ -663,9 +663,14 @@ static FxResult single_open_preflight(SingleOpenCtx *sc,FxDiscoveredModule *entr
     entry->preflight_only=1u;
     return FX_OK;
 }
+static int single_open_same_name(const char *a,const char *b) {
+    if(!a || !b)return 0;
+    for(uint32_t i=0u;i<FX_MODULE_FILE_BYTES;++i){if(a[i]!=b[i])return 0;if(!a[i])return 1;}
+    return 0;
+}
 static FxResult single_open_read(void *context,const char *file,uint8_t *out,uint32_t capacity,uint32_t *bytes) {
     SingleOpenCtx *sc=context;*bytes=0u;
-    if(sc->fd<0 || !file || strcmp(file,sc->file)!=0 || capacity<sc->hdr_bytes)
+    if(sc->fd<0 || !single_open_same_name(file,sc->file) || capacity<sc->hdr_bytes)
         return fx_c110_module_read(file,out,capacity,bytes);
     memcpy(out,sc->hdr,sc->hdr_bytes);*bytes=sc->hdr_bytes;
     uint32_t error=0u,calls=0u;
