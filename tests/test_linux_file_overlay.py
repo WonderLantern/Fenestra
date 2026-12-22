@@ -137,10 +137,22 @@ class LinuxFileOverlayTests(unittest.TestCase):
                 published = True
                 self.assertEqual(target.read_bytes(), original[:4] + b'RAM' + original[7:-3] + b'v2\n')
                 self.assertFalse(list(ram.iterdir()))
+                mi_v1 = [ln for ln in Path('/proc/self/mountinfo').read_text(encoding='utf-8').splitlines()
+                         if ln.split()[4] == str(target)]
+                self.assertEqual(len(mi_v1), 1, mi_v1)
                 # Consecutive --ranges hot-replace using FNR2 (64-bit) schema directly over
-                # the live mounted FNR1 overlay (no umount between run and run_v2!).
-                source.write_bytes(b'RAM')
-                recipe_v2 = pack(dict(schema='fenestra.range-substitution/v2', versions=versions), root)
+                # the live mounted FNR1 overlay (no umount between run and run_v2!), with
+                # DISTINCT output bytes and verified mount_id change so a no-op fails.
+                source.write_bytes(b'V2X')
+                (root / 'tail_v2').write_bytes(b'v3')
+                versions_v2 = [
+                    versions[0],
+                    dict(application_sha256='22'*32, original=ref.name,
+                         region=dict(start=3, end=len(original)), segments=[
+                             dict(start=4, end=7, file=source.name),
+                             dict(start=len(original)-3, end=len(original)-1, file='tail_v2')]),
+                ]
+                recipe_v2 = pack(dict(schema='fenestra.range-substitution/v2', versions=versions_v2), root)
                 self.assertEqual(recipe_v2[:4], b'FNR2')
                 source_v2 = root / 'recipe-v2'
                 source_v2.write_bytes(recipe_v2)
@@ -150,7 +162,12 @@ class LinuxFileOverlayTests(unittest.TestCase):
                           str(target), digest_v2, str(ram)]
                 run_v2 = subprocess.run(cmd_v2, capture_output=True, text=True, timeout=15)
                 self.assertEqual(run_v2.returncode, 0, run_v2.stdout + run_v2.stderr)
-                self.assertEqual(target.read_bytes(), original[:4] + b'RAM' + original[7:-3] + b'v2\n')
+                self.assertEqual(target.read_bytes(), original[:4] + b'V2X' + original[7:-3] + b'v3\n')
+                mi_v2 = [ln for ln in Path('/proc/self/mountinfo').read_text(encoding='utf-8').splitlines()
+                         if ln.split()[4] == str(target)]
+                self.assertEqual(len(mi_v2), 1, mi_v2)
+                # Kernel mount_id may be recycled immediately after umount; compare mount root (field 3).
+                self.assertNotEqual(mi_v2[0].split()[3], mi_v1[0].split()[3], (mi_v1, mi_v2))
                 self.assertFalse(list(ram.iterdir()))
                 self.assertEqual(ref.read_bytes(), original)
                 old.seek(0)

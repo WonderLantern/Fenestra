@@ -124,8 +124,8 @@
     },
     {
       "path": "docs/validation.md",
-      "bytes": 20814,
-      "sha256": "76f8133e66814a474126b394e8e7580f54a337b19f8ba98ac3d799b2aa9d564b"
+      "bytes": 21413,
+      "sha256": "b7e22223096d16a9db8b3a290377e4beeb96ebcee24cc1f238a630b4adf1ef0f"
     },
     {
       "path": "emulation/c110_menu.ld",
@@ -438,6 +438,16 @@
       "sha256": "460eea28474a1921a999eb68c8b11409ffb911ce22891ee76fc394db6d99600a"
     },
     {
+      "path": "host/run_linux_vfs_tests.sh",
+      "bytes": 1766,
+      "sha256": "84d4d91cb3e169df6fae73dbb43c8fcbbd4ac8f290c609d4574459551bfb3945"
+    },
+    {
+      "path": "host/run_tests_parallel.py",
+      "bytes": 9923,
+      "sha256": "991b960ab9f3a620f01613f07d34fdadcc525aad1a502688d05ab66a97f63f4d"
+    },
+    {
       "path": "host/symbolize_module.py",
       "bytes": 1117,
       "sha256": "7889a0a7b93500c03b5f1b9c3c6a18cd76e29a9464ef00b72cf081713d314505"
@@ -451,6 +461,11 @@
       "path": "host/verify_build_identity.py",
       "bytes": 3978,
       "sha256": "458fe46c8f2c6d61df1f5d5623b8728a722c45a810b1367c6b58e0eeddf33edc"
+    },
+    {
+      "path": "host/verify_dist.py",
+      "bytes": 6031,
+      "sha256": "8d30806577fcd6e14d636c7dc6fd2e1574a305c48a3a06dcf57ce07b5201da68"
     },
     {
       "path": "host/verify_native_namespace.py",
@@ -1474,8 +1489,8 @@
     },
     {
       "path": "src/native_modules.c",
-      "bytes": 9902,
-      "sha256": "10394a2278eb6bd82bdbc28895752bebd3a45d521f09bc7424d60072c207df2d"
+      "bytes": 10047,
+      "sha256": "104115b4a82e2f19604824d135bbf5bfc630c966f925b1925c7b783b358e323e"
     },
     {
       "path": "src/native_nor.c",
@@ -1519,8 +1534,8 @@
     },
     {
       "path": "src/native_scene.c",
-      "bytes": 27115,
-      "sha256": "72d0e5ad509d4edec4681ff3fb0039273028064e5bbded320de746c67c6e18a7"
+      "bytes": 27143,
+      "sha256": "9a42c162fc558d822947584f60344a85687678484804f7dfb6b7997fcbafb664"
     },
     {
       "path": "src/native_tasks.c",
@@ -1694,8 +1709,8 @@
     },
     {
       "path": "src/platform/z63_c201/module_session.c",
-      "bytes": 17970,
-      "sha256": "85536ef6ed0942a2ed5ae0158385938f59fb71391e9f1b6a3746089201f00c28"
+      "bytes": 18473,
+      "sha256": "dbaf2a899c127f75f9a7c80e30589876f0a4a2bc2ebf9a7e3aeda1f71d879df2"
     },
     {
       "path": "src/platform/z63_c201/module_session.h",
@@ -1844,8 +1859,8 @@
     },
     {
       "path": "src/platform/z9_c532/module_session.c",
-      "bytes": 17864,
-      "sha256": "da20aa20010266abd71f2a0ac65f8af13abd0458d0fa77f671d91b1db098610e"
+      "bytes": 18367,
+      "sha256": "5586e6e150c37510987444e7780154535b093e4bcdf09a4dda533c8c39225955"
     },
     {
       "path": "src/platform/z9_c532/module_session.h",
@@ -1969,8 +1984,8 @@
     },
     {
       "path": "src/platform/zr_c110/demo_worker.c",
-      "bytes": 77795,
-      "sha256": "a3dcf2dd00e508d2751744b737061bddf4c8e7a4a1c0df5998a3e9693bc32dec"
+      "bytes": 78640,
+      "sha256": "81cad4621dbe5bb1cbf8576ad69dea30d3e7137339e2e4d098dc0d45e570e170"
     },
     {
       "path": "src/platform/zr_c110/display.c",
@@ -2369,8 +2384,8 @@
     },
     {
       "path": "tests/test_extension_runtime.c",
-      "bytes": 11144,
-      "sha256": "993cf5d5f2749a05cb483bf6f3a8490c500f4e96586be9571410be4137cd3b1c"
+      "bytes": 11236,
+      "sha256": "48d46b227b08e43166a1bb16eca00bfffd6b6cff49a06695180e8835c75839b0"
     },
     {
       "path": "tests/test_file_substitution.py",
@@ -2379,8 +2394,8 @@
     },
     {
       "path": "tests/test_linux_file_overlay.py",
-      "bytes": 14885,
-      "sha256": "e5b3a4f31688177fb733604d686c1c32d306f6dbcd2df8598ceb3a6a08c71954"
+      "bytes": 16074,
+      "sha256": "1ba474f1b6b9a90a12de3278b1dbf6d8a0437503bc0421f53f16239b092b8b22"
     },
     {
       "path": "tests/test_loader_lifecycle.py",
@@ -2504,8 +2519,8 @@
     },
     {
       "path": "tests/test_r9_fixes.py",
-      "bytes": 51904,
-      "sha256": "4c8f6d2a0c602b1740ae1915d6dbc87e4207d1bd9b9329f46bc3bf532d4396ef"
+      "bytes": 58831,
+      "sha256": "b030ed2688b7e332d04f4b160202505109123a722cfdddc95ce8aec993bd4ead"
     },
     {
       "path": "tests/test_resident_runtime.c",

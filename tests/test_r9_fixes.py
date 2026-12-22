@@ -377,7 +377,7 @@ static uint8_t g_font_arr[16];
 static State g_s;
 static Page g_p;
 static _Atomic int g_seen_null_bank, g_stop, g_fail_create;
-static _Atomic int g_reader_ready, g_sample_go, g_sampled, g_seen_attached, g_ensurer_ok;
+static _Atomic int g_reader_ready, g_ensurer_ready, g_sample_go, g_sampled, g_seen_attached, g_ensurer_ok;
 static void fx_test_attach_barrier(void) {{
     if (atomic_load_explicit(&g_s.menu_attached, memory_order_acquire) &&
         !atomic_load_explicit(&g_sampled, memory_order_acquire)) {{
@@ -432,6 +432,7 @@ static void *reader_fn(void *arg) {{
 }}
 static void *ensurer_fn(void *arg) {{
     (void)arg;
+    atomic_store_explicit(&g_ensurer_ready, 1, memory_order_release);
     while (!atomic_load_explicit(&g_stop, memory_order_acquire)) {{
         if (atomic_load_explicit(&g_s.menu_attached, memory_order_acquire)) {{
             int er = text_ensure(&g_s, 32u);
@@ -452,6 +453,7 @@ int main(void) {{
         assert(atomic_load(&g_s.menu_attached) == 0u);
         assert(atomic_load(&g_s.text_lock) == 0u);
         assert(atomic_load(&g_s.menu_claiming) == 0u);
+        assert(g_font_root == 0xaaaau && g_attr_root == 0xbbbbu);
         return 0;
     }}
     if ({1 if mode == 'rollback' else 0}) {{
@@ -470,10 +472,15 @@ int main(void) {{
     pthread_t th, th_ens;
     assert(pthread_create(&th, NULL, reader_fn, NULL) == 0);
     assert(pthread_create(&th_ens, NULL, ensurer_fn, NULL) == 0);
-    while (!atomic_load_explicit(&g_reader_ready, memory_order_acquire))
+    while (!atomic_load_explicit(&g_reader_ready, memory_order_acquire) ||
+           !atomic_load_explicit(&g_ensurer_ready, memory_order_acquire))
         sched_yield();
     int rc = run_attach(&g_s, &g_p);
     assert(rc == 1);
+    if ({1 if mode == 'ok' else 0}) {{
+        while (!atomic_load_explicit(&g_ensurer_ok, memory_order_acquire))
+            sched_yield();
+    }}
     atomic_store_explicit(&g_stop, 1, memory_order_release);
     assert(pthread_join(th, NULL) == 0);
     assert(pthread_join(th_ens, NULL) == 0);
@@ -481,9 +488,7 @@ int main(void) {{
     assert(atomic_load(&g_s.text_bank) != NULL);
     assert(atomic_load(&g_s.text_lock) == 0u);
     if (atomic_load(&g_seen_null_bank)) return 43;
-    if ({1 if mode == 'ok' else 0} && !atomic_load(&g_ensurer_ok)) {{
-        assert(text_ensure(&g_s, 32u) != 0);
-    }}
+    if ({1 if mode == 'ok' else 0}) assert(atomic_load(&g_ensurer_ok) == 1);
     return 0;
 }}
 """
@@ -525,7 +530,7 @@ int main(void) {{
                 e_idx = wtxt.find('            r=fx_service_stop(&w->service);', s_idx)
                 self.assertGreater(e_idx, s_idx, wrel)
                 blk = wtxt[s_idx:e_idx]
-                for mode in ('ok_wait_armed', 'ok_pending_expired', 'ok_grace_race', 'mut_no_grace'):
+                for mode in ('ok_wait_armed', 'ok_pending_expired', 'ok_grace_race', 'ok_path_a_grace_release', 'ok_clock_max_fault', 'ok_watchdog_panic_not_masked', 'mut_no_grace'):
                     b = blk
                     if mode == 'mut_no_grace':
                         old_call = f'fx_{prefix}_session_invoke_grace(w->session,w->stop_grace_deadline,&stop_res)'
@@ -544,7 +549,7 @@ int main(void) {{
 enum {{ FX_W_ACTIVE=2, FX_W_STOPPING=3, FX_W_FAULT=4, READY=2, FAILED=3 }};
 typedef struct {{ uint32_t armed, resumed, timed_out; }} FakeWait;
 typedef struct {{ uint64_t continuation[40]; struct {{ uint32_t faults; }} diagnostics; }} FakeExec;
-typedef struct {{ uint32_t generation; }} FakeRt;
+typedef struct {{ uint32_t generation, phase; }} FakeRt;
 typedef struct {{ FakeRt runtime; }} FakeLoader;
 typedef struct {{ FakeLoader loader; }} FakeStage;
 typedef struct {{
@@ -570,12 +575,14 @@ typedef struct {{
     FxResult fault_err;
 }} Worker;
 static uint64_t g_now = 1000u;
-static int g_invoke_calls = 0, g_step_mode = 0, g_saw_zero_reply = 0;
+static int g_invoke_calls = 0, g_step_mode = 0, g_saw_zero_reply = 0, g_release_calls = 0, g_idle_calls = 0;
 static uint64_t clock_ms(void) {{ return g_now; }}
 static uint64_t now(void) {{ return g_now; }}
 static int worker_stack(const FxSess *s) {{ (void)s; return 1; }}
 static FxResult stub_execution_resume(FxSess *s, uint64_t c) {{ (void)s;(void)c; return FX_OK; }}
 static FxResult stub_acquire(FxSess *s, uint32_t g, uint64_t c, uint32_t *l) {{ (void)s;(void)g;(void)c;*l=1u; return FX_OK; }}
+static FxResult stub_release(FakeRt *rt, uint32_t l, uint64_t c) {{ (void)rt;(void)l;(void)c; ++g_release_calls; return FX_OK; }}
+static FxResult stub_execution_idle(FakeRt *rt, uint64_t c) {{ (void)rt;(void)c; ++g_idle_calls; return FX_OK; }}
 static int operation(void) {{ return 0; }}
 static FxResult fail(FxSess *s, FxResult e) {{ s->closed = 1u; s->phase = FAILED; return e; }}
 static FxResult fx_{prefix}_exec_call(FakeExec *ex, uint32_t root, int (*op)(void)) {{
@@ -584,7 +591,11 @@ static FxResult fx_{prefix}_exec_call(FakeExec *ex, uint32_t root, int (*op)(voi
     /* In mode 3, simulate worker preempted >= 2ms between clock_ms() and session operation()! */
     if (g_step_mode == 3) g_now += 250u;
     if (g_step_mode == 2) g_now += 5u;
+    if (g_step_mode == 4) g_now += 250u; /* Path A: continuation==0, acquired lease then grace expired */
+    if (g_step_mode == 5) g_now = UINT64_MAX; /* Broken clock inside operation() */
     FxSess *s = (FxSess *)ex;
+    if (g_step_mode == 6) {{ s->stage.loader.runtime.phase = FX_PANIC; return FX_TIMEOUT; }}
+    if (g_now == UINT64_MAX) return FX_CAPABILITY;
     if (g_now >= s->deadline) return FX_TIMEOUT;
     if (g_step_mode == 1) {{
         FxServiceExchange *exc = ((FxServiceModule *)s->api)->exchange;
@@ -607,7 +618,7 @@ static FxResult fx_{prefix}_exec_call(FakeExec *ex, uint32_t root, int (*op)(voi
 static int fx_{prefix}_session_pending(const FxSess *s) {{ return s->exec.continuation[34] != 0u; }}
 static FxResult fx_{prefix}_task_delay_ticks(uint32_t t) {{ (void)t; g_now += 5u; return FX_OK; }}
 static void fault_worker(Worker *w, FxResult r) {{ w->faulted = 1; w->fault_err = r; }}
-{inv_ex_m.group(0).replace('fx_execution_resume(&s->stage.loader.runtime,clock)', 'stub_execution_resume(s,clock)').replace('fx_acquire(&s->stage.loader.runtime,s->stage.loader.runtime.generation,clock,&s->lease)', 'stub_acquire(s,s->stage.loader.runtime.generation,clock,&s->lease)')}
+{inv_ex_m.group(0).replace('fx_execution_resume(&s->stage.loader.runtime,clock)', 'stub_execution_resume(s,clock)').replace('fx_acquire(&s->stage.loader.runtime,s->stage.loader.runtime.generation,clock,&s->lease)', 'stub_acquire(s,s->stage.loader.runtime.generation,clock,&s->lease)').replace('fx_release(&s->stage.loader.runtime,s->lease,rel_clock)', 'stub_release(&s->stage.loader.runtime,s->lease,rel_clock)').replace('fx_execution_idle(&s->stage.loader.runtime,rel_clock)', 'stub_execution_idle(&s->stage.loader.runtime,rel_clock)')}
 {inv_n_m.group(0)}
 {inv_g_m.group(0)}
 #define FX_{prefix.upper()}_WORKER_ACTIVE FX_W_ACTIVE
@@ -654,6 +665,24 @@ int main(void) {{
         sess.deadline = g_now - 50u;
         step_shutdown(&w);
         assert(!w.faulted && sess.phase == READY && sess.exec.continuation[34] == 0u);
+    }} else if ({1 if mode == 'ok_path_a_grace_release' else 0}) {{
+        g_step_mode = 4;
+        sess.exec.continuation[34] = 0u;
+        int stop_res = 0;
+        assert(fx_{prefix}_session_invoke_grace(&sess, g_now + 200u, &stop_res) == FX_TIMEOUT);
+        assert(sess.phase == READY && sess.busy == 0u && g_release_calls == 1 && g_idle_calls == 1);
+    }} else if ({1 if mode == 'ok_clock_max_fault' else 0}) {{
+        g_step_mode = 5;
+        sess.exec.continuation[34] = 0u;
+        int stop_res = 0;
+        assert(fx_{prefix}_session_invoke_grace(&sess, g_now + 200u, &stop_res) == FX_CAPABILITY);
+        assert(sess.phase == FAILED && sess.closed == 1u && g_release_calls == 0);
+    }} else if ({1 if mode == 'ok_watchdog_panic_not_masked' else 0}) {{
+        g_step_mode = 6;
+        sess.exec.continuation[34] = 1u;
+        int stop_res = 0;
+        assert(fx_{prefix}_session_invoke_grace(&sess, g_now + 200u, &stop_res) == FX_TIMEOUT);
+        assert(sess.phase == FAILED && sess.closed == 1u);
     }} else {{
         g_step_mode = 3;
         sess.exec.continuation[34] = 1u;
@@ -850,6 +879,12 @@ int main(void) {{
     assert(next_directory(&mod, &out) == FX_OK && out.name[0] == 0);
     memset(g_raw, 0, sizeof(g_raw)); memcpy(g_raw, "OEM\\x82\\xa0.WLM", 9);
     assert(next_directory(&mod, &out) == FX_OK && out.name[0] == 0);
+    memset(g_raw, 0, sizeof(g_raw)); memcpy(g_raw, "BAD/NAME", 8);
+    assert(next_directory(&mod, &out) == FX_OK && out.name[0] == 0);
+    memset(g_raw, 0, sizeof(g_raw)); memcpy(g_raw, "A\\x01B.WLM", 7);
+    assert(next_directory(&mod, &out) == FX_OK && out.name[0] == 0);
+    memset(g_raw, 0, sizeof(g_raw)); memcpy(g_raw, "ABCDEFGHIJKLM", 13);
+    assert(next_directory(&mod, &out) == FX_OK && out.name[0] == 0);
 
     /* Test native_files.inc empty-LFN SFN fallback parity with card_safe_format.c */
     struct {{ uint16_t name[256]; }} entry;
@@ -874,6 +909,105 @@ int main(void) {{
             h = folder / 'h.c'
             h.write_text(harness, encoding='utf-8')
             _build_and_run(self, folder, 'nm_ok', [h, ROOT / 'src/services.c', ROOT / 'src/module.c', ROOT / 'src/sha256.c', ROOT / 'src/memory.c'])
+
+    def test_zr_demo_shutdown_grace_and_safe_format_sfn(self) -> None:
+        ensure_gcc_ready(self)
+        zr_txt = (ROOT / 'src/platform/zr_c110/demo_worker.c').read_text(encoding='utf-8')
+        s_idx = zr_txt.find('            if(d->user_context[34] && fx_c110_demo_phase(d)!=PANICKED && !d->stop_grace_expired) {')
+        self.assertGreater(s_idx, 0)
+        e_idx = zr_txt.find('            display_restore(d);', s_idx)
+        self.assertGreater(e_idx, s_idx)
+        grace_blk = zr_txt[s_idx:e_idx]
+        p_idx = zr_txt.find('    if(d->user_context[34]) {\n        uint64_t op_now=now();')
+        self.assertGreater(p_idx, 0)
+        pe_idx = zr_txt.find('    int returned=-1;', p_idx)
+        self.assertGreater(pe_idx, p_idx)
+        op_blk = zr_txt[p_idx:pe_idx]
+        zr_harness = f"""
+#include "fenestra.h"
+#include <assert.h>
+#include <stdint.h>
+enum {{ ACTIVE=2, PANICKED=5 }};
+typedef struct {{ uint32_t phase; }} FakeRt;
+typedef struct {{ FakeRt runtime; }} FakeLoader;
+typedef struct {{ FakeLoader loader; }} FakeExt;
+typedef struct {{
+    uint64_t user_context[40], invocation_deadline, stop_grace_deadline;
+    uint32_t stop_grace_expired, stop_notified, operation, phase;
+    FakeExt extension;
+    int faulted; FxResult fault_err;
+}} FxC110Demo;
+static uint64_t g_now = 1000u;
+static int g_op_mode = 0;
+static uint64_t now(void) {{ return g_now; }}
+static uint32_t fx_c110_demo_phase(const FxC110Demo *d) {{ return d->phase; }}
+static void fail(FxC110Demo *d, FxResult r) {{ d->faulted = 1; d->fault_err = r; d->phase = PANICKED; }}
+static int private_operation(FxC110Demo *d) {{
+{op_blk}
+    if (g_op_mode == 1) {{ d->extension.loader.runtime.phase = FX_PANIC; return FX_TIMEOUT; }}
+    return FX_OK;
+}}
+static FxResult private_checked(FxC110Demo *d, int (*fn)(FxC110Demo *)) {{
+    if (g_op_mode == 2) g_now += 250u;
+    if (g_op_mode == 3) g_now = UINT64_MAX;
+    return (FxResult)fn(d);
+}}
+static void step(FxC110Demo *d) {{
+    FxResult r = FX_OK; (void)r;
+{grace_blk}
+}}
+int main(void) {{
+    FxC110Demo d = {{0}};
+    d.phase = ACTIVE; d.user_context[34] = 1u; g_op_mode = 2; g_now = 1000u;
+    step(&d);
+    assert(!d.faulted && d.phase == ACTIVE && d.stop_grace_expired == 1u && d.stop_notified == 2u);
+
+    FxC110Demo d2 = {{0}};
+    d2.phase = ACTIVE; d2.user_context[34] = 1u; g_op_mode = 3; g_now = 1000u;
+    step(&d2);
+    assert(d2.faulted && d2.fault_err == FX_CAPABILITY);
+
+    FxC110Demo d3 = {{0}};
+    d3.phase = ACTIVE; d3.user_context[34] = 1u; g_op_mode = 1; g_now = 1000u;
+    step(&d3);
+    assert(d3.faulted && d3.fault_err == FX_TIMEOUT);
+
+    FxC110Demo d4 = {{0}};
+    d4.phase = ACTIVE; d4.user_context[34] = 1u; g_op_mode = 0; g_now = UINT64_MAX - 100u;
+    step(&d4);
+    assert(d4.faulted && d4.fault_err == FX_CAPABILITY);
+    return 0;
+}}
+"""
+        sf_path = to_runner_path(ROOT / 'src/card_safe_format.c')
+        sf_harness = f"""
+#include "{sf_path}"
+#include <assert.h>
+#include <string.h>
+int main(void) {{
+    uint8_t raw[0x220];
+    char out[FX_SAFE_FORMAT_NAME_MAX];
+    memset(raw, 0, sizeof(raw)); memcpy(raw, "PHOTO.JPG", 9);
+    assert(extract_entry_name(raw, out) == 1 && strcmp(out, "PHOTO.JPG") == 0);
+    memset(raw, 0, sizeof(raw)); memcpy(raw, "BAD/NAME", 8);
+    assert(extract_entry_name(raw, out) == 0);
+    memset(raw, 0, sizeof(raw)); memcpy(raw, "ABCDEFGHIJKLM", 13);
+    assert(extract_entry_name(raw, out) == 0);
+    memset(raw, 0, sizeof(raw)); raw[0] = 0x82u; raw[1] = 0xa0u; raw[14] = 'c'; raw[16] = 0xe9u;
+    assert(extract_entry_name(raw, out) == 1 && (uint8_t)out[0] == 'c' && (uint8_t)out[1] == 0xe9u && out[2] == 0);
+    memset(raw, 0, sizeof(raw)); raw[14] = 0x21u; raw[15] = 0x6au;
+    assert(extract_entry_name(raw, out) == 0);
+    return 0;
+}}
+"""
+        with tempfile.TemporaryDirectory(dir=default_tmp_root(), prefix='r12-zr-sf-') as td:
+            folder = Path(td)
+            zp = folder / 'zr_grace.c'
+            zp.write_text(zr_harness, encoding='ascii')
+            _build_and_run(self, folder, 'zr_grace', [zp])
+            sp = folder / 'sf_sfn.c'
+            sp.write_text(sf_harness, encoding='ascii')
+            _build_and_run(self, folder, 'sf_sfn', [sp, ROOT / 'src/memory.c'])
 
     def test_native_rtos_bin_sync_icache_before_mmu_protect_aarch64(self) -> None:
         clang = _win_tool('clang')
