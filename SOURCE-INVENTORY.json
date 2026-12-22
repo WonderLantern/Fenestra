@@ -74,8 +74,8 @@
     },
     {
       "path": "docs/design-decisions.md",
-      "bytes": 21111,
-      "sha256": "97559452961b4bde174f5c2ad256107797e38856d299b08e85fd691858fe1331"
+      "bytes": 22737,
+      "sha256": "b22cc908a1e3f1f0fbbc82fb3943d9142d8144c3ccd72f27a4e2085c4cacc820"
     },
     {
       "path": "docs/file-substitution.md",
@@ -124,8 +124,8 @@
     },
     {
       "path": "docs/validation.md",
-      "bytes": 21413,
-      "sha256": "b7e22223096d16a9db8b3a290377e4beeb96ebcee24cc1f238a630b4adf1ef0f"
+      "bytes": 22384,
+      "sha256": "147df94acf0b4571e87cb07bb5d5ee33efea89f256330f665c141a4b5d0e3c51"
     },
     {
       "path": "emulation/c110_menu.ld",
@@ -709,8 +709,8 @@
     },
     {
       "path": "include/fenestra_hooks.h",
-      "bytes": 5289,
-      "sha256": "5be031501236d7a3e745558b1b8f7ac8a8d81d29cc9422dcd572cd9775e78221"
+      "bytes": 5467,
+      "sha256": "c2ed2e6dc13eef84eaf2173d5092953e8b93b038995bfc434239f786f0ac6d6f"
     },
     {
       "path": "include/fenestra_hud.h",
@@ -1029,8 +1029,8 @@
     },
     {
       "path": "include/fenestra_port_card_shim.h",
-      "bytes": 8430,
-      "sha256": "cd5230c456e782014f9d84cab0aa86008c66603713ed88ee0ec3560aba4906c4"
+      "bytes": 10156,
+      "sha256": "1952e1cb9813c3dd588d797535f094153c62e5e627dfc19fd9c8bcc79f2b5555"
     },
     {
       "path": "include/fenestra_ptp.h",
@@ -1434,8 +1434,8 @@
     },
     {
       "path": "src/native_display.c",
-      "bytes": 55458,
-      "sha256": "ef0245e2e6c220c7c3241d85808ab6ea6a1eb19b511a0c9243671b82feeaa727"
+      "bytes": 56877,
+      "sha256": "ca74f452645a4fd7c012d046d3c5549b3ecd7b126eff01c8829f4ab2e405230b"
     },
     {
       "path": "src/native_editor.c",
@@ -1469,8 +1469,8 @@
     },
     {
       "path": "src/native_linux.c",
-      "bytes": 26712,
-      "sha256": "485b3e26af5f217cbee2c394839a8d5a08d42981e88ebde92822fed32d875a48"
+      "bytes": 25916,
+      "sha256": "771a7ac867da47ca3be1cb662aa0a39adb6d87a09ca2cfdfe9949d81935237c3"
     },
     {
       "path": "src/native_mapping.inc",
@@ -1489,8 +1489,8 @@
     },
     {
       "path": "src/native_modules.c",
-      "bytes": 10047,
-      "sha256": "104115b4a82e2f19604824d135bbf5bfc630c966f925b1925c7b783b358e323e"
+      "bytes": 9474,
+      "sha256": "c655720127f6f4ba949de8ab2b5e8e33f2912903861b039c9cda242a866ab878"
     },
     {
       "path": "src/native_nor.c",
@@ -1534,8 +1534,8 @@
     },
     {
       "path": "src/native_scene.c",
-      "bytes": 27143,
-      "sha256": "9a42c162fc558d822947584f60344a85687678484804f7dfb6b7997fcbafb664"
+      "bytes": 27478,
+      "sha256": "998be25188dea3b1f353223e7557474f039dc125f0eefb16cdbcabda59eaf058"
     },
     {
       "path": "src/native_tasks.c",
@@ -1699,8 +1699,8 @@
     },
     {
       "path": "src/platform/z63_c201/menu.c",
-      "bytes": 83902,
-      "sha256": "68f9ddd6067c0d61e06d0af175a84a78356e9537689dbeacc53d833217d42b97"
+      "bytes": 83454,
+      "sha256": "94cc000a8009d606bf6a23a4c3e09bac9ad1f7dd26ef3c6b2c1a9480f69b0dde"
     },
     {
       "path": "src/platform/z63_c201/menu_data.h",
@@ -1849,8 +1849,8 @@
     },
     {
       "path": "src/platform/z9_c532/menu.c",
-      "bytes": 83579,
-      "sha256": "27580aae5f41cbc39b35506f7a1ae3c03d5500ff18efe711bb559f81f104033d"
+      "bytes": 83131,
+      "sha256": "2c65089efbdbb80274e22bbc92565ba963b5181654749fa396886a5f05e50470"
     },
     {
       "path": "src/platform/z9_c532/menu_data.h",
@@ -1999,8 +1999,8 @@
     },
     {
       "path": "src/platform/zr_c110/event_trace.c",
-      "bytes": 13333,
-      "sha256": "e47bdd9ea18ef160dee956399175ac4cb710c85f09b9f2dff9a20385dc81f4cb"
+      "bytes": 13365,
+      "sha256": "66a00e0f78b0084f95ec7283229effc349b59326d83a2f046b93bb98ffdcef2e"
     },
     {
       "path": "src/platform/zr_c110/event_trace.h",
@@ -2009,8 +2009,8 @@
     },
     {
       "path": "src/platform/zr_c110/event_trace_native.c",
-      "bytes": 17191,
-      "sha256": "9cc3812aa1b46b9a3338b198ee33d7bdcc983a8f61ade4bfcb3d12b0b8fd0e54"
+      "bytes": 17270,
+      "sha256": "7ff0bf6056881d2406122a4a17606553b2c586760bc542c930e9bfa3da9660c3"
     },
     {
       "path": "src/platform/zr_c110/event_trace_native.h",
@@ -2114,8 +2114,8 @@
     },
     {
       "path": "src/platform/zr_c110/services.c",
-      "bytes": 17840,
-      "sha256": "635d8d07fe62cc8da3d84644d5a6695a968119abdec19a7bca1131e5c4e6151b"
+      "bytes": 17533,
+      "sha256": "d1d7b8671f9ff1619f57b7ef6d461db954d519f5bd6796e2e720f7bddc4530cf"
     },
     {
       "path": "src/platform/zr_c110/startup.c",
@@ -2513,6 +2513,11 @@
       "sha256": "f75b4af3a76f4dc7d4ad56eee5ffc83b9b7d6e28c25c5053d983639a4ff41f51"
     },
     {
+      "path": "tests/test_r14_fixes.py",
+      "bytes": 36947,
+      "sha256": "222df8f5cdbbb0382b43800153e4fc830ceef23f32c7140952c031b9631a0f59"
+    },
+    {
       "path": "tests/test_r8_ecosystem.py",
       "bytes": 57942,
       "sha256": "4d12c53a935dd980d8358cfee6817e4a42ed2d6cea1ab0b145791223e2c9740b"
@@ -2529,8 +2534,8 @@
     },
     {
       "path": "tests/test_review_fixes_1f4ef6a.py",
-      "bytes": 27785,
-      "sha256": "3ada7420f63c3cde8447a66318fc588b4b829e064c1bc60a1e8854976d1239b8"
+      "bytes": 27829,
+      "sha256": "541a326917ba46c2ca4690af2e58408df84347863b2f93d0ea30a90386408644"
     },
     {
       "path": "tests/test_review_fixes_5eb2977.py",
