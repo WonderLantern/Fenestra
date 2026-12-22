@@ -43,6 +43,12 @@ typedef struct {
 } FxExecLayout;
 FxResult fx_exec_layout_stacks(uint32_t metadata_bytes,uint32_t package_bytes,uint32_t image_bytes,
                         uint32_t exchange_bytes,uint32_t extra_bytes,FxModuleStacks,FxExecLayout *);
+/* Same layout with an explicit page-table budget (3..256 pages per view).
+ * Platforms that know the exact blocks covered by both views can pass the
+ * smallest safe count instead of the conservative automatic overhead. */
+FxResult fx_exec_layout_stacks_tables(uint32_t metadata_bytes,uint32_t package_bytes,uint32_t image_bytes,
+                        uint32_t exchange_bytes,uint32_t extra_bytes,FxModuleStacks,uint32_t tables,
+                        FxExecLayout *);
 FxResult fx_exec_layout(uint32_t metadata_bytes,uint32_t package_bytes,uint32_t image_bytes,
                         uint32_t exchange_bytes,uint32_t extra_bytes,FxExecLayout *);
 FxResult fx_exec_publish(FxExecArena *, const FxModule *);
