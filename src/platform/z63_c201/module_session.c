@@ -209,7 +209,8 @@ static int operation(FxZ63ExecContext *context) {
         if(r==FX_OK)r=fx_execution_idle(&s->stage.loader.runtime,now());
         return (int)r;
     }
-    uint64_t clock=now();if(clock==UINT64_MAX || clock>=s->deadline)return FX_TIMEOUT;
+    uint64_t clock=now();if(clock==UINT64_MAX)return FX_CAPABILITY;
+    if(clock>=s->deadline)return FX_TIMEOUT;
     r=fx_exec_live(&s->arena);if(r!=FX_OK)return (int)r;
     r=fx_heartbeat(&s->stage.loader.runtime,clock);if(r!=FX_OK)return (int)r;
     s->module_result=fx_z63_user_call((uintptr_t)s->image+s->stage.loader.module.entry_offset,
@@ -270,18 +271,26 @@ static FxResult session_invoke_ex(FxZ63ModuleSession *s,uint32_t budget,uint64_t
     uint64_t clock=now();if(clock==UINT64_MAX || (!has_grace && clock>UINT64_MAX-budget))return fail(s,FX_CAPABILITY);
     if(has_grace && clock>=grace_deadline)return FX_TIMEOUT;
     s->busy=1u;FxResult r=FX_OK;
+    int acquired=0,op_entered=0;
     if(!s->exec.continuation[34]) {
         r=fx_execution_resume(&s->stage.loader.runtime,clock);
-        if(r==FX_OK)r=fx_acquire(&s->stage.loader.runtime,s->stage.loader.runtime.generation,clock,&s->lease);
+        if(r==FX_OK){r=fx_acquire(&s->stage.loader.runtime,s->stage.loader.runtime.generation,clock,&s->lease);acquired=(r==FX_OK);}
         s->deadline=has_grace?grace_deadline:clock+budget;
     } else if(has_grace) {
         s->deadline=grace_deadline;
     }
     s->operation=1u;
-    if(r==FX_OK)r=fx_z63_exec_call(&s->exec,s->private_root,operation);
+    if(r==FX_OK){op_entered=1;r=fx_z63_exec_call(&s->exec,s->private_root,operation);}
     if(r==FX_OK && s->exec.diagnostics.faults)r=FX_INTEGRITY;
     if(r==FX_OK)*result=s->module_result;
-    else if(r!=FX_INTERRUPTED && !(has_grace && r==FX_TIMEOUT))r=fail(s,r);
+    else if(has_grace && op_entered && r==FX_TIMEOUT && s->stage.loader.runtime.phase!=FX_PANIC) {
+        if(acquired && !s->exec.continuation[34]) {
+            uint64_t rel_clock=now();
+            FxResult cr=rel_clock==UINT64_MAX?FX_CAPABILITY:fx_release(&s->stage.loader.runtime,s->lease,rel_clock);
+            if(cr==FX_OK)cr=fx_execution_idle(&s->stage.loader.runtime,rel_clock);
+            if(cr!=FX_OK)r=fail(s,cr);
+        }
+    } else if(r!=FX_INTERRUPTED)r=fail(s,r);
     s->busy=0u;return r;
 }
 FxResult fx_z63_session_invoke(FxZ63ModuleSession *s,uint32_t budget,int *result) {

@@ -477,7 +477,7 @@ FxResult fx_native_scene_resource(void *context,uint32_t op,const FxNamedBinding
         memset(s,0,sizeof(*s));s->owner=owner;s->token=token;s->observer=budget->observer;s->budget=budget;++budget->contexts;
         s->z_order=128u;
         fx_scene_init(&s->store,0,0);
-        atomic_init(&s->gate,0u);atomic_init(&s->page,0u);atomic_init(&s->display.readers,0u);
+        atomic_init(&s->gate,0u);atomic_init(&s->page,0u);atomic_init(&s->retired,0u);atomic_init(&s->display.readers,0u);
         s->display.gate=&s->gate;s->display.exact_colors=1u;*cookie=(uintptr_t)s;return FX_OK;
     }
     FxNativeSceneState *s=(FxNativeSceneState *)(uintptr_t)*cookie;

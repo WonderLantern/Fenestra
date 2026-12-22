@@ -168,7 +168,7 @@ struct FxC110Demo {
     FxWorkerWait wait;uint64_t tick_due;FxWorkerPace pace;
     FxModuleLoadBuffer load_buffer;
     FxRuntimeAccounts accounting;
-    uint32_t stop_notified,stop_steps;
+    uint32_t stop_notified,stop_steps,stop_grace_expired;
     uint64_t stop_grace_deadline;
 
 #ifdef FX_NATIVE_FILE_TEST_BACKEND
@@ -424,7 +424,11 @@ static int private_operation(FxC110Demo *d) {
     }
     if(d->operation==2u) return (int)fx_settings_confirm_stopped(d->settings,now());
     /* No native settings pointer or RTOS call is used while in this view. */
-    if(d->user_context[34] && now()>=d->invocation_deadline)return FX_TIMEOUT;
+    if(d->user_context[34]) {
+        uint64_t op_now=now();
+        if(op_now==UINT64_MAX)return FX_CAPABILITY;
+        if(op_now>=d->invocation_deadline)return FX_TIMEOUT;
+    }
     int returned=-1;
     r=fx_heartbeat(&d->extension.loader.runtime,now());
     if(r==FX_OK) {
@@ -836,13 +840,20 @@ static void worker(void *argument) {
             /* Finish ONLY an existing interrupted invocation. Do not acquire
              * a new lease or publish its scene during shutdown. Otherwise an
              * ordinary power-off during a frame would leave a false flag. */
-            if(d->user_context[34] && fx_c110_demo_phase(d)!=PANICKED) {
+            if(d->user_context[34] && fx_c110_demo_phase(d)!=PANICKED && !d->stop_grace_expired) {
                 uint64_t clock=now();
-                if(!d->stop_grace_deadline)d->stop_grace_deadline=clock+200u;
-                d->invocation_deadline=d->stop_grace_deadline;
-                d->operation=1u;
-                r=private_checked(d,private_operation);
-                if(r!=FX_OK && r!=FX_INTERRUPTED)fail(d,r);
+                if(clock==UINT64_MAX || clock>UINT64_MAX-200u)fail(d,FX_CAPABILITY);
+                else {
+                    if(!d->stop_grace_deadline)d->stop_grace_deadline=clock+200u;
+                    d->invocation_deadline=d->stop_grace_deadline;
+                    if(clock>=d->stop_grace_deadline){d->stop_grace_expired=1u;d->stop_notified=2u;}
+                    else {
+                        d->operation=1u;
+                        r=private_checked(d,private_operation);
+                        if(r==FX_TIMEOUT && d->extension.loader.runtime.phase!=FX_PANIC){d->stop_grace_expired=1u;d->stop_notified=2u;}
+                        else if(r!=FX_OK && r!=FX_INTERRUPTED)fail(d,r);
+                    }
+                }
             }
             display_restore(d);
             int children_stopped=!residents_pending;
@@ -870,13 +881,14 @@ static void worker(void *argument) {
             if(d->generic && fx_c110_demo_phase(d)==ACTIVE && !d->user_context[34] &&
                !d->extension.loader.runtime.outstanding && !services_stopped && d->stop_notified<2u) {
                 uint64_t clock=now();
-                if(!d->stop_notified) {
+                if(clock==UINT64_MAX || clock>UINT64_MAX-200u){fail(d,FX_CAPABILITY);d->stop_notified=2u;}
+                else if(!d->stop_notified) {
                     (void)fx_service_event(&d->service,FX_EVENT_STOP,0u);
                     d->stop_notified=1u;d->stop_steps=0u;d->stop_grace_deadline=clock+200u;
                     if(!d->user_context[34] && d->exchange)
                         memset(&d->exchange->reply,0,sizeof(FxServiceReply));
                 }
-                if(d->stop_steps<16u && clock<d->stop_grace_deadline && !d->service.fault) {
+                if(d->stop_notified<2u && d->stop_steps<16u && clock<d->stop_grace_deadline && !d->service.fault) {
                     uint32_t prev_seq=d->service.last_sequence;
                     ++d->stop_steps;
                     d->operation=1u;r=private_checked(d,private_operation);
@@ -899,16 +911,16 @@ static void worker(void *argument) {
                         (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(1u);
                         continue;
                     }
-                } else {
+                } else if(d->stop_notified<2u) {
                     d->stop_notified=2u;
                 }
             }
-            if(d->generic && fx_c110_demo_phase(d)!=PANICKED && !d->user_context[34] && !d->extension.loader.runtime.outstanding && !services_stopped) {
+            if(d->generic && fx_c110_demo_phase(d)!=PANICKED && (!d->user_context[34] || d->stop_grace_expired) && (!d->extension.loader.runtime.outstanding || d->stop_grace_expired) && !services_stopped) {
                 r=fx_service_stop(&d->service);
                 if(r!=FX_OK && r!=FX_BUSY)fail(d,r);
                 services_stopped=r==FX_OK;
             }
-            if(!d->extension.loader.runtime.outstanding && children_stopped && services_stopped &&
+            if((!d->extension.loader.runtime.outstanding || d->stop_grace_expired) && children_stopped && services_stopped &&
                !demo_any_scene_needs_poll(d))
                 atomic_store_explicit(&d->stopped,1u,memory_order_release);
             (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(33u);
@@ -930,7 +942,7 @@ static void worker(void *argument) {
             if(phase==ACTIVE && !d->user_context[34] && d->wait.armed) {
                 uint64_t clock=now();uint32_t tick=owner?atomic_load_explicit(&owner->tick_subscriptions,memory_order_acquire):0u;
                 if(tick && clock>=d->tick_due){fx_platform_pulse(owner,clock);d->tick_due=clock+c110_period_ms(d);}
-                (void)fx_worker_wait_continue(&d->wait,tick || scene_needs_poll(owner)?10u:0u,&d->exchange->reply,&d->service);
+                (void)fx_worker_wait_continue(&d->wait,tick || demo_any_scene_needs_poll(d)?10u:0u,&d->exchange->reply,&d->service);
                 continue;
             }
             if(phase==ACTIVE && (d->user_context[34] || d->wait.resumed || now()>=d->next_tick)) {
@@ -978,7 +990,7 @@ static void worker(void *argument) {
             if(d->user_context[34])(void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(1u);
             else if(fx_c110_demo_phase(d)!=ACTIVE) {
                 if(d->service.stop_state==FX_SERVICE_STOP_FAULT_PENDING)(void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(10u);
-                else park(d,loop_ticket,scene_needs_poll(owner)?10u:UINT32_MAX);
+                else park(d,loop_ticket,demo_any_scene_needs_poll(d)?10u:UINT32_MAX);
             } else (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(pacing==FX_WORKER_YIELD?1u:10u);
             continue;
         }
