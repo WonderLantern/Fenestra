@@ -148,7 +148,8 @@ uint32_t fx_event_trace_request(FxEventTrace *s,const FxObservationIO *io,uint64
         uint32_t duration=fx_ptp_get32(in+20),maximum=fx_ptp_get32(in+24),flags=fx_ptp_get32(in+28);
         uint64_t mask=fx_ptp_get64(in+36);uint8_t nonzero=0;for(uint32_t i=4u;i<20u;++i)nonzero|=in[i];
         if(!nonzero || !duration || duration>FX_OBS_MAX_DURATION_MS || !maximum || maximum>FX_ET_RECORDS ||
-           flags&~(FX_OBS_ALLOW_DISCONNECT|FX_ET_WAIT_REC_START) || fx_ptp_get32(in+32) || !mask || mask&~supported ||
+           flags&~(FX_OBS_ALLOW_DISCONNECT|FX_ET_WAIT_REC_START) || fx_ptp_get32(in+32) || !mask ||
+           mask>UINT32_MAX || (mask&~supported) ||
            ((flags&FX_ET_WAIT_REC_START) && !(mask&(UINT64_C(1)<<15))) ||
            !io->frequency || !io->boot || !io->activation)goto done;
         uint32_t ring_n=s->jobs<FX_OBS_JOBS?s->jobs:FX_OBS_JOBS;

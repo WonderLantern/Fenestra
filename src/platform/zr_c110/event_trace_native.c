@@ -9,6 +9,7 @@
 #include "fenestra_memory.h"
 #include "c110_debug_identity.h"
 #include "c110_event_config.h"
+_Static_assert((FX_C110_EVENT_MASK>>32)==0u,"FXEC/1 template_mask is 32-bit");
 static const uint8_t registers[16]={0,1,2,3,8,9,10,11,19,20,21,22,23,24,25,26};
 static uint64_t clock_read(void *p){(void)p;uint64_t n;__asm__ volatile("mrs %0,cntpct_el0":"=r"(n));return n;}
 static int read_source(void *p,uint64_t a,uint32_t n,uint8_t *d,uint64_t *par){(void)p;return fx_c110_rtos_read_normal(a,n,d,par);}

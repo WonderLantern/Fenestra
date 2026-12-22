@@ -35,30 +35,6 @@ static char *hex(char *p,uint64_t value,uint32_t digits) {
     for(uint32_t i=digits;i;--i)*p++="0123456789abcdef"[(value>>((i-1u)*4u))&15u];
     return p;
 }
-static int contains_ci(const uint8_t *hay,uint32_t hlen,const char *needle) {
-    uint32_t nlen=0u;while(needle[nlen])++nlen;
-    if(!nlen || nlen>hlen)return 0;
-    for(uint32_t i=0u;i<=hlen-nlen;++i) {
-        uint32_t j=0u;
-        for(;j<nlen;++j) {
-            uint8_t a=hay[i+j],b=(uint8_t)needle[j];
-            if(a>='A' && a<='Z')a=(uint8_t)(a+32u);
-            if(b>='A' && b<='Z')b=(uint8_t)(b+32u);
-            if(a!=b)break;
-        }
-        if(j==nlen)return 1;
-    }
-    return 0;
-}
-static uint32_t raw_sh_may_map_shared(const FxLinuxBridge *s,const uint8_t *in,uint32_t bytes) {
-    char addr_hex[17];
-    char *end=hex(addr_hex,(uintptr_t)s->shared,16u);*end=0;
-    const char *trimmed=addr_hex;
-    while(*trimmed=='0' && trimmed[1])++trimmed;
-    return (uint32_t)(contains_ci(in,bytes,"memhelper") || contains_ci(in,bytes,"oscom") ||
-                      contains_ci(in,bytes,"/dev/mem") || contains_ci(in,bytes,"mmap") ||
-                      contains_ci(in,bytes,trimmed));
-}
 static uint32_t bootstrap(FxLinuxBridge *s,const uint8_t *in,uint32_t bytes,char *out) {
     if(bytes<8u)return 0;
     uint32_t stage=fx_ptp_get32(in),serial=fx_ptp_get32(in+4);in+=8;bytes-=8;
@@ -411,9 +387,12 @@ uint32_t fx_linux_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t
         }
         char command[1024];
         uint32_t stage_id=(op==7u && bytes>=4u)?fx_ptp_get32(in):0u;
+        /* Unconstrained raw shell (op==2) may map s->shared or stage_raw via
+         * arbitrary quoting/variables/indirection; latch launch_possible
+         * unconditionally (fail-closed) instead of relying on substring checks. */
         uint32_t may_launch=(op==7u)
             ?(uint32_t)(stage_id==3u || stage_id==4u)
-            :raw_sh_may_map_shared(s,in,bytes);
+            :1u;
         if(op==7u) {
             if(atomic_load_explicit(&s->launch_possible,memory_order_seq_cst)) {
                 atomic_store_explicit(&s->command_running,0u,memory_order_seq_cst);return FX_PTP_CLOSED;
