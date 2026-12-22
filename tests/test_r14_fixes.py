@@ -519,6 +519,13 @@ int main(void) {{
     memset(svc.id, 'a', 29u);
     memset(wire, 'a', 29u); wire[29] = '-'; wire[30] = 'x';
     assert(file_name(&svc, wire, out) == 1 && out[30] == 'x' && out[31] == 0);
+    /* FAT32 shortened IDs containing '~' are accepted by module filename validation. */
+    memset(&svc, 0, sizeof(svc)); memset(wire, 0, sizeof(wire));
+    memcpy(svc.id, "debugb~1", 8u);
+    memcpy(wire, "debugb~1-x", 10u);
+    assert(file_name(&svc, wire, out) == 1 && strcmp(out, "debugb~1-x") == 0);
+    memset(wire, 0, sizeof(wire)); memcpy(wire, "debugb~2-x", 10u);
+    assert(file_name(&svc, wire, out) == 0);
     return 0;
 }}
 """
@@ -790,6 +797,279 @@ int main(void) {
                 expect_fail=True,
             )
             self.assertEqual(mr.returncode, 61, mr.stderr)
+
+
+    def test_short_module_names_fat32_tilde_and_service_name_strict(self) -> None:
+        ensure_gcc_ready(self)
+        harness = r"""
+#include "fenestra_services.h"
+#include "fenestra_port_card_shim.h"
+#include "fenestra_memory.h"
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void *a_alloc(void *c, uint32_t n) { (void)c; return malloc(n); }
+static void a_free(void *c, void *p) { (void)c; free(p); }
+static FxIndexMemory g_mem = {0, a_alloc, a_free};
+static const uint8_t g_fw[32] = {0};
+
+static int g_reads;
+static FxResult dummy_read(void *ctx, const char *name, uint8_t *out, uint32_t cap, uint32_t *bytes) {
+    (void)ctx; (void)name; (void)out; (void)cap; *bytes = 0; ++g_reads; return FX_IO;
+}
+static FxResult fd_open(void *ctx) { (void)ctx; return FX_OK; }
+static FxResult fd_close(void *ctx) { (void)ctx; return FX_OK; }
+typedef struct { const char *names[4]; uint32_t count, idx; } FakeDir;
+static FxResult fd_next(void *ctx, FxModuleDirectoryEntry *out) {
+    FakeDir *d = ctx;
+    if (d->idx >= d->count) return FX_EMPTY;
+    memset(out, 0, sizeof(*out));
+    strcpy(out->name, d->names[d->idx++]);
+    out->bytes = FX_MODULE_HEADER + 1u;
+    return FX_OK;
+}
+
+static int mod_str(const char *s, int dot) {
+    char buf[FX_MODULE_FILE_BYTES];
+    memset(buf, 0, sizeof(buf));
+    size_t n = strlen(s);
+    if (n >= sizeof(buf)) return -1;
+    memcpy(buf, s, n + 1u);
+    return fx_module_name(buf, sizeof(buf), dot);
+}
+static int svc_str(const char *s, int dot) {
+    char buf[FX_MODULE_FILE_BYTES];
+    memset(buf, 0, sizeof(buf));
+    size_t n = strlen(s);
+    if (n >= sizeof(buf)) return -1;
+    memcpy(buf, s, n + 1u);
+    return fx_service_name(buf, sizeof(buf), dot);
+}
+static void check_dir(const char *name, FxResult want_result, uint32_t want_reads, uint32_t want_count) {
+    FakeDir d = {{0}, 1u, 0u};
+    d.names[0] = name;
+    FxModuleDirectory io = {&d, fd_open, fd_next, fd_close, dummy_read};
+    FxModuleInventory inv = {0};
+    uint8_t scratch[1024];
+    g_reads = 0;
+    FxResult r = fx_modules_discover_preflight(&io, g_fw, 0u, scratch, sizeof(scratch), &inv, g_mem);
+    assert(r == want_result);
+    assert(g_reads == (int)want_reads);
+    assert(inv.count == want_count);
+    fx_modules_destroy(&inv);
+}
+
+int main(void) {
+    /* Service names stay strict: no '~' in service or module names. */
+    assert(svc_str("demo", 0) == 1);
+    assert(svc_str("demo.wlm", 1) == 1);
+    assert(svc_str("auto_iso-v2", 0) == 1);
+    assert(svc_str("debugb~1", 0) == 0);
+    assert(svc_str("debugb~1.wlm", 1) == 0);
+
+    /* Module filenames/identities additionally accept FAT32 8.3 '~'. */
+    assert(mod_str("demo.wlm", 1) == 1);
+    assert(mod_str("demo.wlm.disabled", 1) == 1);
+    assert(mod_str("my-mod_01.wlm", 1) == 1);
+    assert(mod_str("debugb~1.wlm", 1) == 1);
+    assert(mod_str("debugb~1.wlm.disabled", 1) == 1);
+    assert(mod_str("debugb~1", 0) == 1);
+    assert(mod_str("abc~12", 0) == 1);
+    char id31[32];
+    memset(id31, 'a', 31u); id31[31] = 0;
+    assert(fx_module_name(id31, 32u, 0) == 1);
+
+    /* Invalid names remain rejected for both validators. */
+    const char *bad[] = {
+        "", ".wlm", "demo..wlm", "demo.wlm.", "demo .wlm", "Demo.wlm", "DEMO.WLM",
+        "debugB~1.wlm", "demo/wlm", "demo\\wlm", "demo:wlm", "demo*wlm", "demo?wlm",
+    };
+    for (size_t i = 0u; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        assert(mod_str(bad[i], 1) == 0);
+        assert(svc_str(bad[i], 1) == 0);
+    }
+    char ctrl[9] = {'d','e','m','o',1,'.','w','l','m'};
+    char del[9] = {'d','e','m','o',127,'.','w','l','m'};
+    char high[9] = {'d','e','m','o',(char)0x80,'.','w','l','m'};
+    assert(fx_module_name(ctrl, sizeof(ctrl), 1) == 0);
+    assert(fx_module_name(del, sizeof(del), 1) == 0);
+    assert(fx_module_name(high, sizeof(high), 1) == 0);
+    char embedded[10] = {'d','e','m','o','.','w','l','m',0,'x'};
+    assert(fx_module_name(embedded, sizeof(embedded), 1) == 0);
+    char no_nul[64];
+    memset(no_nul, 'a', sizeof(no_nul));
+    assert(fx_module_name(no_nul, sizeof(no_nul), 1) == 0);
+    assert(fx_module_name(NULL, 64u, 1) == 0);
+    assert(fx_service_name(NULL, 64u, 1) == 0);
+    /* Module identities reject '.'; filenames require dot support. */
+    assert(mod_str("demo.wlm", 0) == 0);
+    assert(mod_str("debugb~1.wlm", 0) == 0);
+
+    /* Shim decode lowers uppercase SFN/LFN names, including '~' mangled ones. */
+    uint8_t raw[0x220];
+    char out[FX_MODULE_FILE_BYTES] = {0};
+    memset(raw, 0, sizeof(raw)); memcpy(raw, "DEBUGB~1.WLM", 12);
+    fx_port_translate_module_dirent(raw);
+    assert(strcmp((const char *)raw, "debugb~1.wlm") == 0 && raw[14] == 0 && raw[15] == 0);
+    memset(out, 0, sizeof(out));
+    fx_port_decode_module_dirent_name(raw, out, sizeof(out));
+    assert(strcmp(out, "debugb~1.wlm") == 0);
+    assert(fx_module_name(out, FX_MODULE_FILE_BYTES, 1) == 1);
+    assert(fx_service_name(out, FX_MODULE_FILE_BYTES, 1) == 0);
+
+    memset(raw, 0, sizeof(raw)); memcpy(raw, "DEBUGB~1.OFF", 12);
+    fx_port_translate_module_dirent(raw);
+    assert(strcmp((const char *)raw, "debugb~1.off") == 0);
+    memset(out, 0, sizeof(out));
+    fx_port_decode_module_dirent_name(raw, out, sizeof(out));
+    assert(strcmp(out, "debugb~1.wlm.disabled") == 0);
+    assert(fx_module_name(out, FX_MODULE_FILE_BYTES, 1) == 1);
+
+    const uint16_t lfn_upper[] = {'D','E','B','U','G','B','~','1','.','W','L','M',0};
+    memset(raw, 0, sizeof(raw));
+    for (size_t i = 0u; lfn_upper[i]; ++i) {
+        raw[14u + 2u * i] = (uint8_t)lfn_upper[i];
+        raw[15u + 2u * i] = 0u;
+    }
+    memset(out, 0, sizeof(out));
+    fx_port_decode_module_dirent_name(raw, out, sizeof(out));
+    assert(strcmp(out, "debugb~1.wlm") == 0);
+
+    memset(raw, 0, sizeof(raw)); memcpy(raw, "BAD~1?.WLM", 11);
+    memset(out, 0, sizeof(out));
+    fx_port_decode_module_dirent_name(raw, out, sizeof(out));
+    assert(strcmp(out, "bad~1?.wlm") == 0);
+    assert(fx_module_name(out, FX_MODULE_FILE_BYTES, 1) == 0);
+
+    /* Inspect/preflight reach the package read for normal and shortened names. */
+    FxModuleDirectory io = {0};
+    io.read = dummy_read;
+    FxModule module; uint8_t digest[32]; uint8_t scratch[1024];
+    const char *good_names[] = {"demo.wlm", "debugb~1.wlm", "debugb~1.wlm.disabled"};
+    for (size_t i = 0u; i < sizeof(good_names) / sizeof(good_names[0]); ++i) {
+        g_reads = 0;
+        FxResult r = fx_module_directory_inspect(&io, good_names[i], FX_MODULE_HEADER + 1u, g_fw, 0u,
+                                                 g_mem, scratch, sizeof(scratch), &module, digest);
+        assert(r == FX_IO && g_reads == 1);
+    }
+    g_reads = 0;
+    assert(fx_module_directory_inspect(&io, "bad~1?.wlm", FX_MODULE_HEADER + 1u, g_fw, 0u,
+                                       g_mem, scratch, sizeof(scratch), &module, digest) == FX_ARGUMENT);
+    assert(g_reads == 0);
+
+    check_dir("demo.wlm", FX_IO, 1u, 0u);
+    check_dir("debugb~1.wlm", FX_IO, 1u, 0u);
+    check_dir("bad~1?.wlm", FX_OK, 0u, 0u);
+    check_dir("DEBUGB~1.WLM", FX_OK, 0u, 0u); /* raw uppercase requires shim decode first */
+
+    /* Dynamic identity store accepts shortened module identities. */
+    FxModuleIndex index;
+    assert(fx_module_index_init(&index, g_mem, (uint32_t)sizeof(FxDiscoveredModule), FX_MODULE_INDEX_BUDGET) == FX_OK);
+    uint32_t slot = 0u;
+    assert(fx_module_index_add(&index, "debugb~1", &slot) == FX_OK && slot == 0u && index.count == 1u);
+    assert(fx_module_index_find(&index, "debugb~1", &slot) == FX_OK && slot == 0u);
+    assert(fx_module_index_add(&index, "bad~1?", &slot) == FX_ARGUMENT);
+    assert(fx_module_index_add(&index, "debugb~1.wlm", &slot) == FX_ARGUMENT);
+    fx_module_index_destroy(&index);
+
+    /* LOADORD.TXT accepts a shortened module identity. */
+    FxDiscoveredModule entries[2];
+    memset(entries, 0, sizeof(entries));
+    strcpy(entries[0].id, "alpha");
+    strcpy(entries[1].id, "debugb~1");
+    FxModuleInventory order_inv;
+    memset(&order_inv, 0, sizeof(order_inv));
+    order_inv.count = 2u; order_inv.entries = entries;
+    const uint8_t loadord[] = "debugb~1\n";
+    fx_modules_apply_load_order(&order_inv, loadord, (uint32_t)sizeof(loadord) - 1u);
+    assert(strcmp(entries[0].id, "debugb~1") == 0 && strcmp(entries[1].id, "alpha") == 0);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(dir=default_tmp_root(), prefix='r14-short-') as td:
+            folder = Path(td)
+            h = folder / 'h.c'
+            h.write_text(harness, encoding='ascii')
+            _build_and_run(self, folder, 'short_names',
+                           [h, ROOT / 'src/services.c', ROOT / 'src/module.c', ROOT / 'src/sha256.c', ROOT / 'src/memory.c'])
+
+    def test_short_module_name_module_manager_scan(self) -> None:
+        ensure_gcc_ready(self)
+        import sys
+        sys.path.insert(0, str(ROOT / 'host'))
+        from pack_module import _emit_package
+        from platform_profiles import PROFILES
+        fw = bytes.fromhex(PROFILES['z9-c532']['module_identity'])
+        code = bytes.fromhex('c0035fd6') * 4
+        pkg = _emit_package([(0, code, len(code), 5, 16)], [], 0, fw, 0, entry_abi=1, explicit_stacks=False)
+        fw_bytes = ','.join(str(b) for b in fw)
+        pkg_bytes = ','.join(str(b) for b in pkg)
+        harness = r"""
+#include "fenestra_module_manager.h"
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+static const uint8_t g_fw[32] = {@FW@};
+static const uint8_t g_pkg[] = {@PKG@};
+static const char *g_names[] = {"demo.wlm", "DEBUGB~1.WLM", "alpha~2.wlm.disabled", "bad~1?.wlm"};
+static size_t g_idx = 0u;
+static FxResult d_open(void *c) { (void)c; g_idx = 0u; return FX_OK; }
+static FxResult d_next(void *c, FxModuleDirectoryEntry *out) {
+    (void)c; if (g_idx >= 4u) return FX_EMPTY;
+    memset(out, 0, sizeof(*out)); strcpy(out->name, g_names[g_idx++]);
+    out->bytes = sizeof(g_pkg); return FX_OK;
+}
+static FxResult d_close(void *c) { (void)c; return FX_OK; }
+static FxResult d_read(void *c, const char *f, uint8_t *out, uint32_t cap, uint32_t *n) {
+    (void)c; (void)f; if (cap < sizeof(g_pkg)) return FX_BOUNDS;
+    memcpy(out, g_pkg, sizeof(g_pkg)); *n = (uint32_t)sizeof(g_pkg); return FX_OK;
+}
+static FxResult d_ren(void *c, const char *a, const char *b) { (void)c; (void)a; (void)b; return FX_IO; }
+static void *m_alloc(void *c, uint32_t n) { (void)c; return malloc(n); }
+static void m_free(void *c, void *p) { (void)c; free(p); }
+FxResult fx_native_call_frame_check(const FxNativeCallFrame *a) { (void)a; return FX_OK; }
+void fx_extensions_stop(FxPlatformOwner *o) { (void)o; }
+int main(void) {
+    static const FxNamedBinding dummy_bind = {"dummy.table", FX_BIND_TABLE, FX_CALL_BYTES, 1u, FX_BIND_READ, FX_SDK_BINDING, 4u, 0x1000u, {0}};
+    FxPlatform plat = {.abi = FX_PLATFORM_ABI, .count = 1u, .model = "Nikon Z9", .firmware = "C 5.32", .bindings = &dummy_bind};
+    memcpy(plat.identity, g_fw, 32u); memcpy(plat.module_identity, g_fw, 32u);
+    FxModuleManagerIO io = {{0, d_open, d_next, d_close, d_read}, d_ren, 0, 0, {0, m_alloc, m_free}, 65536u};
+    static FxModuleManager mgr;
+    assert(fx_module_manager_init(&mgr, &plat, &io, 0) == FX_OK);
+    assert(fx_module_manager_scan(&mgr) == FX_OK);
+    assert(mgr.scanned == 1u && mgr.count == 3u);
+    int saw_demo = 0, saw_short = 0, saw_disabled = 0, saw_bad = 0;
+    for (uint32_t i = 0u; i < mgr.count; ++i) {
+        const FxManagedModule *e = &mgr.entries[i];
+        if (!strcmp(e->id, "demo")) {
+            saw_demo = 1;
+            assert(e->present == 1u && e->enabled == 1u && e->valid == 1u && !strcmp(e->file, "demo.wlm"));
+        } else if (!strcmp(e->id, "debugb~1")) {
+            saw_short = 1;
+            assert(e->present == 1u && e->enabled == 1u && e->valid == 1u && !strcmp(e->file, "debugb~1.wlm"));
+        } else if (!strcmp(e->id, "alpha~2")) {
+            saw_disabled = 1;
+            assert(e->present == 1u && e->enabled == 0u && e->valid == 0u && !strcmp(e->file, "alpha~2.wlm.disabled"));
+        } else if (!strcmp(e->id, "bad~1?")) {
+            saw_bad = 1;
+        }
+    }
+    assert(saw_demo && saw_short && saw_disabled && !saw_bad);
+    return 0;
+}
+""".replace('@FW@', fw_bytes).replace('@PKG@', pkg_bytes)
+        with tempfile.TemporaryDirectory(dir=default_tmp_root(), prefix='r14-short-mgr-') as td:
+            folder = Path(td)
+            h = folder / 'h.c'
+            h.write_text(harness, encoding='ascii')
+            _build_and_run(
+                self, folder, 'short_mgr',
+                [h, ROOT / 'src/module_manager.c', ROOT / 'src/module.c', ROOT / 'src/sha256.c',
+                 ROOT / 'src/platform.c', ROOT / 'src/binding_store.c', ROOT / 'src/services.c',
+                 ROOT / 'src/slot_pool.c', ROOT / 'src/capacity.c', ROOT / 'src/accounting.c',
+                 ROOT / 'src/ui_document.c', ROOT / 'src/text_fit.c', ROOT / 'src/memory.c'],
+            )
 
 
 if __name__ == '__main__':

@@ -340,7 +340,7 @@ def resolve_card_set(
         pid = m['package_id']
         if len(pid) > 8:
             warnings.append(dict(code='FAT32_LONG_STEM', package_id=pid,
-                                 message=f'package_id {pid!r} exceeds 8 chars (requires exFAT; FAT32 skips SFN-mangled names)'))
+                                 message=f'package_id {pid!r} exceeds 8 chars (requires exFAT to keep the full on-card ID; FAT32 stores a `~`-mangled 8.3 short name)'))
         if pid in seen_pkg:
             errors.append(dict(code='DUPLICATE_PACKAGE_ID', package_id=pid,
                                message=f'duplicate on-card package_id {pid!r} in flat A:\\FENESTRA\\'))

@@ -667,7 +667,7 @@ static FxResult module_read(void *context, const char *file, uint8_t *out, uint3
                             uint32_t *bytes) {
     Directory *directory=context;
     *bytes = 0;
-    if (!fx_service_name(file, FX_MODULE_FILE_BYTES, 1) || !capacity || capacity > FX_NATIVE_MODULE_PACKAGE_LIMIT+1u)
+    if (!fx_module_name(file, FX_MODULE_FILE_BYTES, 1) || !capacity || capacity > FX_NATIVE_MODULE_PACKAGE_LIMIT+1u)
         return FX_ARGUMENT;
     char path[96] = "A:\\FENESTRA\\";
     path[0] = fx_port_active_drive();

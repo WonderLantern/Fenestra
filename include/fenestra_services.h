@@ -135,6 +135,7 @@ typedef struct {
     void *wake_context;void (*wake_callback)(void *);
 } FxServiceOwner;
 int fx_service_name(const char *,uint32_t,int);
+int fx_module_name(const char *,uint32_t,int);
 void fx_service_init(FxServiceOwner *,uint32_t,uint32_t,uint32_t,FxServiceBackend);
 FxResult fx_service_region(FxServiceOwner *,const char *,void *,uint32_t,uint32_t,uint32_t *);
 FxResult fx_service_event(FxServiceOwner *,uint32_t,uint32_t);

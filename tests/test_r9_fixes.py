@@ -867,6 +867,14 @@ int main(void) {{
     memset(g_raw, 0, sizeof(g_raw)); memcpy(g_raw, "DEMO.OFF", 8);
     assert(next_directory(&mod, &out) == FX_OK && strcmp(out.name, "demo.wlm.disabled") == 0);
     assert(fx_service_name(out.name, FX_MODULE_FILE_BYTES, 1) == 1);
+    /* FAT32 8.3 short-name SFN (no LFN) with '~' is lowered and accepted as a module name. */
+    memset(g_raw, 0, sizeof(g_raw)); memcpy(g_raw, "DEBUGB~1.WLM", 12);
+    assert(next_directory(&mod, &out) == FX_OK && strcmp(out.name, "debugb~1.wlm") == 0);
+    assert(fx_module_name(out.name, FX_MODULE_FILE_BYTES, 1) == 1);
+    assert(fx_service_name(out.name, FX_MODULE_FILE_BYTES, 1) == 0);
+    memset(g_raw, 0, sizeof(g_raw)); memcpy(g_raw, "DEBUGB~1.OFF", 12);
+    assert(next_directory(&mod, &out) == FX_OK && strcmp(out.name, "debugb~1.wlm.disabled") == 0);
+    assert(fx_module_name(out.name, FX_MODULE_FILE_BYTES, 1) == 1);
     /* Control char, Latin-1, CJK, and CJK LFN with empty SFN all skipped cleanly. */
     const uint16_t ctrl[] = {{'a',0x01u,'b','.','w','l','m',0}};
     put_u16(ctrl);

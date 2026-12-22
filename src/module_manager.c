@@ -67,13 +67,13 @@ static int valid_utf8_filter(const char *s,uint32_t bytes) {
     return 1;
 }
 static int filename(const char *file,char id[FX_MODULE_ID_BYTES],uint32_t *enabled) {
-    if(!fx_service_name(file,FX_MODULE_FILE_BYTES,1))return 0;
+    if(!fx_module_name(file,FX_MODULE_FILE_BYTES,1))return 0;
     uint32_t n=0;while(n<FX_MODULE_FILE_BYTES && file[n])++n;
     *enabled=!(n>9u && !memcmp(file+n-9u,".disabled",9u));
     if(!*enabled)n-=9u;
     if(n<5u || n>FX_MODULE_ID_BYTES+3u || memcmp(file+n-4u,".wlm",4u))return 0;
     memset(id,0,FX_MODULE_ID_BYTES);memcpy(id,file,n-4u);
-    return fx_service_name(id,FX_MODULE_ID_BYTES,0);
+    return fx_module_name(id,FX_MODULE_ID_BYTES,0);
 }
 static FxResult inspect(FxModuleManager *m,FxManagedModule *e,uint64_t size) {
     FxModule module;

@@ -247,7 +247,7 @@ FxResult fx_z9_worker_start(void *allocation,uint32_t bytes,void *session_alloca
        overlap(allocation,bytes,out,sizeof(*out)) || overlap(session_allocation,session_bytes,out,sizeof(*out)) ||
        !entry->enabled || !fx_module_stacks_valid(entry->stacks) || entry->bytes<=128u || entry->bytes>FX_NATIVE_MODULE_PACKAGE_LIMIT || !entry->image_bytes || entry->image_bytes>FX_NATIVE_MODULE_IMAGE_LIMIT || entry->period_ms<FX_MODULE_PERIOD_MIN || entry->period_ms>FX_MODULE_PERIOD_MAX ||
        !entry->budget_ms || entry->budget_ms>FX_MODULE_BUDGET_MAX || (entry->required&~capabilities) ||
-       !fx_service_name(entry->file,sizeof(entry->file),1))return FX_ARGUMENT;
+       !fx_module_name(entry->file,sizeof(entry->file),1))return FX_ARGUMENT;
     uint32_t n=0;while(n<sizeof(entry->file) && entry->file[n])++n;
     if(n<5u || n>=sizeof(entry->file) || memcmp(entry->file+n-4u,".wlm",4u))return FX_ARGUMENT;
     FxZ9ModuleWorker *w=allocation;
