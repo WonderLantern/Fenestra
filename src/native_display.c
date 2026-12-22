@@ -378,9 +378,18 @@ static uint32_t draw_utf8_text_cmd(FxNativeDisplay *d,uint32_t path,uint32_t pai
     FN(vgSetPaint,void (*)(uint32_t,uint32_t))(previous_paint,2u);
     return FN(vgGetError,uint32_t (*)(void))();
 }
+static uint32_t global_baseline_tag(const void *surface,const uint32_t target[3]) {
+    uint32_t h=UINT32_C(2166136261);
+    uintptr_t s=(uintptr_t)surface;
+    for(uint32_t i=0u;i<(uint32_t)sizeof(s);++i)h=(h^(uint8_t)(s>>(i*8u)))*UINT32_C(16777619);
+    for(uint32_t k=0u;k<3u;++k)
+        for(uint32_t i=0u;i<4u;++i)h=(h^(uint8_t)(target[k]>>(i*8u)))*UINT32_C(16777619);
+    return h|UINT32_C(0x80000000);
+}
 static uint32_t draw_body(void *object,void *progress) {
     (void)progress;
     FxNativeDisplay *d=object; /* Owned base object is the first field. */
+    d->error=0u;
     if(!d->scene->count) return 1u;
     bind(d);
     /* The Nikon paint service also establishes the graphics-service target;
@@ -649,9 +658,11 @@ static FxResult initialize_global(void *surface) {
     return FX_OK;
 }
 FxResult fx_native_display_attach(FxNativeDisplay *d,void *page,const FxDemoScene *scene) {
-    if(!d || d->attached || (page && !native_ram(page,96u)) || !scene) return FX_STATE;
+    if(!d || atomic_load_explicit(&d->attached,memory_order_acquire) || (page && !native_ram(page,96u)) || !scene) return FX_STATE;
     if(!page && !(fx_native_display_capabilities()&FX_SCENE_CAP_GLOBAL))return FX_CAPABILITY;
     lock();
+    if(atomic_load_explicit(&d->attached,memory_order_relaxed)){unlock();return FX_STATE;}
+    d->error=0u;
     void *current=FN(native_current_page,void *(*)(void))();
     /* Own a last foreground object. Painting the shared background destroys
      * permanent chrome whose objects are outside the active subpage tree. */
@@ -726,14 +737,23 @@ FxResult fx_native_display_attach(FxNativeDisplay *d,void *page,const FxDemoScen
     rect[0]=rect[1]=0u;rect[2]=(uint16_t)d->width;rect[3]=(uint16_t)d->height;
     /* Same list insertion API used by the original menu. No fixed RAM slot. */
     uint32_t added=FN(gui_object_insert,uint32_t (*)(void *,void *))(surface,d->object);
-    d->attached=added&1u;
-    if(d->attached && d->global_overlay) {
+    uint32_t ok=added&1u;
+    if(ok && d->global_overlay) {
         FxSceneLayerRegistry *r=display_layer_registry();
         if(r) {
             if(r->global_attach_count==0u || r->global_surface!=surface) {
-                r->global_orig_visible=FN(gui_get_visible,uint32_t (*)(void *))(surface)&1u;
-                r->global_orig_target_enabled=FN(native_graphics_target_enabled,uint32_t (*)(uint32_t,uint32_t,uint32_t))
-                    (d->target[0],d->target[1],d->target[2]);
+                uint32_t cur_vis=FN(gui_get_visible,uint32_t (*)(void *))(surface)&1u;
+                uint32_t cur_en=FN(native_graphics_target_enabled,uint32_t (*)(uint32_t,uint32_t,uint32_t))
+                    (d->target[0],d->target[1],d->target[2])&1u;
+                uint32_t tag=global_baseline_tag(surface,d->target);
+                if(r->global_attach_count==0u && r->global_pad==tag) {
+                    r->global_orig_visible&=cur_vis;
+                    r->global_orig_target_enabled&=cur_en;
+                } else {
+                    r->global_orig_visible=cur_vis;
+                    r->global_orig_target_enabled=cur_en;
+                }
+                r->global_pad=0u;
                 r->global_surface=surface;
             }
             d->original_visible=r->global_orig_visible;
@@ -748,8 +768,9 @@ FxResult fx_native_display_attach(FxNativeDisplay *d,void *page,const FxDemoScen
             (d->target[0],d->target[1],d->target[2],1u);
         FN(gui_set_visible,void (*)(void *,uint32_t))(surface,1u);
     }
+    if(ok)atomic_store_explicit(&d->attached,1u,memory_order_release);
     unlock();
-    return d->attached?FX_OK:FX_BUDGET;
+    return ok?FX_OK:FX_BUDGET;
 }
 FxResult fx_native_display_attach_global(FxNativeDisplay *d,const FxDemoScene *scene) {
     return fx_native_display_attach(d,0,scene);
@@ -766,12 +787,13 @@ void *fx_native_display_current_page_id(uint32_t *page_id_out) {
     unlock();return page;
 }
 FxResult fx_native_display_present(FxNativeDisplay *d,const FxDemoScene *scene) {
-    if(!d || !d->attached) return FX_STATE;
+    if(!d || !atomic_load_explicit(&d->attached,memory_order_acquire)) return FX_STATE;
     FxResult r=d->exact_colors?fx_scene_validate(scene):validate(scene);
     if(r!=FX_OK) return r;
     lock();
     if(!is_current(d)) { unlock();return FX_STATE; }
     d->scene=scene;
+    d->error=0u;
     d->object[0x3cu]=1u;
     /* Original extended GUI renderer, under the native GUI mutex.
      * Native callbacks run only after private EL1 execution has returned. */
@@ -834,7 +856,7 @@ static void clear_global_surface_locked(FxNativeDisplay *d,int has_rect_scene,in
 static void finalize_global_surface_locked(FxNativeDisplay *d,FxSceneLayerRegistry *r) {
     uint32_t restore_vis=r?r->global_orig_visible:d->original_visible;
     uint32_t restore_en=r?r->global_orig_target_enabled:d->target_was_enabled;
-    if(r)r->global_surface=0;
+    if(r){r->global_surface=0;r->global_pad=0u;}
     if(fx_native_display_profile.ram_begin < fx_native_display_profile.ram_end &&
        fx_native_display_profile.native_list_count &&
        fx_native_display_profile.native_list_begin &&
@@ -851,9 +873,9 @@ static void finalize_global_surface_locked(FxNativeDisplay *d,FxSceneLayerRegist
         (void)FN(gui_extended_draw_body,uint32_t (*)(void *,void *,void *))(d->surface,0,0);
 }
 void fx_native_display_detach(FxNativeDisplay *d) {
-    if(!d || !d->attached) return;
+    if(!d || !atomic_load_explicit(&d->attached,memory_order_acquire)) return;
     lock();
-    if(d->attached) {
+    if(atomic_load_explicit(&d->attached,memory_order_relaxed)) {
         FxSceneLayerRegistry *r=display_layer_registry();
         uint32_t owns_target=!d->global_overlay || owns_global_target(d);
         uint32_t last_global=d->global_overlay && (!r || r->global_attach_count<=1u);
@@ -881,14 +903,14 @@ void fx_native_display_detach(FxNativeDisplay *d) {
         } else {
             (void)fx_vg_cache_clear(&d->image_cache,0);
         }
-        d->attached=0u;
+        atomic_store_explicit(&d->attached,0u,memory_order_release);
         if(d->global_overlay && r && r->global_attach_count)
             --r->global_attach_count;
         if(d->global_overlay) {
             if(last_global && owns_target) {
                 finalize_global_surface_locked(d,r);
             } else if(last_global) {
-                if(r)r->global_surface=0;
+                if(r){r->global_pad=global_baseline_tag(d->surface,d->target);r->global_surface=0;}
             } else if(owns_target) {
                 if(fx_native_display_profile.ram_begin < fx_native_display_profile.ram_end &&
                    fx_native_display_profile.native_list_count &&
@@ -984,6 +1006,7 @@ static FxResult reorder_global_locked(FxNativeDisplay *const *layers,uint32_t co
                    fx_native_display_profile.native_menu_progress)
                     *need_submit_out=1;
             } else if(r) {
+                r->global_pad=global_baseline_tag(last_failed->surface,last_failed->target);
                 r->global_surface=0;
             }
         }

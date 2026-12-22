@@ -401,9 +401,9 @@ static FxResult submit(FxNativeSceneState *s,const FxServiceRequest *q,FxService
     }
     if(result!=FX_OK){restore_gate(s,disabled,old);if(claimed_active)release_active(s);return result;}
     int detached=0;
-    if(s->display.attached && (s->display.page!=native_page || !fx_native_display_is_current(&s->display))) {
+    if(atomic_load_explicit(&s->display.attached,memory_order_acquire) && (s->display.page!=native_page || !fx_native_display_is_current(&s->display))) {
         fx_native_display_detach(&s->display);
-        if(s->display.attached) {
+        if(atomic_load_explicit(&s->display.attached,memory_order_acquire)) {
             restore_gate(s,disabled,old);
             if(claimed_active)release_active(s);
             return FX_BUSY;
@@ -421,18 +421,18 @@ static FxResult submit(FxNativeSceneState *s,const FxServiceRequest *q,FxService
     }
     result=publish(s,page);if(result!=FX_OK){if(page==FX_SCENE_GLOBAL_PAGE)layer_unregister(s);if(!detached)restore_gate(s,disabled,old);if(claimed_active || detached)release_active(s);return result;}
     const FxScene *candidate=fx_scene_candidate(&s->store);
-    int was_attached=s->display.attached!=0u;
-    if(!s->display.attached)result=fx_native_display_attach(&s->display,native_page,candidate);
+    int was_attached=atomic_load_explicit(&s->display.attached,memory_order_acquire)!=0u;
+    if(!was_attached)result=fx_native_display_attach(&s->display,native_page,candidate);
     if(result!=FX_OK) {
         if(page==FX_SCENE_GLOBAL_PAGE)layer_unregister(s);
         release_active(s);
         return result;
     }
-    if(page==FX_SCENE_GLOBAL_PAGE && !was_attached && s->display.attached) {
+    if(page==FX_SCENE_GLOBAL_PAGE && !was_attached && atomic_load_explicit(&s->display.attached,memory_order_acquire)) {
         FxSceneLayerRegistry *r=layer_registry();
         if(r) {
             FxResult rr=sync_global_order(r);
-            if((rr!=FX_OK && rr!=FX_CAPABILITY) || !s->display.attached) {
+            if((rr!=FX_OK && rr!=FX_CAPABILITY) || !atomic_load_explicit(&s->display.attached,memory_order_acquire)) {
                 (void)hide(s);
                 return rr!=FX_OK?rr:FX_IO;
             }
@@ -477,7 +477,8 @@ FxResult fx_native_scene_resource(void *context,uint32_t op,const FxNamedBinding
         memset(s,0,sizeof(*s));s->owner=owner;s->token=token;s->observer=budget->observer;s->budget=budget;++budget->contexts;
         s->z_order=128u;
         fx_scene_init(&s->store,0,0);
-        atomic_init(&s->gate,0u);atomic_init(&s->page,0u);atomic_init(&s->retired,0u);atomic_init(&s->display.readers,0u);
+        atomic_init(&s->gate,0u);atomic_init(&s->page,0u);atomic_init(&s->retired,0u);
+        atomic_init(&s->display.attached,0u);atomic_init(&s->display.preserve_backdrop,0u);atomic_init(&s->display.readers,0u);
         s->display.gate=&s->gate;s->display.exact_colors=1u;*cookie=(uintptr_t)s;return FX_OK;
     }
     FxNativeSceneState *s=(FxNativeSceneState *)(uintptr_t)*cookie;
@@ -547,7 +548,7 @@ FxResult fx_native_scene_resource(void *context,uint32_t op,const FxNamedBinding
         memcpy(a->data,&info,sizeof(info));a->bytes=sizeof(info);return FX_OK;
     }
     if(q->arg[2]==FX_SCENE_STATUS) {
-        a->value[0]=s->store.frames;a->value[1]=atomic_load(&s->display.attached);
+        a->value[0]=s->store.frames;a->value[1]=atomic_load_explicit(&s->display.attached,memory_order_acquire);
         a->value[2]=atomic_load(&s->gate)&1u;a->value[3]=s->error;return FX_OK;
     }
     if(q->arg[2]==FX_SCENE_CAPACITY) {

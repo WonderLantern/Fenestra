@@ -66,6 +66,8 @@ typedef struct {
     uint32_t count,slot_mask,reserved;
     uint64_t seq;
     void *layers[FX_SCENE_MAX_LAYERS];
+    /* global_pad stores an optional un-restored baseline tag (bit 31 set | FNV-31 of
+     * surface+target) when !owns_target prevents hardware restore; layout is unchanged. */
     uint32_t global_attach_count,global_orig_visible,global_orig_target_enabled,global_pad;
     void *global_surface;
 } FxSceneLayerRegistry;
