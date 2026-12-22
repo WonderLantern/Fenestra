@@ -1327,6 +1327,25 @@ int main(void) {
     FxExecLayout lay;
     assert(fx_exec_layout(4096u, 8192u, 4096u, 4096u, 0u, &lay) == FX_OK);
     assert(lay.tables >= 27u);
+
+    /* Explicit table budget uses the same layout order, with bounds checking. */
+    FxModuleStacks std_stacks = {FX_MODULE_STACK_DEFAULT, FX_MODULE_STACK_DEFAULT};
+    FxExecLayout explicit27, small, large;
+    assert(fx_exec_layout_stacks_tables(4096u, 8192u, 4096u, 4096u, 0u, std_stacks, 27u, &explicit27) == FX_OK);
+    assert(explicit27.tables == lay.tables && explicit27.bytes == lay.bytes);
+    assert(explicit27.private_tables == lay.private_tables && explicit27.user_tables == lay.user_tables &&
+           explicit27.image == lay.image && explicit27.image_bytes == lay.image_bytes);
+    assert(fx_exec_layout_stacks_tables(4096u, 8192u, 4096u, 4096u, 0u, std_stacks, 3u, &small) == FX_OK);
+    assert(small.tables == 3u);
+    assert(small.user_tables - small.private_tables == 3u * 4096u);
+    assert(small.native_stack - small.user_tables == 3u * 4096u + 4096u);
+    assert(small.bytes < lay.bytes);
+    assert(fx_exec_layout_stacks_tables(4096u, 8192u, 4096u, 4096u, 0u, std_stacks, 256u, &large) == FX_OK);
+    assert(large.tables == 256u && large.bytes > lay.bytes);
+    assert(fx_exec_layout_stacks_tables(4096u, 8192u, 4096u, 4096u, 0u, std_stacks, 0u, &small) == FX_ARGUMENT);
+    assert(fx_exec_layout_stacks_tables(4096u, 8192u, 4096u, 4096u, 0u, std_stacks, 2u, &small) == FX_ARGUMENT);
+    assert(fx_exec_layout_stacks_tables(4096u, 8192u, 4096u, 4096u, 0u, std_stacks, 257u, &small) == FX_BUDGET);
+    assert(fx_exec_layout_stacks_tables(4096u, 8192u, 4096u, 4096u, 0u, std_stacks, 3u, NULL) == FX_ARGUMENT);
     return 0;
 }
 '''
@@ -1335,6 +1354,74 @@ int main(void) {
             ['src/exec.c', 'src/memory.c'],
             code,
             extra_flags=['-DFX_EXEC_UNIT_TEST=1'],
+        )
+
+
+    def test_z63_table_footprint_counts_only_distinct_blocks(self):
+        """Z6III layout footprint deduplicates blocks and falls back on overflow/out-of-range VA."""
+        code = r'''
+#include "table_footprint.h"
+#include "fenestra_exec.h"
+#include <assert.h>
+#include <stdint.h>
+
+int main(void) {
+    FxZ63TableFootprint f = {{0}, 0u, {0}, 0u};
+    assert(fx_z63_footprint_add(&f, 0u, 0u));
+    assert(!f.m2_count && !f.g1_count);
+    /* Measured Z6III Core/Port image bounds: one 1 GiB block, two 2 MiB blocks. */
+    assert(fx_z63_footprint_add(&f, UINT64_C(0xa175a5000), UINT64_C(0xa175f1000)));
+    assert(fx_z63_footprint_add(&f, UINT64_C(0xa175f1000), UINT64_C(0xa175f2000)));
+    assert(fx_z63_footprint_add(&f, UINT64_C(0xa175f3000), UINT64_C(0xa17649000)));
+    assert(fx_z63_footprint_add(&f, UINT64_C(0xa17649000), UINT64_C(0xa176b5000)));
+    assert(f.m2_count == 2u && f.g1_count == 1u);
+    /* The session allocation window only adds 1 GiB blocks, never all 512 L3 blocks. */
+    assert(fx_z63_footprint_window(&f, UINT64_C(0xa00000000), UINT64_C(0xa40000000)));
+    assert(f.m2_count == 2u && f.g1_count == 1u && f.g1[0] == (uint32_t)(UINT64_C(0xa00000000) >> 30));
+    /* A range crossing a 2 MiB boundary adds the second block and a low 1 GiB block. */
+    assert(fx_z63_footprint_add(&f, UINT64_C(0x401ff000), UINT64_C(0x40201000)));
+    assert(f.m2_count == 4u && f.g1_count == 2u);
+    /* Out-of-range VAs and set overflow ask the caller for the conservative layout. */
+    assert(!fx_z63_footprint_add(&f, UINT64_C(1) << 39, (UINT64_C(1) << 39) + 4096u));
+    assert(!fx_z63_footprint_add(&f, (UINT64_C(1) << 39) - 4096u, (UINT64_C(1) << 39) + 4096u));
+    FxZ63TableFootprint m2 = {{0}, 0u, {0}, 0u};
+    for (uint32_t i = 0u; i < FX_Z63_FOOTPRINT_2M; ++i)
+        assert(fx_z63_footprint_add(&m2, (uintptr_t)i << 21, ((uintptr_t)i << 21) + 4096u));
+    assert(!fx_z63_footprint_add(&m2, (uintptr_t)FX_Z63_FOOTPRINT_2M << 21,
+                                 ((uintptr_t)FX_Z63_FOOTPRINT_2M << 21) + 4096u));
+    FxZ63TableFootprint g1 = {{0}, 0u, {0}, 0u};
+    for (uint32_t i = 0u; i < FX_Z63_FOOTPRINT_1G; ++i)
+        assert(fx_z63_footprint_add(&g1, (uintptr_t)i << 30, ((uintptr_t)i << 30) + 4096u));
+    assert(!fx_z63_footprint_add(&g1, (uintptr_t)FX_Z63_FOOTPRINT_1G << 30,
+                                 ((uintptr_t)FX_Z63_FOOTPRINT_1G << 30) + 4096u));
+
+    /* Fixed point with the measured bounds yields 6 tables per view for a small plugin. */
+    FxZ63TableFootprint real = {{0}, 0u, {0}, 0u};
+    assert(fx_z63_footprint_add(&real, UINT64_C(0xa175a5000), UINT64_C(0xa175f1000)));
+    assert(fx_z63_footprint_add(&real, UINT64_C(0xa175f1000), UINT64_C(0xa175f2000)));
+    assert(fx_z63_footprint_add(&real, UINT64_C(0xa175f3000), UINT64_C(0xa17649000)));
+    assert(fx_z63_footprint_add(&real, UINT64_C(0xa17649000), UINT64_C(0xa176b5000)));
+    assert(fx_z63_footprint_window(&real, UINT64_C(0xa00000000), UINT64_C(0xa40000000)));
+    uint32_t base = 1u + real.g1_count + real.m2_count;
+    FxModuleStacks stacks = {FX_MODULE_STACK_DEFAULT, FX_MODULE_STACK_DEFAULT};
+    FxExecLayout layout;
+    uint32_t tables = base + 1u;
+    for (; tables <= 256u;) {
+        assert(fx_exec_layout_stacks_tables(5712u, 10488u, 22376u, 4096u, 0u, stacks, tables, &layout) == FX_OK);
+        uint32_t spans = (layout.bytes + 2093055u) / 2097152u + 1u;
+        uint32_t want = base + spans;
+        if (want == tables) break;
+        tables = want;
+    }
+    assert(tables == 6u && layout.bytes == 237568u);
+    return 0;
+}
+'''
+        _compile_and_run_c(
+            self,
+            ['src/exec.c', 'src/memory.c'],
+            code,
+            include_dirs=[ROOT / 'src/platform/z63_c201'],
         )
 
     def test_sl22_dead_audio_removed_and_text_target_neutral(self):

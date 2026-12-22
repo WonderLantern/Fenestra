@@ -659,8 +659,8 @@
     },
     {
       "path": "include/fenestra_exec.h",
-      "bytes": 3011,
-      "sha256": "3c1a5db01bd17d8232fdc0a97360e908ef084df6320126bcfa2f7fa6d1d8f49e"
+      "bytes": 3484,
+      "sha256": "936e15d1a9157e5f0d40b09a1b05a7bef5c67552ec8ec71983a32935cf8e582e"
     },
     {
       "path": "include/fenestra_exfat.h",
@@ -1349,8 +1349,8 @@
     },
     {
       "path": "src/exec.c",
-      "bytes": 16940,
-      "sha256": "b7ab382240d10c59784009c03488a8fbf8fe81c58c1fad468838f5eefbd36571"
+      "bytes": 18059,
+      "sha256": "ca7c2088e8fd71f043824743449adbb7ab1112c14f4ba53b2051925be1f3d0ce"
     },
     {
       "path": "src/extensions.c",
@@ -1709,8 +1709,8 @@
     },
     {
       "path": "src/platform/z63_c201/module_session.c",
-      "bytes": 18473,
-      "sha256": "dbaf2a899c127f75f9a7c80e30589876f0a4a2bc2ebf9a7e3aeda1f71d879df2"
+      "bytes": 20159,
+      "sha256": "bb01fbd3a72d03e67593ccd57ee213bd2546ddb551f4af2df2b98a73be2a512f"
     },
     {
       "path": "src/platform/z63_c201/module_session.h",
@@ -1786,6 +1786,11 @@
       "path": "src/platform/z63_c201/startup_trampoline.S",
       "bytes": 398,
       "sha256": "f756be1708b668eb3e02aa8c9de1afc0613b68923ce11613440aafaaf324d3f6"
+    },
+    {
+      "path": "src/platform/z63_c201/table_footprint.h",
+      "bytes": 2103,
+      "sha256": "371fc9fd72d1a0f64506dd1f83e4a62d9a15f9153674e2467f293f5c60c4d7f3"
     },
     {
       "path": "src/platform/z63_c201/task.c",
@@ -2584,8 +2589,8 @@
     },
     {
       "path": "tests/test_wave1_soft_limits.py",
-      "bytes": 61294,
-      "sha256": "a026da693f9d396f319ace77d4274b0d4a825ab2627a2c7b1cd84ad406496fe3"
+      "bytes": 66564,
+      "sha256": "57d47b0148581af3ccac800a4cdb915352783250e6273d4b0c429e345e93b598"
     },
     {
       "path": "tests/test_wsl_sanitizers.py",
@@ -2595,7 +2600,7 @@
     {
       "path": "tests/test_z63_port.py",
       "bytes": 7138,
-      "sha256": "f4d9411e0da8ee28448a7337a7a872e80e6e1b52547467b30abee53c9818d74b"
+      "sha256": "07d82f39a5397f4141555c782fb7fc464aa1d418e3ead0e854674f7a1e421fe8"
     },
     {
       "path": "tests/test_zplugin.py",

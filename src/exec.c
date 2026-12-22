@@ -52,26 +52,46 @@ FxResult fx_exec_layout(uint32_t metadata,uint32_t package,uint32_t image,uint32
     return fx_exec_layout_stacks(metadata,package,image,exchange,extra,
         (FxModuleStacks){FX_MODULE_STACK_DEFAULT,FX_MODULE_STACK_DEFAULT},out);
 }
+static FxResult layout_stacks_with_tables(uint32_t metadata,uint32_t package,uint32_t image,
+                        uint32_t exchange,uint32_t extra,FxModuleStacks stacks,uint32_t tables,
+                        FxExecLayout *out) {
+    if(!out || !metadata || metadata>1048576u || package<=FX_MODULE_HEADER || package>FX_CARD_LIMIT ||
+       !image || image>FX_MODULE_MEMORY_LIMIT || !exchange || exchange>65536u || (exchange&4095u) ||
+       extra>FX_MODULE_MEMORY_LIMIT || (extra&4095u) || !fx_module_stacks_valid(stacks))return FX_ARGUMENT;
+    if(tables<3u)return FX_ARGUMENT;
+    if(tables>256u)return FX_BUDGET;
+    FxExecLayout p={0};p.tables=tables;p.image_bytes=page_up(image);p.package_bytes=package;
+    p.native_stack_bytes=stacks.native_bytes;p.user_stack_bytes=stacks.user_bytes;
+    uint32_t at=page_up(metadata);
+    p.private_tables=at;at+=p.tables*4096u;p.user_tables=at;at+=p.tables*4096u+4096u;
+    p.native_stack=at;at+=stacks.native_bytes;p.api=at;at+=4096u;p.exchange=at;at+=exchange;
+    p.extra=at;at+=extra+4096u;p.user_stack=at;at+=stacks.user_bytes+4096u;
+    /* Package/file scratch is temporary and never part of either owned view. */
+    p.package=p.file=0u;
+    p.expected=at;at+=p.image_bytes/4096u*8u;p.staging=at;at+=p.image_bytes/4096u*8u;
+    p.image=page_up(at);p.bytes=p.image+p.image_bytes;
+    *out=p;
+    return FX_OK;
+}
+FxResult fx_exec_layout_stacks_tables(uint32_t metadata,uint32_t package,uint32_t image,
+                        uint32_t exchange,uint32_t extra,FxModuleStacks stacks,uint32_t tables,
+                        FxExecLayout *out) {
+    return layout_stacks_with_tables(metadata,package,image,exchange,extra,stacks,tables,out);
+}
 FxResult fx_exec_layout_stacks(uint32_t metadata,uint32_t package,uint32_t image,uint32_t exchange,
                         uint32_t extra,FxModuleStacks stacks,FxExecLayout *out) {
     if(!out || !metadata || metadata>1048576u || package<=FX_MODULE_HEADER || package>FX_CARD_LIMIT ||
        !image || image>FX_MODULE_MEMORY_LIMIT || !exchange || exchange>65536u || (exchange&4095u) ||
        extra>FX_MODULE_MEMORY_LIMIT || (extra&4095u) || !fx_module_stacks_valid(stacks))return FX_ARGUMENT;
-    FxExecLayout p={0};p.tables=27u;p.image_bytes=page_up(image);p.package_bytes=package;
-    p.native_stack_bytes=stacks.native_bytes;p.user_stack_bytes=stacks.user_bytes;
+    uint32_t tables=27u;
     for(uint32_t attempt=0;attempt<16u;++attempt) {
-        uint32_t at=page_up(metadata);
-        p.private_tables=at;at+=p.tables*4096u;p.user_tables=at;at+=p.tables*4096u+4096u;
-        p.native_stack=at;at+=stacks.native_bytes;p.api=at;at+=4096u;p.exchange=at;at+=exchange;
-        p.extra=at;at+=extra+4096u;p.user_stack=at;at+=stacks.user_bytes+4096u;
-        /* Package/file scratch is temporary and never part of either owned view. */
-        p.package=p.file=0u;
-        p.expected=at;at+=p.image_bytes/4096u*8u;p.staging=at;at+=p.image_bytes/4096u*8u;
-        p.image=page_up(at);p.bytes=p.image+p.image_bytes;
+        FxExecLayout p;
+        FxResult r=layout_stacks_with_tables(metadata,package,image,exchange,extra,stacks,tables,&p);
+        if(r!=FX_OK)return r;
         /* Reserve base overhead for separate PIE Core + Port DDR page-table paths (up to 16+16 MiB, SL-04/SL-25). */
-        uint32_t tables=26u+(p.bytes+2097151u)/2097152u;
-        if(tables>256u)return FX_BUDGET;
-        if(tables==p.tables){*out=p;return FX_OK;}p.tables=tables;
+        uint32_t next=26u+(p.bytes+2097151u)/2097152u;
+        if(next>256u)return FX_BUDGET;
+        if(next==tables){*out=p;return FX_OK;}tables=next;
     }
     return FX_BUDGET;
 }
