@@ -2,10 +2,8 @@
 #include "fenestra_memory.h"
 #include "platform_port_profile.h"
 #include "fenestra_port_card_shim.h"
-/* Independently pinned C5.32 MAIN identity; intentionally not the ZR identity. */
-static const uint8_t target[32]={
-    0x63,0x80,0xde,0xd1,0x83,0x95,0xce,0x11,0xcb,0x32,0x7c,0x76,0x67,0x21,0x27,0x4c,
-    0x85,0x12,0x7d,0x2c,0xf1,0xa1,0xe8,0x87,0xee,0x60,0xe3,0xd1,0x56,0x81,0x0b,0xdd};
+/* Independently pinned Z9 MAIN identity; generated from platform_port_profile.h. */
+static const uint8_t target[32]=FX_PORT_TARGET_IDENTITY;
 static int overlap(const void *a,uint32_t an,const void *b,uint32_t bn) {
     uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;
     return x>UINTPTR_MAX-an || y>UINTPTR_MAX-bn || (x<y+bn && y<x+an);

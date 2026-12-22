@@ -6,6 +6,7 @@
 #include "fenestra_native_linux.h"
 #include "fenestra_observation.h"
 #include "z9_debug_identity.h"
+#include "platform_port_profile.h"
 #define FN(a,t) ((t)(uintptr_t)(a))
 #define CAPS ((1u<<(FX_PTP_STATUS-1u))|(1u<<(FX_PTP_ECHO-1u))|(1u<<(FX_PTP_IDENTITY-1u))|(1u<<(FX_PTP_RTOS_MONITOR-1u))|(1u<<(FX_PTP_LINUX_BRIDGE-1u)))
 extern uint64_t fx_z9_menu_observation_disconnect_epoch(int bump);
@@ -13,7 +14,7 @@ static void z9_ptp_disconnect(void) {
     (void)fx_z9_menu_observation_disconnect_epoch(1);
     fx_linux_revoke();
 }
-static const FxPtpIdentity identity={532u,CAPS,3u|FX_PTP_FLAG_CONTROL,"Nikon Z9","C 5.32",
+static const FxPtpIdentity identity={FX_PORT_PTP_VERSION_CODE,CAPS,3u|FX_PTP_FLAG_CONTROL,FX_TARGET_MODEL,FX_TARGET_VERSION,
     fx_z9_debug_application,fx_z9_debug_module,fx_z9_debug_build};
 extern const FxNativePtpDescriptor *fx_z9_ptp_original_lookup(uint32_t);
 extern void fx_z9_ptp_original_session(uint32_t);
@@ -42,7 +43,7 @@ static uint32_t backend(void *context,uint16_t op,const uint8_t *in,uint32_t byt
     if(op==FX_PTP_LINUX_BRIDGE)return fx_linux_request(in,bytes,out,count);
     if(op==FX_PTP_OBSERVATION)return FX_PTP_UNSUPPORTED;
     if(op==FX_PTP_STATUS && !bytes) {
-        memset(out,0,32u);fx_ptp_put32(out,532u);
+        memset(out,0,32u);fx_ptp_put32(out,FX_PORT_PTP_VERSION_CODE);
         fx_ptp_put32(out+4,(uint32_t)fx_z9_menu_ptp_active());fx_ptp_put32(out+8,CAPS);
         *count=32u;return FX_PTP_OK;
     }

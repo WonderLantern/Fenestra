@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess,sys
-from platform_profiles import generate,load,verify_page_namespace,ROOT,BASE,native_optimization
+from platform_profiles import PROFILES,generate,load,verify_page_namespace,ROOT,BASE,native_optimization
 from compiler_dependencies import dependencies,identity_configuration,finalize_identity
 from file_io import prepare_output_dir,resolve_source_path
 
@@ -20,9 +20,19 @@ from native_ui_dispatch_sites import call as ui_call,sites as ui_sites,verify_or
 from native_font_sites import sites as font_sites,verify_original as verify_font
 HOOKS.update(ui_sites('z9-c532'));HOOKS.update(font_sites('z9-c532'))
 
-def build(firmware,output,*,card_port_inputs=False,overwrite=False,timeout=60):
-    profile,original=load('z9-c532',firmware)
-    verify_ui('z9-c532',original);verify_font('z9-c532',original)
+def _detect_target(firmware,explicit=None):
+    if explicit:return explicit
+    digest=hashlib.sha256(Path(firmware).read_bytes()).hexdigest()
+    for name in ('z9-c532','z9-c533'):
+        if PROFILES[name]['sha256']==digest:return name
+    return 'z9-c532'
+
+def build(firmware,output,*,target=None,card_port_inputs=False,overwrite=False,timeout=60):
+    target=_detect_target(firmware,target)
+    hooks=dict(HOOKS)
+    hooks.update(ui_sites(target));hooks.update(font_sites(target))
+    profile,original=load(target,firmware)
+    verify_ui(target,original);verify_font(target,original)
     out=prepare_output_dir(output,root=ROOT,overwrite=overwrite,create=False)
     if any(original[CODE-BASE:LIMIT-BASE]):raise ValueError('original RX padding not empty')
     # Independent startup evidence is a real C532 event table, not a ZR enum.
@@ -35,14 +45,14 @@ def build(firmware,output,*,card_port_inputs=False,overwrite=False,timeout=60):
                        (24,b'eSyscCommandId_CardMountComplete')):
         ident,pointer=struct.unpack_from('<I4xQ',original,table+event*88)
         if ident!=event or original[pointer-BASE:pointer-BASE+len(name)+1]!=name+b'\0':raise ValueError('C532 system event differs')
-    out.mkdir(parents=True);generate('z9-c532',firmware,out/'bindings')
+    out.mkdir(parents=True);generate(target,firmware,out/'bindings')
     def canon(p):
         p=Path(p).resolve()
         return p.relative_to(ROOT).as_posix() if p.is_relative_to(ROOT) else 'generated/'+p.relative_to(out).as_posix()
     generated_headers=[canon(out/'bindings/platform_bindings.h'),
                        canon(out/'bindings/platform_port_profile.h')]
     from displaced import prepare
-    displaced_inputs=prepare('z9-c532',original,out)
+    displaced_inputs=prepare(target,original,out)
     tools=[shutil.which(n) for n in ('clang','ld.lld','llvm-objcopy','llvm-nm')]
     if not all(tools):raise RuntimeError('LLVM tools required')
     cc,ld,objcopy,nm=tools
@@ -66,7 +76,7 @@ def build(firmware,output,*,card_port_inputs=False,overwrite=False,timeout=60):
     def write_debug_identity(inputs):
         nonlocal debug_configuration
         identity,debug_configuration=identity_configuration(ROOT,out,inputs,dict(
-            target='z9-c532',application=profile['sha256'],kind='source-and-build-configuration/v2',
+            target=target,application=profile['sha256'],kind='source-and-build-configuration/v2',
             compiler=subprocess.check_output([cc,'--version'],text=True)))
         def array(value):return ','.join(str(b) for b in value)
         (out/'z9_debug_identity.h').write_text(
@@ -111,7 +121,7 @@ def build(firmware,output,*,card_port_inputs=False,overwrite=False,timeout=60):
             '--defsym=fx_card_port_state_get=0','--defsym=fx_card_port_state_publish=0',
             '--defsym=fx_card_port_nvm_on_latch=0','--defsym=fx_card_port_nvm_poll=0',
             '--defsym=fx_card_port_nvm_clear=0','--defsym=fx_card_port_nvm_status=0'] if card_port_inputs else []),
-         *['--undefined='+name for name in [*HOOKS.values(),'fx_z9_menu_metadata','fx_z9_startup_metadata','fx_z9_ptp_metadata','fx_native_rtos_metadata','fx_native_modules_metadata','fx_native_scene_metadata','fx_native_load_buffer_metadata','fx_native_load_owner_metadata','fx_worker_wait_metadata','fx_native_font_index_metadata','fx_native_ui_dispatch_metadata','fx_native_ui_topology_metadata','fx_native_ui_editor_metadata','fx_native_ui_reader_metadata','fx_ui_controls_metadata','fx_native_ui_pager_metadata']],f'@{obj_rsp}','-o',str(elf)])
+         *['--undefined='+name for name in [*hooks.values(),'fx_z9_menu_metadata','fx_z9_startup_metadata','fx_z9_ptp_metadata','fx_native_rtos_metadata','fx_native_modules_metadata','fx_native_scene_metadata','fx_native_load_buffer_metadata','fx_native_load_owner_metadata','fx_worker_wait_metadata','fx_native_font_index_metadata','fx_native_ui_dispatch_metadata','fx_native_ui_topology_metadata','fx_native_ui_editor_metadata','fx_native_ui_reader_metadata','fx_ui_controls_metadata','fx_native_ui_pager_metadata']],f'@{obj_rsp}','-o',str(elf)])
     run([objcopy,'-O','binary',str(elf),str(binary)])
     symbols={p[2]:int(p[0],16) for line in subprocess.check_output([nm,'--defined-only',str(elf)],text=True).splitlines() if len(p:=line.split())==3}
     link=commands[-2]
@@ -123,13 +133,13 @@ def build(firmware,output,*,card_port_inputs=False,overwrite=False,timeout=60):
         if extension[offset:offset+16]!=original[address-BASE:address-BASE+16]:raise ValueError('displaced native instructions differ')
     if card_port_inputs:
         from card_port_inputs import write
-        return write(out,'z9-c532',original,compilations,link,HOOKS,ui_sites('z9-c532').keys() | font_sites('z9-c532').keys())
+        return write(out,target,original,compilations,link,hooks,ui_sites(target).keys() | font_sites(target).keys())
     candidate=bytearray(original);candidate[CODE-BASE:CODE-BASE+len(extension)]=extension
     changes=[]
-    for address,name in HOOKS.items():
+    for address,name in hooks.items():
         delta=symbols[name]-address
         if delta%4 or not -(1<<27)<=delta<(1<<27):raise ValueError('branch out of range')
-        before=original[address-BASE:address-BASE+4];after=ui_call(address,symbols[name]) if address in ui_sites('z9-c532') or address in font_sites('z9-c532') else struct.pack('<I',0x14000000|((delta//4)&0x3ffffff))
+        before=original[address-BASE:address-BASE+4];after=ui_call(address,symbols[name]) if address in ui_sites(target) or address in font_sites(target) else struct.pack('<I',0x14000000|((delta//4)&0x3ffffff))
         candidate[address-BASE:address-BASE+4]=after
         changes.append(dict(address=hex(address),symbol=name,before=before.hex(),after=after.hex()))
     # Independent reconstruction: zero extension and restore every entry;
@@ -143,7 +153,7 @@ def build(firmware,output,*,card_port_inputs=False,overwrite=False,timeout=60):
                   'host/compiler_dependencies.py','src/native_rtos_printf.inc','src/native_translation_impl.h','emulation/z9_core.ld','host/build_z9_core.py','host/platform_profiles.py','emulation/native_ui_dispatch_sites.py','emulation/native_font_sites.py',
                   *[p.relative_to(ROOT).as_posix() for p in (ROOT/'include').glob('*.h')],
                   *[p.relative_to(ROOT).as_posix() for p in (ROOT/'src/platform/z9_c532').glob('*.h')]]
-    result=dict(schema='fenestra.native-core/v1',target='z9-c532',base_sha256=profile['sha256'],
+    result=dict(schema='fenestra.native-core/v1',target=target,base_sha256=profile['sha256'],
         code_bytes=len(extension),code_sha256=hashlib.sha256(extension).hexdigest(),
         candidate_sha256=hashlib.sha256(candidate).hexdigest(),symbols=symbols,changes=changes,
         boot_prefix_unchanged=True,original_reconstruction_equal=True,original_mmu_unchanged=True,
@@ -169,11 +179,12 @@ def build(firmware,output,*,card_port_inputs=False,overwrite=False,timeout=60):
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--firmware',required=True);p.add_argument('--output-dir',required=True)
     p.add_argument('--card-port-inputs',action='store_true',help='compile native inputs for a card Port')
+    p.add_argument('--target',choices=('z9-c532','z9-c533'),default=None,help='optional explicit Z9 target (auto-detected by SHA-256)')
     p.add_argument('--overwrite',action='store_true',help='replace an existing --output-dir')
     p.add_argument('--timeout',type=int,default=60,help='per-invocation compiler/linker timeout in seconds (default: 60)')
     a=p.parse_args()
     if a.timeout<1:p.error('--timeout must be a positive integer')
-    r=build(a.firmware,a.output_dir,card_port_inputs=a.card_port_inputs,overwrite=a.overwrite,timeout=a.timeout)
+    r=build(a.firmware,a.output_dir,target=a.target,card_port_inputs=a.card_port_inputs,overwrite=a.overwrite,timeout=a.timeout)
     if not a.card_port_inputs:
         print(json.dumps({k:r[k] for k in ('target','code_bytes','candidate_sha256','boot_prefix_unchanged','flashable')}))
 

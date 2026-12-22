@@ -1,4 +1,5 @@
 #include "fenestra_native_linux.h"
+#include "platform_port_profile.h"
 #define FN(a,t) ((t)(uintptr_t)(a))
 #include "ptp.h"
 extern FxLinuxBridge *fx_z9_menu_linux(void);
@@ -14,10 +15,10 @@ const FxNativeLinuxProfile fx_native_linux_profile={
     FN(UINT64_C(0x40c9f834),uint8_t *(*)(uint32_t)),
     FN(UINT64_C(0x40c9f9e4),void (*)(void *)),
     FN(UINT64_C(0x40c9fb3c),int32_t (*)(const void *)),
-    FN(UINT64_C(0x4127d6f0),int32_t (*)(void *)),
-    FN(UINT64_C(0x4127d7b0),int32_t (*)(void *)),
-    FN(UINT64_C(0x4127d188),int32_t (*)(uintptr_t,const void *,uint32_t)),
-    FN(UINT64_C(0x4127c780),int32_t (*)(uintptr_t)),
+    FN(FX_PORT_USB_HELPER_0,int32_t (*)(void *)),
+    FN(FX_PORT_USB_HELPER_1,int32_t (*)(void *)),
+    FN(FX_PORT_USB_HELPER_2,int32_t (*)(uintptr_t,const void *,uint32_t)),
+    FN(FX_PORT_USB_HELPER_3,int32_t (*)(uintptr_t)),
     4u,
     1u, /* Original offset-free includes the pool base at offset zero. */
 };
