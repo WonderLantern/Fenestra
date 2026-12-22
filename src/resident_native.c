@@ -89,6 +89,7 @@ FxResult fx_native_resident_protect(void *context, FxPlatformOwner *o, uint8_t *
     }
 
     FxNativeMmuContext *source = (void *)(uintptr_t)binding->address;
+    int changed_any = 0;
     for (uint32_t at = 0u; at < bytes && result == FX_OK; at += 4096u) {
         FxNativeMmuContext view = *source;
         uint64_t tok = 0u;
@@ -103,6 +104,7 @@ FxResult fx_native_resident_protect(void *context, FxPlatformOwner *o, uint8_t *
         uint32_t count = 0u;
         uint64_t first_pa = 0u;
         uint32_t saved_old[FX_NOR_CPU_MAX_ROOTS] = {0u};
+        uint8_t did_change[FX_NOR_CPU_MAX_ROOTS] = {0u};
         uint32_t modified = 0u;
         FxResult page_err = (tok >> 63) ? FX_IO : fx_native_mmu_collect_roots_locked(source, roots, &count);
         for (uint32_t i = 0u; i < count && page_err == FX_OK; ++i) {
@@ -121,9 +123,15 @@ FxResult fx_native_resident_protect(void *context, FxPlatformOwner *o, uint8_t *
                 first_pa = pa;
                 saved_old[i] = old;
                 wanted = (old & ~3u) | ((flags & FX_WRITE) ? 0u : 1u) | ((flags & FX_EXECUTE) ? 2u : 0u);
+                if (old == wanted) {
+                    modified = i + 1u;
+                    continue;
+                }
                 int32_t status = ((int32_t (*)(void *, uint64_t, uint64_t, uint32_t, uint32_t, int32_t))protect)(
                     &view, (uintptr_t)memory + at, 4096u, wanted, 0u, -1);
                 if (!status) {
+                    did_change[i] = 1u;
+                    changed_any = 1;
                     if (((int32_t (*)(void *, uint64_t, uint32_t *, int32_t))attributes)(
                             &view, (uintptr_t)memory + at, &actual, -1) ||
                         actual != wanted)
@@ -135,9 +143,10 @@ FxResult fx_native_resident_protect(void *context, FxPlatformOwner *o, uint8_t *
             if (page_err == FX_OK)
                 modified = i + 1u;
         }
-        /* Best-effort rollback of earlier roots on this page while still holding MMU lock. */
+        /* Best-effort rollback of earlier modified roots on this page while still holding MMU lock. */
         if (page_err != FX_OK && modified) {
             for (uint32_t i = 0u; i < modified; ++i) {
+                if (!did_change[i]) continue;
                 view.root = (uintptr_t)roots[i];
                 view.private_roots = 0u;
                 view.pages = fx_native_mmu_view_pages(source);
@@ -165,11 +174,13 @@ FxResult fx_native_resident_protect(void *context, FxPlatformOwner *o, uint8_t *
         if (page_err != FX_OK)
             result = page_err;
     }
-    ((void (*)(void))invalidate)();
+    if (changed_any) {
+        ((void (*)(void))invalidate)();
 #if defined(__aarch64__)
-    if (result == FX_OK && (flags & FX_EXECUTE))
-        __asm__ volatile("ic ialluis; dsb ish; isb" ::: "memory");
+        if (result == FX_OK && (flags & FX_EXECUTE))
+            __asm__ volatile("ic ialluis; dsb ish; isb" ::: "memory");
 #endif
+    }
     atomic_store_explicit(&registry->lock, 0u, memory_order_release);
     return result;
 }

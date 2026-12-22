@@ -225,8 +225,12 @@ FxResult fx_modules_discover_accounted_ex(const FxModuleDirectory *io,const uint
         FxDiscoveredModule descriptor={0};
         memcpy(descriptor.id,identity,FX_MODULE_ID_BYTES);memcpy(descriptor.file,item.name,FX_MODULE_FILE_BYTES);
         descriptor.enabled=1u;descriptor.period_ms=FX_MODULE_PERIOD_DEFAULT;descriptor.budget_ms=FX_MODULE_BUDGET_DEFAULT;
-        FxModule module;
-        if(flags&FX_DISCOVER_PREFLIGHT) {
+        FxModule module={0};
+        if(flags&FX_DISCOVER_ENUMERATE_ONLY) {
+            if(item.bytes<=FX_MODULE_HEADER || item.bytes>FX_NATIVE_MODULE_PACKAGE_LIMIT)continue;
+            descriptor.preflight_only=1u;
+            result=FX_OK;
+        } else if(flags&FX_DISCOVER_PREFLIGHT) {
             descriptor.preflight_only=1u;
             result=preflight_directory_entry(io,item.name,item.bytes,firmware,capabilities,&module,0);
         } else {
@@ -234,7 +238,7 @@ FxResult fx_modules_discover_accounted_ex(const FxModuleDirectory *io,const uint
         }
         if(result==FX_IO || result==FX_CLOSE || result==FX_BUDGET)break;
         if(result!=FX_OK){result=FX_OK;continue;}
-        if((module.required_capabilities & ~(uint64_t)capabilities) != 0u)continue;
+        if(!(flags&FX_DISCOVER_ENUMERATE_ONLY) && (module.required_capabilities & ~(uint64_t)capabilities) != 0u)continue;
         uint32_t slot;
         result=fx_module_index_add(&found.index,identity,&slot);if(result!=FX_OK)break;
         descriptor.bytes=(uint32_t)item.bytes;descriptor.image_bytes=module.bytes;

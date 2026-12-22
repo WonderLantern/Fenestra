@@ -80,6 +80,7 @@ typedef struct {
     FxResult (*read)(void *,const char *,uint8_t *,uint32_t,uint32_t *);
 } FxModuleDirectory;
 #define FX_DISCOVER_PREFLIGHT 1u /* Header-only discovery (<=256 B/file), single-pass SHA on load. */
+#define FX_DISCOVER_ENUMERATE_ONLY 2u /* Directory enumeration only (0 per-file open/read); caller preflights on single open. */
 /* Normal-task synchronous read: returning releases all buffer references,
  * including on close error. Temporary package RAM is freed on every path.
  * Only enabled packages need this; the returned module remains unprepared. */

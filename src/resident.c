@@ -338,10 +338,13 @@ FxResult fx_resident_start(FxResident **out, const FxPlatform *platform, const F
     FxResult result = io->read(io->context, entry->file, source, entry->bytes + 1u, &bytes);
     if (result == FX_OK && bytes != entry->bytes)
         result = FX_INTEGRITY;
-    /* Single-pass body + whole-package SHA-256 verification and preflight (P0-15). */
+    /* Single-pass SHA-256 verification: skip unused whole-package digest when preflight_only=1 (O3). */
     if (result == FX_OK)
-        result = fx_module_inspect_digest(source, bytes, platform->module_identity, FX_SDK_CAPS,
-                                          entry->image_bytes, &module, digest);
+        result = entry->preflight_only
+            ? fx_module_inspect(source, bytes, platform->module_identity, FX_SDK_CAPS,
+                                entry->image_bytes, &module)
+            : fx_module_inspect_digest(source, bytes, platform->module_identity, FX_SDK_CAPS,
+                                       entry->image_bytes, &module, digest);
     if (result == FX_OK &&
         ((!entry->preflight_only && memcmp(digest, entry->digest, 32u) != 0) ||
          module.entry_abi != FX_MODULE_ENTRY_NATIVE || module.bytes != entry->image_bytes ||

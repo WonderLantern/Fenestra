@@ -83,6 +83,23 @@ static FxResult inspect(FxModuleManager *m,FxManagedModule *e,uint64_t size) {
     e->valid=1u;e->error=0u;e->bytes=(uint32_t)size;e->image_bytes=module.bytes;
     e->required=(uint32_t)module.required_capabilities;return FX_OK;
 }
+static FxResult preflight_scan(FxModuleManager *m,FxManagedModule *e,uint64_t size) {
+    uint8_t hdr[FX_MODULE_HEADER_MAX];
+    uint32_t want=size<FX_MODULE_HEADER_MAX?(uint32_t)size:FX_MODULE_HEADER_MAX;
+    uint32_t got=0u;
+    FxResult r=m->io.directory.read(m->io.directory.context,e->file,hdr,want,&got);
+    if(r!=FX_OK)return r;
+    if(got<FX_MODULE_HEADER)return FX_BOUNDS;
+    FxModule module;
+    r=fx_module_preflight_metadata(hdr,got,size,m->firmware,m->capabilities,&module,0);
+    if(r!=FX_OK)return r;
+    if(module.entry_abi!=FX_MODULE_ENTRY_SERVICES && module.entry_abi!=FX_MODULE_ENTRY_NATIVE)
+        return FX_CAPABILITY;
+    if((module.required_capabilities & ~(uint64_t)m->capabilities)!=0u)
+        return FX_CAPABILITY;
+    e->valid=1u;e->error=0u;e->bytes=(uint32_t)size;e->image_bytes=module.bytes;
+    e->required=(uint32_t)module.required_capabilities;return FX_OK;
+}
 
 static FxResult put(FxModuleManager *m,uint32_t id,uint32_t kind,const char *label,const char *text,uint32_t value,uint32_t flags) {
     /* These are serialized by manager.lock. Keep copied wire messages off
@@ -259,7 +276,7 @@ static FxResult scan_locked(FxModuleManager *m) {
             /* Parked modules consume an identity, not package IO or an execution owner.
              * Enabling performs full preflight; Activate independently revalidates all enabled files. */
             FxResult valid=item.bytes<=FX_MODULE_HEADER || item.bytes>FX_NATIVE_MODULE_PACKAGE_LIMIT?FX_BOUNDS:FX_OK;
-            if(valid==FX_OK && enabled)valid=inspect(m,e,item.bytes);
+            if(valid==FX_OK && enabled)valid=preflight_scan(m,e,item.bytes);
             e->valid=enabled && valid==FX_OK;e->error=(uint32_t)valid;
             if(valid==FX_CLOSE){r=valid;m->uncertain=1u;break;}
         }
