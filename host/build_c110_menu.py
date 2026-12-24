@@ -290,30 +290,19 @@ def main():
     clang,linker,objcopy,nm=(shutil.which(n) for n in ("clang","ld.lld","llvm-objcopy","llvm-nm"))
     if not all((clang,linker,objcopy,nm)):
         raise RuntimeError("LLVM compiler/linker/binutils required")
-    sources=["src/module_bus.c","src/native_resources.c","src/worker_wait.c","src/capacity.c","src/slot_pool.c","src/machine.c","src/hooks.c","src/native_hook_pages.c","src/module_manager.c","src/native_modules.c","src/services.c","src/platform.c","src/binding_store.c","src/native_call.c","src/native_call_a64.S","src/platform_native.c","src/native_editor.c","src/native_menu.c","src/native_ui.c","src/native_ui_routes.c","src/native_ui_pager.c","src/native_ui_editor.c","src/ui_document.c","src/native_ui_reader.c","src/text_page.c","src/native_text.c","src/native_font.c","src/text_regions.c","src/native_apps.c","src/text_fit.c","src/native_visibility.c","src/native_title.c","src/native_ui_callbacks.c","src/platform/zr_c110/services.c","src/startup.c","src/platform/zr_c110/startup.c",
-             "src/startup_files.c","src/platform/zr_c110/startup_files.c","src/platform/zr_c110/startup_trampoline.S","src/platform/zr_c110/menu.c","src/settings.c","src/debug.c","src/runtime.c",
-             "src/ptp.c","src/ptp_device_info.c","src/native_ptp.c","src/platform/zr_c110/ptp.c","src/platform/zr_c110/ptp_device_info.c","src/platform/zr_c110/ptp_trampoline.S",
-             "src/native_linux.c", "src/transfers.c", "src/platform/zr_c110/usb_debug.c",
-             "src/platform/zr_c110/rtos_debug.c","src/native_rtos.c","src/native_rtos_monitor.c",
-             "src/observation.c","src/platform/zr_c110/observation.c",
-             "src/platform/zr_c110/rtos_shell.c","src/platform/zr_c110/rtos_printf.S",
-             "src/platform/zr_c110/demo_worker.c","src/platform/zr_c110/private_call.S",
-             "src/platform/zr_c110/user_call.S",
-             "src/platform/zr_c110/display.c","src/scene.c","src/platform/zr_c110/scene.c",
-             "src/native_display.c","src/native_scene.c","src/native_vg_call.S","src/platform/zr_c110/display_profile.c",
-             "src/platform/zr_c110/vg_call.S",
-             "src/module_load_buffer.c","src/accounting.c","src/file_card.c",
-             "src/loader.c","src/exec.c","src/module.c","src/memory.c","src/sha256.c","src/card.c",
-             "src/text.c","src/platform/zr_c110/text.c"]
-    sources+=['src/nor.c','src/native_nor.c','src/overlay_ranges.c','src/nor_redirect.c','src/native_nor_redirect.c','src/nor_cpu.c','src/native_nor_cpu.c','src/native_mmu_engine.c',
-              'src/extensions.c','src/extensions_native.c','src/resident.c','src/resident_native.c','src/stream.c']
+    from core_sources import CORE_CAPTURE_SOURCES, ZR_EMBEDDED_BASE_SOURCES
+    sources=[*ZR_EMBEDDED_BASE_SOURCES, *('src/platform/zr_c110/'+s for s in (
+        'services.c','startup.c','startup_files.c','startup_trampoline.S','menu.c',
+        'ptp.c','ptp_device_info.c','ptp_trampoline.S','usb_debug.c','rtos_debug.c',
+        'observation.c','rtos_shell.c','rtos_printf.S','demo_worker.c','private_call.S',
+        'user_call.S','display.c','scene.c','display_profile.c','vg_call.S','text.c',
+        'ui_dispatch_profile.c'))]
     if fault_case:sources.append('modules/card_test/menu.c')
     hooks=dict(target_hooks)
     ui_hooks=ui_sites(target);font_hooks=font_sites(target);hooks.update(ui_hooks);hooks.update(font_hooks)
-    sources+=['src/ui_dispatch.c','src/native_ui_dispatch.c','src/platform/zr_c110/ui_dispatch_profile.c','src/tasks.c','src/native_tasks.c']
     generated_headers=[canon(out/'bindings/platform_bindings.h'),
                        canon(out/'bindings/platform_port_profile.h'),
-                       canon(out/'zr_gen_addrs.h')];host_inputs=['host/build_c110_menu.py','host/inspect_c110_display_abi.py','host/inspect_c110_file_abi.py','host/inspect_nor_layout.py','host/inspect_nor_access.py','host/inspect_nor_resource.py','host/inspect_nor_cpu.py','host/target_c110.py','targets/nikon-zr.json','host/compiler_dependencies.py','host/platform_profiles.py','host/native_binding_inventory.py','emulation/c110_menu.ld','emulation/native_ui_dispatch_sites.py','emulation/native_font_sites.py']
+                       canon(out/'zr_gen_addrs.h')];host_inputs=['host/build_c110_menu.py','host/core_sources.py','host/inspect_c110_display_abi.py','host/inspect_c110_file_abi.py','host/inspect_nor_layout.py','host/inspect_nor_access.py','host/inspect_nor_resource.py','host/inspect_nor_cpu.py','host/target_c110.py','targets/nikon-zr.json','host/compiler_dependencies.py','host/platform_profiles.py','host/native_binding_inventory.py','emulation/c110_menu.ld','emulation/native_ui_dispatch_sites.py','emulation/native_font_sites.py']
     from c110_menu_image import SENSOR_TRACE_HOOKS,SENSOR_TRACE_PREIMAGES,direct_branch
     if args.sensor_trace:
         sources += ['src/platform/zr_c110/sensor_trace.c','src/platform/zr_c110/sensor_trace_native.c',
@@ -335,7 +324,7 @@ def main():
         from c110_capture_trampolines import HOOKS as CAPTURE_HOOKS, RUNTIME_HOOKS, emit
         generated=out/'capture_trampolines.S'
         generated.write_text(emit(official,runtime=True))
-        sources += ['src/capture_profile.c','src/records.c','src/video_configuration.c','src/platform/zr_c110/capture_projection.c',
+        sources += [*CORE_CAPTURE_SOURCES,'src/platform/zr_c110/capture_projection.c',
                     'src/platform/zr_c110/capture_hooks.c','src/platform/zr_c110/capture_menu.c',
                     'src/platform/zr_c110/capture_quick.c',
                     canon(generated)]

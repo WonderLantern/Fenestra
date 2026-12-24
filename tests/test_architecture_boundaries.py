@@ -18,8 +18,11 @@ for p in (HOST_DIR, TESTS_DIR):
         sys.path.insert(0, str(p))
 
 import _native_runner as nr
+import build_card_fenestra as bcf
+import core_sources
 import verify_architecture_boundaries as vab
 import verify_frozen_loader as vfl
+from unittest import mock
 
 BASELINE = HOST_DIR / 'architecture_baseline.json'
 
@@ -273,6 +276,28 @@ class ArchitectureBoundariesTests(unittest.TestCase):
             self.assertNotEqual(mut_sha, orig_sha)
         finally:
             cp.write_bytes(orig_cp)
+
+    def test_core_sources_parity_and_fxi_filter(self) -> None:
+        self.assertEqual(bcf.SHARED, core_sources.CORE_SHARED_SOURCES)
+        self.assertEqual(len(core_sources.CORE_SHARED_SOURCES), len(set(core_sources.CORE_SHARED_SOURCES)))
+        for rel in (
+            *core_sources.CORE_SHARED_SOURCES,
+            *core_sources.EMBEDDED_CORE_SOURCES,
+            *core_sources.ZR_EMBEDDED_BASE_SOURCES,
+        ):
+            self.assertTrue((ROOT / rel).is_file(), f'missing source listed in core_sources.py: {rel}')
+        self.assertTrue(core_sources.HOT_CORE_SOURCES.issubset(set(core_sources.CORE_SHARED_SOURCES)))
+
+        # Verify defined_object_functions() excludes fxi_* internal linkage symbols while keeping fx_* exports
+        fake_nm = '\n'.join([
+            '0000000000000000 T fx_public_helper',
+            '0000000000000010 T fxi_internal_split_helper',
+            '0000000000000020 T fx_universal_core_start',
+            '0000000000000030 t static_helper',
+        ]) + '\n'
+        with mock.patch.object(bcf, 'run', return_value=fake_nm):
+            exports = bcf.defined_object_functions([Path('dummy.o')])
+        self.assertEqual(exports, ['fx_public_helper'])
 
 
 if __name__ == '__main__':

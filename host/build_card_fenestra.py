@@ -12,6 +12,7 @@ import zlib
 from build_card_loader import LOADER, RESERVATION_END, branch, native_inputs
 from card_payload import ADDRESS, PIE_MAX_BYTES, pack_pie, parse_header
 from card_port_inputs import LINK_ROOT, SYMBOL
+from core_sources import CORE_SHARED_SOURCES as SHARED, HOT_CORE_SOURCES
 from file_io import prepare_output_dir, sha
 from platform_profiles import (
     BASE,
@@ -40,27 +41,7 @@ IMPORTS = tuple(name for name, _, _ in SLOTS)
 # FxCorePort v2 (248 B): 4I + 32s + 32s + 8I + (3 + 14)Q
 HEADER = struct.Struct(f'<4I32s32s8I{3 + len(IMPORTS)}Q')
 PROFILES = {name for name, accessor, _ in SLOTS if accessor}
-# Dead unbacked src/audio.c removed from Core SHARED (SL-22; kept in repo/SDK for modules).
-SHARED = tuple('src/' + name for name in '''
-    accounting.c binding_store.c capacity.c capture_profile.c card.c exec.c
-    extensions.c extensions_native.c file_card.c hooks.c loader.c machine.c memory.c module.c module_bus.c
-    module_load_buffer.c module_manager.c native_apps.c native_call.c
-    native_call_a64.S native_display.c native_editor.c native_font.c
-    native_hook_pages.c native_linux.c native_menu.c native_mmu_engine.c native_modules.c
-    native_ptp.c native_resources.c native_rtos.c native_rtos_monitor.c native_scene.c
-    native_tasks.c native_text.c native_title.c native_ui.c native_ui_callbacks.c
-    native_ui_dispatch.c native_ui_editor.c native_ui_pager.c native_ui_reader.c
-    native_ui_routes.c native_vg_call.S native_visibility.c nvm_virtual.c observation.c overlay.c
-    overlay_bulk.c overlay_file.c overlay_ranges.c overlay_service.c nor.c native_nor.c
-    nor_redirect.c native_nor_redirect.c nor_cpu.c native_nor_cpu.c platform.c ptp.c
-    ptp_device_info.c records.c resident.c resident_native.c runtime.c scene.c services.c sha256.c slot_pool.c
-    startup.c startup_files.c stream.c tasks.c text_fit.c text_page.c text_regions.c
-    transfers.c ui_dispatch.c ui_document.c video_configuration.c worker_wait.c
-'''.split())
 FEATURES = ('FX_PLATFORM_PROFILE=1', 'FX_NATIVE_SCENE=1', 'FX_NATIVE_TASKS=1', 'FX_NATIVE_UI_INPUT=1')
-HOT_CORE_SOURCES = frozenset({
-    'src/memory.c', 'src/sha256.c', 'src/native_nor_redirect.c', 'src/scene.c',
-})
 CORE_INTERNAL_SKIP = frozenset({
     *IMPORTS,
     'fx_universal_core_start',
@@ -123,7 +104,7 @@ def defined_object_functions(objects):
             parts = line.split()
             if len(parts) == 3 and parts[1] == 'T':
                 name = parts[2]
-                if name not in CORE_INTERNAL_SKIP and SAFE_SYMBOL.fullmatch(name):
+                if name not in CORE_INTERNAL_SKIP and not name.startswith('fxi_') and SAFE_SYMBOL.fullmatch(name):
                     funcs.add(name)
     return sorted(funcs)
 

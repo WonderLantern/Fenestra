@@ -374,10 +374,7 @@
     "host/verify_architecture_boundaries.py"
   ],
   "grandfathered_core_source_list_files": [
-    "host/build_c110_menu.py",
-    "host/build_card_fenestra.py",
-    "host/build_z63_core.py",
-    "host/build_z9_core.py",
+    "host/core_sources.py",
     "host/platform_profiles.py",
     "host/verify_architecture_boundaries.py"
   ],
@@ -387,7 +384,7 @@
     "descriptor_word_count": 145,
     "descriptor_tokens_sha256": "829410e67cfc1b43ebdd4da8aa7b237d75bcf0dbc6288c048ee6ed73801ceb4e"
   },
-  "enforce_fxi_filter": false,
+  "enforce_fxi_filter": true,
   "grandfathered_port_raw_addrs": {
     "src/platform/z63_c201/menu.c": 62,
     "src/platform/z63_c201/module_session.c": 2,
