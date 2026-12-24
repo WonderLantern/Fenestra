@@ -308,8 +308,16 @@ def main():
     parser.add_argument('--portable', action='store_true', help='pack as portable EL0 service-ABI module')
     parser.add_argument('--native-stack-bytes', type=lambda x: int(x,0))
     parser.add_argument('--user-stack-bytes', type=lambda x: int(x,0))
+    parser.add_argument('--period-ms', type=int, default=None,
+                        help=f'advisory worker poll period hint in ms ({PERIOD_MIN}..{PERIOD_MAX})')
+    parser.add_argument('--budget-ms', type=int, default=None,
+                        help=f'advisory worker tick budget hint in ms ({BUDGET_MIN}..{BUDGET_MAX})')
     parser.add_argument('--nor', action='append', default=[], help='declare external .nor file relative to FENESTRA/')
     args = parser.parse_args()
+    if args.period_ms is not None and not (PERIOD_MIN <= args.period_ms <= PERIOD_MAX):
+        parser.error(f'--period-ms must be in {PERIOD_MIN}..{PERIOD_MAX}')
+    if args.budget_ms is not None and not (BUDGET_MIN <= args.budget_ms <= BUDGET_MAX):
+        parser.error(f'--budget-ms must be in {BUDGET_MIN}..{BUDGET_MAX}')
     if args.portable:
         if args.entry_abi != 'services':
             parser.error("--portable requires --entry-abi services")
@@ -322,7 +330,8 @@ def main():
     try:
         value = pack(args.elf.read_bytes(), bytes.fromhex(fw_hex), int(args.capabilities, 0),
                      entry_abi={'legacy':0,'services':1,'native':2}[args.entry_abi], native_stack_bytes=args.native_stack_bytes,
-                     user_stack_bytes=args.user_stack_bytes, nor_decls=args.nor or None)
+                     user_stack_bytes=args.user_stack_bytes, nor_decls=args.nor or None,
+                     period_ms=args.period_ms or 0, budget_ms=args.budget_ms or 0)
     except (OSError, ValueError, struct.error) as exc:
         parser.error(str(exc))
     if not args.portable and args.target == 'zr-c110':

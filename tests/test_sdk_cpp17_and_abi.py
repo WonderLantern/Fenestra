@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import json
 import os
 from pathlib import Path
 import re
@@ -15,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'host'))
 
 import export_sdk  # noqa: E402
+import module_header  # noqa: E402
 
 
 def _strip_comments_and_braces(text: str) -> str:
@@ -327,6 +329,101 @@ int main(void) {
                 run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
                 self.assertEqual(run.returncode, 0, f'{lang} canvas run failed (rc={run.returncode}): {run.stderr}')
                 self.assertIn('CANVAS_OK', run.stdout)
+
+    def test_period_ms_and_budget_ms_cli_in_tree_and_exported_sdk(self) -> None:
+        """Wave 7B (R279-281): --period-ms (8..5000) and --budget-ms (10..2000) in fenestra.py module & build_module.py."""
+        if not (shutil.which('clang') and shutil.which('ld.lld')):
+            self.skipTest('LLVM clang + ld.lld required for module build CLI test')
+
+        with tempfile.TemporaryDirectory(prefix='fenestra-sched-cli-') as tmp:
+            td = Path(tmp)
+            mod_c = td / 'sched_mod.c'
+            mod_c.write_text(
+                '#include "fenestra_sdk.h"\n'
+                'int fenestra_module_entry(const FxServiceModule *api) { return api ? 0 : -1; }\n',
+                encoding='utf-8',
+            )
+
+            # 1) In-tree `python fenestra.py module` with valid hints
+            out1 = td / 'out_in_tree'
+            r1 = subprocess.run(
+                [
+                    sys.executable, '-B', str(ROOT / 'fenestra.py'), 'module',
+                    str(mod_c), '--id', 'sched_mod', '--portable',
+                    '--period-ms', '16', '--budget-ms', '250',
+                    '--output-dir', str(out1),
+                ],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+            wlm1 = (out1 / 'sched_mod.wlm').read_bytes()
+            pf1 = module_header.validate_package(wlm1, module_header.PORTABLE_IDENTITY)
+            self.assertEqual(pf1['period_ms'], 16)
+            self.assertEqual(pf1['budget_ms'], 250)
+            self.assertTrue(pf1['header_flags'] & module_header.HEADER_FLAG_SCHEDULE)
+            rep1 = json.loads((out1 / 'module.json').read_text(encoding='utf-8'))
+            self.assertEqual(rep1['preflight']['period_ms'], 16)
+            self.assertEqual(rep1['preflight']['budget_ms'], 250)
+
+            # 2) Boundary min & max values
+            for label, p_val, b_val in (('min', 8, 10), ('max', 5000, 2000)):
+                out_b = td / f'out_{label}'
+                rb = subprocess.run(
+                    [
+                        sys.executable, '-B', str(ROOT / 'fenestra.py'), 'module',
+                        str(mod_c), '--id', f'sched_{label}', '--portable',
+                        '--period-ms', str(p_val), '--budget-ms', str(b_val),
+                        '--output-dir', str(out_b),
+                    ],
+                    capture_output=True, text=True, timeout=60,
+                )
+                self.assertEqual(rb.returncode, 0, rb.stdout + rb.stderr)
+                pfb = module_header.validate_package(
+                    (out_b / f'sched_{label}.wlm').read_bytes(),
+                    module_header.PORTABLE_IDENTITY,
+                )
+                self.assertEqual(pfb['period_ms'], p_val)
+                self.assertEqual(pfb['budget_ms'], b_val)
+
+            # 3) Exported standalone SDK `build_module.py`
+            sdk_dir = td / 'exported_sdk'
+            export_sdk.export(sdk_dir)
+            out_sdk = td / 'out_exported_sdk'
+            r_sdk = subprocess.run(
+                [
+                    sys.executable, '-B', str(sdk_dir / 'build_module.py'),
+                    str(mod_c), '--id', 'sched_sdk', '--portable',
+                    '--period-ms', '20', '--budget-ms', '150',
+                    '--output-dir', str(out_sdk),
+                ],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(r_sdk.returncode, 0, r_sdk.stdout + r_sdk.stderr)
+            pfs = module_header.validate_package(
+                (out_sdk / 'sched_sdk.wlm').read_bytes(),
+                module_header.PORTABLE_IDENTITY,
+            )
+            self.assertEqual(pfs['period_ms'], 20)
+            self.assertEqual(pfs['budget_ms'], 150)
+
+            # 4) Out-of-range scheduling hints must fail closed
+            for bad_args in (
+                ['--period-ms', '0'],
+                ['--period-ms', '7'],
+                ['--period-ms', '5001'],
+                ['--budget-ms', '0'],
+                ['--budget-ms', '9'],
+                ['--budget-ms', '2001'],
+            ):
+                r_bad = subprocess.run(
+                    [
+                        sys.executable, '-B', str(ROOT / 'fenestra.py'), 'module',
+                        str(mod_c), '--id', 'sched_bad', '--portable',
+                        *bad_args, '--output-dir', str(td / 'out_bad'),
+                    ],
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertNotEqual(r_bad.returncode, 0, f'Expected rejection for {bad_args}')
 
 
 if __name__ == '__main__':

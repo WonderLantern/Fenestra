@@ -13,7 +13,7 @@ from pack_module import pack
 from nor_file import parse_nor, validate_nor_relpath
 from target_c110 import PACKAGE_SHA256, require_module_target
 from platform_profiles import PORTABLE_MODULE_IDENTITY, PROFILES
-from module_header import PORTABLE_IDENTITY, validate_package
+from module_header import BUDGET_MAX, BUDGET_MIN, PERIOD_MAX, PERIOD_MIN, PORTABLE_IDENTITY, validate_package
 
 ROOT = Path(__file__).resolve().parents[1]
 _WINDOWS_RESERVED_IDS = frozenset(
@@ -84,6 +84,10 @@ def main(argv=None):
                    help='v3: owned RTOS task stack, 32768..8388608 bytes, page aligned')
     p.add_argument('--user-stack-bytes', type=lambda x: int(x, 0),
                    help='v3: EL0 module stack, 4096..8388608 bytes, page aligned')
+    p.add_argument('--period-ms', type=int, default=None,
+                   help=f'advisory worker poll period hint in ms ({PERIOD_MIN}..{PERIOD_MAX})')
+    p.add_argument('--budget-ms', type=int, default=None,
+                   help=f'advisory worker tick budget hint in ms ({BUDGET_MIN}..{BUDGET_MAX})')
     p.add_argument('--target', choices=tuple(PROFILES), default='zr-c110')
     p.add_argument('--portable', action='store_true',
                    help='build a cross-target portable EL0 service-ABI .wlm (forbids --native and FX_SDK_NATIVE; allows multi-target FNOR v2 --nor)')
@@ -113,6 +117,10 @@ def main(argv=None):
         p.error('--timeout must be a positive integer')
     if args.native and (args.native_stack_bytes is not None or args.user_stack_bytes is not None):
         p.error('native entry uses the Loader stack; create owned RTOS tasks for resident work')
+    if args.period_ms is not None and not (PERIOD_MIN <= args.period_ms <= PERIOD_MAX):
+        p.error(f'--period-ms must be in {PERIOD_MIN}..{PERIOD_MAX}')
+    if args.budget_ms is not None and not (BUDGET_MIN <= args.budget_ms <= BUDGET_MAX):
+        p.error(f'--budget-ms must be in {BUDGET_MIN}..{BUDGET_MAX}')
     source = args.source.resolve(strict=True)
     entry_exts = {'.c', '.cpp', '.cc'}
     support_exts = {'.c', '.cpp', '.cc', '.S', '.s'}
@@ -235,7 +243,8 @@ def main(argv=None):
                                       multi_target=is_multi_target))
         data = pack(elf.read_bytes(), bytes.fromhex(identity), args.required, entry_abi=2 if args.native else 1,
                     native_stack_bytes=args.native_stack_bytes, user_stack_bytes=args.user_stack_bytes,
-                    nor_decls=nor_decls, optional_capabilities=args.optional)
+                    nor_decls=nor_decls, optional_capabilities=args.optional,
+                    period_ms=args.period_ms or 0, budget_ms=args.budget_ms or 0)
         if args.portable:
             if data[24:56] != PORTABLE_IDENTITY:
                 raise ValueError('portable module identity differs')
