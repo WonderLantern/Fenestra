@@ -158,31 +158,35 @@ int main(void) {
     def test_b7_three_port_text_ensure_tsan_and_mutant(self) -> None:
         ports = [
             ('zr', 'src/platform/zr_c110/menu.c'),
-            ('z9', 'src/platform/z9_c532/menu.c'),
-            ('z63', 'src/platform/z63_c201/menu.c'),
+            ('common', 'src/platform/common/port_menu_ui.c'),
         ]
         with tempfile.TemporaryDirectory(prefix='fx-m4-b7-', dir=TMP_ROOT) as td:
             folder = Path(td)
             for label, rel in ports:
                 txt = (ROOT / rel).read_text(encoding='utf-8')
-                m = re.search(r'static int text_ensure\(State \*s,uint32_t required\)\s*\{.*?\n\}', txt, re.S)
+                m = re.search(r'(?:static )?int (?:fx_port_)?text_ensure\((?:FxPort)?State \*s,\s*uint32_t required\)\s*\{.*?\n\}', txt, re.S)
                 self.assertIsNotNone(m, rel)
                 raw_body = m.group(0)
                 for mode in ('ok', 'mut_cas', 'mut_inlock'):
                     body = raw_body
-                    body = body.replace('__asm__ volatile("dmb ish":::"memory");', '(void)0;')
-                    body = body.replace('FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(1u)', 'test_tick_delay()')
-                    body = body.replace('*(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT=', 'g_font_root=')
-                    body = body.replace('*(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT=', 'g_attr_root=')
-                    body = body.replace('fx_retained_account(fx_shared_text_account(&s->accounting),&bank->accounted,bank->bytes);', '(void)0;')
+                    body = body.replace('fx_port_text_ensure', 'text_ensure')
+                    body = body.replace('FxPortState', 'State')
+                    body = body.replace('fx_port_map_allocate', 'map_allocate')
+                    body = body.replace('fx_port_map_release', 'map_release')
+                    body = body.replace('fx_port_core_accounts(s)', '&s->accounting')
+                    body = re.sub(r'__asm__ volatile\("dmb ish"\s*:::\s*"memory"\);', '(void)0;', body)
+                    body = re.sub(r'(?:FX_PORT_)?FN\(FX_PORT_TASK_DELAY,\s*int32_t \(\*\)\(uint32_t\)\)\(1u\)', 'test_tick_delay()', body)
+                    body = re.sub(r'\*\(volatile uintptr_t \*\)\(uintptr_t\)FX_PORT_FONT_MAP_ROOT\s*=', 'g_font_root=', body)
+                    body = re.sub(r'\*\(volatile uintptr_t \*\)\(uintptr_t\)FX_PORT_TEXT_ATTR_ROOT\s*=', 'g_attr_root=', body)
+                    body = re.sub(r'fx_retained_account\(fx_shared_text_account\(&s->accounting\),\s*&bank->accounted,\s*bank->bytes\);', '(void)0;', body)
                     if mode == 'mut_cas':
-                        old_cas = 'if(atomic_compare_exchange_strong_explicit(&s->text_lock,&expected,1u,memory_order_acquire,memory_order_relaxed))'
-                        self.assertIn(old_cas, body)
-                        body = body.replace(old_cas, '(void)expected; if(1)', 1)
+                        cas_pat = r'if\s*\(atomic_compare_exchange_strong_explicit\(&s->text_lock,\s*&expected,\s*1u,\s*memory_order_acquire,\s*memory_order_relaxed\)\)'
+                        self.assertIsNotNone(re.search(cas_pat, body), rel)
+                        body = re.sub(cas_pat, '(void)expected; if(1)', body, count=1)
                     elif mode == 'mut_inlock':
-                        old_chk = 'if(!atomic_load_explicit(&s->menu_attached,memory_order_acquire))'
-                        self.assertEqual(body.count(old_chk), 1, f'{rel} expected 1 in-lock menu_attached check')
-                        body = body.replace(old_chk, 'if(0)', 1)
+                        chk_pat = r'if\s*\(!atomic_load_explicit\(&s->menu_attached,\s*memory_order_acquire\)\)'
+                        self.assertEqual(len(re.findall(chk_pat, body)), 1, f'{rel} expected 1 in-lock menu_attached check')
+                        body = re.sub(chk_pat, 'if(0)', body, count=1)
                     is_mutant = mode != 'ok'
                     code = f"""
 #define _POSIX_C_SOURCE 200809L

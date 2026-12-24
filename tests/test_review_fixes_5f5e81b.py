@@ -42,23 +42,23 @@ def _run_c(tc: unittest.TestCase, sources: list[str], code: str, extra_flags: li
 
 class ReviewFixes5f5e81bTests(unittest.TestCase):
     def test_static_port_fixes_c01_h01_m08_l02_l05(self) -> None:
-        z63_menu = (ROOT / 'src/platform/z63_c201/menu.c').read_text(encoding='utf-8')
-        # C-01: all 4+1 (incl. About page) back_event slots use 0x2b2u while editor cancel (MENU key) keeps 0x2abu.
-        self.assertEqual(z63_menu.count('0x3f2u,0x2b2u,'), 4)
-        self.assertIn('nav, 0x3f2u, 0x2b2u,', z63_menu)
-        self.assertIn('12u,0x2dcu,0x2abu,0x338u,', z63_menu)
-        self.assertNotIn('0x3f2u,0x2abu', z63_menu)
-        self.assertNotIn('0x3f2u, 0x2abu', z63_menu)
-        # H-01: no Z9 0x403b2748 callback remains in Z6III menu.c; Z6III uses 0x403c32c8 (3 existing + 2 About page callbacks).
-        self.assertNotIn('0x403b2748', z63_menu)
-        self.assertEqual(z63_menu.count('0x403c32c8'), 5)
+        z63_hal = (ROOT / 'src/platform/z63_c201/hal_profile.c').read_text(encoding='utf-8')
+        # C-01: Z6III menu HAL uses back_event 0x2b2u while editor cancel (MENU key) keeps 0x2abu.
+        self.assertIn('.nav_terminal = 0x3f2u', z63_hal)
+        self.assertIn('.nav_back_event = 0x2b2u', z63_hal)
+        self.assertIn('12u, 0x2dcu, 0x2abu, 0x338u,', z63_hal)
+        self.assertNotIn('0x3f2u,0x2abu', z63_hal)
+        self.assertNotIn('0x3f2u, 0x2abu', z63_hal)
+        # H-01: no Z9 0x403b2748 callback remains in Z6III hal_profile.c; Z6III uses 0x403c32c8.
+        self.assertNotIn('0x403b2748', z63_hal)
+        self.assertIn('0x403c32c8', z63_hal)
         # M-08: text_ensure() emits dmb ish BEFORE publishing FONT_MAP_ROOT/TEXT_ATTR_ROOT.
-        for port in ('zr_c110', 'z9_c532', 'z63_c201'):
-            txt = (ROOT / f'src/platform/{port}/menu.c').read_text(encoding='utf-8')
-            m = re.search(r'static int text_ensure\(State \*s,uint32_t required\)\s*\{.*?\n\}', txt, re.S)
-            self.assertIsNotNone(m, port)
+        for label, rel in (('zr_c110', 'src/platform/zr_c110/menu.c'), ('common', 'src/platform/common/port_menu_ui.c')):
+            txt = (ROOT / rel).read_text(encoding='utf-8')
+            m = re.search(r'(?:static )?int (?:fx_port_)?text_ensure\((?:FxPort)?State \*s,\s*uint32_t required\)\s*\{.*?\n\}', txt, re.S)
+            self.assertIsNotNone(m, label)
             body = m.group(0)
-            self.assertLess(body.index('dmb ish'), body.index('FX_PORT_FONT_MAP_ROOT'), port)
+            self.assertLess(body.index('dmb ish'), body.index('FX_PORT_FONT_MAP_ROOT'), label)
         # L-05: shared private_call.S places isb between msr ttbr0_el1 and tlbi.
         asm = (ROOT / 'src/platform/common/private_call.S').read_text(encoding='utf-8')
         self.assertIn('msr ttbr0_el1,x8\n    isb\n    dsb ish\n    tlbi vmalle1', asm, 'common')

@@ -903,15 +903,17 @@ int main(void) {
 }
 '''
         _run_c(self, ['src/startup_service.c', 'src/startup_files.c', 'src/startup.c', 'src/sha256.c', 'src/memory.c'], code)
-        # Race A: Z9 and Z6III startup_stop() return FX_BUSY when pending and use single-word epoch.
-        for p in ('src/platform/z9_c532/menu.c', 'src/platform/z63_c201/menu.c'):
-            txt = (ROOT / p).read_text(encoding='utf-8')
-            self.assertNotIn('atomic_store(&s->shutdown,1u)', txt)
-            self.assertIsNone(re.search(r'->shutdown\)', txt), f'raw ->shutdown read in {p}')
-            self.assertIn('return FX_BUSY;', txt[txt.index('static FxResult startup_stop('):txt.index('static uint64_t startup_token(')])
-            self.assertIn('fx_startup_service_begin_shutdown(&s->startup)', txt)
-            self.assertIn('fx_startup_service_cancel_shutdown(&s->startup)', txt)
-            self.assertIn('.shutdown_epoch=&s->startup.shutdown_epoch', txt)
+        # Race A: shared port startup_stop() returns FX_BUSY when pending and uses single-word epoch.
+        loader_txt = (ROOT / 'src/platform/common/port_loader.c').read_text(encoding='utf-8')
+        life_txt = (ROOT / 'src/platform/common/port_lifecycle.c').read_text(encoding='utf-8')
+        state_txt = (ROOT / 'src/platform/common/port_state.c').read_text(encoding='utf-8')
+        combined = loader_txt + '\n' + life_txt + '\n' + state_txt
+        self.assertNotIn('atomic_store(&s->shutdown,1u)', combined)
+        self.assertIsNone(re.search(r'->shutdown\)', combined), 'raw ->shutdown read in common port')
+        self.assertIn('return FX_BUSY;', loader_txt[loader_txt.index('FxResult fx_port_startup_stop('):loader_txt.index('uint64_t fx_port_startup_token(')])
+        self.assertIn('fx_startup_service_begin_shutdown(startup)', life_txt)
+        self.assertIn('fx_startup_service_cancel_shutdown(startup)', life_txt)
+        self.assertIn('.shutdown_epoch = &startup->shutdown_epoch', state_txt)
         zr_st = (ROOT / 'src/platform/zr_c110/startup.c').read_text(encoding='utf-8')
         self.assertIn('if(cw_ok && nvm_polled && nvm_rc==FX_OK && s->journal.phase==FX_STARTUP_RUNNING)', zr_st)
         self.assertIn('fx_startup_files_set_clean_epoch(&s->io,ep);', zr_st)

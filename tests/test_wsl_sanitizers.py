@@ -888,8 +888,7 @@ def _extract_real_port_latches(fail_open_zr: bool = False) -> tuple[str, str]:
     import re
     ports = (
         ('zr_c110', ROOT / 'src/platform/zr_c110/menu.c'),
-        ('z9_c532', ROOT / 'src/platform/z9_c532/menu.c'),
-        ('z63_c201', ROOT / 'src/platform/z63_c201/menu.c'),
+        ('common', ROOT / 'src/platform/common/port_state.c'),
     )
     defs, calls = [], []
     for label, path in ports:
@@ -898,11 +897,13 @@ def _extract_real_port_latches(fail_open_zr: bool = False) -> tuple[str, str]:
         assert m is not None, f'missing fx_port_nvm_guard_latch in {label}'
         body = m.group(0)
         body = body.replace('fx_port_nvm_guard_latch', f'latch_{label}', 1)
+        body = body.replace('FxPortState', 'State')
         body = body.replace('FX_CARD_PORT_INPUTS', 'FX_TEST_CARD_INPUTS')
         body = body.replace('fx_card_port_nvm_on_latch()', 'g_on_latch()')
+        body = body.replace('fx_port_state()', '(&g_state)')
         body = body.replace('state()', '(&g_state)')
-        body = body.replace('__asm__ volatile("dmb ish":::"memory");', 'atomic_thread_fence(memory_order_release);')
-        body = body.replace('FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(1u)', '0')
+        body = re.sub(r'__asm__ volatile\("dmb ish"\s*:::\s*"memory"\);', 'atomic_thread_fence(memory_order_release);', body)
+        body = re.sub(r'(?:FX_PORT_)?FN\(FX_PORT_TASK_DELAY,\s*int32_t \(\*\)\(uint32_t\)\)\(1u\)', '0', body)
         if fail_open_zr and label == 'zr_c110':
             fail_closed = ('if(rc!=FX_OK) {\n'
                            '                atomic_store_explicit(&s->nvm_guard_latched,0u,memory_order_release);\n'

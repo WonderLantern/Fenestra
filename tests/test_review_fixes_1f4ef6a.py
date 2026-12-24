@@ -579,8 +579,9 @@ int main(void) {
 
     def test_h10_and_nvm_latch_source_contracts(self) -> None:
         zr_menu = (ROOT / 'src/platform/zr_c110/menu.c').read_text(encoding='utf-8')
-        z9_menu = (ROOT / 'src/platform/z9_c532/menu.c').read_text(encoding='utf-8')
-        z63_menu = (ROOT / 'src/platform/z63_c201/menu.c').read_text(encoding='utf-8')
+        common_state = (ROOT / 'src/platform/common/port_state.c').read_text(encoding='utf-8')
+        common_menu = (ROOT / 'src/platform/common/port_menu_ui.c').read_text(encoding='utf-8')
+        common_loader = (ROOT / 'src/platform/common/port_loader.c').read_text(encoding='utf-8')
         zr_startup = (ROOT / 'src/platform/zr_c110/startup.c').read_text(encoding='utf-8')
         # H-10: EVT_SHUTDOWN_CANCEL must not call refresh_startup(s) or inspect_requested hack on Sysc thread.
         cancel_idx = zr_menu.index('if(event==FX_PORT_EVT_SHUTDOWN_CANCEL)')
@@ -591,12 +592,12 @@ int main(void) {
         # No duplicate dmb ish.
         self.assertNotIn('__asm__ volatile("dmb ish":::"memory");\n    __asm__ volatile("dmb ish":::"memory");', zr_menu)
         # NVM latch must fail closed on ANY non-OK return (never ignore FX_BUSY).
-        for txt in (zr_menu, z9_menu, z63_menu):
-            self.assertIn('if(rc!=FX_OK) {\n                atomic_store_explicit(&s->nvm_guard_latched,0u,memory_order_release);\n                return rc;\n            }', txt)
+        self.assertIn('if(rc!=FX_OK) {\n                atomic_store_explicit(&s->nvm_guard_latched,0u,memory_order_release);\n                return rc;\n            }', zr_menu)
+        self.assertIn('if (rc != FX_OK) {\n                atomic_store_explicit(&s->nvm_guard_latched, 0u, memory_order_release);\n                return rc;\n            }', common_state)
+        for txt in (zr_menu, common_menu):
             self.assertIn('if (!offsets || !pool)', txt.replace('if(!offsets || !pool)', 'if (!offsets || !pool)'))
-        # Z9/Z63 startup_stop retries FX_BUSY instead of ignoring return value.
-        self.assertIn('nvm_rc=fx_card_port_nvm_poll(0u, 1);', z9_menu)
-        self.assertIn('nvm_rc=fx_card_port_nvm_poll(0u, 1);', z63_menu)
+        # Shared startup_stop retries FX_BUSY instead of ignoring return value.
+        self.assertIn('nvm_rc = fx_card_port_nvm_poll(0u, 1);', common_loader)
         # ZR worker avoids re-entering s->stop() once stopped.
         self.assertIn('if(!modules_stopped)', zr_startup)
         # H-09: unified FxNorRetired deferred drain wired.

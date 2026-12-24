@@ -418,9 +418,8 @@ int main(void) {
         ensure_gcc_ready(self)
         nm_txt = (ROOT / 'src/native_modules.c').read_text(encoding='utf-8')
         zr_txt = (ROOT / 'src/platform/zr_c110/services.c').read_text(encoding='utf-8')
-        z9_txt = (ROOT / 'src/platform/z9_c532/menu.c').read_text(encoding='utf-8')
-        z63_txt = (ROOT / 'src/platform/z63_c201/menu.c').read_text(encoding='utf-8')
-        for label, txt in (('native_modules.c', nm_txt), ('zr services.c', zr_txt), ('z9 menu.c', z9_txt), ('z63 menu.c', z63_txt)):
+        common_txt = (ROOT / 'src/platform/common/port_loader.c').read_text(encoding='utf-8')
+        for label, txt in (('native_modules.c', nm_txt), ('zr services.c', zr_txt), ('common port_loader.c', common_txt)):
             self.assertIn('fx_port_decode_module_dirent_name(data', txt, label)
             self.assertNotIn('ch > 127u', txt, label)
             self.assertNotIn('ch>127u', txt, label)

@@ -277,7 +277,7 @@ int main(void) {
             self.assertNotIn('park(w,fx_worker_wait_ticket(&w->wait),UINT32_MAX)', txt, rel)
             self.assertIn('fx_native_scene_poll(owner);', txt, rel)
             self.assertIn('fx_native_scene_needs_poll(owner)?1u:UINT32_MAX', txt, rel)
-        for rel in ('src/platform/z9_c532/menu.c', 'src/platform/z63_c201/menu.c'):
+        for rel in ('src/platform/common/port_loader.c',):
             txt = (ROOT / rel).read_text(encoding='utf-8')
             self.assertIn('fx_native_scene_needs_poll(ro)', txt, rel)
             self.assertIn('fx_native_scene_needs_poll(&s->services[i]->platform)', txt, rel)
@@ -293,8 +293,7 @@ int main(void) {
         ensure_tsan_ready(self)
         ports = [
             ('zr', 'src/platform/zr_c110/menu.c', 'uint64_t expected=FX_PORT_SETUP_DESCRIPTOR;', 'return 1;'),
-            ('z9', 'src/platform/z9_c532/menu.c', 'uintptr_t expected_desc = FX_PORT_SETUP_DESCRIPTOR;', 'ensure_loader_started(s);'),
-            ('z63', 'src/platform/z63_c201/menu.c', 'uintptr_t expected_desc = FX_PORT_SETUP_DESCRIPTOR;', 'ensure_loader_started(s);'),
+            ('common', 'src/platform/common/port_menu_ui.c', 'uintptr_t expected_desc = FX_PORT_SETUP_DESCRIPTOR;', 'fx_port_ensure_loader_started(s);'),
         ]
         with tempfile.TemporaryDirectory(dir=default_tmp_root(), prefix='r9-h3-') as td:
             folder = Path(td)
@@ -306,7 +305,7 @@ int main(void) {
                 self.assertGreater(e_idx, s_idx, rel)
                 raw_block = txt[s_idx:e_idx + len(end_anchor)]
                 self.assertIn(cas_anchor, raw_block, rel)
-                te_match = re.search(r'static int text_ensure\(State \*s,uint32_t required\)\s*\{.*?\n\}', txt, re.S)
+                te_match = re.search(r'(?:static )?int (?:fx_port_)?text_ensure\((?:FxPort)?State \*s,\s*uint32_t required\)\s*\{.*?\n\}', txt, re.S)
                 self.assertIsNotNone(te_match, rel)
                 te_body = te_match.group(0)
                 for mode in ('ok', 'rollback', 'create_fail', 'mut_early_attach'):
@@ -335,6 +334,12 @@ int main(void) {
                         self.assertNotEqual(blk, raw_block)
                     for src_name, content in (('blk', blk), ('te', te_body)):
                         barrier_repl = 'fx_test_attach_barrier();' if src_name == 'blk' else '(void)0;'
+                        content = content.replace('fx_port_text_ensure', 'text_ensure')
+                        content = content.replace('FxPortState', 'State')
+                        content = content.replace('fx_port_map_allocate', 'map_allocate').replace('fx_port_map_release', 'map_release')
+                        content = content.replace('rollback_menu_attach(s);', 'atomic_store_explicit(&s->menu_claiming, 0u, memory_order_release);')
+                        content = re.sub(r'FxSharedAccounts \*acc = fx_port_core_accounts\(s\);\s*if\s*\(atomic_load_explicit\(&acc->ready,\s*memory_order_acquire\)\)\s*fx_retained_account\([^;]+;', '(void)0;', content)
+                        content = content.replace('fx_port_core_accounts(s)', '&s->accounting')
                         content = content.replace('__asm__ volatile("dmb ish":::"memory");', barrier_repl)
                         content = content.replace('__asm__ volatile("dmb ish" ::: "memory");', barrier_repl)
                         content = content.replace('*(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT', 'g_font_root')
@@ -342,11 +347,13 @@ int main(void) {
                         content = content.replace('FX_PORT_SETUP_DESCRIPTOR', '0x1111u')
                         content = content.replace('FX_PORT_SETUP_TEMPLATE_TEXT_ID', '0u')
                         content = content.replace('FX_PORT_SETUP_FIRST_TEXT_ID', '0u')
+                        content = content.replace('FX_PORT_TEXT_BASE', '10u').replace('FX_PORT_TEXT_COUNT', '4u').replace('FX_PORT_LANGUAGES', '2u')
                         content = content.replace('STOCK_TEXT_COUNT', '10u').replace('STOCK_LANGUAGE_COUNT', '2u').replace('CUSTOM_TEXT_COUNT', '4u')
                         content = content.replace('TEXT_COUNT', '4u').replace('LANGUAGES', '2u').replace('TEXT', '10u')
                         content = content.replace('font_map', 'g_font_arr').replace('attribute_roots', 'g_attr_arr')
-                        content = content.replace('fx_retained_account(fx_shared_text_account(&s->accounting),&bank->accounted,bank->bytes);', '(void)0;')
-                        content = content.replace('FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(1u)', 'delay_tick()')
+                        content = re.sub(r'fx_retained_account\(fx_shared_text_account\(&s->accounting\),\s*&bank->accounted,\s*bank->bytes\);', '(void)0;', content)
+                        content = re.sub(r'(?:FX_PORT_)?FN\(FX_PORT_TASK_DELAY,\s*int32_t \(\*\)\(uint32_t\)\)\(1u\)', 'delay_tick()', content)
+                        content = content.replace('fx_port_ensure_loader_started(s);', 'return 1;')
                         content = content.replace('ensure_loader_started(s);', 'return 1;')
                         content = content.replace('fx_c110_menu_ui_ready()', '0')
                         content = re.sub(r'\breturn;', 'return 0;', content)

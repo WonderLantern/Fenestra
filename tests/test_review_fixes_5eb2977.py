@@ -160,13 +160,14 @@ class ReviewFixes5eb2977Tests(unittest.TestCase):
         zr_st = (ROOT / 'src/platform/zr_c110/startup.c').read_text(encoding='utf-8')
         self.assertIn('if(!modules_stopped)', zr_st)
         self.assertNotIn('if(ep_changed)modules_stopped=0;', zr_st)
+        common_loader = (ROOT / 'src/platform/common/port_loader.c').read_text(encoding='utf-8')
+        self.assertIn('fx_observation_cancel(obs, FX_OBS_LOCAL_REVOKE)', common_loader)
+        self.assertIn('fx_observation_quiesced(obs)', common_loader)
         for port in ('z9_c532', 'z63_c201'):
-            ptp_src = (ROOT / f'src/platform/{port}/ptp.c').read_text(encoding='utf-8')
-            caps_line = next(ln for ln in ptp_src.splitlines() if ln.startswith('#define CAPS '))
-            self.assertNotIn('FX_PTP_OBSERVATION', caps_line)
-            menu_src = (ROOT / f'src/platform/{port}/menu.c').read_text(encoding='utf-8')
-            self.assertIn('fx_observation_cancel(obs,FX_OBS_LOCAL_REVOKE)', menu_src)
-            self.assertIn('fx_observation_quiesced(obs)', menu_src)
+            hal_src = (ROOT / f'src/platform/{port}/hal_profile.c').read_text(encoding='utf-8')
+            caps_idx = hal_src.index('_PTP_CAPS')
+            caps_blk = hal_src[caps_idx:caps_idx + 240]
+            self.assertNotIn('FX_PTP_OBSERVATION', caps_blk)
         nor_src = (ROOT / 'src/nor_redirect.c').read_text(encoding='utf-8')
         self.assertIn('xlate_contiguous(p, channel, 1u, tmp_pa, bytes)', nor_src)
         self.assertIn('xlate_contiguous(p, channel, 1u, dst, bytes)', nor_src)
@@ -562,16 +563,17 @@ int main(void) {
     def test_three_port_nvm_latch_serializes_concurrent_callers(self) -> None:
         import re
         for label, rel in (('zr', 'src/platform/zr_c110/menu.c'),
-                           ('z9', 'src/platform/z9_c532/menu.c'),
-                           ('z63', 'src/platform/z63_c201/menu.c')):
+                           ('common', 'src/platform/common/port_state.c')):
             txt = (ROOT / rel).read_text(encoding='utf-8')
             m = re.search(r'int fx_port_nvm_guard_latch\(void\)\s*\{.*?\n\}', txt, re.S)
             self.assertIsNotNone(m, rel)
             body = m.group(0).replace('FX_CARD_PORT_INPUTS', 'FX_TEST_CARD_INPUTS')
+            body = body.replace('FxPortState', 'State')
             body = body.replace('fx_card_port_nvm_on_latch()', 'g_on_latch()')
+            body = body.replace('fx_port_state()', '(&g_state)')
             body = body.replace('state()', '(&g_state)')
-            body = body.replace('__asm__ volatile("dmb ish":::"memory");', 'atomic_thread_fence(memory_order_release);')
-            body = body.replace('FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(1u)', 'usleep(1000)')
+            body = re.sub(r'__asm__ volatile\("dmb ish"\s*:::\s*"memory"\);', 'atomic_thread_fence(memory_order_release);', body)
+            body = re.sub(r'(?:FX_PORT_)?FN\(FX_PORT_TASK_DELAY,\s*int32_t \(\*\)\(uint32_t\)\)\(1u\)', 'usleep(1000)', body)
             # Run on GCC with pthread + TSan to verify no double invocation or early FX_OK.
             ensure_tsan_ready(self)
             code = f"""

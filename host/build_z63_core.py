@@ -76,10 +76,14 @@ def build(firmware, output, *, card_port_inputs=False, overwrite=False, timeout=
         'src/platform/common/port_address_space.c', 'src/platform/common/port_exec_context.c', 'src/platform/common/port_task.c',
         'src/platform/common/port_card.c', 'src/platform/common/port_module_stage.c', 'src/platform/common/port_services.c',
         'src/platform/common/port_module_session.c', 'src/platform/common/port_module_worker.c',
+        'src/platform/common/port_state.c', 'src/platform/common/port_ptp_shell.c',
+        'src/platform/common/port_loader.c', 'src/platform/common/port_lifecycle.c',
+        'src/platform/common/port_about_ui.c', 'src/platform/common/port_module_ui.c',
+        'src/platform/common/port_menu_ui.c',
         *('src/platform/z63_c201/' + s for s in (
-            'display_profile.c', 'menu.c',
+            'display_profile.c', 'hal_profile.c',
             'startup_trampoline.S', 'ui_dispatch_profile.c',
-            'startup_files.c', 'ptp.c', 'ptp_trampoline.S', 'rtos.c', 'rtos_printf.S', 'usb_debug.c',
+            'ptp_trampoline.S', 'rtos.c', 'rtos_printf.S',
         )),
     ]
     identity_inputs = sorted(set(

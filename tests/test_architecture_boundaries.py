@@ -169,7 +169,7 @@ class ArchitectureBoundariesTests(unittest.TestCase):
 
         # R-ARCH-10: Cross-camera relative header include
         self._assert_rule_catches(
-            'src/platform/z63_c201/ptp.c',
+            'src/platform/z63_c201/hal_profile.c',
             lambda p: p.write_text('#include "../z9_c532/menu_data.h"\n' + p.read_text(encoding='utf-8'), encoding='utf-8'),
             'R-ARCH-10',
         )

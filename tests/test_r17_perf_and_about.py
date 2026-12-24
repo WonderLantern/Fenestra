@@ -951,40 +951,39 @@ int main(void) {
                 self.assertEqual((dist_dir / name).read_bytes(), (ROOT / name).read_bytes())
 
     def test_z9_z63_menu_source_wiring_sanity(self):
-        # Quick static check that z9/z63/zr all wire About, text_regions, build-before-CAS,
+        # Quick static check that common shell & zr wire About, text_regions, build-before-CAS,
         # non-reentrant refresh/draw (F1/F2/F3), and single-open.
-        for rel in ("src/platform/zr_c110/menu.c", "src/platform/z9_c532/menu.c", "src/platform/z63_c201/menu.c"):
-            txt = (ROOT / rel).read_text(encoding="utf-8")
-            self.assertIn("FX_NATIVE_ABOUT_PAGE", txt)
-            self.assertIn("FX_NATIVE_ABOUT_READER_PAGE", txt)
-            self.assertIn("fx_about_build_pages", txt)
-            self.assertIn("fx_about_menu_text", txt)
-            self.assertIn("about_register", txt)
-            self.assertIn("fx_native_backdrop_open(&ab->reader.page)", txt)
-            self.assertIn("fx_native_backdrop_close(", txt)
-            if "z9_c532" in rel or "z63_c201" in rel:
-                self.assertIn("fx_native_backdrop_restore", txt)
-            self.assertIn("fx_native_title_prepare(&ui_title,&ab->reader.page)", txt)
-            self.assertNotIn("about_reader_redraw", txt)
-            import re
-            self.assertIsNone(re.search(r"(?<!&)ab->initialized\b", txt), f"non-atomic ab->initialized read in {rel}")
+        import re
+        common_about = (ROOT / "src/platform/common/port_about_ui.c").read_text(encoding="utf-8")
+        common_menu = (ROOT / "src/platform/common/port_menu_ui.c").read_text(encoding="utf-8")
+        common_loader = (ROOT / "src/platform/common/port_loader.c").read_text(encoding="utf-8")
+        zr_menu = (ROOT / "src/platform/zr_c110/menu.c").read_text(encoding="utf-8")
+        for label, txt in (("zr_c110/menu.c", zr_menu), ("common/port_about+menu", common_about + "\n" + common_menu)):
+            self.assertIn("FX_NATIVE_ABOUT_PAGE", txt, label)
+            self.assertIn("FX_NATIVE_ABOUT_READER_PAGE", txt, label)
+            self.assertIn("fx_about_build_pages", txt, label)
+            self.assertIn("fx_about_menu_text", txt, label)
+            self.assertIn("about_register", txt, label)
+            self.assertIn("fx_native_backdrop_open(&ab->reader.page)", txt, label)
+            self.assertIn("fx_native_backdrop_close(", txt, label)
+            if "common" in label:
+                self.assertIn("fx_native_backdrop_restore", txt, label)
+                self.assertIn("fx_native_title_prepare(hal->ui.title, &ab->reader.page)", txt, label)
+            else:
+                self.assertIn("fx_native_title_prepare(&ui_title,&ab->reader.page)", txt, label)
+            self.assertNotIn("about_reader_redraw", txt, label)
+            self.assertIsNone(re.search(r"(?<!&)ab->initialized\b", txt), f"non-atomic ab->initialized read in {label}")
             self.assertLess(txt.index("fx_about_build_pages("), txt.index("atomic_compare_exchange_strong_explicit(&s->about"))
-        zr_txt = (ROOT / "src/platform/zr_c110/menu.c").read_text(encoding="utf-8")
-        self.assertIn("fx_c110_display_refresh_page(&step,prepare_about_reader,0)", zr_txt)
-        for rel in ("src/platform/zr_c110/menu.c", "src/platform/z9_c532/menu.c", "src/platform/z63_c201/menu.c"):
-            t = (ROOT / rel).read_text(encoding="utf-8")
-            self.assertNotIn("ab->pending ||", t)
-            self.assertNotIn("!ab->pending &&", t)
-            self.assertIn("if(ab->pending)(void)fx_about_reader_refresh", t)
-        for rel in ("src/platform/z9_c532/menu.c", "src/platform/z63_c201/menu.c"):
-            t = (ROOT / rel).read_text(encoding="utf-8")
-            self.assertIn("!=FX_OK){repaint=0;break;}", t)
+            self.assertNotIn("ab->pending ||", txt, label)
+            self.assertNotIn("!ab->pending &&", txt, label)
+            self.assertIsNotNone(re.search(r"if\s*\(ab->pending\)\s*\(void\)fx_about_reader_refresh", txt), label)
+        self.assertIn("fx_c110_display_refresh_page(&step,prepare_about_reader,0)", zr_menu)
+        self.assertIn("repaint = 0;\n                break;", common_about)
         zr_disp = (ROOT / "src/platform/zr_c110/display.c").read_text(encoding="utf-8")
         self.assertIn("FX_ZR_GUI_DIRTY_CANVAS", zr_disp)
         self.assertIn("fx_native_backdrop_restore", zr_disp)
-        for rel in ("src/platform/z9_c532/menu.c", "src/platform/z63_c201/menu.c", "src/platform/zr_c110/services.c"):
-            txt = (ROOT / rel).read_text(encoding="utf-8")
-            self.assertIn("FX_DISCOVER_ENUMERATE_ONLY", txt)
+        for label, txt in (("common/port_loader.c", common_loader), ("zr_c110/services.c", (ROOT / "src/platform/zr_c110/services.c").read_text(encoding="utf-8"))):
+            self.assertIn("FX_DISCOVER_ENUMERATE_ONLY", txt, label)
         self.assertIn("single_open_preflight", (ROOT / "src/platform/zr_c110/demo_worker.c").read_text(encoding="utf-8"))
         self.assertIn("single_open_read", (ROOT / "src/platform/zr_c110/demo_worker.c").read_text(encoding="utf-8"))
 

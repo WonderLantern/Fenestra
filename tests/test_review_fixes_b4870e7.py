@@ -1073,8 +1073,10 @@ int main(void) {{
     def test_item5_owner_latch_fault_and_z9_z63_worker_stop(self) -> None:
         ensure_tsan_ready(self)
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
-        z9_fn = _extract_c_function(ROOT / 'src/platform/z9_c532/menu.c', 'void fx_native_module_fault(')
-        z63_fn = _extract_c_function(ROOT / 'src/platform/z63_c201/menu.c', 'void fx_native_module_fault(')
+        z9_fn = _extract_c_function(ROOT / 'src/platform/common/port_state.c', 'void fx_native_module_fault(')
+        z63_fn = z9_fn
+        z9_fn = z9_fn.replace('FxPortState', 'State').replace('fx_port_state()', 'state()').replace('fx_port_worker_shutdown', 'fx_z9_worker_shutdown').replace('fx_port_core_loader_wait(s)', '&s->loader_wait')
+        z63_fn = z63_fn.replace('FxPortState', 'State').replace('fx_port_state()', 'state()').replace('fx_port_worker_shutdown', 'fx_z63_worker_shutdown').replace('fx_port_core_loader_wait(s)', '&s->loader_wait')
         zr_obs_fn = _extract_c_function(ROOT / 'src/platform/zr_c110/demo_worker.c', 'void fx_c110_demo_observer_fault(')
         zr_fault_fn = _extract_c_function(ROOT / 'src/platform/zr_c110/demo_worker.c', 'void fx_c110_demo_fault_owner(')
         res_src = (ROOT / 'src/resident.c').read_text(encoding='utf-8')

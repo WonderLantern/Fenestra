@@ -175,24 +175,20 @@ class NvmGuardTests(unittest.TestCase):
         zr_startup = (ROOT / 'src/platform/zr_c110/startup.c').read_text(encoding='utf-8')
         zr_cap_menu = (ROOT / 'src/platform/zr_c110/capture_menu.c').read_text(encoding='utf-8')
         zr_cap_quick = (ROOT / 'src/platform/zr_c110/capture_quick.c').read_text(encoding='utf-8')
-        z9_menu = (ROOT / 'src/platform/z9_c532/menu.c').read_text(encoding='utf-8')
-        z63_menu = (ROOT / 'src/platform/z63_c201/menu.c').read_text(encoding='utf-8')
+        common_loader = (ROOT / 'src/platform/common/port_loader.c').read_text(encoding='utf-8')
+        common_state = (ROOT / 'src/platform/common/port_state.c').read_text(encoding='utf-8')
         self.assertNotIn('fx_c110_ptp_poll(', zr_worker)
         self.assertIn('fx_c110_ptp_poll(', zr_startup)
         self.assertIn('fx_port_nvm_guard_latch()', zr_worker)
         self.assertIn('if(nvm_rc!=FX_OK){single_open_close(&sc);fx_modules_destroy(catalog);return (FxResult)nvm_rc;}', zr_worker)
-        self.assertIn('fx_port_nvm_guard_latch()', z9_menu)
-        self.assertIn('if(nvm_rc!=FX_OK)', z9_menu)
-        self.assertIn('fx_port_nvm_guard_latch()', z63_menu)
-        self.assertIn('if(nvm_rc!=FX_OK)', z63_menu)
+        self.assertIn('fx_port_nvm_guard_latch()', common_loader)
+        self.assertIn('if (nvm_rc != FX_OK)', common_loader)
         self.assertNotIn('fx_c110_menu_ptp_active', zr_cap_menu)
         self.assertNotIn('fx_c110_menu_ptp_active', zr_cap_quick)
         self.assertIn('fx_c110_menu_modules_active', zr_cap_menu)
         self.assertIn('fx_c110_menu_modules_active', zr_cap_quick)
-        z9_ptp_fn = z9_menu.split('int fx_z9_menu_ptp_active(void) {', 1)[1].split('}', 1)[0]
-        self.assertNotIn('s->activation', z9_ptp_fn)
-        z63_ptp_fn = z63_menu.split('int fx_z63_menu_ptp_active(void) {', 1)[1].split('}', 1)[0]
-        self.assertNotIn('s->activation', z63_ptp_fn)
+        common_ptp_fn = common_state.split('int fx_port_menu_ptp_active(void) {', 1)[1].split('}', 1)[0]
+        self.assertNotIn('s->activation', common_ptp_fn)
         zr_menu = (ROOT / 'src/platform/zr_c110/menu.c').read_text(encoding='utf-8')
         zr_ptp_fn = zr_menu.split('int fx_c110_menu_ptp_active(void) {', 1)[1].split('}', 1)[0]
         self.assertNotIn('s->demo', zr_ptp_fn)
@@ -210,8 +206,7 @@ class NvmGuardTests(unittest.TestCase):
             self.skipTest('host C compiler unavailable')
         ports = (
             ('zr-c110', ROOT / 'src/platform/zr_c110/menu.c'),
-            ('z9-c532', ROOT / 'src/platform/z9_c532/menu.c'),
-            ('z63-c201', ROOT / 'src/platform/z63_c201/menu.c'),
+            ('common', ROOT / 'src/platform/common/port_state.c'),
         )
         bodies = []
         for label, path in ports:
@@ -221,11 +216,13 @@ class NvmGuardTests(unittest.TestCase):
             body = m.group(0)
             # Isolate each port's real implementation into a separate namespace.
             body = body.replace('fx_port_nvm_guard_latch', f'latch_{label.replace("-", "_")}', 1)
+            body = body.replace('FxPortState', 'State')
             body = body.replace('FX_CARD_PORT_INPUTS', 'FX_TEST_CARD_INPUTS')
             body = body.replace('fx_card_port_nvm_on_latch()', 'g_on_latch()')
+            body = body.replace('fx_port_state()', '(&g_state)')
             body = body.replace('state()', '(&g_state)')
-            body = body.replace('__asm__ volatile("dmb ish":::"memory");', 'atomic_thread_fence(memory_order_release);')
-            body = body.replace('FN(FX_PORT_TASK_DELAY,int32_t (*)(uint32_t))(1u)', '0')
+            body = re.sub(r'__asm__ volatile\("dmb ish"\s*:::\s*"memory"\);', 'atomic_thread_fence(memory_order_release);', body)
+            body = re.sub(r'(?:FX_PORT_)?FN\(FX_PORT_TASK_DELAY,\s*int32_t \(\*\)\(uint32_t\)\)\(1u\)', '0', body)
             bodies.append((label, body))
 
         code = (
