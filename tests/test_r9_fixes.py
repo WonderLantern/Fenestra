@@ -1111,7 +1111,7 @@ int main(void) {{
             folder = Path(td)
             h = folder / 'h.c'
             h.write_text(harness, encoding='ascii')
-            _build_and_run(self, folder, 'fnr2_ov', [h, ROOT / 'src/overlay_ranges.c', ROOT / 'src/sha256.c', ROOT / 'src/memory.c'])
+            _build_and_run(self, folder, 'fnr2_ov', [h, ROOT / 'linux/overlay_recipe.c', ROOT / 'src/overlay_ranges.c', ROOT / 'src/sha256.c', ROOT / 'src/memory.c'])
 
 
 if __name__ == '__main__':

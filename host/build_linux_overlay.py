@@ -16,7 +16,7 @@ def build(compiler, output, *, overwrite=False, timeout=120):
         raise ValueError('AArch64 Linux compiler unavailable; specify --cc')
     output = prepare_output_dir(output, root=ROOT, overwrite=overwrite, create=True)
     binary = output / 'fenestra-file-overlay'
-    inputs = ['linux/fenestra_file_overlay.c', 'src/overlay_ranges.c', 'src/sha256.c', 'src/memory.c']
+    inputs = ['linux/fenestra_file_overlay.c', 'linux/overlay_recipe.c', 'src/overlay_ranges.c', 'src/sha256.c', 'src/memory.c']
     subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
                     '-I', str(ROOT / 'include'), *(str(ROOT / p) for p in inputs),
                     '-o', str(binary)], check=True, timeout=timeout)

@@ -23,6 +23,7 @@ class LinuxFileOverlayTests(unittest.TestCase):
         compiler = shutil.which('cc') or shutil.which('clang')
         subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
                         '-I', str(ROOT / 'include'), str(ROOT / 'linux/fenestra_file_overlay.c'),
+                        str(ROOT / 'linux/overlay_recipe.c'),
                         str(ROOT / 'src/overlay_ranges.c'), str(ROOT / 'src/sha256.c'),
                         str(ROOT / 'src/memory.c'),
                         '-o', str(cls.binary)], check=True)
