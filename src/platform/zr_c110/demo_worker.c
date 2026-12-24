@@ -199,9 +199,9 @@ typedef struct {
 } NativeTask;
 _Static_assert(sizeof(NativeTask)==56,"Independently inspected C1.10 task creation record");
 extern FxResult fx_emulated_nvme(FxNvme *,FxBlockIO *);
-extern int fx_c110_private_call(uintptr_t,int (*)(FxC110Demo *),FxC110Demo *);
-extern int fx_c110_user_call(uintptr_t,const FxModuleServices *,uintptr_t,uintptr_t,FxC110Demo *);
-extern const uint8_t fx_c110_user_return[];
+extern int fx_port_private_call(uintptr_t,int (*)(FxC110Demo *),FxC110Demo *);
+extern int fx_port_user_call(uintptr_t,const FxModuleServices *,uintptr_t,uintptr_t,FxC110Demo *);
+extern const uint8_t fx_port_user_return[];
 static void registers(uint64_t out[9]) {
     __asm__ volatile("mrs %0,daif; mrs %1,ttbr0_el1; mrs %2,ttbr1_el1; mrs %3,tcr_el1;"
         "mrs %4,mair_el1; mrs %5,vbar_el1; mrs %6,tpidrro_el0; mrs %7,spsel; mrs %8,CurrentEL"
@@ -210,7 +210,7 @@ static void registers(uint64_t out[9]) {
 }
 static FxResult private_checked(FxC110Demo *d,int (*operation)(FxC110Demo *)) {
     registers(d->public.before);
-    FxResult r=(FxResult)fx_c110_private_call((uintptr_t)d->table[0],operation,d);
+    FxResult r=(FxResult)fx_port_private_call((uintptr_t)d->table[0],operation,d);
     registers(d->public.after);
     ++d->public.context_checks;
     for(uint32_t i=0;i<9u;++i) {
@@ -324,7 +324,7 @@ static int user_view(FxC110Demo *d) {
         *p=value;
     }
     const uint64_t rw=PTE_RW|(UINT64_C(1)<<6),ro=rw|(UINT64_C(1)<<7);
-    uintptr_t trampoline=(uintptr_t)fx_c110_user_return;
+    uintptr_t trampoline=(uintptr_t)fx_port_user_return;
     if(trampoline&4095u) return 0;
     if(!user_map(d,(uintptr_t)d->user_services,(uintptr_t)d->user_services+4096u,ro,0) ||
        !user_map(d,(uintptr_t)d->exchange,(uintptr_t)d->exchange+4096u,rw,0) ||
@@ -381,7 +381,7 @@ static FxResult user_invoke(FxC110Demo *d,int *returned) {
 #endif
     }
     }
-    *returned=fx_c110_user_call((uintptr_t)loader->image+loader->module.entry_offset,
+    *returned=fx_port_user_call((uintptr_t)loader->image+loader->module.entry_offset,
         &d->user_services->demo.base,(uintptr_t)d->user_table[0],(uintptr_t)d->user_stack+d->layout.user_stack_bytes,d);
     ++d->user_returns;
     d->user_context[34]=0;
@@ -405,7 +405,7 @@ static FxResult user_invoke(FxC110Demo *d,int *returned) {
     return FX_CAPABILITY;
 #endif
 }
-void fx_c110_private_fault(FxC110Demo *d,uint64_t esr,uint64_t elr,uint64_t far,uint64_t argument) {
+void fx_port_private_fault(FxC110Demo *d,uint64_t esr,uint64_t elr,uint64_t far,uint64_t argument) {
     if(!d->public.faults) { d->public.esr=esr;d->public.elr=elr;d->public.far=far; }
     ++d->public.faults;
     if(esr>>26==0x15u && (esr&65535u)==FX_INTERRUPT_PANIC_SVC) {

@@ -291,11 +291,13 @@ def main():
     if not all((clang,linker,objcopy,nm)):
         raise RuntimeError("LLVM compiler/linker/binutils required")
     from core_sources import CORE_CAPTURE_SOURCES, ZR_EMBEDDED_BASE_SOURCES
-    sources=[*ZR_EMBEDDED_BASE_SOURCES, *('src/platform/zr_c110/'+s for s in (
+    sources=[*ZR_EMBEDDED_BASE_SOURCES,
+        'src/platform/common/private_call.S','src/platform/common/user_call.S',
+        *('src/platform/zr_c110/'+s for s in (
         'services.c','startup.c','startup_files.c','startup_trampoline.S','menu.c',
         'ptp.c','ptp_device_info.c','ptp_trampoline.S','usb_debug.c','rtos_debug.c',
-        'observation.c','rtos_shell.c','rtos_printf.S','demo_worker.c','private_call.S',
-        'user_call.S','display.c','scene.c','display_profile.c','vg_call.S','text.c',
+        'observation.c','rtos_shell.c','rtos_printf.S','demo_worker.c',
+        'display.c','scene.c','display_profile.c','vg_call.S','text.c',
         'ui_dispatch_profile.c'))]
     if fault_case:sources.append('modules/card_test/menu.c')
     hooks=dict(target_hooks)
