@@ -27,33 +27,37 @@ from platform_profiles import (
 
 PAGE = 4096
 PORT_MAGIC = 0x31504e46
-PORT_ABI = 2
+PORT_ABI = 3
 R_AARCH64_RELATIVE = 1027
 SAFE_SYMBOL = re.compile(SYMBOL)
-SLOTS = sorted(
-    re.findall(r'X\((fx_\w+),(?:(fx_\w+),\w+,)?(\d+)\)',
-               (ROOT / 'include/fenestra_core_port.h').read_text(), re.M),
-    key=lambda slot: int(slot[2]),
+# FxCorePort v3 (144 B): 4I + 32s + 32s + 8I + 4Q (install, attach, dispatch, services)
+HEADER = struct.Struct('<4I32s32s8I4Q')
+PROFILES = (
+    'fx_port_services',
+    'fx_native_display_profile',
+    'fx_native_linux_profile',
+    'fx_native_ptp_profile',
+    'fx_native_rtos_profile',
+    'fx_native_ui_dispatch_profile',
 )
-if [int(s[2]) for s in SLOTS] != list(range(len(SLOTS))):
-    raise ValueError('FxCorePort import slots must be contiguous 0..N-1')
-IMPORTS = tuple(name for name, _, _ in SLOTS)
-# FxCorePort v2 (248 B): 4I + 32s + 32s + 8I + (3 + 14)Q
-HEADER = struct.Struct(f'<4I32s32s8I{3 + len(IMPORTS)}Q')
-PROFILES = {name for name, accessor, _ in SLOTS if accessor}
 FEATURES = ('FX_PLATFORM_PROFILE=1', 'FX_NATIVE_SCENE=1', 'FX_NATIVE_TASKS=1', 'FX_NATIVE_UI_INPUT=1')
 CORE_INTERNAL_SKIP = frozenset({
-    *IMPORTS,
+    'fx_native_hooks',
+    'fx_native_module_fault',
+    'fx_native_apps_domain',
+    'fx_native_mappings',
+    'fx_native_module_loaded',
+    'fx_native_module_bus',
+    'fx_native_ui_dispatch_domain',
+    'fx_native_apps_flush_native',
+    'fx_native_ui_flush_owner',
     'fx_universal_core_start',
     'fx_core_exports',
     'fx_core_export_count',
     'fx_core_abi_descriptor',
     'fx_active_port',
-    'fx_core_port_display',
-    'fx_core_port_linux',
-    'fx_core_port_ptp',
-    'fx_core_port_rtos',
-    'fx_core_port_ui',
+    'fx_native_ui_dispatch_metadata',
+    'fx_native_font_index_metadata',
 })
 
 
@@ -268,7 +272,7 @@ SECTIONS {{
 
 def build_core(destination, *, overwrite=False, timeout=180):
     out = new_output(destination, overwrite=overwrite)
-    core_sources = (*SHARED, 'src/core_port.c', 'src/core_port_imports.S', 'src/card_payload.c')
+    core_sources = (*SHARED, 'src/core_port.c', 'src/card_payload.c')
     objs = compile_pie_sources(out, 'main', core_sources, defines=(*FEATURES, 'FX_UNIVERSAL_CORE=1'), timeout=timeout)
 
     # Collect all Core exported functions and build sorted (hash64, addr) table (SL-33).
@@ -302,7 +306,7 @@ def build_core(destination, *, overwrite=False, timeout=180):
     if desc_size < 40 or (desc_size % 4) != 0 or desc_addr + desc_size > pie['rx_bytes']:
         raise ValueError('invalid fx_core_abi_descriptor in Core ELF')
     desc_bytes = pie['image'][desc_addr:desc_addr + desc_size]
-    core_abi_sha = hashlib.sha256(b'FXPORT-ABI-v2:' + desc_bytes).hexdigest()
+    core_abi_sha = hashlib.sha256(b'FXPORT-ABI-v3:' + desc_bytes).hexdigest()
 
     (out / 'main.bin').write_bytes(pie['image'])
     payload = pack_pie(pie['image'], pie['rx_bytes'], pie['rw_file_bytes'], pie['rw_mem_bytes'],
@@ -352,7 +356,7 @@ def read_core(out):
     desc_addr, desc_size, _ = table['fx_core_abi_descriptor']
     if desc_size < 40 or (desc_size % 4) != 0 or desc_addr + desc_size > pie['rx_bytes']:
         raise ValueError('invalid fx_core_abi_descriptor in Core ELF')
-    want_abi = hashlib.sha256(b'FXPORT-ABI-v2:' + pie['image'][desc_addr:desc_addr + desc_size]).hexdigest()
+    want_abi = hashlib.sha256(b'FXPORT-ABI-v3:' + pie['image'][desc_addr:desc_addr + desc_size]).hexdigest()
     if core['core_abi_sha256'] != want_abi:
         raise ValueError('Core semantic ABI hash mismatch')
     for name, hex_hash in core['exports'].items():
@@ -551,7 +555,7 @@ def make_port_source(out, plan, core, original, boot_site):
         f'FX_CARD_PORT_HEADER_BEGIN {PORT_MAGIC:#x},{PORT_ABI},{HEADER.size}',
         '.byte ' + ','.join(str(v) for v in bytes.fromhex(plan['application_sha256'] + core['core_abi_sha256'])),
         f'FX_CARD_PORT_HEADER_TAIL {dispatch}',
-        *(f'FX_CARD_PORT_U64_ITEM {sym}' for sym in IMPORTS),
+        'FX_CARD_PORT_U64_ITEM fx_port_services',
         'FX_CARD_PORT_PHASE_AND_TEXT',
         f'FX_CARD_NOR_POINTER_GATE fx_card_nor_pointer_gate,{res["inner"]:#x}',
         f'FX_CARD_NOR_POINTER_GATE fx_card_nor_rom_pointer_gate,{res["getter2_rom"]:#x}',
@@ -689,7 +693,7 @@ def build_port(target, firmware, core_dir, destination, *, native_capture=True, 
     struct.pack_into('<I', patched, 12, port_crc)
     image = bytes(patched)
 
-    entries = tuple(table[name][0] for name in ('fx_card_port_install', 'fx_card_port_attach', dispatch, *IMPORTS))
+    entries = tuple(table[name][0] for name in ('fx_card_port_install', 'fx_card_port_attach', dispatch, 'fx_port_services'))
     expected = (
         PORT_MAGIC, PORT_ABI, HEADER.size, port_crc,
         bytes.fromhex(profile['sha256']), bytes.fromhex(core['core_abi_sha256']),
@@ -701,7 +705,7 @@ def build_port(target, firmware, core_dir, destination, *, native_capture=True, 
     if HEADER.unpack_from(image) != expected or any(
         pc % 4 or not HEADER.size <= pc <= pie['rx_bytes'] - 4 for pc in entries
     ):
-        raise ValueError('linked Port v2 entry table or identity differs')
+        raise ValueError('linked Port v3 entry table or identity differs')
     for name in PROFILES:
         address, size, kind = table[name]
         # Under -fpie, const profiles with function pointers live in .data.rel.ro

@@ -161,7 +161,7 @@ class ArchitectureBoundariesTests(unittest.TestCase):
         self._assert_rule_catches(
             'src/core_port.c',
             lambda p: p.write_text(
-                p.read_text(encoding='utf-8').replace('(uint32_t)sizeof(FxCaptureProfile)', '(uint32_t)sizeof(FxCaptureProfile), 42u', 1),
+                p.read_text(encoding='utf-8').replace('(uint32_t)sizeof(FxNvmReplaySpec)', '(uint32_t)sizeof(FxNvmReplaySpec), 42u', 1),
                 encoding='utf-8',
             ),
             'R-ARCH-09',

@@ -312,6 +312,7 @@ int main(int argc, char **argv) {
         """SL-33: Core rebuild changes addresses/exports without breaking an existing Port; header/ABI tampering fails closed."""
         code = r'''
 #include "fenestra_core_port.h"
+#include "fenestra_port_services.h"
 #include "fenestra_memory.h"
 #include <assert.h>
 #include <stdio.h>
@@ -347,8 +348,12 @@ static void build_port(uint8_t *buf, uint32_t *out_bytes, const uint8_t app[32],
     p.install = 256u;
     p.attach = 260u;
     p.dispatch = 264u;
-    for (uint32_t i = 0u; i < FX_CORE_PORT_IMPORT_COUNT; ++i)
-        p.imports[i] = 1024u + (uint64_t)i * 192u;
+    p.services = 1024u;
+    FxPortServicesV3 svc;
+    memset(&svc, 0, sizeof(svc));
+    svc.abi = FX_PORT_SERVICES_ABI;
+    svc.bytes = (uint32_t)sizeof(svc);
+    memcpy(buf + p.services, &svc, sizeof(svc));
     memcpy(buf, &p, sizeof(p));
     if (import_count)
         memcpy(buf + p.core_import_hashes_offset, hashes, (size_t)import_count * 8u);
@@ -369,14 +374,14 @@ int main(void) {
     printf("\n");
 
     const uint64_t hashes[2] = { UINT64_C(0x1000000000000011), UINT64_C(0x9000000000000099) };
-    uint32_t full_relocs[18];
-    for (uint32_t i = 0u; i < 17u; ++i)
+    uint32_t full_relocs[5];
+    for (uint32_t i = 0u; i < 4u; ++i)
         full_relocs[i] = (uint32_t)offsetof(FxCorePort, install) + i * 8u;
-    full_relocs[17] = 256u;
+    full_relocs[4] = 256u;
 
     static uint8_t port_buf[8192];
     uint32_t port_len = 0u;
-    build_port(port_buf, &port_len, app, abi_a, hashes, 2u, full_relocs, 18u);
+    build_port(port_buf, &port_len, app, abi_a, hashes, 2u, full_relocs, 5u);
     assert(fx_core_port_validate(port_buf, port_len, app, abi_a) == FX_OK);
 
     /* Core v1.0.0 exports */
@@ -414,26 +419,26 @@ int main(void) {
     const FxCoreExport core_dup[2] = { { hashes[0], &sym_a2 }, { hashes[0], &sym_a2 } };
     assert(fx_core_port_resolve_iat(core_dup, 2u, hashes, 2u, iat) == FX_INTEGRITY);
 
-    /* Negative 4: omitting ANY of the 17 header pointer relocations fails closed with FX_INTEGRITY. */
-    build_port(port_buf, &port_len, app, abi_a, hashes, 2u, full_relocs, 16u);
+    /* Negative 4: omitting ANY of the 4 header pointer relocations fails closed with FX_INTEGRITY. */
+    build_port(port_buf, &port_len, app, abi_a, hashes, 2u, full_relocs, 3u);
     assert(fx_core_port_validate(port_buf, port_len, app, abi_a) == FX_INTEGRITY);
 
     /* Negative 5: relocation targeting immutable header metadata [0..111] fails closed with FX_INTEGRITY. */
-    uint32_t bad_hdr_rel[18];
+    uint32_t bad_hdr_rel[5];
     bad_hdr_rel[0] = 0u;
-    memcpy(bad_hdr_rel + 1, full_relocs, 17u * sizeof(uint32_t));
-    build_port(port_buf, &port_len, app, abi_a, hashes, 2u, bad_hdr_rel, 18u);
+    memcpy(bad_hdr_rel + 1, full_relocs, 4u * sizeof(uint32_t));
+    build_port(port_buf, &port_len, app, abi_a, hashes, 2u, bad_hdr_rel, 5u);
     assert(fx_core_port_validate(port_buf, port_len, app, abi_a) == FX_INTEGRITY);
 
     /* Negative 6: duplicate relocation offset fails closed with FX_INTEGRITY. */
-    uint32_t dup_hdr_rel[18];
-    memcpy(dup_hdr_rel, full_relocs, 17u * sizeof(uint32_t));
-    dup_hdr_rel[17] = full_relocs[16];
-    build_port(port_buf, &port_len, app, abi_a, hashes, 2u, dup_hdr_rel, 18u);
+    uint32_t dup_hdr_rel[5];
+    memcpy(dup_hdr_rel, full_relocs, 4u * sizeof(uint32_t));
+    dup_hdr_rel[4] = full_relocs[3];
+    build_port(port_buf, &port_len, app, abi_a, hashes, 2u, dup_hdr_rel, 5u);
     assert(fx_core_port_validate(port_buf, port_len, app, abi_a) == FX_INTEGRITY);
 
     /* Negative 7: IAT inside RX region (< rx_bytes) fails closed with FX_BOUNDS. */
-    build_port(port_buf, &port_len, app, abi_a, hashes, 2u, full_relocs, 18u);
+    build_port(port_buf, &port_len, app, abi_a, hashes, 2u, full_relocs, 5u);
     FxCorePort bad;
     memcpy(&bad, port_buf, sizeof(bad));
     bad.core_iat_offset = 2048u;

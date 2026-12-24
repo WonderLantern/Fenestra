@@ -30,13 +30,46 @@ enum {
     FX_CORE_TEXT_SLOT_COUNT = 4u
 };
 
+enum {
+    FX_CORE_SUB_MENU = 0u,
+    FX_CORE_SUB_WONDER,
+    FX_CORE_SUB_HOOKS,
+    FX_CORE_SUB_NOR_REDIRECT,
+    FX_CORE_SUB_NOR_CPU,
+    FX_CORE_SUB_SCENE_LAYERS,
+    FX_CORE_SUB_MAPPINGS,
+    FX_CORE_SUB_UI_DISPATCH,
+    FX_CORE_SUB_UI_SPACE,
+    FX_CORE_SUB_APPS_STORAGE,
+    FX_CORE_SUB_STARTUP,
+    FX_CORE_SUB_STARTUP_FILES,
+    FX_CORE_SUB_PTP,
+    FX_CORE_SUB_RTOS,
+    FX_CORE_SUB_LINUX,
+    FX_CORE_SUB_FONT,
+    FX_CORE_SUB_TEXT_REGIONS,
+    FX_CORE_SUB_ACCOUNTS,
+    FX_CORE_SUB_CAPACITY,
+    FX_CORE_SUB_CAPACITY_DOMAINS,
+    FX_CORE_SUB_NVM_STORE,
+    FX_CORE_SUB_LOADER_WAIT,
+    FX_CORE_SUB_LOAD_TIMING,
+    FX_CORE_SUB_TEXT_SLOT_0,
+    FX_CORE_SUB_TEXT_SLOT_1,
+    FX_CORE_SUB_TEXT_SLOT_2,
+    FX_CORE_SUB_TEXT_SLOT_3,
+    FX_CORE_SUB_COUNT
+};
+
 /* Lifecycle & service binding. */
 FxResult fx_core_runtime_init(const FxPortServicesV3 *services);
 FxCoreRuntime *fx_core_runtime_ensure(const FxPortServicesV3 *services);
+void fx_core_runtime_release(FxCoreRuntime *runtime);
 void fx_core_runtime_bind(FxCoreRuntime *runtime, const FxPortServicesV3 *services);
 FxCoreRuntime *fx_core_runtime(void);
 const FxPortServicesV3 *fx_core_services(void);
 uint32_t fx_core_runtime_bytes(void);
+void *fx_core_subsys(FxCoreRuntime *runtime, uint32_t kind);
 
 /* Additive Core-owned opaque object constructors/destructors (Track C1b). */
 FxPlatformOwner *fx_core_owner_create(const FxPlatform *platform, uint32_t owner_id,

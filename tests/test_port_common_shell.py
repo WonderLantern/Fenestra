@@ -1064,12 +1064,16 @@ static FxPortHal g_hal = {
     .ui = { .dialog = &g_dlg_style, .reader = &g_rdr_prof },
 };
 
+static FxNativeMenu g_core_menu;
+static FxNativeFont g_font_scope;
+static FxTextRegions g_text_regions;
+static FxTextRegion g_about_region;
 const FxPortHal *fx_port_hal(void) { return &g_hal; }
 FxPortState *fx_port_state(void) { return &g_state; }
-FxNativeMenu *fx_port_core_menu(FxPortState *s) { return &s->core.core; }
-FxNativeFont *fx_port_core_font(FxPortState *s) { return &s->core.font_scope; }
-FxTextRegions *fx_port_core_text_regions(FxPortState *s) { return &s->core.text_regions; }
-FxTextRegion *fx_port_core_text_region(FxPortState *s, uint32_t slot) { (void)slot; return &s->core.about_text_region; }
+FxNativeMenu *fx_port_core_menu(FxPortState *s) { (void)s; return &g_core_menu; }
+FxNativeFont *fx_port_core_font(FxPortState *s) { (void)s; return &g_font_scope; }
+FxTextRegions *fx_port_core_text_regions(FxPortState *s) { (void)s; return &g_text_regions; }
+FxTextRegion *fx_port_core_text_region(FxPortState *s, uint32_t slot) { (void)s; (void)slot; return &g_about_region; }
 uint32_t fx_port_about_text_base(void) { return FX_PORT_TEXT_BASE + 26u + FX_NATIVE_UI_TEXTS; }
 void *fx_port_allocate(uint32_t bytes) { return g_fail_alloc ? NULL : calloc(1u, bytes ? bytes : 1u); }
 void fx_port_release(void *memory) { ++g_free_calls; free(memory); }
@@ -1130,8 +1134,8 @@ int main(void) {
     g_state.setup.header = (uintptr_t)g_hdr;
     g_state.setup.rows = (uintptr_t)g_state.rows;
     g_state.setup.count = FX_PORT_SETUP_STOCK_ROW_COUNT;
-    g_state.core.core.page.identity = (FX_PORT_FENESTRA_ID << 16) | 2u;
-    g_state.core.core.page.descriptor = (uintptr_t)&g_state.setup;
+    g_core_menu.page.identity = (FX_PORT_FENESTRA_ID << 16) | 2u;
+    g_core_menu.page.descriptor = (uintptr_t)&g_state.setup;
 
     /* 1. Before menu_attached==1, font hooks MUST pass NULL scope & regions */
     int32_t dims[2] = {0, 0};
@@ -1144,11 +1148,11 @@ int main(void) {
     /* 2. Once menu_attached==1, font hooks pass live Core font_scope & text_regions */
     atomic_store(&g_state.menu_attached, 1u);
     fx_port_font_enter(NULL);
-    assert(g_last_font_enter == &g_state.core.font_scope);
-    assert(g_last_regions_enter == &g_state.core.text_regions);
-    assert(fx_port_font_line_metrics(0u, 0u, dims) == 77u && g_last_font_metrics == &g_state.core.font_scope);
+    assert(g_last_font_enter == &g_font_scope);
+    assert(g_last_regions_enter == &g_text_regions);
+    assert(fx_port_font_line_metrics(0u, 0u, dims) == 77u && g_last_font_metrics == &g_font_scope);
     fx_port_font_leave();
-    assert(g_last_font_leave == &g_state.core.font_scope);
+    assert(g_last_font_leave == &g_font_scope);
 
     /* 3. About ensure: transient alloc failure returns NULL, retry builds real About pages & registers text_region */
     g_fail_alloc = 1;
@@ -1162,7 +1166,7 @@ int main(void) {
     assert(ab->reader.page.identity == ((FX_NATIVE_ABOUT_READER_PAGE << 16) | 2u));
     assert(fx_port_about_open_action(NULL) == 1u);
     assert(fx_port_about_ensure(&g_state) == ab);
-    assert(g_state.core.text_regions.count == 1u);
+    assert(g_text_regions.count == 1u);
 
     free(ab);
     puts("PORT_ABOUT_FONT_ASAN_PASS");

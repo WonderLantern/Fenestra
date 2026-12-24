@@ -28,6 +28,7 @@ from ptp_rtos import RtosDebug  # noqa: E402
 
 M2_HARNESS = r"""
 #define _POSIX_C_SOURCE 200809L
+#include "fenestra_core_runtime.h"
 #include "fenestra_native_rtos.h"
 #include "fenestra_native_linux.h"
 #include "fenestra_native_display.h"
@@ -90,9 +91,13 @@ static FxNativeLinuxProfile g_linux_profile = {
     0x1234u, 0u
 };
 static FxNativeDisplayProfile g_disp_profile = {.ram_begin = 0u, .ram_end = UINT64_MAX};
-const FxNativeDisplayProfile *fx_core_port_display(void) { return &g_disp_profile; }
-const FxNativeLinuxProfile *fx_core_port_linux(void) { return &g_linux_profile; }
-const FxNativeRtosProfile *fx_core_port_rtos(void) { return &fx_native_rtos_profile; }
+static const FxPortServicesV3 g_test_services = {
+    .abi = FX_PORT_SERVICES_ABI,
+    .bytes = (uint32_t)sizeof(FxPortServicesV3),
+    .display_ui = { .display = &g_disp_profile },
+    .comm = { .linux_ipc = &g_linux_profile, .rtos = &fx_native_rtos_profile },
+};
+const FxPortServicesV3 *fx_core_services(void) { return &g_test_services; }
 
 static void *acct_alloc(void *ctx, uint32_t n) { (void)ctx; return malloc(n ? n : 1u); }
 static void acct_free(void *ctx, void *p) { (void)ctx; free(p); }

@@ -2,8 +2,15 @@
 #include "fenestra_memory.h"
 #include <stdatomic.h>
 
+#if defined(FX_UNIVERSAL_CORE) || !defined(FX_FREESTANDING)
 static _Atomic(FxCoreRuntime *) fx_active_runtime;
 static _Atomic(const FxPortServicesV3 *) fx_active_services;
+#else
+/* Standalone NOR-embedded XIP builds forbid .data/.bss: Port owns the heap
+ * FxPortState anchor via fx_port_runtime_anchor() and const fx_port_services. */
+extern FxCoreRuntime *fx_port_runtime_anchor(void);
+extern const FxPortServicesV3 fx_port_services;
+#endif
 
 static void *rt_map_allocate(void *context, uint32_t bytes) {
     const FxPortServicesV3 *svc = (const FxPortServicesV3 *)context;
@@ -21,18 +28,25 @@ static int services_valid(const FxPortServicesV3 *svc) {
            svc->callbacks.allocate && svc->callbacks.release;
 }
 
+static FxCoreRuntime *alloc_runtime(const FxPortServicesV3 *services) {
+    FxCoreRuntime *rt = (FxCoreRuntime *)services->callbacks.allocate((uint32_t)sizeof(*rt), 0u);
+    if (!rt) return 0;
+    memset(rt, 0, sizeof(*rt));
+    rt->services = services;
+    return rt;
+}
+
 FxResult fx_core_runtime_init(const FxPortServicesV3 *services) {
     if (!services_valid(services)) return FX_ARGUMENT;
+#if defined(FX_UNIVERSAL_CORE) || !defined(FX_FREESTANDING)
     FxCoreRuntime *existing = atomic_load_explicit(&fx_active_runtime, memory_order_acquire);
     if (existing) {
         if (!atomic_load_explicit(&fx_active_services, memory_order_acquire))
             atomic_store_explicit(&fx_active_services, services, memory_order_release);
         return FX_OK;
     }
-    FxCoreRuntime *rt = (FxCoreRuntime *)services->callbacks.allocate((uint32_t)sizeof(*rt), 0u);
+    FxCoreRuntime *rt = alloc_runtime(services);
     if (!rt) return FX_BUDGET;
-    memset(rt, 0, sizeof(*rt));
-    rt->services = services;
     FxCoreRuntime *expected = 0;
     if (!atomic_compare_exchange_strong_explicit(&fx_active_runtime, &expected, rt,
             memory_order_acq_rel, memory_order_acquire)) {
@@ -41,34 +55,102 @@ FxResult fx_core_runtime_init(const FxPortServicesV3 *services) {
     }
     atomic_store_explicit(&fx_active_services, services, memory_order_release);
     return FX_OK;
+#else
+    return FX_OK;
+#endif
 }
 
 FxCoreRuntime *fx_core_runtime_ensure(const FxPortServicesV3 *services) {
+#if defined(FX_UNIVERSAL_CORE) || !defined(FX_FREESTANDING)
     FxCoreRuntime *rt = atomic_load_explicit(&fx_active_runtime, memory_order_acquire);
     if (rt) return rt;
     if (fx_core_runtime_init(services) != FX_OK) return 0;
     return atomic_load_explicit(&fx_active_runtime, memory_order_acquire);
+#else
+    FxCoreRuntime *rt = fx_port_runtime_anchor();
+    if (rt) return rt;
+    if (!services_valid(services)) return 0;
+    return alloc_runtime(services);
+#endif
+}
+
+void fx_core_runtime_release(FxCoreRuntime *runtime) {
+#if defined(FX_UNIVERSAL_CORE) || !defined(FX_FREESTANDING)
+    (void)runtime;
+#else
+    if (runtime && runtime->services && runtime->services->callbacks.release)
+        runtime->services->callbacks.release(runtime);
+#endif
 }
 
 void fx_core_runtime_bind(FxCoreRuntime *runtime, const FxPortServicesV3 *services) {
+#if defined(FX_UNIVERSAL_CORE) || !defined(FX_FREESTANDING)
     if (runtime && services) runtime->services = services;
     atomic_store_explicit(&fx_active_services, services, memory_order_release);
     atomic_store_explicit(&fx_active_runtime, runtime, memory_order_release);
+#else
+    (void)runtime;
+    (void)services;
+#endif
 }
 
 FxCoreRuntime *fx_core_runtime(void) {
+#if defined(FX_UNIVERSAL_CORE) || !defined(FX_FREESTANDING)
     return atomic_load_explicit(&fx_active_runtime, memory_order_acquire);
+#else
+    return fx_port_runtime_anchor();
+#endif
 }
 
 const FxPortServicesV3 *fx_core_services(void) {
+#if defined(FX_UNIVERSAL_CORE) || !defined(FX_FREESTANDING)
     const FxPortServicesV3 *svc = atomic_load_explicit(&fx_active_services, memory_order_acquire);
     if (svc) return svc;
     FxCoreRuntime *rt = atomic_load_explicit(&fx_active_runtime, memory_order_acquire);
     return rt ? rt->services : 0;
+#else
+    return &fx_port_services;
+#endif
 }
 
 uint32_t fx_core_runtime_bytes(void) {
     return (uint32_t)sizeof(FxCoreRuntime);
+}
+
+static const uint32_t fx_core_sub_offsets[FX_CORE_SUB_COUNT] = {
+    [FX_CORE_SUB_MENU]             = (uint32_t)offsetof(FxCoreRuntime, menu_core),
+    [FX_CORE_SUB_WONDER]           = (uint32_t)offsetof(FxCoreRuntime, menu_wonder),
+    [FX_CORE_SUB_HOOKS]            = (uint32_t)offsetof(FxCoreRuntime, hooks),
+    [FX_CORE_SUB_NOR_REDIRECT]     = (uint32_t)offsetof(FxCoreRuntime, nor_redirect),
+    [FX_CORE_SUB_NOR_CPU]          = (uint32_t)offsetof(FxCoreRuntime, nor_cpu),
+    [FX_CORE_SUB_SCENE_LAYERS]     = (uint32_t)offsetof(FxCoreRuntime, scene_layers),
+    [FX_CORE_SUB_MAPPINGS]         = (uint32_t)offsetof(FxCoreRuntime, mappings),
+    [FX_CORE_SUB_UI_DISPATCH]      = (uint32_t)offsetof(FxCoreRuntime, ui_dispatch),
+    [FX_CORE_SUB_UI_SPACE]         = (uint32_t)offsetof(FxCoreRuntime, ui_space),
+    [FX_CORE_SUB_APPS_STORAGE]     = (uint32_t)offsetof(FxCoreRuntime, apps_storage),
+    [FX_CORE_SUB_STARTUP]          = (uint32_t)offsetof(FxCoreRuntime, startup),
+    [FX_CORE_SUB_STARTUP_FILES]    = (uint32_t)offsetof(FxCoreRuntime, startup_files),
+    [FX_CORE_SUB_PTP]              = (uint32_t)offsetof(FxCoreRuntime, ptp),
+    [FX_CORE_SUB_RTOS]             = (uint32_t)offsetof(FxCoreRuntime, rtos),
+    [FX_CORE_SUB_LINUX]            = (uint32_t)offsetof(FxCoreRuntime, linux_bridge),
+    [FX_CORE_SUB_FONT]             = (uint32_t)offsetof(FxCoreRuntime, font_scope),
+    [FX_CORE_SUB_TEXT_REGIONS]     = (uint32_t)offsetof(FxCoreRuntime, text_regions),
+    [FX_CORE_SUB_ACCOUNTS]         = (uint32_t)offsetof(FxCoreRuntime, accounting),
+    [FX_CORE_SUB_CAPACITY]         = (uint32_t)offsetof(FxCoreRuntime, capacity_registry),
+    [FX_CORE_SUB_CAPACITY_DOMAINS] = (uint32_t)offsetof(FxCoreRuntime, capacity_domains),
+    [FX_CORE_SUB_NVM_STORE]        = (uint32_t)offsetof(FxCoreRuntime, nvm_store),
+    [FX_CORE_SUB_LOADER_WAIT]      = (uint32_t)offsetof(FxCoreRuntime, loader_wait),
+    [FX_CORE_SUB_LOAD_TIMING]      = (uint32_t)offsetof(FxCoreRuntime, load_timing),
+    [FX_CORE_SUB_TEXT_SLOT_0]      = (uint32_t)offsetof(FxCoreRuntime, text_region_slots[0]),
+    [FX_CORE_SUB_TEXT_SLOT_1]      = (uint32_t)offsetof(FxCoreRuntime, text_region_slots[1]),
+    [FX_CORE_SUB_TEXT_SLOT_2]      = (uint32_t)offsetof(FxCoreRuntime, text_region_slots[2]),
+    [FX_CORE_SUB_TEXT_SLOT_3]      = (uint32_t)offsetof(FxCoreRuntime, text_region_slots[3]),
+};
+
+void *fx_core_subsys(FxCoreRuntime *runtime, uint32_t kind) {
+    if (!runtime) runtime = fx_core_runtime();
+    if (!runtime || kind >= FX_CORE_SUB_COUNT) return 0;
+    return (void *)((uint8_t *)runtime + fx_core_sub_offsets[kind]);
 }
 
 static void *rt_alloc_zero(uint32_t bytes) {
@@ -96,29 +178,13 @@ FxPlatformOwner *fx_core_owner_create(const FxPlatform *platform, uint32_t owner
 }
 
 void fx_core_owner_destroy(FxPlatformOwner *owner) { rt_free(owner); }
-
-FxNvmVirtualStore *fx_core_nvm_create(void) {
-    return (FxNvmVirtualStore *)rt_alloc_zero((uint32_t)sizeof(FxNvmVirtualStore));
-}
-
+FxNvmVirtualStore *fx_core_nvm_create(void) { return (FxNvmVirtualStore *)rt_alloc_zero((uint32_t)sizeof(FxNvmVirtualStore)); }
 void fx_core_nvm_destroy(FxNvmVirtualStore *store) { rt_free(store); }
-
-FxNativeMenu *fx_core_menu_create(void) {
-    return (FxNativeMenu *)rt_alloc_zero((uint32_t)sizeof(FxNativeMenu));
-}
-
+FxNativeMenu *fx_core_menu_create(void) { return (FxNativeMenu *)rt_alloc_zero((uint32_t)sizeof(FxNativeMenu)); }
 void fx_core_menu_destroy(FxNativeMenu *menu) { rt_free(menu); }
-
-FxNativeUi *fx_core_ui_create(void) {
-    return (FxNativeUi *)rt_alloc_zero((uint32_t)sizeof(FxNativeUi));
-}
-
+FxNativeUi *fx_core_ui_create(void) { return (FxNativeUi *)rt_alloc_zero((uint32_t)sizeof(FxNativeUi)); }
 void fx_core_ui_destroy(FxNativeUi *ui) { rt_free(ui); }
-
-FxNativeModules *fx_core_native_modules_create(void) {
-    return (FxNativeModules *)rt_alloc_zero((uint32_t)sizeof(FxNativeModules));
-}
-
+FxNativeModules *fx_core_native_modules_create(void) { return (FxNativeModules *)rt_alloc_zero((uint32_t)sizeof(FxNativeModules)); }
 void fx_core_native_modules_destroy(FxNativeModules *modules) { rt_free(modules); }
 
 FxObservation *fx_core_observation_create(void) {
@@ -129,55 +195,16 @@ FxObservation *fx_core_observation_create(void) {
 
 void fx_core_observation_destroy(FxObservation *obs) { rt_free(obs); }
 
-FxNativeMenu *fx_core_menu(void) {
-    FxCoreRuntime *rt = fx_core_runtime();
-    return rt ? &rt->menu_core : 0;
-}
-
-FxNativeMenu *fx_core_wonder(void) {
-    FxCoreRuntime *rt = fx_core_runtime();
-    return rt ? &rt->menu_wonder : 0;
-}
-
-FxHookRegistry *fx_core_hooks(void) {
-    FxCoreRuntime *rt = fx_core_runtime();
-    return rt ? &rt->hooks : 0;
-}
-
-FxNorRedirectRegistry *fx_core_nor_redirect(void) {
-    FxCoreRuntime *rt = fx_core_runtime();
-    return rt ? &rt->nor_redirect : 0;
-}
-
-FxNorCpuNativeState *fx_core_nor_cpu(void) {
-    FxCoreRuntime *rt = fx_core_runtime();
-    return rt ? &rt->nor_cpu : 0;
-}
-
-FxSceneLayerRegistry *fx_core_scene_layers(void) {
-    FxCoreRuntime *rt = fx_core_runtime();
-    return rt ? &rt->scene_layers : 0;
-}
-
-FxNativeMappingRegistry *fx_core_mappings(void) {
-    FxCoreRuntime *rt = fx_core_runtime();
-    return rt ? &rt->mappings : 0;
-}
-
-FxNativeUiDispatch *fx_core_ui_dispatch(void) {
-    FxCoreRuntime *rt = fx_core_runtime();
-    return rt ? &rt->ui_dispatch : 0;
-}
-
-FxNativeUiSpace *fx_core_ui_space(void) {
-    FxCoreRuntime *rt = fx_core_runtime();
-    return rt ? &rt->ui_space : 0;
-}
-
-FxNativeApps *fx_core_apps_storage(void) {
-    FxCoreRuntime *rt = fx_core_runtime();
-    return rt ? &rt->apps_storage : 0;
-}
+FxNativeMenu *fx_core_menu(void) { return (FxNativeMenu *)fx_core_subsys(0, FX_CORE_SUB_MENU); }
+FxNativeMenu *fx_core_wonder(void) { return (FxNativeMenu *)fx_core_subsys(0, FX_CORE_SUB_WONDER); }
+FxHookRegistry *fx_core_hooks(void) { return (FxHookRegistry *)fx_core_subsys(0, FX_CORE_SUB_HOOKS); }
+FxNorRedirectRegistry *fx_core_nor_redirect(void) { return (FxNorRedirectRegistry *)fx_core_subsys(0, FX_CORE_SUB_NOR_REDIRECT); }
+FxNorCpuNativeState *fx_core_nor_cpu(void) { return (FxNorCpuNativeState *)fx_core_subsys(0, FX_CORE_SUB_NOR_CPU); }
+FxSceneLayerRegistry *fx_core_scene_layers(void) { return (FxSceneLayerRegistry *)fx_core_subsys(0, FX_CORE_SUB_SCENE_LAYERS); }
+FxNativeMappingRegistry *fx_core_mappings(void) { return (FxNativeMappingRegistry *)fx_core_subsys(0, FX_CORE_SUB_MAPPINGS); }
+FxNativeUiDispatch *fx_core_ui_dispatch(void) { return (FxNativeUiDispatch *)fx_core_subsys(0, FX_CORE_SUB_UI_DISPATCH); }
+FxNativeUiSpace *fx_core_ui_space(void) { return (FxNativeUiSpace *)fx_core_subsys(0, FX_CORE_SUB_UI_SPACE); }
+FxNativeApps *fx_core_apps_storage(void) { return (FxNativeApps *)fx_core_subsys(0, FX_CORE_SUB_APPS_STORAGE); }
 
 FxNativeApps *fx_core_apps_active(void) {
     FxCoreRuntime *rt = fx_core_runtime();
@@ -216,75 +243,22 @@ FxModuleBus *fx_core_module_bus(void) {
     return b;
 }
 
-FxStartupService *fx_core_startup(void) {
-    FxCoreRuntime *rt = fx_core_runtime();
-    return rt ? &rt->startup : 0;
-}
-
-FxStartupFiles *fx_core_startup_files(void) {
-    FxCoreRuntime *rt = fx_core_runtime();
-    return rt ? &rt->startup_files : 0;
-}
-
-FxPtp *fx_core_ptp(void) {
-    FxCoreRuntime *rt = fx_core_runtime();
-    return rt ? &rt->ptp : 0;
-}
-
-FxRtos *fx_core_rtos(void) {
-    FxCoreRuntime *rt = fx_core_runtime();
-    return rt ? &rt->rtos : 0;
-}
-
-FxLinuxBridge *fx_core_linux(void) {
-    FxCoreRuntime *rt = fx_core_runtime();
-    return rt ? &rt->linux_bridge : 0;
-}
-
-FxNativeFont *fx_core_font(void) {
-    FxCoreRuntime *rt = fx_core_runtime();
-    return rt ? &rt->font_scope : 0;
-}
-
-FxTextRegions *fx_core_text_regions(void) {
-    FxCoreRuntime *rt = fx_core_runtime();
-    return rt ? &rt->text_regions : 0;
-}
-
+FxStartupService *fx_core_startup(void) { return (FxStartupService *)fx_core_subsys(0, FX_CORE_SUB_STARTUP); }
+FxStartupFiles *fx_core_startup_files(void) { return (FxStartupFiles *)fx_core_subsys(0, FX_CORE_SUB_STARTUP_FILES); }
+FxPtp *fx_core_ptp(void) { return (FxPtp *)fx_core_subsys(0, FX_CORE_SUB_PTP); }
+FxRtos *fx_core_rtos(void) { return (FxRtos *)fx_core_subsys(0, FX_CORE_SUB_RTOS); }
+FxLinuxBridge *fx_core_linux(void) { return (FxLinuxBridge *)fx_core_subsys(0, FX_CORE_SUB_LINUX); }
+FxNativeFont *fx_core_font(void) { return (FxNativeFont *)fx_core_subsys(0, FX_CORE_SUB_FONT); }
+FxTextRegions *fx_core_text_regions(void) { return (FxTextRegions *)fx_core_subsys(0, FX_CORE_SUB_TEXT_REGIONS); }
 FxTextRegion *fx_core_text_region_slot(uint32_t slot) {
-    FxCoreRuntime *rt = fx_core_runtime();
-    return (rt && slot < FX_CORE_TEXT_SLOT_COUNT) ? &rt->text_region_slots[slot] : 0;
+    return slot < FX_CORE_TEXT_SLOT_COUNT ? (FxTextRegion *)fx_core_subsys(0, FX_CORE_SUB_TEXT_SLOT_0 + slot) : 0;
 }
-
-FxSharedAccounts *fx_core_accounts(void) {
-    FxCoreRuntime *rt = fx_core_runtime();
-    return rt ? &rt->accounting : 0;
-}
-
-FxCapacityRegistry *fx_core_capacity(void) {
-    FxCoreRuntime *rt = fx_core_runtime();
-    return rt ? &rt->capacity_registry : 0;
-}
-
-FxNativeCapacityDomains *fx_core_capacity_domains(void) {
-    FxCoreRuntime *rt = fx_core_runtime();
-    return rt ? &rt->capacity_domains : 0;
-}
-
-FxNvmVirtualStore *fx_core_nvm_store(void) {
-    FxCoreRuntime *rt = fx_core_runtime();
-    return rt ? &rt->nvm_store : 0;
-}
-
-FxWorkerWait *fx_core_loader_wait(void) {
-    FxCoreRuntime *rt = fx_core_runtime();
-    return rt ? &rt->loader_wait : 0;
-}
-
-FxLoadTiming *fx_core_load_timing(void) {
-    FxCoreRuntime *rt = fx_core_runtime();
-    return rt ? &rt->load_timing : 0;
-}
+FxSharedAccounts *fx_core_accounts(void) { return (FxSharedAccounts *)fx_core_subsys(0, FX_CORE_SUB_ACCOUNTS); }
+FxCapacityRegistry *fx_core_capacity(void) { return (FxCapacityRegistry *)fx_core_subsys(0, FX_CORE_SUB_CAPACITY); }
+FxNativeCapacityDomains *fx_core_capacity_domains(void) { return (FxNativeCapacityDomains *)fx_core_subsys(0, FX_CORE_SUB_CAPACITY_DOMAINS); }
+FxNvmVirtualStore *fx_core_nvm_store(void) { return (FxNvmVirtualStore *)fx_core_subsys(0, FX_CORE_SUB_NVM_STORE); }
+FxWorkerWait *fx_core_loader_wait(void) { return (FxWorkerWait *)fx_core_subsys(0, FX_CORE_SUB_LOADER_WAIT); }
+FxLoadTiming *fx_core_load_timing(void) { return (FxLoadTiming *)fx_core_subsys(0, FX_CORE_SUB_LOAD_TIMING); }
 
 int fx_core_has_patch_ddr(void) {
     FxCoreRuntime *rt = fx_core_runtime();
@@ -309,3 +283,51 @@ void fx_core_set_patch_ddr(FxCorePatchDdrFn fn, void *context) {
     rt->patch_ddr_override = fn;
     rt->patch_context_override = context;
 }
+
+#ifdef FX_UNIVERSAL_CORE
+/* Universal PIE Core v3 dispatchers (replaces v2 src/core_port_imports.S).
+ * Core-owned registries resolve directly to FxCoreRuntime; only the 4 true
+ * Port behaviors dispatch through FxPortServicesV3.callbacks. */
+FxHookRegistry *fx_native_hooks(void) { return fx_core_hooks(); }
+FxNativeMappingRegistry *fx_native_mappings(void) { return fx_core_mappings(); }
+FxNativeUiDispatch *fx_native_ui_dispatch_domain(void) { return fx_core_ui_dispatch(); }
+FxNativeApps *fx_native_apps_domain(void) { return fx_core_apps_active(); }
+FxModuleBus *fx_native_module_bus(void) { return fx_core_module_bus(); }
+
+void fx_native_module_fault(FxPlatformOwner *owner, FxResult error) {
+    const FxPortServicesV3 *svc = fx_core_services();
+    if (svc && svc->callbacks.module_fault) svc->callbacks.module_fault(owner, error);
+}
+
+uint32_t fx_native_module_loaded(const char *id) {
+    const FxPortServicesV3 *svc = fx_core_services();
+    return (svc && svc->callbacks.module_loaded) ? svc->callbacks.module_loaded(id) : 0u;
+}
+
+FxResult fx_native_apps_flush_native(void) {
+    const FxPortServicesV3 *svc = fx_core_services();
+    return (svc && svc->callbacks.apps_flush_native) ? svc->callbacks.apps_flush_native() : FX_EMPTY;
+}
+
+FxResult fx_native_ui_flush_owner(FxPlatformOwner *owner) {
+    const FxPortServicesV3 *svc = fx_core_services();
+    return (svc && svc->callbacks.ui_flush_owner) ? svc->callbacks.ui_flush_owner(owner) : FX_EMPTY;
+}
+#endif
+
+const uint32_t fx_native_ui_dispatch_metadata[10] = {
+    0x46585544u, 3u, (uint32_t)offsetof(FxCoreRuntime, ui_dispatch), (uint32_t)sizeof(FxNativeUiDispatch),
+    (uint32_t)offsetof(FxNativeUiDispatch, task), (uint32_t)offsetof(FxNativeUiDispatch, pending),
+    (uint32_t)offsetof(FxNativeUiDispatch, running), (uint32_t)offsetof(FxNativeUiDispatch, submitted),
+    (uint32_t)offsetof(FxNativeUiDispatch, completed), (uint32_t)offsetof(FxNativeUiDispatch, last_task)
+};
+
+const uint32_t fx_native_font_index_metadata[] = {
+    0x46584649u, 2u,
+    (uint32_t)offsetof(FxCoreRuntime, text_regions), (uint32_t)offsetof(FxCoreRuntime, font_scope),
+    (uint32_t)sizeof(FxTextRegions), (uint32_t)offsetof(FxTextRegions, root),
+    (uint32_t)offsetof(FxTextRegions, count), (uint32_t)offsetof(FxTextRegion, begin),
+    (uint32_t)offsetof(FxTextRegion, end), (uint32_t)offsetof(FxTextRegionBranch, child),
+    (uint32_t)offsetof(FxTextRegionBranch, prefix), (uint32_t)offsetof(FxTextRegionBranch, bit),
+    (uint32_t)offsetof(FxNativeFont, error), (uint32_t)(sizeof(uintptr_t) * 8u)
+};
