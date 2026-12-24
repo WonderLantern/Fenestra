@@ -25,6 +25,9 @@ FxResult fx_port_space_map_resolved(FxPortAddressSpace *,uintptr_t,uint32_t byte
 FxResult fx_port_space_seal(FxPortAddressSpace *,uintptr_t *root);
 
 /* --- Owned EL1/EL0 architectural execution context --- */
+#ifdef far
+#undef far
+#endif
 typedef struct {
     uint32_t magic,version,phase,error,command;int32_t task_id;
     uint32_t frame,invocations,locked,targets;
