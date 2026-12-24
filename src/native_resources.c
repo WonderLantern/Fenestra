@@ -1,40 +1,36 @@
-#include "fenestra_resources.h"
+#include "internal/native_resources_internal.h"
 #include "fenestra_extensions.h"
 #include "fenestra_hooks.h"
 #include "fenestra_machine.h"
-#include "fenestra_memory.h"
 #include "fenestra_module_bus.h"
 #include "fenestra_events.h"
-#include "fenestra_mapping.h"
 #include "fenestra_irq.h"
 #include "fenestra_critical.h"
-#include "fenestra_slot_pool.h"
 #include "fenestra_worker_wait.h"
-#include "fenestra_capacity.h"
-#include "fenestra_port_card_shim.h"
-typedef struct {void *address;uint64_t token;uint32_t bytes,released,escaped;FxCapacityClaim claim;} Buffer;
-typedef struct {int32_t fd;uint32_t uncertain,mode,directory;uint64_t id;FxCapacityClaim claim;} File;
-typedef struct {int32_t id;uint32_t released,escaped,uncertain;uint64_t token;uintptr_t context,set,set_irq;FxPlatformOwner *owner;FxCapacityClaim claim;} Event;
-typedef struct FxNativeMappingLease Mapping;
-struct FxNativeMappingLease {Mapping *next;uint64_t token,address,physical,bytes;uintptr_t table;uint32_t released,root;uint64_t writer_lock;FxCapacityClaim claim;};
-typedef struct {
-    uint32_t revoked;uint64_t buffer_bytes;
-    FxSlotBudget budget;FxSlotPool buffer,file,event,mapping;
-    FxAccountRow *metadata,*buffers,*files,*events,*mappings;
-} Resources;
+typedef FxResBuffer Buffer;
+typedef FxResFile File;
+typedef FxResEvent Event;
+typedef FxResMapping Mapping;
+typedef FxResState Resources;
 /* Pool retention is idempotent. All calls use the existing owner writer lock;
  * observing the delta avoids adding per-object bookkeeping or IRQ work. */
-static FxResult retain_object(FxSlotPool *pool,uint64_t token,FxAccountRow *row,uint64_t bytes) {
+FxResult fxi_res_retain_object(FxSlotPool *pool,uint64_t token,FxAccountRow *row,uint64_t bytes) {
     uint32_t before=pool->retained;FxResult r=fx_slot_pool_retain(pool,token);
     if(r==FX_OK && row && pool->retained!=before)(void)fx_account_retain(row,bytes,1u);
     return r;
 }
-static FxResult release_object(FxSlotPool *pool,uint64_t token,FxAccountRow *row,uint64_t bytes) {
+FxResult fxi_res_release_object(FxSlotPool *pool,uint64_t token,FxAccountRow *row,uint64_t bytes) {
     uint32_t before=pool->retained;FxResult r=fx_slot_pool_release(pool,token);
     if(r==FX_OK && row)(void)fx_account_release(row,bytes,1u,(uint32_t)(pool->retained!=before));
     return r;
 }
-static void acquired(FxAccountRow *row,uint64_t bytes) {if(row)(void)fx_account_acquire(row,bytes,1u,0u);}
+void fxi_res_acquired(FxAccountRow *row,uint64_t bytes) {if(row)(void)fx_account_acquire(row,bytes,1u,0u);}
+#define retain_object fxi_res_retain_object
+#define release_object fxi_res_release_object
+#define acquired fxi_res_acquired
+#define native fxi_res_native
+#define resource_slot fxi_res_slot
+#define close_file fxi_res_close_file
 static void row(FxPlatformOwner *o,const char *name,uint32_t scope,uint64_t budget,FxAccountRow **out) {
     if(o->accounting)(void)fx_account_get(o->accounting,name,scope,budget,out);
 }
@@ -51,7 +47,7 @@ static int other_binding(const FxPlatformOwner *o,const FxNamedBinding *b,uint64
     }
     return 0;
 }
-static uintptr_t native(const FxPlatformOwner *o,const char *name) {
+uintptr_t fxi_res_native(const FxPlatformOwner *o,const char *name) {
     const FxNamedBinding *b=fx_platform_find(o,name);
     return b && b->kind==FX_BIND_FUNCTION && b->abi==FX_CALL_U64_8?(uintptr_t)b->address:0;
 }
@@ -109,7 +105,7 @@ static void *resource_allocate(void *context,uint32_t bytes) {
 static void resource_release(void *context,void *memory) {
     ((void (*)(void *))native(context,"rtos.memory.release"))(memory);
 }
-static FxResult resource_slot(FxPlatformOwner *o,FxSlotPool *pool,void **out,uint64_t *token) {
+FxResult fxi_res_slot(FxPlatformOwner *o,FxSlotPool *pool,void **out,uint64_t *token) {
     if(!native(o,"rtos.memory.release"))return FX_CAPABILITY;
     return fx_slot_pool_take(pool,out,token);
 }
@@ -142,7 +138,6 @@ static Resources *resources(FxPlatformOwner *o) {
 }
 #include "native_events.inc"
 #include "native_irq.inc"
-#include "native_mapping.inc"
 static FxResult memory_call(FxPlatformOwner *o,Resources *s,const FxServiceRequest *q,FxServiceReply *a) {
     if(q->arg[2]==FX_MEMORY_QUERY) {
         if(q->bytes || q->arg[3])return FX_ARGUMENT;
@@ -218,7 +213,7 @@ static FxResult memory_call(FxPlatformOwner *o,Resources *s,const FxServiceReque
     if(op==FX_MEMORY_WRITE && q->bytes==sizeof(r)+r.bytes){memcpy(p,q->data+sizeof(r),r.bytes);return FX_OK;}
     return FX_ARGUMENT;
 }
-static FxResult close_file(FxPlatformOwner *o,Resources *s,File *f,FxServiceReply *a) {
+FxResult fxi_res_close_file(FxPlatformOwner *o,Resources *s,File *f,FxServiceReply *a) {
     if(!f)return FX_OK;
     if(f->uncertain)return FX_CLOSE;
     uintptr_t cl=native(o,f->directory?"camera.card.directory.close":"camera.card.close");if(!cl)return FX_CAPABILITY;
@@ -228,9 +223,8 @@ static FxResult close_file(FxPlatformOwner *o,Resources *s,File *f,FxServiceRepl
     if(r){f->uncertain=1u;(void)retain_object(&s->file,f->id,s->files,0u);return FX_CLOSE;}
     return release_object(&s->file,f->id,s->files,0u);
 }
-#include "native_files.inc"
 static FxResult file_call(FxPlatformOwner *o,Resources *s,const FxServiceRequest *q,FxServiceReply *a) {
-    if(q->arg[2]>=FX_FILE_QUERY)return extended_file_call(o,s,q,a);
+    if(q->arg[2]>=FX_FILE_QUERY)return fxi_res_extended_file_call(o,s,q,a);
     if(q->arg[3])return FX_ARGUMENT;
     if(q->arg[2]==FX_FILE_SEEK) {
         if(q->bytes!=sizeof(FxFileSeekRequest))return FX_ARGUMENT;
@@ -255,7 +249,7 @@ static FxResult file_call(FxPlatformOwner *o,Resources *s,const FxServiceRequest
     if(op==FX_FILE_OPEN) {
         if((q->bytes!=sizeof(r) && q->bytes!=sizeof(FxFileOriginalOpen)) || r.handle || r.mode>FX_FILE_READ_WRITE)return FX_ARGUMENT;
         char path[280];
-        if(!card_path(path,r.name) || !path[3])return FX_ARGUMENT;
+        if(!fxi_res_card_path(path,r.name) || !path[3])return FX_ARGUMENT;
         /* Hardware-verified Nikon exFAT open flags (ZR C1.10 0x4090c4f8 / Z9 C5.32 0x408b95d4):
          *   0x001=WRONLY, 0x002=RDWR, 0x008=APPEND, 0x100=CREAT, 0x200=TRUNC. */
         uint32_t flags=r.mode==FX_FILE_READ_ONLY?0u:r.mode==FX_FILE_CREATE_EXCLUSIVE?0x101u:
@@ -368,7 +362,7 @@ FxResult fx_native_resource(void *context,uint32_t op,const FxNamedBinding *b,Fx
         *cookie=0;return FX_OK;
     }
     if(op!=FX_RESOURCE_CALL || !q || !a || s->revoked)return FX_STATE;
-    return mappings?mapping_call(o,s,q,a):memory?memory_call(o,s,q,a):events?event_call(o,s,q,a):file_call(o,s,q,a);
+    return mappings?fxi_res_mapping_call(o,s,q,a):memory?memory_call(o,s,q,a):events?event_call(o,s,q,a):file_call(o,s,q,a);
 }
 void fx_platform_pulse(FxPlatformOwner *o,uint64_t time_ms) {
     if(o)fx_extensions_pulse(o,time_ms);

@@ -2369,7 +2369,7 @@ class R544Stage1UiConcurrencyTests(unittest.TestCase):
             res = _compile_and_run_sanitizer(
                 Path(tmp),
                 'c5_map_ptp_hud',
-                [*CORE_PLATFORM_SRCS, 'src/native_resources.c', 'src/ptp.c', 'src/hud.c'],
+                [*CORE_PLATFORM_SRCS, 'src/native_resources.c', 'src/native_res_files.c', 'src/native_res_mapping.c', 'src/ptp.c', 'src/hud.c'],
                 COMMIT5_MAPPING_PTP_HUD_HARNESS,
                 sanitizer='asan',
             )

@@ -835,7 +835,7 @@ int main(void) {
         nm_txt = (ROOT / 'src/native_modules.c').read_text(encoding='utf-8')
         m = re.search(r'static FxResult next_directory\(void \*ctx,FxModuleDirectoryEntry \*out\)\s*\{.*?\n\}', nm_txt, re.S)
         self.assertIsNotNone(m)
-        nf_txt = (ROOT / 'src/native_files.inc').read_text(encoding='utf-8')
+        nf_txt = (ROOT / 'src/native_res_files.c').read_text(encoding='utf-8')
         sfn_idx = nf_txt.find('if (!entry.name[0]) {')
         self.assertGreater(sfn_idx, 0)
         sfn_blk = nf_txt[sfn_idx:nf_txt.find('memcpy(a->data', sfn_idx)]

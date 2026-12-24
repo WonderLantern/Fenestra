@@ -40,7 +40,7 @@ class NativeExtensions(unittest.TestCase):
         self.compile_run('extensions',['tests/test_extension_runtime.c','src/audio.c',*COMMON])
 
     def test_native_file_extensions(self):
-        self.compile_run('files',['tests/test_native_file_extensions.c','src/native_resources.c','src/native_mmu_engine.c','src/mmu_geometry.c','src/native_nor_cpu.c','src/capacity.c','src/worker_wait.c','src/slot_pool.c','src/hook_vm.c','src/hooks.c','src/module_bus.c','src/machine.c',*COMMON])
+        self.compile_run('files',['tests/test_native_file_extensions.c','src/native_resources.c','src/native_res_files.c','src/native_res_mapping.c','src/native_mmu_engine.c','src/mmu_geometry.c','src/native_nor_cpu.c','src/capacity.c','src/worker_wait.c','src/slot_pool.c','src/hook_vm.c','src/hooks.c','src/module_bus.c','src/machine.c',*COMMON])
 
     def test_native_loader_entry_lifetime_and_both_identities(self):
         self.compile_run('resident',['tests/test_resident_runtime.c','src/resident.c',*COMMON])

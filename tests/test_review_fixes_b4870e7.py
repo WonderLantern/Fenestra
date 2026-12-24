@@ -1660,8 +1660,15 @@ int main(void) {{
                 with self.assertRaises(ValueError, msg=bad_nor):
                     module_manifest._check_safe_rel_path(bad_nor, 'nor_overlays')
             ensure_tsan_ready(self)
-            cpr = _extract_c_function(ROOT / 'src/native_files.inc', 'static int card_path_reserved(')
-            cpn = _extract_c_function(ROOT / 'src/native_files.inc', 'static int card_path_n(')
+            nf_src = ROOT / 'src/native_res_files.c'
+            cpr = '\n'.join([
+                _extract_c_function(nf_src, 'static int card_path_reserved('),
+                _extract_c_function(nf_src, 'static int card_path_seg_ok('),
+                _extract_c_function(nf_src, 'static int card_path_forbidden_char('),
+                _extract_c_function(nf_src, 'static int card_path_utf8_latin1('),
+                _extract_c_function(nf_src, 'static int card_path_prefix('),
+            ])
+            cpn = _extract_c_function(nf_src, 'static int card_path_n(')
             cpn_harness = f"""
 #include <assert.h>
 #include <stdint.h>
@@ -1798,7 +1805,7 @@ int main(void) {
 }
 """
         srcs = [
-            ROOT / 'src/native_resources.c', ROOT / 'src/native_mmu_engine.c', ROOT / 'src/mmu_geometry.c', ROOT / 'src/native_nor_cpu.c',
+            ROOT / 'src/native_resources.c', ROOT / 'src/native_res_files.c', ROOT / 'src/native_res_mapping.c', ROOT / 'src/native_mmu_engine.c', ROOT / 'src/mmu_geometry.c', ROOT / 'src/native_nor_cpu.c',
             ROOT / 'src/capacity.c', ROOT / 'src/worker_wait.c', ROOT / 'src/slot_pool.c',
             ROOT / 'src/hook_vm.c', ROOT / 'src/hooks.c', ROOT / 'src/module_bus.c', ROOT / 'src/machine.c',
             ROOT / 'src/platform.c', ROOT / 'src/platform_bindings.c', ROOT / 'src/platform_ui_events.c',
@@ -2021,7 +2028,7 @@ int main(void) {
             ROOT / 'src/module.c', ROOT / 'src/sha256.c', ROOT / 'src/memory.c', ROOT / 'src/stream.c',
         ]
         bus_srcs = [
-            *srcs, ROOT / 'src/native_resources.c', ROOT / 'src/native_mmu_engine.c', ROOT / 'src/mmu_geometry.c',
+            *srcs, ROOT / 'src/native_resources.c', ROOT / 'src/native_res_files.c', ROOT / 'src/native_res_mapping.c', ROOT / 'src/native_mmu_engine.c', ROOT / 'src/mmu_geometry.c',
             ROOT / 'src/native_nor_cpu.c', ROOT / 'src/capacity.c', ROOT / 'src/worker_wait.c',
             ROOT / 'src/hook_vm.c', ROOT / 'src/hooks.c', ROOT / 'src/machine.c',
         ]
