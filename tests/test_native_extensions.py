@@ -7,7 +7,8 @@ import tempfile
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
-COMMON=['src/platform.c','src/binding_store.c','src/native_call.c','src/accounting.c',
+COMMON=['src/platform.c','src/platform_bindings.c','src/platform_ui_events.c',
+        'src/platform_ui_snapshot.c','src/platform_ui_store.c','src/binding_store.c','src/native_call.c','src/accounting.c',
         'src/services.c','src/module.c','src/sha256.c','src/memory.c','src/extensions.c','src/stream.c']
 
 class NativeExtensions(unittest.TestCase):

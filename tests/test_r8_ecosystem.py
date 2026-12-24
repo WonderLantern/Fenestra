@@ -1145,7 +1145,8 @@ int main(void) {{
         _compile_and_run(
             self, 'compat-abi-',
             ['src/services.c', 'src/module.c', 'src/module_load_buffer.c', 'src/sha256.c', 'src/memory.c',
-             'src/platform.c', 'src/native_call.c', 'src/binding_store.c',
+             'src/platform.c', 'src/platform_bindings.c', 'src/platform_ui_events.c',
+             'src/platform_ui_snapshot.c', 'src/platform_ui_store.c', 'src/native_call.c', 'src/binding_store.c',
              'src/slot_pool.c', 'src/capacity.c', 'src/accounting.c', 'src/ui_document.c', 'src/text_fit.c'],
             fixture,
         )

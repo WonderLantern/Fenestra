@@ -698,7 +698,8 @@ int main(void) {
 def _m1_sources(root: Path, overrides: dict[str, Path] | None = None) -> list[Path]:
     rels = [
         'src/resident.c', 'src/worker_wait.c', 'src/capacity.c',
-        'src/platform.c', 'src/binding_store.c', 'src/services.c',
+        'src/platform.c', 'src/platform_bindings.c', 'src/platform_ui_events.c',
+        'src/platform_ui_snapshot.c', 'src/platform_ui_store.c', 'src/binding_store.c', 'src/services.c',
         'src/accounting.c', 'src/native_call.c', 'src/slot_pool.c',
         'src/module.c', 'src/extensions.c', 'src/stream.c',
         'src/module_bus.c', 'src/sha256.c', 'src/memory.c',
@@ -710,7 +711,8 @@ def _m1_sources(root: Path, overrides: dict[str, Path] | None = None) -> list[Pa
 
 def _ex_sources(root: Path) -> list[Path]:
     return [root / r for r in (
-        'src/platform.c', 'src/binding_store.c', 'src/services.c',
+        'src/platform.c', 'src/platform_bindings.c', 'src/platform_ui_events.c',
+        'src/platform_ui_snapshot.c', 'src/platform_ui_store.c', 'src/binding_store.c', 'src/services.c',
         'src/accounting.c', 'src/native_call.c', 'src/slot_pool.c',
         'src/module.c', 'src/extensions.c', 'src/stream.c',
         'src/module_bus.c', 'src/sha256.c', 'src/memory.c',

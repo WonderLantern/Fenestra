@@ -211,7 +211,9 @@ int main(void) {
 }
 '''
         srcs = [
-            ROOT / 'src/module_manager.c', ROOT / 'src/platform.c', ROOT / 'src/binding_store.c',
+            ROOT / 'src/module_manager.c', ROOT / 'src/platform.c', ROOT / 'src/platform_bindings.c',
+            ROOT / 'src/platform_ui_events.c', ROOT / 'src/platform_ui_snapshot.c', ROOT / 'src/platform_ui_store.c',
+            ROOT / 'src/binding_store.c',
             ROOT / 'src/services.c', ROOT / 'src/accounting.c', ROOT / 'src/capacity.c',
             ROOT / 'src/native_call.c', ROOT / 'src/slot_pool.c', ROOT / 'src/module.c',
             ROOT / 'src/sha256.c', ROOT / 'src/memory.c',

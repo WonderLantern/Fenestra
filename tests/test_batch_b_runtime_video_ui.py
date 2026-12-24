@@ -801,7 +801,8 @@ int main(void) {
         _compile_and_run_c(
             self,
             [
-                'src/platform.c', 'src/binding_store.c', 'src/module_bus.c', 'src/hooks.c',
+                'src/platform.c', 'src/platform_bindings.c', 'src/platform_ui_events.c',
+                'src/platform_ui_snapshot.c', 'src/platform_ui_store.c', 'src/binding_store.c', 'src/module_bus.c', 'src/hooks.c',
                 'src/tasks.c', 'src/extensions.c', 'src/stream.c', 'src/overlay.c', 'src/overlay_bulk.c', 'src/overlay_file.c',
                 'src/capacity.c', 'src/machine.c', 'src/slot_pool.c', 'src/startup.c',
                 'src/startup_service.c', 'src/startup_files.c', 'src/native_call.c', 'src/sha256.c', 'src/memory.c',
@@ -946,7 +947,8 @@ int main(void) {
         _compile_and_run_c(
             self,
             [
-                'src/platform.c', 'src/binding_store.c', 'src/native_ui.c', 'src/native_ui_pager.c',
+                'src/platform.c', 'src/platform_bindings.c', 'src/platform_ui_events.c',
+                'src/platform_ui_snapshot.c', 'src/platform_ui_store.c', 'src/binding_store.c', 'src/native_ui.c', 'src/native_ui_pager.c',
                 'src/ui_dispatch.c', 'src/native_ui_routes.c', 'src/native_ui_editor.c',
                 'src/native_ui_reader.c', 'src/native_editor.c', 'src/native_menu.c',
                 'src/text_page.c', 'src/text_regions.c', 'src/ui_document.c', 'src/capacity.c',
@@ -1260,7 +1262,8 @@ int main(void) {
             self,
             [
                 'src/scene.c', 'src/hud.c', 'src/native_display.c', 'src/native_scene.c',
-                'src/platform.c', 'src/binding_store.c', 'src/stream.c',
+                'src/platform.c', 'src/platform_bindings.c', 'src/platform_ui_events.c',
+                'src/platform_ui_snapshot.c', 'src/platform_ui_store.c', 'src/binding_store.c', 'src/stream.c',
                 'src/native_call.c', 'src/extensions.c', 'src/memory.c',
             ],
             code + r'''
@@ -1409,7 +1412,8 @@ int main(void) {
             self,
             [
                 'src/ui_document.c', 'src/text_page.c', 'src/native_font.c', 'src/text_regions.c',
-                'src/native_menu.c', 'src/platform.c', 'src/binding_store.c',
+                'src/native_menu.c', 'src/platform.c', 'src/platform_bindings.c', 'src/platform_ui_events.c',
+                'src/platform_ui_snapshot.c', 'src/platform_ui_store.c', 'src/binding_store.c',
                 'src/native_call.c', 'src/extensions.c', 'src/stream.c', 'src/memory.c',
             ],
             code + r'''

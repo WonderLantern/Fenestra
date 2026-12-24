@@ -153,7 +153,8 @@ class V10R3HardeningTests(unittest.TestCase):
             comp = subprocess.run(
                 [cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
                  '-I', 'include', 'src/module_manager.c', 'src/module.c', 'src/sha256.c',
-                 'src/platform.c', 'src/binding_store.c', 'src/services.c', 'src/slot_pool.c',
+                 'src/platform.c', 'src/platform_bindings.c', 'src/platform_ui_events.c',
+                 'src/platform_ui_snapshot.c', 'src/platform_ui_store.c', 'src/binding_store.c', 'src/services.c', 'src/slot_pool.c',
                  'src/capacity.c', 'src/accounting.c', 'src/ui_document.c', 'src/text_fit.c',
                  'src/memory.c', str(src), '-o', str(exe)],
                 cwd=ROOT, capture_output=True, text=True, timeout=60,

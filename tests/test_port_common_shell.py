@@ -551,7 +551,8 @@ int main(void) {
             card_c, stage_c,
             ROOT / 'src/file_card.c', ROOT / 'src/card.c', ROOT / 'src/exec.c',
             ROOT / 'src/loader.c', ROOT / 'src/module.c', ROOT / 'src/runtime.c',
-            ROOT / 'src/platform.c', ROOT / 'src/binding_store.c', ROOT / 'src/services.c',
+            ROOT / 'src/platform.c', ROOT / 'src/platform_bindings.c', ROOT / 'src/platform_ui_events.c',
+            ROOT / 'src/platform_ui_snapshot.c', ROOT / 'src/platform_ui_store.c', ROOT / 'src/binding_store.c', ROOT / 'src/services.c',
             ROOT / 'src/accounting.c', ROOT / 'src/capacity.c', ROOT / 'src/native_call.c',
             ROOT / 'src/slot_pool.c', ROOT / 'src/sha256.c', ROOT / 'src/memory.c',
         ]
@@ -646,7 +647,8 @@ int main(void) {
 '''
         srcs = [
             svc_c,
-            ROOT / 'src/platform.c', ROOT / 'src/binding_store.c', ROOT / 'src/services.c',
+            ROOT / 'src/platform.c', ROOT / 'src/platform_bindings.c', ROOT / 'src/platform_ui_events.c',
+            ROOT / 'src/platform_ui_snapshot.c', ROOT / 'src/platform_ui_store.c', ROOT / 'src/binding_store.c', ROOT / 'src/services.c',
             ROOT / 'src/accounting.c', ROOT / 'src/capacity.c', ROOT / 'src/native_call.c',
             ROOT / 'src/slot_pool.c', ROOT / 'src/module.c', ROOT / 'src/sha256.c',
             ROOT / 'src/memory.c',
@@ -740,7 +742,8 @@ int main(void) {
 '''
         srcs = [
             svc_c,
-            ROOT / 'src/platform.c', ROOT / 'src/binding_store.c', ROOT / 'src/services.c',
+            ROOT / 'src/platform.c', ROOT / 'src/platform_bindings.c', ROOT / 'src/platform_ui_events.c',
+            ROOT / 'src/platform_ui_snapshot.c', ROOT / 'src/platform_ui_store.c', ROOT / 'src/binding_store.c', ROOT / 'src/services.c',
             ROOT / 'src/accounting.c', ROOT / 'src/capacity.c', ROOT / 'src/native_call.c',
             ROOT / 'src/slot_pool.c', ROOT / 'src/module.c', ROOT / 'src/sha256.c',
             ROOT / 'src/memory.c',
