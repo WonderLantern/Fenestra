@@ -57,8 +57,10 @@ struct FxNorGlobalSpan {
     uint32_t kind;
     _Atomic uint64_t hits;
     _Atomic(FxNorDdrMeta *) ddr_meta;
+    uint32_t has_orig_sha, orig_pad;
+    uint8_t orig_sha256[32];
     /* Cache-line relative alignment for data[] while keeping _Alignof == 8u. */
-    uint8_t pad[48];
+    uint8_t pad[8];
     uint8_t data[];
 };
 _Static_assert(offsetof(FxNorDdrMeta, retired) == 0u, "FxNorDdrMeta retired header offset");
@@ -790,6 +792,20 @@ static FxResult batch_rollback_entry(FxNorCpuPort *cpu, uint64_t root, const FxN
     }
     return q;
 }
+static FxResult verify_ddr_span_unchanged(FxNorCpuPort *cpu, uint64_t va,
+                                          const uint8_t *expected, uint32_t bytes) {
+    uint8_t chunk[256];
+    uint32_t done = 0u;
+    while (done < bytes) {
+        uint32_t step = bytes - done;
+        if (step > (uint32_t)sizeof(chunk)) step = (uint32_t)sizeof(chunk);
+        FxResult r = cpu->read(cpu->context, va + done, chunk, step);
+        if (r != FX_OK) return r;
+        if (memcmp(chunk, expected + done, step) != 0) return FX_INTEGRITY;
+        done += step;
+    }
+    return FX_OK;
+}
 static FxResult patch_ddr_span(FxNorCpuPort *cpu, uint64_t va, const FxNorDdrMeta *meta,
                                const uint8_t *src, uint32_t bytes, uint32_t *done_out) {
     uint64_t first = va & ~UINT64_C(4095);
@@ -874,6 +890,16 @@ static FxResult batch_tx_body(void *ctx) {
             uint64_t wanted = c->plans[i].target_mapped == PAGE_SHADOW ? c->plans[i].target_pa : sp->orig_pa[rt];
             if (pa != wanted || attr != sp->orig_attr[rt]) need_any = 1u;
         }
+    /* Re-verify live DDR bytes under parked peers before any PTE/DDR mutation (R105). */
+    if (c->is_commit) {
+        for (uint32_t d = 0u; d < c->ddr_count; ++d) {
+            FxNorGlobalSpan *sp = c->ddr_plans[d].sp;
+            const FxNorDdrMeta *m = c->ddr_plans[d].meta;
+            if (!sp->has_orig_sha) continue;
+            r = verify_ddr_span_unchanged(cpu, sp->va, m->orig_bytes, sp->bytes);
+            if (r != FX_OK) return r;
+        }
+    }
     /* Phase A: Shadow-page batched break-before-make (only for true SPI NOR XIP). */
     r = FX_OK;
     if (need_any) {
@@ -1129,6 +1155,15 @@ static FxResult global_apply_batch(FxNorRedirectRegistry *r, const FxNorRedirect
                 FxNorDdrMeta *meta = NULL; int is_ddr = 0;
                 result = ddr_snapshot_span(r, &cpu, alloc_fn, free_fn, sp, &meta, &is_ddr);
                 if (result == FX_OK && !is_ddr) result = FX_CAPABILITY;
+                if (result == FX_OK && sp->has_orig_sha) {
+                    uint8_t snap_digest[32];
+                    fx_sha256(meta->orig_bytes, sp->bytes, snap_digest);
+                    if (memcmp(snap_digest, sp->orig_sha256, 32u) != 0) {
+                        free_budget(r, free_fn, meta, meta->retired.alloc_bytes);
+                        meta = NULL;
+                        result = FX_INTEGRITY;
+                    }
+                }
                 if (result == FX_OK) ddr_plans[ddr_count++] = (DdrPlan){sp, meta, 0u};
                 continue;
             }
@@ -1138,6 +1173,15 @@ static FxResult global_apply_batch(FxNorRedirectRegistry *r, const FxNorRedirect
                 result = ddr_snapshot_span(r, &cpu, alloc_fn, free_fn, sp, &meta, &is_ddr);
                 if (result != FX_OK) break;
                 if (is_ddr) {
+                    if (sp->has_orig_sha) {
+                        uint8_t snap_digest[32];
+                        fx_sha256(meta->orig_bytes, sp->bytes, snap_digest);
+                        if (memcmp(snap_digest, sp->orig_sha256, 32u) != 0) {
+                            free_budget(r, free_fn, meta, meta->retired.alloc_bytes);
+                            result = FX_INTEGRITY;
+                            break;
+                        }
+                    }
                     ddr_plans[ddr_count++] = (DdrPlan){sp, meta, 0u};
                     continue;
                 }
@@ -1522,6 +1566,8 @@ static FxResult begin_span(Session *s, const FxServiceRequest *q, int is_batch_a
     memset(sp, 0, sizeof(*sp));
     sp->owner = s->owner; sp->va = spec.original_pointer; sp->bytes = spec.bytes;
     sp->kind = kind;
+    sp->has_orig_sha = 1u;
+    memcpy(sp->orig_sha256, spec.original_sha256, 32u);
     sp->retired.free_fn = s->release;
     sp->retired.alloc_bytes = (uint32_t)sizeof(*sp) + spec.bytes;
     s->global_span = sp; s->spec = spec;
@@ -2137,6 +2183,10 @@ static FxResult load_external_nor(FxNorRedirectRegistry *registry, const FxNorRe
             sp->va = g->mapped + (e->nor_offset - g->offset);
         }
         sp->bytes = e->bytes;
+        if (e->flags & FX_NOR_ENTRY_HAS_ORIG_SHA) {
+            sp->has_orig_sha = 1u;
+            memcpy(sp->orig_sha256, e->original_sha256, 32u);
+        }
         sp->retired.free_fn = free_fn;
         sp->retired.alloc_bytes = (uint32_t)sizeof(*sp) + e->bytes;
         result = card_read_exact(read_fn, fd, sp->data, e->bytes,

@@ -7,6 +7,7 @@
 #include "fenestra_native_rtos.h"
 #include "fenestra_ptp.h"
 #include "fenestra_memory.h"
+#include "native_translation_impl.h"
 #define POOL (fx_native_linux_profile.pool)
 #define POOL_BYTES (fx_native_linux_profile.pool_bytes)
 #define SHARED FX_LINUX_SHARED_BYTES
@@ -95,6 +96,22 @@ static uintptr_t dcache_line(void) {
     uintptr_t line=(uintptr_t)4u<<((ctr>>16u)&15u);
     return line?line:64u;
 }
+/* Probe PAR_EL1 across every 4 KiB page covering [start, start + n - 1].
+ * Skip D-cache invalidation only when every page translates cleanly as Device
+ * ((attr & 0xf0) == 0x00) or Normal Inner+Outer Non-Cacheable (attr == 0x44). */
+static int range_non_cacheable(uintptr_t start,uint32_t n) {
+    if(!n || start>UINTPTR_MAX-(uintptr_t)(n-1u))return 0;
+    uintptr_t first=start&~(uintptr_t)4095u;
+    uintptr_t last=(start+(uintptr_t)(n-1u))&~(uintptr_t)4095u;
+    for(uintptr_t page=first;;page+=4096u) {
+        uint64_t par=fx_translation_probe((uint64_t)page,FX_TRANSLATE_EL1_READ);
+        if(par&1u)return 0;
+        uint8_t attr=(uint8_t)(par>>56u);
+        if((attr&0xf0u)!=0x00u && attr!=0x44u)return 0;
+        if(page==last)break;
+    }
+    return 1;
+}
 #endif
 static void clean(uint8_t *p,uint32_t n) {
 #if defined(__aarch64__)
@@ -118,6 +135,11 @@ static void invalidate(uint8_t *p,uint32_t n) {
 }
 static void read_invalidate(uint8_t *p,uint32_t n) {
 #if defined(__aarch64__)
+    if(!n)return;
+    if(range_non_cacheable((uintptr_t)p,n)) {
+        __asm__ volatile("dsb sy":::"memory");
+        return;
+    }
     uintptr_t line=dcache_line();
     uintptr_t start=(uintptr_t)p,end=start+n;
     for(uintptr_t at=start&~(line-1u);at<end;at+=line) {
@@ -133,6 +155,32 @@ static void read_invalidate(uint8_t *p,uint32_t n) {
 #else
     (void)p;(void)n;
 #endif
+}
+/* Copy at most 96 bytes from stock OSCOM RX POOL line-by-line, stopping at the
+ * first NUL so aligned <64 B fragments never touch or dc civac the trailing
+ * cache line. On WB-cacheable POOL with >=64 B or unaligned stock allocations,
+ * partial edge lines still require hardware verification (HW-01). */
+static uint32_t copy_rx_text(const uint8_t *text,uint8_t rx_buf[96]) {
+#if defined(__aarch64__)
+    uintptr_t line=dcache_line();
+#else
+    uintptr_t line=64u;
+#endif
+    uint32_t done=0u;
+    while(done<96u) {
+        uintptr_t cur=(uintptr_t)text+done;
+        uintptr_t to_boundary=line-(cur&(line-1u));
+        uint32_t step=96u-done;
+        if((uintptr_t)step>to_boundary)step=(uint32_t)to_boundary;
+        read_invalidate((uint8_t *)cur,step);
+        for(uint32_t j=0u;j<step;++j) {
+            uint8_t b=text[done+j];
+            rx_buf[done+j]=b;
+            if(!b)return done+j;
+        }
+        done+=step;
+    }
+    return done;
 }
 static uint32_t receive(uint32_t opcode,const uint8_t *payload) {
     FxLinuxBridge *s=fx_native_linux_profile.state();
@@ -150,11 +198,12 @@ static uint32_t receive(uint32_t opcode,const uint8_t *payload) {
         uint32_t offset=fx_ptp_get32(payload);
         if(offset<=POOL_BYTES-96u && take(s)) {
             const uint8_t *text=(const uint8_t *)(uintptr_t)(POOL+offset);
-            read_invalidate((uint8_t *)(uintptr_t)text,96u);
+            _Alignas(64) uint8_t rx_buf[96];
+            uint32_t len=copy_rx_text(text,rx_buf);
             /* LaMainApp prefixes EACH 88-byte fragment, including fragments
              * that split our marker. Strip only that per-packet prefix. */
-            uint32_t first=memcmp(text,"[Linux]",7u)==0?7u:0u;
-            for(uint32_t i=first;i<96u && text[i];++i)s->log[(s->log_end++)%FX_USB_LOG]=text[i];
+            uint32_t first=(len>=7u && memcmp(rx_buf,"[Linux]",7u)==0)?7u:0u;
+            for(uint32_t i=first;i<len;++i)s->log[(s->log_end++)%FX_USB_LOG]=rx_buf[i];
             give(s);
         } else atomic_fetch_add_explicit(&s->dropped,1u,memory_order_relaxed);
     }

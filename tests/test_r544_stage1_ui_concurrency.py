@@ -1883,6 +1883,334 @@ int main(void) {
 """
 
 
+COMMIT7_NOR_LINUX_HARNESS = r"""
+#include "fenestra_nor_redirect.h"
+#include "fenestra_extensions.h"
+#include "fenestra_machine.h"
+#include "fenestra_platform.h"
+#include "fenestra_ptp.h"
+#include "fenestra_sha256.h"
+#include "fenestra_port_card_shim.h"
+#define fx_native_linux_profile fx_native_linux_profile_const_decl
+#include "fenestra_native_linux.h"
+#undef fx_native_linux_profile
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) { (void)o; return NULL; }
+void fx_native_module_fault(FxPlatformOwner *o, FxResult r) { (void)o; (void)r; }
+void fx_rtos_revoke(void) {}
+
+/* ---------------- Part 1: R105 Atomic Pre-Commit Live-Data Recheck ---------------- */
+static uint8_t g_live_ddr[4096];
+static uint8_t g_fake_nor[4096];
+static uint64_t g_live_va = 0x90000000ull;
+static uint64_t g_live_pa = 0x80000000ull;
+static int g_mutate_before_tx = 0;
+
+static void *nor_alloc(uint32_t bytes, uint32_t flags) { (void)flags; return calloc(1u, (size_t)bytes); }
+static void nor_free(void *p) { free(p); }
+static FxResult nor_cache(void *ctx, uint64_t addr, uint32_t bytes, uint32_t op) {
+    (void)ctx; (void)addr; (void)bytes; (void)op; return FX_OK;
+}
+static uint32_t nor_describe(uint32_t res, FxNorResourceInfo *out) { (void)res; (void)out; return 0u; }
+
+static FxResult cpu_roots(void *ctx, uint64_t *out, uint32_t cap, uint32_t *count) {
+    (void)ctx;
+    if (cap < 1u) return FX_BOUNDS;
+    out[0] = 0x10000ull;
+    *count = 1u;
+    return FX_OK;
+}
+static FxResult cpu_query(void *ctx, uint64_t root, uint64_t va, uint64_t *pa, uint32_t *attr) {
+    (void)ctx; (void)root;
+    if (va < g_live_va || va >= g_live_va + sizeof(g_live_ddr)) return FX_EMPTY;
+    *pa = g_live_pa + (va - g_live_va);
+    *attr = 0u;
+    return FX_OK;
+}
+static FxResult cpu_read(void *ctx, uint64_t va, void *dst, uint32_t bytes) {
+    (void)ctx;
+    if (va < g_live_va || bytes > sizeof(g_live_ddr) || va - g_live_va > sizeof(g_live_ddr) - bytes)
+        return FX_BOUNDS;
+    memcpy(dst, g_live_ddr + (va - g_live_va), bytes);
+    return FX_OK;
+}
+static FxResult cpu_snapshot(void *ctx, FxResult (*fn)(void *), void *arg) { (void)ctx; return fn(arg); }
+static FxResult cpu_tx(void *ctx, FxResult (*fn)(void *), void *arg) {
+    (void)ctx;
+    if (g_mutate_before_tx) {
+        g_mutate_before_tx = 0;
+        g_live_ddr[16] ^= 0xffu; /* Simulate concurrent mutation between ddr_snapshot_span and peer-parked tx! */
+    }
+    return fn(arg);
+}
+static FxResult cpu_target_live(void *ctx, uint64_t va, uint32_t bytes) {
+    (void)ctx;
+    if (va < g_live_va || bytes > sizeof(g_live_ddr) || va - g_live_va > sizeof(g_live_ddr) - bytes)
+        return FX_CAPABILITY;
+    return FX_OK;
+}
+static int cpu_is_ddr_pa(void *ctx, uint64_t pa, uint32_t bytes) {
+    (void)ctx; (void)pa; (void)bytes; return 1;
+}
+static FxResult cpu_patch_ddr(void *ctx, uint64_t va, uint64_t pa, const void *src, uint32_t bytes) {
+    (void)ctx; (void)pa;
+    if (va < g_live_va || bytes > sizeof(g_live_ddr) || va - g_live_va > sizeof(g_live_ddr) - bytes)
+        return FX_BOUNDS;
+    memcpy(g_live_ddr + (va - g_live_va), src, bytes);
+    return FX_OK;
+}
+static FxResult cpu_sync(void *ctx, uintptr_t va, uint32_t bytes, uint32_t icache) {
+    (void)ctx; (void)va; (void)bytes; (void)icache; return FX_OK;
+}
+static FxNorCpuPort get_cpu_port(const void *ctx) {
+    (void)ctx;
+    return (FxNorCpuPort){
+        .roots = cpu_roots, .query = cpu_query, .read = cpu_read,
+        .sync = cpu_sync, .snapshot = cpu_snapshot, .transaction = cpu_tx,
+        .target_live_data = cpu_target_live, .is_ddr_pa = cpu_is_ddr_pa, .patch_ddr = cpu_patch_ddr,
+    };
+}
+
+static FxResult nor_call(FxNorRedirectRegistry *reg, const FxNorRedirectPort *port,
+                         FxPlatformOwner *o, uint64_t *cookie, uint32_t cmd,
+                         const void *data, uint32_t bytes, FxServiceReply *a) {
+    FxServiceRequest q = {0};
+    q.arg[2] = cmd;
+    q.bytes = bytes;
+    if (bytes) memcpy(q.data, data, bytes);
+    memset(a, 0, sizeof(*a));
+    return fx_nor_redirect_resource(reg, port, FX_RESOURCE_CALL, o, 1u, cookie, &q, a);
+}
+
+static void stage_and_verify_span(FxNorRedirectRegistry *reg, const FxNorRedirectPort *port,
+                                  FxPlatformOwner *o, uint64_t *cookie, uint32_t begin_cmd,
+                                  const uint8_t *orig, const uint8_t *repl, uint32_t len) {
+    FxNorRedirectSpec spec = {0};
+    spec.resource = FX_NOR_REDIRECT_LIVE_DATA;
+    spec.original_pointer = g_live_va;
+    spec.source_offset = g_live_va;
+    spec.bytes = len;
+    fx_sha256(orig, len, spec.original_sha256);
+    fx_sha256(repl, len, spec.replacement_sha256);
+    FxServiceReply a;
+    assert(nor_call(reg, port, o, cookie, begin_cmd, &spec, sizeof(spec), &a) == FX_OK);
+
+    uint8_t fbuf[sizeof(FxNorRedirectFeed) + 256u];
+    FxNorRedirectFeed fh = {.offset = 0u, .bytes = len};
+    memcpy(fbuf, &fh, sizeof(fh));
+    memcpy(fbuf + sizeof(fh), repl, len);
+    assert(nor_call(reg, port, o, cookie, FX_NOR_REDIRECT_FEED, fbuf, (uint32_t)sizeof(fh) + len, &a) == FX_OK);
+
+    FxResult vr;
+    do { vr = nor_call(reg, port, o, cookie, FX_NOR_REDIRECT_VERIFY, NULL, 0u, &a); } while (vr == FX_BUSY);
+    assert(vr == FX_OK);
+}
+
+static int test_r105_nor_live_data_precommit_recheck(void) {
+    FxNamedBinding bindings[2] = {
+        {.name = "rtos.memory.allocate", .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uint64_t)(uintptr_t)nor_alloc},
+        {.name = "rtos.memory.release",  .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uint64_t)(uintptr_t)nor_free},
+    };
+    FxPlatform platform = {
+        .abi = FX_PLATFORM_ABI, .count = 2u, .model = "test", .firmware = "1.0",
+        .bindings = bindings, .io = {.cache = nor_cache},
+    };
+    FxPlatformOwner owner = {0};
+    assert(fx_platform_init(&owner, &platform, 1u, 1u, UINT32_MAX) == FX_OK);
+
+    FxNorWindow win = {.geometry = {.mapped = (uint64_t)(uintptr_t)g_fake_nor, .offset = 0u, .bytes = sizeof(g_fake_nor)}};
+    FxNorRedirectPort port = {
+        .window = &win, .describe = nor_describe, .max_resource = 0u,
+        .cpu_port = get_cpu_port, .code_begin = 0u, .code_end = 0u,
+    };
+    FxNorRedirectRegistry reg = {0};
+    uint64_t cookie = 0u;
+    assert(fx_nor_redirect_resource(&reg, &port, FX_RESOURCE_ATTACH, &owner, 1u, &cookie, NULL, NULL) == FX_OK);
+
+    uint8_t orig_buf[64], repl_buf[64];
+    for (uint32_t i = 0u; i < 64u; ++i) { orig_buf[i] = (uint8_t)(0x10u + i); repl_buf[i] = (uint8_t)(0xa0u + i); }
+    FxServiceReply a;
+
+    /* Case 1: Live DDR mutates between VERIFY and COMMIT -> COMMIT MUST return FX_INTEGRITY & keep mutated DDR untouched! */
+    memcpy(g_live_ddr, orig_buf, 64u);
+    stage_and_verify_span(&reg, &port, &owner, &cookie, FX_NOR_REDIRECT_BEGIN, orig_buf, repl_buf, 64u);
+    g_live_ddr[7] ^= 0x55u;
+    uint8_t expected_after_mut[64];
+    memcpy(expected_after_mut, g_live_ddr, 64u);
+    FxResult r1 = nor_call(&reg, &port, &owner, &cookie, FX_NOR_REDIRECT_COMMIT, NULL, 0u, &a);
+    if (r1 != FX_INTEGRITY) {
+        fprintf(stderr, "FAIL R105 VERIFY->COMMIT mutation accepted (rc=%u, expected FX_INTEGRITY)!\n", (unsigned)r1);
+        return 10;
+    }
+    assert(memcmp(g_live_ddr, expected_after_mut, 64u) == 0);
+    assert(nor_call(&reg, &port, &owner, &cookie, FX_NOR_REDIRECT_CANCEL, NULL, 0u, &a) == FX_OK);
+
+    /* Case 2: Live DDR mutates between ddr_snapshot_span and peer-parked batch_tx_body -> MUST return FX_INTEGRITY! */
+    memcpy(g_live_ddr, orig_buf, 64u);
+    stage_and_verify_span(&reg, &port, &owner, &cookie, FX_NOR_REDIRECT_BEGIN, orig_buf, repl_buf, 64u);
+    g_mutate_before_tx = 1;
+    FxResult r2 = nor_call(&reg, &port, &owner, &cookie, FX_NOR_REDIRECT_COMMIT, NULL, 0u, &a);
+    if (r2 != FX_INTEGRITY) {
+        fprintf(stderr, "FAIL R105 snapshot->tx mutation accepted (rc=%u, expected FX_INTEGRITY)!\n", (unsigned)r2);
+        return 11;
+    }
+    assert(g_live_ddr[16] == (uint8_t)(orig_buf[16] ^ 0xffu)); /* Live DDR was NOT overwritten by repl_buf! */
+    assert(nor_call(&reg, &port, &owner, &cookie, FX_NOR_REDIRECT_CANCEL, NULL, 0u, &a) == FX_OK);
+
+    /* Case 3: Batch COMMIT_BATCH rejects live DDR mutation between VERIFY and COMMIT_BATCH! */
+    memcpy(g_live_ddr, orig_buf, 64u);
+    assert(nor_call(&reg, &port, &owner, &cookie, FX_NOR_REDIRECT_BEGIN_BATCH, NULL, 0u, &a) == FX_OK);
+    stage_and_verify_span(&reg, &port, &owner, &cookie, FX_NOR_REDIRECT_ADD_SPAN, orig_buf, repl_buf, 64u);
+    g_live_ddr[31] ^= 0x33u;
+    FxResult r3 = nor_call(&reg, &port, &owner, &cookie, FX_NOR_REDIRECT_COMMIT_BATCH, NULL, 0u, &a);
+    if (r3 != FX_INTEGRITY) {
+        fprintf(stderr, "FAIL R105 COMMIT_BATCH mutation accepted (rc=%u)!\n", (unsigned)r3);
+        return 12;
+    }
+    assert(g_live_ddr[31] == (uint8_t)(orig_buf[31] ^ 0x33u));
+    assert(nor_call(&reg, &port, &owner, &cookie, FX_NOR_REDIRECT_CANCEL, NULL, 0u, &a) == FX_OK);
+
+    /* Case 4: Unmodified live DDR -> VERIFY -> COMMIT -> RESTORE succeeds cleanly! */
+    memcpy(g_live_ddr, orig_buf, 64u);
+    stage_and_verify_span(&reg, &port, &owner, &cookie, FX_NOR_REDIRECT_BEGIN, orig_buf, repl_buf, 64u);
+    assert(nor_call(&reg, &port, &owner, &cookie, FX_NOR_REDIRECT_COMMIT, NULL, 0u, &a) == FX_OK);
+    assert(memcmp(g_live_ddr, repl_buf, 64u) == 0);
+    assert(nor_call(&reg, &port, &owner, &cookie, FX_NOR_REDIRECT_RESTORE, NULL, 0u, &a) == FX_OK);
+    assert(memcmp(g_live_ddr, orig_buf, 64u) == 0);
+    assert(fx_nor_redirect_resource(&reg, &port, FX_RESOURCE_DETACH, &owner, 1u, &cookie, NULL, NULL) == FX_OK);
+    assert(fx_binding_store_destroy(&owner.bindings) == FX_OK);
+    return 0;
+}
+
+/* ---------------- Part 2: HW-01 native_linux.c RX staging & boundary checks ---------------- */
+static _Alignas(4096) uint8_t g_pool[512u * 1024u];
+static uint32_t g_pool_bump = 4096u;
+static FxLinuxBridge g_linux_bridge;
+static FxPtp g_linux_ptp;
+static uint8_t g_linux_ready = 1u;
+static uint64_t g_pool_addr_val = 0u;
+static uint32_t g_pool_size_val = sizeof(g_pool);
+static _Atomic uintptr_t g_rx_cb;
+static uint64_t g_queue_hdr[8];
+static uintptr_t g_queue_ptr = 0u;
+static uint32_t g_orig_rx_calls = 0u;
+
+static FxLinuxBridge *lnx_state(void) { return &g_linux_bridge; }
+static FxPtp *lnx_ptp(void) { return &g_linux_ptp; }
+static uint32_t lnx_orig_recv(uint32_t op, const uint8_t *p) { (void)op; (void)p; ++g_orig_rx_calls; return 0u; }
+static uint8_t *lnx_alloc(uint32_t sz) {
+    uint32_t off = (g_pool_bump + 63u) & ~63u;
+    if (off + sz > sizeof(g_pool)) return NULL;
+    g_pool_bump = off + sz;
+    return g_pool + off;
+}
+static void lnx_release(void *p) { (void)p; }
+static int32_t lnx_offset(const void *p) { return (int32_t)((const uint8_t *)p - g_pool); }
+static int32_t lnx_lock(void *p) { (void)p; return 0; }
+static int32_t lnx_unlock(void *p) { (void)p; return 0; }
+static int32_t lnx_enqueue(uintptr_t q, const void *m, uint32_t w) { (void)q; (void)m; (void)w; return 0; }
+static int32_t lnx_notify(uintptr_t q) { (void)q; return 0; }
+
+FxNativeLinuxProfile fx_native_linux_profile = {
+    .state = lnx_state, .ptp = lnx_ptp, .ready = &g_linux_ready,
+    .pool_address = &g_pool_addr_val, .pool_size = &g_pool_size_val,
+    .callback = &g_rx_cb, .queue = &g_queue_ptr,
+    .pool = 0u, .queue_block_end = 0u, .pool_bytes = sizeof(g_pool),
+    .bootstrap_token = "tok",
+    .receive = lnx_orig_recv, .allocate = lnx_alloc, .release = lnx_release,
+    .offset = lnx_offset, .try_lock = lnx_lock, .unlock = lnx_unlock,
+    .enqueue = lnx_enqueue, .notify = lnx_notify,
+    .release_opcode = 4u, .release_zero_offset = 0u,
+};
+
+static int test_hw01_native_linux_rx_staging(void) {
+    memset(&g_linux_bridge, 0, sizeof(g_linux_bridge));
+    fx_ptp_init(&g_linux_ptp);
+    g_pool_addr_val = (uint64_t)(uintptr_t)g_pool;
+    fx_native_linux_profile.pool = g_pool_addr_val;
+    fx_native_linux_profile.queue_block_end = g_pool_addr_val + sizeof(g_pool);
+    g_queue_hdr[1] = g_pool_addr_val + 64u;
+    g_queue_ptr = (uintptr_t)g_queue_hdr;
+    atomic_init(&g_rx_cb, (uintptr_t)lnx_orig_recv);
+
+    /* op=1: install bridge & allocate s->shared */
+    uint8_t in[64] = {0}, out[1024] = {0};
+    uint32_t n = 0u;
+    fx_ptp_put32(in, 1u);
+    fx_ptp_put64(in + 4u, 0x123456789abcdef0ull);
+    assert(fx_linux_request(in, 12u, out, &n) == FX_PTP_OK);
+    uint32_t (*hooked_recv)(uint32_t, const uint8_t *) =
+        (uint32_t (*)(uint32_t, const uint8_t *))atomic_load(&g_rx_cb);
+    assert(hooked_recv != lnx_orig_recv);
+
+    /* op=2: launch raw command so command_running & 1 == 1 */
+    memset(in, 0, sizeof(in));
+    fx_ptp_put32(in, 2u);
+    memcpy(in + 4u, "echo hi", 7u);
+    assert(fx_linux_request(in, 11u, out, &n) == FX_PTP_OK);
+
+    /* 1. Short aligned (< 64B) [Linux] fragment: must strip prefix & stop at NUL in line 0 */
+    uint32_t off1 = 256u;
+    memset(g_pool + off1, 'Z', 96u);
+    memcpy(g_pool + off1, "[Linux]short_line\n", 19u); /* includes NUL at index 18 */
+    uint8_t pay[8] = {0};
+    fx_ptp_put32(pay, off1);
+    assert(hooked_recv(1u, pay) == 0u);
+
+    /* 1b. Very short (< 7B) fragment without [Linux] prefix (must not read past NUL in rx_buf) */
+    uint32_t off1b = 384u;
+    memset(g_pool + off1b, 'X', 96u);
+    memcpy(g_pool + off1b, "ok\n", 4u);
+    fx_ptp_put32(pay, off1b);
+    assert(hooked_recv(1u, pay) == 0u);
+
+    /* 2. Long 80-byte [Linux] fragment crossing 64B boundary */
+    uint32_t off2 = 512u;
+    char long_msg[96];
+    memset(long_msg, 0, sizeof(long_msg));
+    memcpy(long_msg, "[Linux]", 7u);
+    for (uint32_t i = 7u; i < 80u; ++i) long_msg[i] = (char)('A' + ((i - 7u) % 26u));
+    memcpy(g_pool + off2, long_msg, 96u);
+    fx_ptp_put32(pay, off2);
+    assert(hooked_recv(1u, pay) == 0u);
+
+    /* 3. Exact 96-byte NON-NUL-terminated unaligned fragment at POOL_BYTES - 96 (ASan boundary!) */
+    uint32_t off3 = sizeof(g_pool) - 96u;
+    memset(g_pool + off3, 'Q', 96u);
+    fx_ptp_put32(pay, off3);
+    assert(hooked_recv(1u, pay) == 0u);
+
+    /* Complete command (op=2) and read back full captured log via op=3 */
+    assert(hooked_recv(2u, pay) == 0u);
+    memset(in, 0, sizeof(in));
+    fx_ptp_put32(in, 3u);
+    fx_ptp_put64(in + 4u, 0u);
+    assert(fx_linux_request(in, 12u, out, &n) == FX_PTP_OK);
+    uint32_t expected_len = 11u + 3u + 73u + 96u;
+    assert(n == 32u + expected_len);
+    assert(memcmp(out + 32u, "short_line\n", 11u) == 0);
+    assert(memcmp(out + 32u + 11u, "ok\n", 3u) == 0);
+    assert(memcmp(out + 32u + 14u, long_msg + 7u, 73u) == 0);
+    for (uint32_t i = 0u; i < 96u; ++i) assert(out[32u + 14u + 73u + i] == 'Q');
+    return 0;
+}
+
+int main(void) {
+    int rc = test_r105_nor_live_data_precommit_recheck();
+    if (rc != 0) return rc;
+    rc = test_hw01_native_linux_rx_staging();
+    if (rc != 0) return rc;
+    printf("PASS R105+HW-01 NOR live-data pre-commit recheck & native_linux RX staging\n");
+    return 0;
+}
+"""
+
+
 class R544Stage1UiConcurrencyTests(unittest.TestCase):
     def test_commit1_ui_document_monotonic_version_anti_aba(self) -> None:
         """Wave 4A (R17-02/R369): owner-monotonic UI document version prevents cross-slot ABA splicing."""
@@ -1998,6 +2326,32 @@ class R544Stage1UiConcurrencyTests(unittest.TestCase):
                     f'Wave 6C-1 ({san}) failed (rc={res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}',
                 )
                 self.assertIn('PASS R22-01+R29-01', res.stdout)
+
+    def test_commit7_nor_live_data_recheck_and_native_linux_rx(self) -> None:
+        """Wave 6C-2 (R105 + HW-01): atomic NOR live-data pre-commit recheck & native_linux RX staging."""
+        ensure_tsan_ready(self)
+        with tempfile.TemporaryDirectory(prefix='r544-c7-', dir=TMP_ROOT) as tmp:
+            res = _compile_and_run_sanitizer(
+                Path(tmp),
+                'c7_nor_linux',
+                [
+                    *CORE_PLATFORM_SRCS,
+                    'src/nor_redirect.c',
+                    'src/nor.c',
+                    'src/overlay_ranges.c',
+                    'src/native_linux.c',
+                    'src/ptp.c',
+                    'src/transfers.c',
+                ],
+                COMMIT7_NOR_LINUX_HARNESS,
+                sanitizer='asan',
+                extra_flags=['-DFX_PORT_DDR_MIN=0ull', '-DFX_PORT_DDR_MAX=0xffffffffffffffffull'],
+            )
+            self.assertEqual(
+                res.returncode, 0,
+                f'Wave 6C-2 failed (rc={res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}',
+            )
+            self.assertIn('PASS R105+HW-01', res.stdout)
 
 
 if __name__ == '__main__':
