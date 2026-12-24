@@ -423,6 +423,7 @@ FxResult fx_service_dispatch(FxServiceOwner *s,const FxServiceRequest *request,F
     fx_ram_copy(&q,request,req_hdr);
     uint32_t copy_req=q.bytes<=FX_SERVICE_BYTES?q.bytes:0u;
     if(copy_req)fx_ram_copy(q.data,request->data,copy_req);
+    if(copy_req<FX_SERVICE_BYTES)fx_ram_zero(q.data+copy_req,FX_SERVICE_BYTES-copy_req);
     fx_ram_zero(reply,rep_hdr);
     reply->sequence=q.sequence;
     FxResult r;

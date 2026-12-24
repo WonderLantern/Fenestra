@@ -280,8 +280,11 @@ FxResult fx_c110_service_call(void *context,const FxServiceRequest *q,FxServiceR
     }
     if(q->operation==FX_S_NATIVE) {
         if(q->arg[0]==1u) {
-            if(q->bytes>=FX_SERVICE_BYTES || q->data[q->bytes])return FX_ARGUMENT;
-            a->value[0]=FN(FX_ZR_U64(FX_ZR_STRLEN),uint64_t (*)(const char *))((const char *)q->data);
+            if(q->bytes>=FX_SERVICE_BYTES)return FX_ARGUMENT;
+            char text[FX_SERVICE_BYTES];
+            if(q->bytes)memcpy(text,q->data,q->bytes);
+            text[q->bytes]='\0';
+            a->value[0]=FN(FX_ZR_U64(FX_ZR_STRLEN),uint64_t (*)(const char *))(text);
         } else if(q->arg[0]==2u) {
             FxC110View v=fx_c110_current_view();a->value[0]=v.id;a->value[1]=v.state;
         } else return FX_CAPABILITY;

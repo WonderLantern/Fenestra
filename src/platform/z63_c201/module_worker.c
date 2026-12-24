@@ -149,7 +149,7 @@ static void run(void *context) {
                         if(stop_res){fault_worker(w,FX_INTEGRITY);continue;}
                         FxServiceRequest req;fx_ram_copy(&req,&exchange->request,sizeof(req));
                         if(req.sequence && req.sequence!=prev_seq) {
-                            FxServiceReply rep;
+                            FxServiceReply rep;fx_ram_zero(&rep,sizeof(rep));
                             w->service.time_ms=now;
                             (void)fx_service_dispatch(&w->service,&req,&rep);
                             fx_ram_copy(&exchange->reply,&rep,sizeof(rep));
@@ -219,7 +219,8 @@ static void run(void *context) {
                 if(result){fault_worker(w,FX_INTEGRITY);continue;}
                 /* Neither request pointers nor a native callback can be
                  * supplied by EL0. Copy only after its complete return. */
-                FxServiceRequest request;fx_ram_copy(&request,&exchange->request,sizeof(request));FxServiceReply reply;
+                FxServiceRequest request;fx_ram_copy(&request,&exchange->request,sizeof(request));
+                FxServiceReply reply;fx_ram_zero(&reply,sizeof(reply));
                 w->service.time_ms=now;
                 uint64_t previous=w->service.last_sequence;
                 (void)fx_service_dispatch(&w->service,&request,&reply);

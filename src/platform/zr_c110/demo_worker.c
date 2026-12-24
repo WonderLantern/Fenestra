@@ -1035,7 +1035,7 @@ static void worker(void *argument) {
                     ++d->stop_steps;
                     d->operation=1u;r=private_checked(d,private_operation);
                     if(r==FX_OK && !d->public.faults && d->exchange->request.sequence && d->exchange->request.sequence!=prev_seq) {
-                        FxServiceReply reply;
+                        FxServiceReply reply;fx_ram_zero(&reply,sizeof(reply));
                         d->service.time_ms=now();
                         (void)fx_service_dispatch(&d->service,&d->exchange->request,&reply);
                         fx_ram_copy(&d->exchange->reply,&reply,sizeof(reply));
@@ -1098,7 +1098,7 @@ static void worker(void *argument) {
                     else {
                         d->service.time_ms=now();
                         if(d->exchange->request.sequence) {
-                            FxServiceReply reply;
+                            FxServiceReply reply;fx_ram_zero(&reply,sizeof(reply));
                             uint64_t previous=d->service.last_sequence;
                             (void)fx_service_dispatch(&d->service,&d->exchange->request,&reply);
                             pacing=fx_worker_pace_reply(&d->pace,previous,d->exchange->request.sequence,&reply);

@@ -259,7 +259,7 @@ def _run_r203_unicorn() -> tuple[int, int]:
         raw_bin = td / 'r203.bin'
         subprocess.run(
             [lld, '-m', 'aarch64elf', '-T', str(ld_script), '--gc-sections',
-             '--undefined=run_r203_suite', *objs, '-o', str(elf)],
+             '-e', 'run_r203_suite', '--undefined=run_r203_suite', *objs, '-o', str(elf)],
             cwd=ROOT, check=True, timeout=60,
         )
         subprocess.run([objcopy, '-O', 'binary', str(elf), str(raw_bin)], cwd=ROOT, check=True, timeout=60)
@@ -315,6 +315,278 @@ class R544CriticalFixesTests(unittest.TestCase):
         rc, alloc_calls = _run_r203_unicorn()
         self.assertEqual(rc, 0, f'R203 AArch64 Unicorn check failed with code {rc} (alloc_calls={alloc_calls})')
         self.assertEqual(alloc_calls, 1, f'Expected exactly 1 allocation (for 51 modes; 52 & 64 rejected), got {alloc_calls}')
+
+    def test_r214_compact_ipc_dispatch_zeroes_request_tail_and_preserves_r353(self) -> None:
+        """Wave 1B (R214 Core): prior FX_S_LOG stack bytes must never leak into q->data[q->bytes..]; R353 preserved."""
+        clang = _find_tool('clang')
+        if not clang:
+            self.skipTest('clang required for host UBSan R214 test')
+
+        host_c = r'''
+#include "fenestra_services.h"
+#include "fenestra_memory.h"
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+static int g_backend_seen = 0;
+static uint32_t g_backend_nonzero_tail = 0;
+
+static FxResult probe_backend(void *ctx, const FxServiceRequest *q, FxServiceReply *a) {
+    (void)ctx;
+    if (q->operation != FX_S_NATIVE) return FX_CAPABILITY;
+    ++g_backend_seen;
+    for (uint32_t i = q->bytes; i < FX_SERVICE_BYTES; ++i) {
+        if (q->data[i] != 0u) {
+            ++g_backend_nonzero_tail;
+        }
+    }
+    const char *msg = "OK";
+    memcpy(a->data, msg, 2u);
+    a->bytes = 2u;
+    a->value[0] = q->bytes;
+    return FX_OK;
+}
+
+int main(void) {
+    FxServiceOwner owner;
+    memset(&owner, 0, sizeof(owner));
+    FxServiceBackend backend;
+    memset(&backend, 0, sizeof(backend));
+    backend.call = probe_backend;
+    fx_service_init(&owner, 1u, 1u, FX_SDK_QUERY | FX_SDK_NATIVE, backend);
+
+    /* Step 1: Dispatch a 64-byte FX_S_LOG filled with 'X' (0x58) to poison dispatch's stack frame. */
+    FxServiceRequest log_req;
+    FxServiceReply log_rep;
+    memset(&log_req, 0, sizeof(log_req));
+    memset(&log_rep, 0xCC, sizeof(log_rep));
+    log_req.sequence = 1u;
+    log_req.generation = 1u;
+    log_req.operation = FX_S_LOG;
+    log_req.bytes = 64u;
+    memset(log_req.data, 'X', 64u);
+    if (fx_service_dispatch(&owner, &log_req, &log_rep) != FX_OK) return 2;
+
+    /* Step 2: Dispatch a 13-byte FX_S_NATIVE request; caller zeroes byte 13, backend verifies full tail is 0. */
+    FxServiceRequest nat_req;
+    FxServiceReply nat_rep;
+    memset(&nat_req, 0, sizeof(nat_req));
+    memset(&nat_rep, 0xA5, sizeof(nat_rep));
+    nat_req.sequence = 2u;
+    nat_req.generation = 1u;
+    nat_req.operation = FX_S_NATIVE;
+    nat_req.arg[0] = 1u;
+    nat_req.bytes = 13u;
+    memcpy(nat_req.data, "original name", 13u);
+    nat_req.data[13] = 0u;
+    if (fx_service_dispatch(&owner, &nat_req, &nat_rep) != FX_OK) return 3;
+    if (g_backend_seen != 1 || g_backend_nonzero_tail != 0u) {
+        fprintf(stderr, "R214_TAIL_LEAK seen=%d nonzero=%u\n", g_backend_seen, g_backend_nonzero_tail);
+        return 4;
+    }
+    if (nat_rep.bytes != 2u || memcmp(nat_rep.data, "OK", 2u) != 0) return 5;
+    /* R353 invariant: caller-side reply trailing canaries remain untouched. */
+    for (uint32_t i = 2u; i < FX_SERVICE_BYTES; ++i) {
+        if (nat_rep.data[i] != 0xA5u) return 6;
+    }
+
+    /* Step 3 (R353 replay): mutating caller inactive suffix on sequence=2 replay still hits cached reply. */
+    memset(nat_req.data + 13u, 'Z', 32u);
+    FxServiceReply replay_rep;
+    memset(&replay_rep, 0x5Au, sizeof(replay_rep));
+    if (fx_service_dispatch(&owner, &nat_req, &replay_rep) != FX_OK) return 7;
+    if (g_backend_seen != 1) return 8;
+    if (replay_rep.bytes != 2u || memcmp(replay_rep.data, "OK", 2u) != 0) return 9;
+    for (uint32_t i = 2u; i < FX_SERVICE_BYTES; ++i) {
+        if (replay_rep.data[i] != 0x5Au) return 10;
+    }
+    puts("R214_HOST_OK");
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='fenestra-r214-host-') as tmp:
+            td = Path(tmp)
+            src = td / 'r214_host.c'
+            exe = td / ('r214_host.exe' if os.name == 'nt' else 'r214_host')
+            src.write_text(host_c, encoding='utf-8')
+            comp = subprocess.run(
+                [
+                    clang, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                    '-fsanitize=undefined', '-fsanitize-trap=undefined',
+                    '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
+                    str(src),
+                    str(ROOT / 'src/services.c'),
+                    str(ROOT / 'src/module.c'),
+                    str(ROOT / 'src/sha256.c'),
+                    str(ROOT / 'src/memory.c'),
+                    '-o', str(exe),
+                ],
+                cwd=ROOT, capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(comp.returncode, 0, f'Compile failed: {comp.stderr}')
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, f'R214 host check failed (rc={run.returncode}): {run.stderr}')
+            self.assertIn('R214_HOST_OK', run.stdout)
+
+    def test_r214_zr_services_native_strlen_unicorn_after_dirty_log(self) -> None:
+        """Wave 1B (R214 ZR AArch64): real src/services.c + zr_c110/services.c LOG->NATIVE strlen & direct dirty tail."""
+        if not (_find_tool('clang') and _find_tool('ld.lld') and _find_tool('llvm-objcopy') and _find_tool('llvm-nm')):
+            self.skipTest('AArch64 clang/lld toolchain required')
+        try:
+            import unicorn as uc_mod
+            import unicorn.arm64_const as uc_arm64
+        except ImportError:
+            self.skipTest('unicorn not installed')
+
+        r214_driver_c = r'''
+#include "fenestra_services.h"
+#include "fenestra_c110_services.h"
+#include "fenestra_c110_display.h"
+#include "fenestra_memory.h"
+#include <stdint.h>
+
+static FxC110Services g_zr;
+static FxServiceOwner g_owner;
+
+FxC110View fx_c110_current_view(void) { FxC110View v = {0}; return v; }
+FxCapacityRegistry *fx_native_capacity_registry(void) { return 0; }
+FxFileObserver fx_capacity_file_observer(FxCapacityRegistry *r) { (void)r; FxFileObserver o = {0}; return o; }
+void fx_c110_services_init_minimal(void) { memset(&g_zr, 0, sizeof(g_zr)); }
+
+uint32_t run_r214_suite(void) {
+    fx_c110_services_init_minimal();
+    memset(&g_owner, 0, sizeof(g_owner));
+    FxServiceBackend backend;
+    memset(&backend, 0, sizeof(backend));
+    backend.context = &g_zr;
+    backend.call = fx_c110_service_call;
+    fx_service_init(&g_owner, 1u, 1u, FX_SDK_QUERY | FX_SDK_NATIVE, backend);
+
+    /* 1) LOG with 64 'X' bytes poisons fx_service_dispatch stack slot for q.data[13]. */
+    FxServiceRequest req;
+    FxServiceReply rep;
+    memset(&req, 0, sizeof(req));
+    memset(&rep, 0, sizeof(rep));
+    req.sequence = 1u;
+    req.generation = 1u;
+    req.operation = FX_S_LOG;
+    req.bytes = 64u;
+    memset(req.data, 'X', 64u);
+    if (fx_service_dispatch(&g_owner, &req, &rep) != FX_OK) return 2u;
+
+    /* 2) Valid NATIVE strlen with bytes=13 ("original name" + caller NUL at [13]) MUST return FX_OK & value=13. */
+    memset(&req, 0, sizeof(req));
+    memset(&rep, 0, sizeof(rep));
+    req.sequence = 2u;
+    req.generation = 1u;
+    req.operation = FX_S_NATIVE;
+    req.arg[0] = 1u;
+    req.bytes = 13u;
+    memcpy(req.data, "original name", 13u);
+    req.data[13] = 0u;
+    FxResult r = fx_service_dispatch(&g_owner, &req, &rep);
+    if (r != FX_OK || rep.value[0] != 13u) return 10u + (uint32_t)r;
+
+    /* 3) Direct backend call with dirty byte at q.data[q.bytes] must NOT read past active span -> FX_OK, len=13. */
+    memset(&req, 0, sizeof(req));
+    memset(&rep, 0, sizeof(rep));
+    req.operation = FX_S_NATIVE;
+    req.arg[0] = 1u;
+    req.bytes = 13u;
+    memcpy(req.data, "original name", 13u);
+    req.data[13] = 'Z';
+    r = fx_c110_service_call(&g_zr, &req, &rep);
+    if (r != FX_OK || rep.value[0] != 13u) return 40u;
+
+    /* 4) Boundary: bytes == FX_SERVICE_BYTES must still return FX_ARGUMENT. */
+    req.bytes = FX_SERVICE_BYTES;
+    if (fx_c110_service_call(&g_zr, &req, &rep) != FX_ARGUMENT) return 50u;
+    return 0u;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='fenestra-r214-uc-') as tmp:
+            td = Path(tmp)
+            drv = td / 'r214_drv.c'
+            drv.write_text(r214_driver_c, encoding='utf-8')
+            sources = [
+                drv,
+                ROOT / 'src/services.c',
+                ROOT / 'src/platform/zr_c110/services.c',
+                ROOT / 'src/module.c',
+                ROOT / 'src/sha256.c',
+                ROOT / 'src/memory.c',
+            ]
+            objs: list[str] = []
+            for i, src in enumerate(sources):
+                obj = td / f'o{i}.o'
+                comp = subprocess.run(
+                    [
+                        _find_tool('clang'), '--target=aarch64-none-elf', '-std=c11', '-O2',
+                        '-Wall', '-Wextra', '-Werror',
+                        '-ffreestanding', '-fno-builtin', '-mgeneral-regs-only', '-mstrict-align',
+                        '-fno-stack-protector', '-fno-asynchronous-unwind-tables',
+                        '-ffunction-sections', '-fdata-sections', '-DFX_FREESTANDING=1',
+                        '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
+                        '-I', str(ROOT / 'src/platform/zr_c110'),
+                        '-c', str(src), '-o', str(obj),
+                    ],
+                    cwd=ROOT, capture_output=True, text=True, timeout=60,
+                )
+                self.assertEqual(comp.returncode, 0, f'Compile failed for {src}: {comp.stderr}')
+                objs.append(str(obj))
+
+            ld_script = td / 'link.ld'
+            ld_script.write_text(
+                'SECTIONS {\n'
+                '  . = 0x40000000;\n'
+                '  .text : { *(.text*) }\n'
+                '  .rodata : { *(.rodata*) }\n'
+                '  .data : { *(.data*) }\n'
+                '  .bss (NOLOAD) : { __bss_start = .; *(.bss*) *(COMMON) __bss_end = .; }\n'
+                '}\n',
+                encoding='ascii',
+            )
+            elf = td / 'r214.elf'
+            raw_bin = td / 'r214.bin'
+            subprocess.run(
+                [_find_tool('ld.lld'), '-m', 'aarch64elf', '-T', str(ld_script), '--gc-sections',
+                 '-e', 'run_r214_suite', '--undefined=run_r214_suite', *objs, '-o', str(elf)],
+                cwd=ROOT, check=True, timeout=60,
+            )
+            subprocess.run([_find_tool('llvm-objcopy'), '-O', 'binary', str(elf), str(raw_bin)],
+                           cwd=ROOT, check=True, timeout=60)
+            syms = _nm_symbols(_find_tool('llvm-nm'), elf)
+            image = raw_bin.read_bytes()
+            code_base = 0x40000000
+            map_size = max(0x400000, ((syms['__bss_end'] - code_base) + 0xfff) & ~0xfff)
+
+            uc = uc_mod.Uc(uc_mod.UC_ARCH_ARM64, uc_mod.UC_MODE_ARM)
+            uc.mem_map(code_base, map_size)
+            uc.mem_write(code_base, image)
+            # Map FX_ZR_STRLEN (0x41486740) with RET + hook implementing real NUL-terminated strlen
+            uc.mem_map(0x41486000, 0x1000)
+            uc.mem_write(0x41486740, struct.pack('<I', 0xd65f03c0))
+            strlen_calls = [0]
+
+            def on_strlen(emu, address, size, user_data):
+                strlen_calls[0] += 1
+                ptr = emu.reg_read(uc_arm64.UC_ARM64_REG_X0)
+                buf = emu.mem_read(ptr, 2048)
+                nul = buf.find(0)
+                emu.reg_write(uc_arm64.UC_ARM64_REG_X0, nul if nul >= 0 else 2048)
+
+            uc.hook_add(uc_mod.UC_HOOK_CODE, on_strlen, begin=0x41486740, end=0x41486740)
+            stack_base = 0x60000000
+            stop = 0x50000000
+            uc.mem_map(stack_base, 0x40000)
+            uc.mem_map(stop, 0x1000)
+            uc.reg_write(uc_arm64.UC_ARM64_REG_SP, stack_base + 0x3e000)
+            uc.reg_write(uc_arm64.UC_ARM64_REG_X30, stop)
+            uc.emu_start(syms['run_r214_suite'], stop, count=5_000_000)
+            rc = int(uc.reg_read(uc_arm64.UC_ARM64_REG_X0))
+            self.assertEqual(rc, 0, f'R214 ZR AArch64 Unicorn test failed with code {rc} (strlen_calls={strlen_calls[0]})')
+            self.assertEqual(strlen_calls[0], 2)
 
 
 if __name__ == '__main__':
