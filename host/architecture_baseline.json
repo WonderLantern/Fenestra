@@ -20,6 +20,9 @@
     "src/card_payload.c",
     "src/card_safe_format.c",
     "src/debug.c",
+    "src/extensions.c",
+    "src/extensions_providers.c",
+    "src/extensions_streams.c",
     "src/file_card.c",
     "src/frame_broker.c",
     "src/hook_vm.c",
@@ -33,7 +36,9 @@
     "src/module_manager.c",
     "src/nor.c",
     "src/nor_cpu.c",
+    "src/nor_redirect.c",
     "src/nor_redirect_dma.c",
+    "src/nor_redirect_file.c",
     "src/nor_redirect_spans.c",
     "src/nvm_guard.c",
     "src/nvm_virtual_codec.c",
@@ -113,7 +118,7 @@
     "include/fenestra_services.h": "4d41b8841495411ffcd28bf85e01ef21f1e30b73429803514d0f8b6df05a561c",
     "include/fenestra_text.h": "16276c64d7d813025cdc9dbe6c1d100a085aa58426c4778e72daa7f865550151",
     "include/fenestra_translation.h": "2e185da44eabfb118f3e9c367f4ab9b517d8b328a328fea6aaa59679d31a0bd4",
-    "include/fenestra_version.h": "63ee074bb853e1a23571709b4dacf74b7d325e23f9f990e7913519be07627500",
+    "include/fenestra_version.h": "19845948dfc63d95ee233f1841504fc5abefab0e1c6f18e77917d37d154a3227",
     "src/card_boot_native.h": "8bc427dfb6a8cf487e311272f11e1aa69966735998f36438a2312ee31e7f1387",
     "src/native_translation_impl.h": "ff8e2c3cfd1cdf5ec77de495731ebc986d17ad9c8b653ff3ca9737bbc9ed3346"
   },
@@ -147,10 +152,6 @@
     "src/card_safe_format.c": {
       "max_fn_lines": 158,
       "max_fn_cc": 82
-    },
-    "src/core_port.c": {
-      "fan_out": 57,
-      "max_fn_cc": 51
     },
     "src/hud.c": {
       "sloc": 672,
@@ -248,7 +249,11 @@
       "max_fn_cc": 90
     }
   },
-  "grandfathered_port_overlaps": {},
+  "grandfathered_port_overlaps": {
+    "z63_c201__z9_c532": 8.11,
+    "z63_c201__zr_c110": 0.0,
+    "z9_c532__zr_c110": 0.0
+  },
   "grandfathered_target_dict_files": [
     "emulation/c110_menu_image.py",
     "emulation/native_font_sites.py",
@@ -272,10 +277,10 @@
     "host/verify_architecture_boundaries.py"
   ],
   "core_abi_lock": {
-    "abi": 2,
-    "import_count": 14,
-    "descriptor_word_count": 145,
-    "descriptor_tokens_sha256": "829410e67cfc1b43ebdd4da8aa7b237d75bcf0dbc6288c048ee6ed73801ceb4e"
+    "abi": 3,
+    "import_count": null,
+    "descriptor_word_count": 14,
+    "descriptor_tokens_sha256": "fd47808b4e9444a98df3ef36eb7d72566dfe373b50616a027401a6de077c3410"
   },
   "enforce_fxi_filter": true,
   "grandfathered_port_raw_addrs": {

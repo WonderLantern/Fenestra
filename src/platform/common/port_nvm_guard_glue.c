@@ -16,12 +16,7 @@ static const FxNvmGuard fx_port_nvm_guard = {
 
 static const FxNvmReplaySpec fx_port_nvm_replay_specs[] = FX_PORT_NVM_REPLAY_SPECS;
 
-#if FX_CORE_PORT_ABI == 2
-static FxNvmVirtualStore fx_port_nvm_store;
-static FxNvmVirtualStore *port_nvm_store(void) { return &fx_port_nvm_store; }
-#else
 static FxNvmVirtualStore *port_nvm_store(void) { return fx_core_nvm_store(); }
-#endif
 
 static uint64_t fx_port_nvm_now_ms(void) {
     uint64_t ticks = 0u, freq = 0u;
