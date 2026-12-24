@@ -36,6 +36,22 @@ FxCoreRuntime *fx_core_runtime_ensure(const FxPortServicesV3 *services);
 void fx_core_runtime_bind(FxCoreRuntime *runtime, const FxPortServicesV3 *services);
 FxCoreRuntime *fx_core_runtime(void);
 const FxPortServicesV3 *fx_core_services(void);
+uint32_t fx_core_runtime_bytes(void);
+
+/* Additive Core-owned opaque object constructors/destructors (Track C1b). */
+FxPlatformOwner *fx_core_owner_create(const FxPlatform *platform, uint32_t owner_id,
+                                      uint32_t generation, uint32_t capabilities);
+void fx_core_owner_destroy(FxPlatformOwner *owner);
+FxNvmVirtualStore *fx_core_nvm_create(void);
+void fx_core_nvm_destroy(FxNvmVirtualStore *store);
+FxNativeMenu *fx_core_menu_create(void);
+void fx_core_menu_destroy(FxNativeMenu *menu);
+FxNativeUi *fx_core_ui_create(void);
+void fx_core_ui_destroy(FxNativeUi *ui);
+FxNativeModules *fx_core_native_modules_create(void);
+void fx_core_native_modules_destroy(FxNativeModules *modules);
+FxObservation *fx_core_observation_create(void);
+void fx_core_observation_destroy(FxObservation *obs);
 
 /* Core-owned subsystem accessors (NULL before runtime initialization). */
 FxNativeMenu *fx_core_menu(void);

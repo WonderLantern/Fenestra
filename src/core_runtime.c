@@ -67,6 +67,68 @@ const FxPortServicesV3 *fx_core_services(void) {
     return rt ? rt->services : 0;
 }
 
+uint32_t fx_core_runtime_bytes(void) {
+    return (uint32_t)sizeof(FxCoreRuntime);
+}
+
+static void *rt_alloc_zero(uint32_t bytes) {
+    const FxPortServicesV3 *svc = fx_core_services();
+    if (!svc || !svc->callbacks.allocate || !bytes) return 0;
+    void *mem = svc->callbacks.allocate(bytes, 0u);
+    if (mem) memset(mem, 0, bytes);
+    return mem;
+}
+
+static void rt_free(void *ptr) {
+    const FxPortServicesV3 *svc = fx_core_services();
+    if (ptr && svc && svc->callbacks.release) svc->callbacks.release(ptr);
+}
+
+FxPlatformOwner *fx_core_owner_create(const FxPlatform *platform, uint32_t owner_id,
+                                      uint32_t generation, uint32_t capabilities) {
+    FxPlatformOwner *owner = (FxPlatformOwner *)rt_alloc_zero((uint32_t)sizeof(*owner));
+    if (!owner) return 0;
+    if (platform && fx_platform_init(owner, platform, owner_id, generation, capabilities) != FX_OK) {
+        rt_free(owner);
+        return 0;
+    }
+    return owner;
+}
+
+void fx_core_owner_destroy(FxPlatformOwner *owner) { rt_free(owner); }
+
+FxNvmVirtualStore *fx_core_nvm_create(void) {
+    return (FxNvmVirtualStore *)rt_alloc_zero((uint32_t)sizeof(FxNvmVirtualStore));
+}
+
+void fx_core_nvm_destroy(FxNvmVirtualStore *store) { rt_free(store); }
+
+FxNativeMenu *fx_core_menu_create(void) {
+    return (FxNativeMenu *)rt_alloc_zero((uint32_t)sizeof(FxNativeMenu));
+}
+
+void fx_core_menu_destroy(FxNativeMenu *menu) { rt_free(menu); }
+
+FxNativeUi *fx_core_ui_create(void) {
+    return (FxNativeUi *)rt_alloc_zero((uint32_t)sizeof(FxNativeUi));
+}
+
+void fx_core_ui_destroy(FxNativeUi *ui) { rt_free(ui); }
+
+FxNativeModules *fx_core_native_modules_create(void) {
+    return (FxNativeModules *)rt_alloc_zero((uint32_t)sizeof(FxNativeModules));
+}
+
+void fx_core_native_modules_destroy(FxNativeModules *modules) { rt_free(modules); }
+
+FxObservation *fx_core_observation_create(void) {
+    FxObservation *obs = (FxObservation *)rt_alloc_zero((uint32_t)sizeof(*obs));
+    if (obs) fx_observation_init(obs);
+    return obs;
+}
+
+void fx_core_observation_destroy(FxObservation *obs) { rt_free(obs); }
+
 FxNativeMenu *fx_core_menu(void) {
     FxCoreRuntime *rt = fx_core_runtime();
     return rt ? &rt->menu_core : 0;
