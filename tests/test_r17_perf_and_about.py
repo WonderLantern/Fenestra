@@ -324,7 +324,7 @@ int main(void) {
 #else
 #include <sys/mman.h>
 #endif
-#include "address_space.h"
+#include "port_common.h"
 
 typedef struct {{
     int calls;
@@ -356,23 +356,23 @@ int main(void) {{
 
     /* 1. Single-pass: 4 pages => exactly 4 resolve calls (not 8) */
     ProbeCtx p = {{0, 0}};
-    Fx{prefix.capitalize()}AddressSpace s = {{0}};
-    assert(fx_{prefix}_space_init(&s, tables, 8u, &p, owned_cb) == FX_OK);
-    assert(fx_{prefix}_space_map_resolved(&s, 0x100000u, 4u * 4096u, FX_{prefix.upper()}_MAP_READ, resolve_cb) == FX_OK);
+    FxPortAddressSpace s = {{0}};
+    assert(fx_port_space_init(&s, tables, 8u, &p, owned_cb) == FX_OK);
+    assert(fx_port_space_map_resolved(&s, 0x100000u, 4u * 4096u, FX_PORT_MAP_READ, resolve_cb) == FX_OK);
     assert(p.calls == 4);
 
     /* 2. First-page failure does not poison unpublished view */
     ProbeCtx p1 = {{0, 1}};
     memset(&s, 0, sizeof(s));
-    assert(fx_{prefix}_space_init(&s, tables, 8u, &p1, owned_cb) == FX_OK);
-    assert(fx_{prefix}_space_map_resolved(&s, 0x200000u, 2u * 4096u, FX_{prefix.upper()}_MAP_READ, resolve_cb) == FX_CAPABILITY);
+    assert(fx_port_space_init(&s, tables, 8u, &p1, owned_cb) == FX_OK);
+    assert(fx_port_space_map_resolved(&s, 0x200000u, 2u * 4096u, FX_PORT_MAP_READ, resolve_cb) == FX_CAPABILITY);
     assert(s.sealed == 0u);
 
     /* 3. Mid-span failure poisons view (sealed == 2) */
     ProbeCtx p2 = {{0, 2}};
     memset(&s, 0, sizeof(s));
-    assert(fx_{prefix}_space_init(&s, tables, 8u, &p2, owned_cb) == FX_OK);
-    assert(fx_{prefix}_space_map_resolved(&s, 0x300000u, 3u * 4096u, FX_{prefix.upper()}_MAP_READ, resolve_cb) == FX_CAPABILITY);
+    assert(fx_port_space_init(&s, tables, 8u, &p2, owned_cb) == FX_OK);
+    assert(fx_port_space_map_resolved(&s, 0x300000u, 3u * 4096u, FX_PORT_MAP_READ, resolve_cb) == FX_CAPABILITY);
     assert(s.sealed == 2u);
 #ifdef _WIN32
     VirtualFree(tables, 0, MEM_RELEASE);
@@ -745,17 +745,17 @@ int main(void) {
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "module_session.h"
+#include "port_worker.h"
 #include "fenestra_exec.h"
 #include "fenestra_module_load_buffer.h"
 
-int fx_{prefix}_user_call(uintptr_t e, const void *a, uintptr_t r, uintptr_t sp, Fx{prefix.capitalize()}ExecContext *c) {{
+int fx_port_user_call(uintptr_t e, const void *a, uintptr_t r, uintptr_t sp, FxPortExecContext *c) {{
     (void)e;(void)a;(void)r;(void)sp;(void)c; return 0;
 }}
-FxResult fx_{prefix}_exec_call(Fx{prefix.capitalize()}ExecContext *c, uintptr_t r, int (*op)(Fx{prefix.capitalize()}ExecContext *)) {{
+FxResult fx_port_exec_call(FxPortExecContext *c, uintptr_t r, int (*op)(FxPortExecContext *)) {{
     (void)c;(void)r;(void)op; return FX_CAPABILITY;
 }}
-FxResult fx_{prefix}_module_stage(Fx{prefix.capitalize()}ModuleStage *st, const char *np, const char *lp, uint32_t b,
+FxResult fx_port_module_stage(FxPortModuleStage *st, const char *np, const char *lp, uint32_t b,
     const uint8_t *d, uint64_t caps, uint8_t *pb, uint32_t pcap, uint8_t *s, uint32_t scap, uint8_t *img, uint32_t icap, uint64_t now) {{
     (void)st;(void)np;(void)lp;(void)b;(void)d;(void)caps;(void)pb;(void)pcap;(void)s;(void)scap;(void)img;(void)icap;(void)now;
     return FX_CAPABILITY;
@@ -778,7 +778,7 @@ const uint8_t __fx_core_code_end[1];
 int main(void) {{
     FxModuleStacks stacks = {{65536u, 65536u}};
     FxExecLayout layout;
-    assert(fx_{prefix}_session_layout_stacks(4096u, 8192u, stacks, &layout) == FX_OK);
+    assert(fx_port_session_layout_stacks(4096u, 8192u, stacks, &layout) == FX_OK);
     uint32_t sbytes = layout.bytes + 4096u;
     uint8_t *raw = (uint8_t *)malloc(sbytes);
     assert(raw != NULL);
@@ -788,21 +788,21 @@ int main(void) {{
     size_t sprefix = (size_t)(sbase - (uintptr_t)raw) + (size_t)layout.image;
     uint32_t stale[2] = {{{magic}, 1u}};
     memcpy((void *)sbase, stale, sizeof(stale));
-    Fx{prefix.capitalize()}ModuleSession *sess = NULL;
-    Fx{prefix.capitalize()}SessionBuffers bufs;
-    assert(fx_{prefix}_session_init_stacks(raw, sbytes, 4096u, 8192u, stacks, &sess, &bufs) == FX_BUSY);
+    FxPortModuleSession *sess = NULL;
+    FxPortSessionBuffers bufs;
+    assert(fx_port_session_init_stacks(raw, sbytes, 4096u, 8192u, stacks, &sess, &bufs) == FX_BUSY);
 
     memset(raw, 0, sprefix);
     memset((void *)(sbase + layout.native_stack), 0x5A, layout.native_stack_bytes);
     memset((void *)(sbase + layout.user_stack), 0x5A, layout.user_stack_bytes);
     sess = NULL;
-    assert(fx_{prefix}_session_init_stacks(raw, sbytes, 4096u, 8192u, stacks, &sess, &bufs) == FX_OK);
+    assert(fx_port_session_init_stacks(raw, sbytes, 4096u, 8192u, stacks, &sess, &bufs) == FX_OK);
     for (uint32_t i = 0u; i < layout.native_stack_bytes; ++i)
         assert(((uint8_t *)(sbase + layout.native_stack))[i] == 0u);
     for (uint32_t i = 0u; i < layout.user_stack_bytes; ++i)
         assert(((uint8_t *)(sbase + layout.user_stack))[i] == 0u);
-    Fx{prefix.capitalize()}ModuleSession *sess2 = NULL;
-    assert(fx_{prefix}_session_init_stacks(raw, sbytes, 4096u, 8192u, stacks, &sess2, &bufs) == FX_BUSY);
+    FxPortModuleSession *sess2 = NULL;
+    assert(fx_port_session_init_stacks(raw, sbytes, 4096u, 8192u, stacks, &sess2, &bufs) == FX_BUSY);
     free(raw);
     puts("SESSION_ZERO_OK");
     return 0;

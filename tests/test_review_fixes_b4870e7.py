@@ -869,10 +869,9 @@ int main(void) {
                 sess_c = d / f'{pref}_session.c'
                 sess_c.write_text(sess_text, encoding='utf-8', newline='\n')
 
-                P = 'Z9' if pref == 'z9' else 'Z63'
                 pu = pref.upper()
                 harness = f"""
-#include "module_session.h"
+#include "port_worker.h"
 #include "fenestra_services.h"
 #include <assert.h>
 #include <stdio.h>
@@ -899,7 +898,7 @@ static uint32_t s_read(void *c, int32_t fd, void *buf, uint32_t n, uint32_t *don
     return 0u;
 }}
 static uint32_t s_close(void *c, int32_t fd) {{ (void)c;(void)fd; return 0u; }}
-FxResult fx_{pref}_card_files(FxTextFiles *f, Fx{P}CardScope *sc) {{
+FxResult fx_port_card_files(FxTextFiles *f, FxPortCardScope *sc) {{
     memset(sc, 0, sizeof(*sc)); sc->fd = -1;
     *f = (FxTextFiles){{sc, s_open, 0, s_read, s_close}};
     return FX_OK;
@@ -907,7 +906,7 @@ FxResult fx_{pref}_card_files(FxTextFiles *f, Fx{P}CardScope *sc) {{
 static uint64_t (*g_last_tables)[512];
 static uintptr_t g_img_va;
 static uint32_t g_space_hits, g_seal_hits;
-FxResult fx_{pref}_space_init(Fx{P}AddressSpace *sp, void *t, uint32_t lim, void *ctx, int (*id)(void *,uintptr_t,uint32_t)) {{
+FxResult fx_port_space_init(FxPortAddressSpace *sp, void *t, uint32_t lim, void *ctx, int (*id)(void *,uintptr_t,uint32_t)) {{
     (void)lim;(void)ctx;(void)id; memset(sp, 0, sizeof(*sp)); sp->tables = (uint64_t (*)[512])t; sp->used = 4u;
     ++g_space_hits;
     g_last_tables = sp->tables;
@@ -917,16 +916,16 @@ FxResult fx_{pref}_space_init(Fx{P}AddressSpace *sp, void *t, uint32_t lim, void
     }}
     return FX_OK;
 }}
-FxResult fx_{pref}_space_map(Fx{P}AddressSpace *sp, uintptr_t va, uint32_t bytes, uint32_t fl) {{ (void)sp;(void)va;(void)bytes;(void)fl; return FX_OK; }}
-FxResult fx_{pref}_space_map_resolved(Fx{P}AddressSpace *sp, uintptr_t va, uint32_t bytes, uint32_t fl, int (*r)(void *,uintptr_t,uint32_t,uint64_t *)) {{ (void)sp;(void)va;(void)bytes;(void)fl;(void)r; return FX_OK; }}
-FxResult fx_{pref}_space_seal(Fx{P}AddressSpace *sp, uintptr_t *root) {{ (void)sp; ++g_seal_hits; *root = 0x1000u; return FX_OK; }}
-FxResult fx_{pref}_exec_call(Fx{P}ExecContext *ctx, uintptr_t root, int (*op)(Fx{P}ExecContext *)) {{
+FxResult fx_port_space_map(FxPortAddressSpace *sp, uintptr_t va, uint32_t bytes, uint32_t fl) {{ (void)sp;(void)va;(void)bytes;(void)fl; return FX_OK; }}
+FxResult fx_port_space_map_resolved(FxPortAddressSpace *sp, uintptr_t va, uint32_t bytes, uint32_t fl, int (*r)(void *,uintptr_t,uint32_t,uint64_t *)) {{ (void)sp;(void)va;(void)bytes;(void)fl;(void)r; return FX_OK; }}
+FxResult fx_port_space_seal(FxPortAddressSpace *sp, uintptr_t *root) {{ (void)sp; ++g_seal_hits; *root = 0x1000u; return FX_OK; }}
+FxResult fx_port_exec_call(FxPortExecContext *ctx, uintptr_t root, int (*op)(FxPortExecContext *)) {{
     (void)root;(void)op; ++g_exec_hits; g_last_simd = (uint32_t)ctx->simd_enabled; return FX_OK;
 }}
-int fx_{pref}_user_call(uintptr_t e, const void *a, uintptr_t r, uintptr_t sp, Fx{P}ExecContext *c) {{
+int fx_port_user_call(uintptr_t e, const void *a, uintptr_t r, uintptr_t sp, FxPortExecContext *c) {{
     (void)e;(void)a;(void)r;(void)sp;(void)c; return 0;
 }}
-const uint8_t fx_{pref}_user_return[4096] __attribute__((aligned(4096))) = {{0}};
+const uint8_t fx_port_user_return[4096] __attribute__((aligned(4096))) = {{0}};
 __asm__(".section .rodata.fxtest,\\\"a\\\",@progbits\\n.balign 4096\\n.global __fx_core_code_begin\\n__fx_core_code_begin:\\n.space 4096\\n.global __fx_core_code_end\\n__fx_core_code_end:\\n.text\\n");
 
 static void load_case(const char *path, uint64_t caps, FxResult want_r, uint32_t want_simd) {{
@@ -934,16 +933,16 @@ static void load_case(const char *path, uint64_t caps, FxResult want_r, uint32_t
     g_pkg_len = (uint32_t)fread(g_pkg, 1u, sizeof(g_pkg), fp); fclose(fp);
     assert(g_pkg_len > 128u);
     FxExecLayout layout;
-    assert(fx_{pref}_session_layout(4096u, 8192u, &layout) == FX_OK);
+    assert(fx_port_session_layout(4096u, 8192u, &layout) == FX_OK);
     uint32_t alloc_bytes = layout.bytes + 4096u;
     void *mem = aligned_alloc(4096u, alloc_bytes); assert(mem); memset(mem, 0, alloc_bytes);
-    Fx{P}ModuleSession *s = 0; Fx{P}SessionBuffers bufs;
-    assert(fx_{pref}_session_init(mem, alloc_bytes, 4096u, 8192u, &s, &bufs) == FX_OK);
+    FxPortModuleSession *s = 0; FxPortSessionBuffers bufs;
+    assert(fx_port_session_init(mem, alloc_bytes, 4096u, 8192u, &s, &bufs) == FX_OK);
     g_img_va = (uintptr_t)bufs.image;
     g_exec_hits = 0u; g_space_hits = 0u; g_seal_hits = 0u; g_last_simd = 99u;
-    FxResult r = fx_{pref}_session_load(s, "A:\\\\FENESTRA\\\\test.wlm", "FENESTRA/test.wlm", g_pkg_len, NULL, caps);
+    FxResult r = fx_port_session_load(s, "A:\\\\FENESTRA\\\\test.wlm", "FENESTRA/test.wlm", g_pkg_len, NULL, caps);
     if (r != want_r) {{
-        const Fx{P}ExecDiagnostics *dg = fx_{pref}_session_diagnostics(s);
+        const FxPortExecDiagnostics *dg = fx_port_session_diagnostics(s);
         fprintf(stderr, "%s: got %u want %u (pos=%u len=%u space=%u seal=%u exec=%u dg_err=%u tbl=%p img=%p)\\n",
                 path, (unsigned)r, (unsigned)want_r, g_pos, g_pkg_len, g_space_hits, g_seal_hits, g_exec_hits, dg ? dg->error : 99u,
                 (void *)g_last_tables, bufs.image);

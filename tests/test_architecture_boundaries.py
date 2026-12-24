@@ -170,7 +170,7 @@ class ArchitectureBoundariesTests(unittest.TestCase):
         # R-ARCH-10: Cross-camera relative header include
         self._assert_rule_catches(
             'src/platform/z63_c201/hal_profile.c',
-            lambda p: p.write_text('#include "../z9_c532/menu_data.h"\n' + p.read_text(encoding='utf-8'), encoding='utf-8'),
+            lambda p: p.write_text('#include "../zr_c110/zr_target_addrs.h"\n' + p.read_text(encoding='utf-8'), encoding='utf-8'),
             'R-ARCH-10',
         )
 
@@ -283,7 +283,7 @@ class ArchitectureBoundariesTests(unittest.TestCase):
         for rel in (
             *core_sources.CORE_SHARED_SOURCES,
             *core_sources.EMBEDDED_CORE_SOURCES,
-            *core_sources.ZR_EMBEDDED_BASE_SOURCES,
+            *core_sources.PORT_COMMON_SOURCES,
         ):
             self.assertTrue((ROOT / rel).is_file(), f'missing source listed in core_sources.py: {rel}')
         self.assertTrue(core_sources.HOT_CORE_SOURCES.issubset(set(core_sources.CORE_SHARED_SOURCES)))
