@@ -1002,7 +1002,7 @@ class WslSanitizerTests(unittest.TestCase):
             self.assertIn('g_reg.global_spans == NULL', rm2.stderr)
 
     def test_h05_tsan_asan_and_mutants(self) -> None:
-        srcs = [ROOT / 'src/native_display.c', ROOT / 'src/scene.c', ROOT / 'src/memory.c']
+        srcs = [ROOT / 'src/native_display.c', ROOT / 'src/native_display_restore.c', ROOT / 'src/native_display_vg.c', ROOT / 'src/scene.c', ROOT / 'src/memory.c']
         with tempfile.TemporaryDirectory(prefix='fenestra-t1-h05-', dir=TMP_ROOT) as tmp:
             folder = Path(tmp)
             for san in ('tsan', 'asan'):

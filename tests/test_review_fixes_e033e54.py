@@ -765,7 +765,7 @@ int main(void) {
     return 0;
 }
 '''
-        _run_c(self, ['src/native_scene.c', 'src/native_display.c', 'src/scene.c', 'src/memory.c'], code)
+        _run_c(self, ['src/native_scene.c', 'src/native_display.c', 'src/native_display_restore.c', 'src/native_display_vg.c', 'src/scene.c', 'src/memory.c'], code)
         scene_txt = (ROOT / 'src/native_scene.c').read_text(encoding='utf-8')
         # Confirm redundant sync_global_order() was removed from layer_register().
         reg_idx = scene_txt.index('static FxResult layer_register(')

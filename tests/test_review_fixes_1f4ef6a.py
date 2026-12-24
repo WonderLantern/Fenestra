@@ -424,7 +424,7 @@ int main(void) {
     return 0;
 }
 '''
-        _run_c(self, ['src/native_display.c', 'src/scene.c', 'src/memory.c'], code)
+        _run_c(self, ['src/native_display.c', 'src/native_display_restore.c', 'src/native_display_vg.c', 'src/scene.c', 'src/memory.c'], code)
         scene_txt = (ROOT / 'src/native_scene.c').read_text(encoding='utf-8')
         self.assertIn('if(page==FX_SCENE_GLOBAL_PAGE && !was_attached && atomic_load_explicit(&s->display.attached,memory_order_acquire))', scene_txt)
         self.assertIn('static FxResult sync_global_order(', scene_txt)

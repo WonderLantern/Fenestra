@@ -374,14 +374,16 @@ int main(void) {
 }
 """
         disp_src = (ROOT / 'src/native_display.c').read_text(encoding='utf-8')
+        vg_src = (ROOT / 'src/native_display_vg.c').read_text(encoding='utf-8')
         mut_sticky_attach = disp_src.replace(
             '    if(atomic_load_explicit(&d->attached,memory_order_relaxed)){unlock();return FX_STATE;}\n    d->error=0u;',
             '    if(atomic_load_explicit(&d->attached,memory_order_relaxed)){unlock();return FX_STATE;}',
             1,
         )
         self.assertNotEqual(mut_sticky_attach, disp_src)
-        mut_sticky_present = disp_src.replace('    d->error=0u;\n    if(!d->scene->count)', '    if(!d->scene->count)', 1)
-        mut_sticky_present = mut_sticky_present.replace('    d->scene=scene;\n    d->error=0u;', '    d->scene=scene;', 1)
+        mut_sticky_vg = vg_src.replace('    d->error=0u;\n    if(!d->scene->count)', '    if(!d->scene->count)', 1)
+        mut_sticky_present = disp_src.replace('    d->scene=scene;\n    d->error=0u;', '    d->scene=scene;', 1)
+        self.assertNotEqual(mut_sticky_vg, vg_src)
         self.assertNotEqual(mut_sticky_present, disp_src)
         mut_base = disp_src.replace('if(r->global_attach_count==0u && r->global_pad==tag)', 'if(0 && tag==0u)', 1)
         self.assertNotEqual(mut_base, disp_src)
@@ -395,23 +397,26 @@ int main(void) {
             folder = Path(td)
             h = folder / 'h.c'
             h.write_text(harness, encoding='ascii')
-            _build_and_run(self, folder, 'disp_asan', [h, ROOT / 'src/native_display.c', ROOT / 'src/scene.c', ROOT / 'src/memory.c'])
-            _build_and_run(self, folder, 'disp_tsan', [h, ROOT / 'src/native_display.c', ROOT / 'src/scene.c', ROOT / 'src/memory.c'], tsan=True)
+            disp_rest = [ROOT / 'src/native_display_restore.c', ROOT / 'src/native_display_vg.c', ROOT / 'src/scene.c', ROOT / 'src/memory.c']
+            _build_and_run(self, folder, 'disp_asan', [h, ROOT / 'src/native_display.c', *disp_rest])
+            _build_and_run(self, folder, 'disp_tsan', [h, ROOT / 'src/native_display.c', *disp_rest], tsan=True)
             msa = folder / 'mut_sticky_attach.c'
             msa.write_text(mut_sticky_attach, encoding='utf-8')
-            mr0 = _build_and_run(self, folder, 'mut_sticky_attach', [h, msa, ROOT / 'src/scene.c', ROOT / 'src/memory.c'], expect_fail=True)
+            mr0 = _build_and_run(self, folder, 'mut_sticky_attach', [h, msa, *disp_rest], expect_fail=True)
             self.assertEqual(mr0.returncode, 41, mr0.stderr)
             msp = folder / 'mut_sticky_present.c'
             msp.write_text(mut_sticky_present, encoding='utf-8')
-            mr1 = _build_and_run(self, folder, 'mut_sticky_present', [h, msp, ROOT / 'src/scene.c', ROOT / 'src/memory.c'], expect_fail=True)
+            msv = folder / 'mut_sticky_vg.c'
+            msv.write_text(mut_sticky_vg, encoding='utf-8')
+            mr1 = _build_and_run(self, folder, 'mut_sticky_present', [h, msp, ROOT / 'src/native_display_restore.c', msv, ROOT / 'src/scene.c', ROOT / 'src/memory.c'], expect_fail=True)
             self.assertEqual(mr1.returncode, 42, mr1.stderr)
             mb = folder / 'mut_base.c'
             mb.write_text(mut_base, encoding='utf-8')
-            mr2 = _build_and_run(self, folder, 'mut_base', [h, mb, ROOT / 'src/scene.c', ROOT / 'src/memory.c'], expect_fail=True)
+            mr2 = _build_and_run(self, folder, 'mut_base', [h, mb, *disp_rest], expect_fail=True)
             self.assertEqual(mr2.returncode, 43, mr2.stderr)
             mb2 = folder / 'mut_base2.c'
             mb2.write_text(mut_base2, encoding='utf-8')
-            mr3 = _build_and_run(self, folder, 'mut_base2', [h, mb2, ROOT / 'src/scene.c', ROOT / 'src/memory.c'], expect_fail=True)
+            mr3 = _build_and_run(self, folder, 'mut_base2', [h, mb2, *disp_rest], expect_fail=True)
             self.assertEqual(mr3.returncode, 44, mr3.stderr)
 
     def test_unified_dirent_decode_all_ports_and_shim(self) -> None:

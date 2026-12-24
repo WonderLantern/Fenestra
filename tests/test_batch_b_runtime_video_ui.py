@@ -1261,7 +1261,7 @@ int main(void) {
         _compile_and_run_c(
             self,
             [
-                'src/scene.c', 'src/hud.c', 'src/native_display.c', 'src/native_scene.c',
+                'src/scene.c', 'src/hud.c', 'src/native_display.c', 'src/native_display_restore.c', 'src/native_display_vg.c', 'src/native_scene.c',
                 'src/platform.c', 'src/platform_bindings.c', 'src/platform_ui_events.c',
                 'src/platform_ui_snapshot.c', 'src/platform_ui_store.c', 'src/binding_store.c', 'src/stream.c',
                 'src/native_call.c', 'src/extensions.c', 'src/extensions_providers.c', 'src/extensions_streams.c', 'src/memory.c',

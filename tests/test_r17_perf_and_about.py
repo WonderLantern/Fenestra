@@ -692,7 +692,7 @@ int main(void) {
         run = _run_c_harness(
             "about_display_c3",
             harness,
-            ["src/native_display.c", "src/native_menu.c", "src/native_title.c", "src/text_page.c", "src/scene.c", "src/memory.c"],
+            ["src/native_display.c", "src/native_display_restore.c", "src/native_display_vg.c", "src/native_menu.c", "src/native_title.c", "src/text_page.c", "src/scene.c", "src/memory.c"],
             extra_flags=["-DFX_PORT_DDR_MIN=UINT64_C(0)", "-DFX_PORT_DDR_MAX=UINT64_C(0x7fffffffffff)"],
         )
         self.assertIn("DISPLAY_PRESERVE_AND_BUSY_OK", run.stdout)

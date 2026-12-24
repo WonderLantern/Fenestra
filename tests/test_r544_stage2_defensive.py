@@ -198,7 +198,7 @@ int main(void) {
     return 0;
 }
 '''
-        out = _run_host_c(self, ['src/native_display.c', 'src/native_menu.c', 'src/scene.c', 'src/memory.c'], code)
+        out = _run_host_c(self, ['src/native_display.c', 'src/native_display_restore.c', 'src/native_display_vg.c', 'src/native_menu.c', 'src/scene.c', 'src/memory.c'], code)
         self.assertIn('R337_R46_OK', out)
 
     def test_r21_02_nor_window_read_propagates_fx_close(self) -> None:
