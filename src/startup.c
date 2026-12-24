@@ -3,6 +3,9 @@
  * This policy never treats failed IO or an invalid flag as a clean shutdown. */
 #include "fenestra_startup.h"
 #include "fenestra_memory.h"
+/* Valid desired masks occupy only bits 0..1; UINT32_MAX marks on-card slot
+ * state uncertain after any attempted slot write/reset without changing ABI. */
+#define FX_STARTUP_PERSISTED_UNCERTAIN UINT32_MAX
 static uint32_t u32(const uint8_t *p) { return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
 static void p32(uint8_t *p,uint32_t v) { for(uint32_t i=0;i<4u;++i)p[i]=(uint8_t)(v>>(i*8u)); }
 static uint32_t crc(const uint8_t *p) {
@@ -59,6 +62,7 @@ static FxResult write_config_slot(FxStartup *s,const FxStartupIO *io,uint32_t de
         r=io->remove(io->context,FX_STARTUP_CFG0+slot);if(r!=FX_OK)return failure(s,r);
     } else if(r!=FX_EMPTY)return failure(s,r);
     record(next,0,s->generation+1u,desired,0,s->record_identity);
+    s->persisted_desired=FX_STARTUP_PERSISTED_UNCERTAIN;
     r=io->create(io->context,FX_STARTUP_CFG0+slot,next,64u);if(r!=FX_OK)return failure(s,r);
     r=io->read(io->context,FX_STARTUP_CFG0+slot,old,65u,&bytes);
     if(r!=FX_OK || bytes!=64u || memcmp(old,next,64u))return failure(s,r==FX_OK?FX_INTEGRITY:r);
@@ -140,6 +144,7 @@ FxResult fx_startup_reset(FxStartup *s,const FxStartupIO *io,uint32_t desired) {
     int flag_present=(fr==FX_OK);
     if(flag_present && is_foreign_record(buf,bytes,1,s->record_identity))
         return failure(s,FX_INTEGRITY);
+    s->persisted_desired=FX_STARTUP_PERSISTED_UNCERTAIN;
     for(uint32_t i=0u;i<2u;++i) {
         if(!present[i])continue;
         FxResult r=io->remove(io->context,FX_STARTUP_CFG0+i);
