@@ -66,7 +66,7 @@ def native_optimization(source):
         'src/platform/zr_c110/rtos_shell.c','src/platform/zr_c110/rtos_debug.c',
         'src/native_nor_redirect.c','src/native_nor.c','src/native_nor_cpu.c',
         'src/native_rtos.c','src/native_linux.c','src/native_rtos_monitor.c',
-        'src/hooks.c','src/module.c','src/services.c','src/module_bus.c',
+        'src/hook_vm.c','src/hooks.c','src/module.c','src/services.c','src/module_bus.c',
         'src/ui_document.c','src/video_configuration.c','src/capture_profile.c',
         'src/overlay.c','src/overlay_bulk.c','src/overlay_file.c',
         'src/native_scene.c','src/native_display.c','src/native_font.c',

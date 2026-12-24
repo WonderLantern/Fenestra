@@ -1800,7 +1800,7 @@ int main(void) {
         srcs = [
             ROOT / 'src/native_resources.c', ROOT / 'src/native_mmu_engine.c', ROOT / 'src/native_nor_cpu.c',
             ROOT / 'src/capacity.c', ROOT / 'src/worker_wait.c', ROOT / 'src/slot_pool.c',
-            ROOT / 'src/hooks.c', ROOT / 'src/module_bus.c', ROOT / 'src/machine.c',
+            ROOT / 'src/hook_vm.c', ROOT / 'src/hooks.c', ROOT / 'src/module_bus.c', ROOT / 'src/machine.c',
             ROOT / 'src/platform.c', ROOT / 'src/platform_bindings.c', ROOT / 'src/platform_ui_events.c',
             ROOT / 'src/platform_ui_snapshot.c', ROOT / 'src/platform_ui_store.c', ROOT / 'src/binding_store.c', ROOT / 'src/native_call.c',
             ROOT / 'src/accounting.c', ROOT / 'src/services.c', ROOT / 'src/module.c',
@@ -2023,7 +2023,7 @@ int main(void) {
         bus_srcs = [
             *srcs, ROOT / 'src/native_resources.c', ROOT / 'src/native_mmu_engine.c',
             ROOT / 'src/native_nor_cpu.c', ROOT / 'src/capacity.c', ROOT / 'src/worker_wait.c',
-            ROOT / 'src/hooks.c', ROOT / 'src/machine.c',
+            ROOT / 'src/hook_vm.c', ROOT / 'src/hooks.c', ROOT / 'src/machine.c',
         ]
         with tempfile.TemporaryDirectory(prefix='fenestra-rfix9-i8-', dir=TMP_ROOT) as td:
             d = Path(td)

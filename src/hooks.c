@@ -1,4 +1,4 @@
-#include "fenestra_hooks.h"
+#include "internal/hook_vm.h"
 #include "fenestra_platform_native.h"
 #include "fenestra_memory.h"
 typedef uint64_t (*Native)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t);
@@ -33,85 +33,6 @@ static void retain_allocation(Hook *s,uint32_t bit,uint32_t bytes) {
 #define CLOSED (UINT64_C(1)<<63)
 #define CALLS (CLOSED-1u)
 static void close_gate(Hook *s){atomic_fetch_or_explicit(s->gate,CLOSED,memory_order_acq_rel);atomic_store(&s->accept,0u);}
-static FxResult instructions(const FxHookInstruction *p,uint32_t count) {
-    if(count>FX_HOOK_STEPS)return FX_BOUNDS;
-    for(uint32_t i=0;i<count;++i) {
-        const FxHookInstruction *q=&p[i];
-        if(q->op<FX_VM_CONSTANT || q->op>FX_VM_JUMP_ZERO || q->dst>15u || q->a>15u || q->b>15u)return FX_ARGUMENT;
-        if((q->op==FX_VM_LOAD || q->op==FX_VM_STORE) &&
-           q->b!=1u && q->b!=2u && q->b!=4u && q->b!=8u)return FX_ARGUMENT;
-        if(q->op==FX_VM_SKIP_ZERO && q->value>count-i-1u)return FX_BOUNDS;
-        if(q->op==FX_VM_JUMP || q->op==FX_VM_JUMP_ZERO) {
-            int64_t delta=(int64_t)q->value;
-            int64_t target=(int64_t)(i+1u)+delta;
-            if(delta<-(int64_t)FX_HOOK_STEPS || delta>(int64_t)FX_HOOK_STEPS ||
-               target<0 || target>(int64_t)count)return FX_BOUNDS;
-        }
-    }
-    return FX_OK;
-}
-FxResult fx_hook_program_check(const FxHookProgram *p) {
-    if(!p || (p->abi!=1u && p->abi!=2u) ||
-       (p->bytes!=sizeof(FxHookProgram) && p->bytes!=sizeof(FxHookProgramV1)) ||
-       !p->table || !p->expected || (p->expected&3u) || (p->offset&7u))return FX_ARGUMENT;
-    FxResult r=instructions(p->before,p->before_count);return r==FX_OK?instructions(p->after,p->after_count):r;
-}
-static FxResult execute(Hook *s,const FxHookInstruction *p,const uint64_t *targets,uint32_t count,uint64_t r[16]) {
-    uint32_t fuel=0u;
-    for(uint32_t i=0;i<count;) {
-        if(++fuel>FX_HOOK_VM_FUEL)return FX_TIMEOUT;
-        const FxHookInstruction *q=&p[i];uint64_t a=r[q->a],b=r[q->b];
-        uint32_t next=i+1u;
-        switch(q->op) {
-        case FX_VM_CONSTANT:r[q->dst]=q->value;break;
-        case FX_VM_MOVE:r[q->dst]=a;break;
-        case FX_VM_ADD:r[q->dst]=a+b;break;
-        case FX_VM_SUBTRACT:r[q->dst]=a-b;break;
-        case FX_VM_AND:r[q->dst]=a&b;break;
-        case FX_VM_OR:r[q->dst]=a|b;break;
-        case FX_VM_XOR:r[q->dst]=a^b;break;
-        case FX_VM_SHIFT_LEFT:r[q->dst]=a<<(b&63u);break;
-        case FX_VM_SHIFT_RIGHT:r[q->dst]=a>>(b&63u);break;
-        case FX_VM_EQUAL:r[q->dst]=(uint64_t)(a==b);break;
-        case FX_VM_LESS:r[q->dst]=(uint64_t)(a<b);break;
-        case FX_VM_LESS_SIGNED:r[q->dst]=(uint64_t)((int64_t)a<(int64_t)b);break;
-        case FX_VM_SKIP_ZERO:if(!a)next=i+1u+(uint32_t)q->value;break;
-        case FX_VM_JUMP:next=(uint32_t)((int64_t)(i+1u)+(int64_t)q->value);break;
-        case FX_VM_JUMP_ZERO:if(!a)next=(uint32_t)((int64_t)(i+1u)+(int64_t)q->value);break;
-        case FX_VM_CALL: {
-            Native fn=(Native)(uintptr_t)targets[i];
-            r[q->dst]=fn(r[0],r[1],r[2],r[3],r[4],r[5],r[6],r[7]);break;
-        }
-        case FX_VM_RETURN:return FX_EMPTY;
-        case FX_VM_LOAD:case FX_VM_STORE: {
-            if(a>UINT64_MAX-q->value || a+q->value>UINT64_MAX-q->b)return FX_BOUNDS;
-            if(s->owner->platform->io.scalar) {
-                uint64_t value=r[q->dst];
-                FxResult result=s->owner->platform->io.scalar(s->owner->platform->io.context,a+q->value,q->b,&value,(uint32_t)(q->op==FX_VM_STORE));
-                if(result!=FX_OK)return result;
-                if(q->op==FX_VM_LOAD)r[q->dst]=value;
-                break;
-            }
-            uint8_t data[8]={0};FxResult result;
-            if(q->op==FX_VM_LOAD) {
-                if(!s->owner->platform->io.read)return FX_CAPABILITY;
-                result=s->owner->platform->io.read(s->owner->platform->io.context,a+q->value,data,q->b);
-                if(result!=FX_OK)return result;
-                r[q->dst]=0;for(uint32_t n=0;n<q->b;++n)r[q->dst]|=(uint64_t)data[n]<<(8u*n);
-            } else {
-                if(!s->owner->platform->io.write)return FX_CAPABILITY;
-                for(uint32_t n=0;n<q->b;++n)data[n]=(uint8_t)(r[q->dst]>>(8u*n));
-                result=s->owner->platform->io.write(s->owner->platform->io.context,a+q->value,data,q->b);
-                if(result!=FX_OK)return result;
-            }
-            break;
-        }
-        default:return FX_INTEGRITY;
-        }
-        i=next;
-    }
-    return FX_OK;
-}
 uint64_t fx_hook_invoke(uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t e,uint64_t f,uint64_t g,uint64_t h,FxHookCell *cell) {
     Hook *s=(void *)atomic_load_explicit(&cell->slot,memory_order_acquire);uint64_t r[16]={a,b,c,d,e,f,g,h,0};
     uint64_t entered=atomic_fetch_add_explicit(s->gate,1u,memory_order_acq_rel);
@@ -125,7 +46,7 @@ uint64_t fx_hook_invoke(uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t e,u
     Policy *p=s->policy;
     const FxHookInstruction *before=p->instructions,*after=before+p->before_count;
     const uint64_t *targets=(const uint64_t *)(const void *)(after+p->after_count);
-    FxResult error=enabled?execute(s,before,targets,p->before_count,r):FX_OK;
+    FxResult error=enabled?fxi_hook_vm_execute(&s->owner->platform->io,before,targets,p->before_count,r):FX_OK;
     if(error==FX_EMPTY) {atomic_fetch_sub_explicit(s->gate,1u,memory_order_release);return r[8];}
     if(error!=FX_OK) {
         /* Notify before entering any potentially blocking native function.
@@ -146,7 +67,7 @@ uint64_t fx_hook_invoke(uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t e,u
      * Already-entered native calls retain their storage and finish normally. */
     if(error==FX_OK && enabled && atomic_load(&s->accept) &&
        atomic_load_explicit(&s->owner->phase,memory_order_acquire)==FX_OWNER_RUNNING)
-        error=execute(s,after,targets+p->before_count,p->after_count,r);
+        error=fxi_hook_vm_execute(&s->owner->platform->io,after,targets+p->before_count,p->after_count,r);
     if(error==FX_EMPTY)error=FX_OK;
     if(error!=FX_OK) {
         uint32_t zero=0;(void)atomic_compare_exchange_strong(&s->fault,&zero,(uint32_t)error);
@@ -298,76 +219,62 @@ static FxResult install(Hook *s) {
     retain_allocation(s,RETAIN_HOOK,(uint32_t)sizeof(*s));retain_allocation(s,RETAIN_POLICY,s->policy_bytes);
     hook_release(s,s->upload,(uint32_t)sizeof(FxHookProgram),RETAIN_UPLOAD);s->upload=0;atomic_fetch_sub(s->storage,(uint32_t)sizeof(FxHookProgram));return FX_OK;
 }
-FxResult fx_hook_resource(void *context,uint32_t op,const FxNamedBinding *binding,FxPlatformOwner *owner,uint64_t token,
-    uint64_t *cookie,const FxServiceRequest *q,FxServiceReply *a) {
-    (void)context;(void)binding;Hook *s=0;
-    FxHookRegistry *registry=fx_native_hooks();if(!registry)return FX_CAPABILITY;
-    if(op==FX_RESOURCE_ATTACH) {
-        const FxNamedBinding *allocation=fx_platform_find(owner,"rtos.memory.allocate");
-        const FxNamedBinding *deallocation=fx_platform_find(owner,"rtos.memory.release");
-        if(!allocation || allocation->kind!=FX_BIND_FUNCTION || allocation->abi!=FX_CALL_U64_8 ||
-           !deallocation || deallocation->kind!=FX_BIND_FUNCTION || deallocation->abi!=FX_CALL_U64_8)return FX_CAPABILITY;
-        Hook allocator={.registry=registry,.allocate=(void *)(uintptr_t)allocation->address,.release=(void *)(uintptr_t)deallocation->address};
-        if(registry->owner_account)allocator.observer=registry->owner_account(owner);
-        uintptr_t entry=0u;FxHookCell *cell=0;
-        FxResult result=acquire_cell(registry,owner,&allocator,&cell,&entry);if(result!=FX_OK)return result;
-        s=hook_allocate(&allocator,(uint32_t)sizeof(*s));
-        if(!s){atomic_store(&cell->state,0u);atomic_store(&cell->slot,0u);return FX_BUDGET;}
-        memset(s,0,sizeof(*s));s->owner=owner;s->token=token;s->allocate=allocator.allocate;s->release=allocator.release;
-        s->registry=registry;s->entry=entry;s->observer=allocator.observer;
-        s->gate=&cell->gate;s->storage=&cell->storage;s->state=&cell->state;
-        atomic_store(s->gate,0u);atomic_store(s->storage,(uint32_t)sizeof(*s));atomic_store(s->state,2u);
-        atomic_store_explicit(&cell->slot,(uintptr_t)s,memory_order_release);
-        *cookie=(uintptr_t)cell;return FX_OK;
-    }
-    if(!*cookie)return FX_STALE;
-    FxHookCell *cell=(void *)(uintptr_t)*cookie;
-    s=(void *)atomic_load_explicit(&cell->slot,memory_order_acquire);
-    if((uintptr_t)s<=1u)return FX_STALE;
-    if(s->owner!=owner || s->token!=token)return FX_STALE;
-    if(op==FX_RESOURCE_PANIC){close_gate(s);retain_allocation(s,RETAIN_HOOK,(uint32_t)sizeof(*s));
-        if(s->upload)retain_allocation(s,RETAIN_UPLOAD,(uint32_t)sizeof(*s->upload));
-        if(s->policy)retain_allocation(s,RETAIN_POLICY,s->policy_bytes);
-        return FX_OK;}
-    if(op==FX_RESOURCE_DETACH) {
-        if(!s->pinned) {
-            /* Never published: no native caller can hold a trampoline or
-             * pointer into this allocation. Unlike installed programs it
-             * can be reclaimed after a failed/abandoned upload. */
-            if(s->upload)hook_release(s,s->upload,(uint32_t)sizeof(FxHookProgram),RETAIN_UPLOAD);
-            drop_policy(s);
-            atomic_store(s->storage,0u);atomic_store(s->state,0u);
-            atomic_store_explicit(&cell->slot,0u,memory_order_release);
-            *cookie=0;hook_release(s,s,(uint32_t)sizeof(*s),RETAIN_HOOK);return FX_OK;
-        }
-        close_gate(s);
-        if(s->installed) {
-            if(s->code_patch) {
-                if(!s->registry->patch_ddr)return FX_CAPABILITY;
-                FxResult pr=s->registry->patch_ddr(s->registry->patch_context,s->code_addr,s->code_patched,s->code_orig);
-                if(pr!=FX_OK)return FX_BUSY;
-            } else {
-                uintptr_t expected=s->entry;
-                if(!atomic_compare_exchange_strong(s->slot,&expected,(uintptr_t)s->original))return FX_BUSY;
-            }
-            s->installed=0;atomic_store(s->state,4u);
-        }
-        if(atomic_load_explicit(s->gate,memory_order_acquire)&CALLS)return FX_BUSY;
+static FxResult hook_attach(FxHookRegistry *registry,FxPlatformOwner *owner,uint64_t token,uint64_t *cookie) {
+    const FxNamedBinding *allocation=fx_platform_find(owner,"rtos.memory.allocate");
+    const FxNamedBinding *deallocation=fx_platform_find(owner,"rtos.memory.release");
+    if(!allocation || allocation->kind!=FX_BIND_FUNCTION || allocation->abi!=FX_CALL_U64_8 ||
+       !deallocation || deallocation->kind!=FX_BIND_FUNCTION || deallocation->abi!=FX_CALL_U64_8)return FX_CAPABILITY;
+    Hook allocator={.registry=registry,.allocate=(void *)(uintptr_t)allocation->address,.release=(void *)(uintptr_t)deallocation->address};
+    if(registry->owner_account)allocator.observer=registry->owner_account(owner);
+    uintptr_t entry=0u;FxHookCell *cell=0;
+    FxResult result=acquire_cell(registry,owner,&allocator,&cell,&entry);if(result!=FX_OK)return result;
+    Hook *s=hook_allocate(&allocator,(uint32_t)sizeof(*s));
+    if(!s){atomic_store(&cell->state,0u);atomic_store(&cell->slot,0u);return FX_BUDGET;}
+    memset(s,0,sizeof(*s));s->owner=owner;s->token=token;s->allocate=allocator.allocate;s->release=allocator.release;
+    s->registry=registry;s->entry=entry;s->observer=allocator.observer;
+    s->gate=&cell->gate;s->storage=&cell->storage;s->state=&cell->state;
+    atomic_store(s->gate,0u);atomic_store(s->storage,(uint32_t)sizeof(*s));atomic_store(s->state,2u);
+    atomic_store_explicit(&cell->slot,(uintptr_t)s,memory_order_release);
+    *cookie=(uintptr_t)cell;return FX_OK;
+}
+static FxResult hook_detach(Hook *s,FxHookCell *cell,uint64_t *cookie) {
+    if(!s->pinned) {
+        /* Never published: no native caller can hold a trampoline or
+         * pointer into this allocation. Unlike installed programs it
+         * can be reclaimed after a failed/abandoned upload. */
+        if(s->upload)hook_release(s,s->upload,(uint32_t)sizeof(FxHookProgram),RETAIN_UPLOAD);
         drop_policy(s);
-        /* A native caller may have fetched the old trampoline immediately
-         * before pointer restoration. Keep its stable gate/Hook/original pinned. Closed admission and a
-         * drained entrant count allow reclaiming only the policy, not the gate. */
-        *cookie=0;return FX_OK;
+        atomic_store(s->storage,0u);atomic_store(s->state,0u);
+        atomic_store_explicit(&cell->slot,0u,memory_order_release);
+        *cookie=0;hook_release(s,s,(uint32_t)sizeof(*s),RETAIN_HOOK);return FX_OK;
     }
-    if(op!=FX_RESOURCE_CALL || !q || !a)return FX_ARGUMENT;
+    close_gate(s);
+    if(s->installed) {
+        if(s->code_patch) {
+            if(!s->registry->patch_ddr)return FX_CAPABILITY;
+            FxResult pr=s->registry->patch_ddr(s->registry->patch_context,s->code_addr,s->code_patched,s->code_orig);
+            if(pr!=FX_OK)return FX_BUSY;
+        } else {
+            uintptr_t expected=s->entry;
+            if(!atomic_compare_exchange_strong(s->slot,&expected,(uintptr_t)s->original))return FX_BUSY;
+        }
+        s->installed=0;atomic_store(s->state,4u);
+    }
+    if(atomic_load_explicit(s->gate,memory_order_acquire)&CALLS)return FX_BUSY;
+    drop_policy(s);
+    /* A native caller may have fetched the old trampoline immediately
+     * before pointer restoration. Keep its stable gate/Hook/original pinned. Closed admission and a
+     * drained entrant count allow reclaiming only the policy, not the gate. */
+    *cookie=0;return FX_OK;
+}
+static FxResult hook_query_call(FxHookRegistry *registry,Hook *s,const FxServiceRequest *q,FxServiceReply *a) {
+    if(q->bytes || q->arg[3])return FX_ARGUMENT;
     if(q->arg[2]==FX_INTERCEPT_QUERY) {
-        if(q->bytes || q->arg[3])return FX_ARGUMENT;
         uint32_t ops=0xffu|(registry->patch_ddr?(1u<<FX_INTERCEPT_CODE_PATCH):0u);
         FxHookInfo info={1u,sizeof(info),ops,FX_HOOK_VM_FUEL};memcpy(a->data,&info,sizeof(info));a->bytes=sizeof(info);
         a->value[0]=1u;a->value[1]=sizeof(FxHookProgram);a->value[2]=sizeof(FxHookProgramV1);a->value[3]=FX_HOOK_STEPS;return FX_OK;
     }
     if(q->arg[2]==FX_INTERCEPT_RESOURCES) {
-        if(q->bytes || q->arg[3])return FX_ARGUMENT;
         FxHookResources info={.abi=1u,.bytes=sizeof(info)};
         for(FxHookPage *p=atomic_load_explicit(&registry->pages,memory_order_acquire);p;p=p->next)if(p->ready)
         for(uint32_t i=0;i<FX_HOOK_GATES_PER_PAGE;++i) {
@@ -386,7 +293,6 @@ FxResult fx_hook_resource(void *context,uint32_t op,const FxNamedBinding *bindin
         memcpy(a->data,&info,sizeof(info));a->bytes=sizeof(info);return FX_OK;
     }
     if(q->arg[2]==FX_INTERCEPT_CAPACITY) {
-        if(q->bytes || q->arg[3])return FX_ARGUMENT;
         FxHookCapacity info={.abi=1u,.bytes=sizeof(info),.page_bytes=FX_HOOK_PAGE_BYTES,
             .gates_per_page=FX_HOOK_GATES_PER_PAGE,.budget=FX_HOOK_BUDGET,
             .used=atomic_load(&registry->used),.peak=atomic_load(&registry->peak)};
@@ -394,10 +300,9 @@ FxResult fx_hook_resource(void *context,uint32_t op,const FxNamedBinding *bindin
             if(p->ready)++info.pages;else ++info.failed_pages;
         memcpy(a->data,&info,sizeof(info));a->bytes=sizeof(info);return FX_OK;
     }
-    if(q->arg[2]==FX_INTERCEPT_STATUS) {
-        if(q->bytes || q->arg[3])return FX_ARGUMENT;
-        a->value[0]=s->installed;a->value[1]=atomic_load(s->gate)&CALLS;a->value[2]=atomic_load(&s->fault);a->value[3]=atomic_load(&s->accept);return FX_OK;
-    }
+    a->value[0]=s->installed;a->value[1]=atomic_load(s->gate)&CALLS;a->value[2]=atomic_load(&s->fault);a->value[3]=atomic_load(&s->accept);return FX_OK;
+}
+static FxResult hook_mutate_call(FxHookRegistry *registry,Hook *s,const FxServiceRequest *q,FxServiceReply *a) {
     if(s->pinned || atomic_load(&s->fault))return FX_STATE;
     if(q->arg[2]==FX_INTERCEPT_FAILURE_RETURN) {
         if(q->bytes!=sizeof(s->failure_result) || q->arg[3])return FX_ARGUMENT;
@@ -424,4 +329,26 @@ FxResult fx_hook_resource(void *context,uint32_t op,const FxNamedBinding *bindin
     }
     if(q->arg[2]==FX_INTERCEPT_COMMIT && !q->bytes && !q->arg[3] && s->upload_target && s->uploaded==s->upload_target)return install(s);
     return FX_ARGUMENT;
+}
+FxResult fx_hook_resource(void *context,uint32_t op,const FxNamedBinding *binding,FxPlatformOwner *owner,uint64_t token,
+    uint64_t *cookie,const FxServiceRequest *q,FxServiceReply *a) {
+    (void)context;(void)binding;
+    FxHookRegistry *registry=fx_native_hooks();if(!registry)return FX_CAPABILITY;
+    if(op==FX_RESOURCE_ATTACH)return hook_attach(registry,owner,token,cookie);
+    if(!*cookie)return FX_STALE;
+    FxHookCell *cell=(void *)(uintptr_t)*cookie;
+    Hook *s=(void *)atomic_load_explicit(&cell->slot,memory_order_acquire);
+    if((uintptr_t)s<=1u || s->owner!=owner || s->token!=token)return FX_STALE;
+    if(op==FX_RESOURCE_PANIC) {
+        close_gate(s);retain_allocation(s,RETAIN_HOOK,(uint32_t)sizeof(*s));
+        if(s->upload)retain_allocation(s,RETAIN_UPLOAD,(uint32_t)sizeof(*s->upload));
+        if(s->policy)retain_allocation(s,RETAIN_POLICY,s->policy_bytes);
+        return FX_OK;
+    }
+    if(op==FX_RESOURCE_DETACH)return hook_detach(s,cell,cookie);
+    if(op!=FX_RESOURCE_CALL || !q || !a)return FX_ARGUMENT;
+    if(q->arg[2]==FX_INTERCEPT_QUERY || q->arg[2]==FX_INTERCEPT_RESOURCES ||
+       q->arg[2]==FX_INTERCEPT_CAPACITY || q->arg[2]==FX_INTERCEPT_STATUS)
+        return hook_query_call(registry,s,q,a);
+    return hook_mutate_call(registry,s,q,a);
 }

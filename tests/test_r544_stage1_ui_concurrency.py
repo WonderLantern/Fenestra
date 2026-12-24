@@ -2348,7 +2348,7 @@ class R544Stage1UiConcurrencyTests(unittest.TestCase):
                 res = _compile_and_run_sanitizer(
                     Path(tmp),
                     f'c4_bind_hook_{san}',
-                    [*CORE_PLATFORM_SRCS, 'src/hooks.c'],
+                    [*CORE_PLATFORM_SRCS, 'src/hook_vm.c', 'src/hooks.c'],
                     COMMIT4_BINDING_HOOKS_HARNESS,
                     sanitizer=san,
                 )

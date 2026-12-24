@@ -802,7 +802,7 @@ int main(void) {
             self,
             [
                 'src/platform.c', 'src/platform_bindings.c', 'src/platform_ui_events.c',
-                'src/platform_ui_snapshot.c', 'src/platform_ui_store.c', 'src/binding_store.c', 'src/module_bus.c', 'src/hooks.c',
+                'src/platform_ui_snapshot.c', 'src/platform_ui_store.c', 'src/binding_store.c', 'src/module_bus.c', 'src/hook_vm.c', 'src/hooks.c',
                 'src/tasks.c', 'src/extensions.c', 'src/stream.c', 'src/overlay.c', 'src/overlay_bulk.c', 'src/overlay_file.c',
                 'src/capacity.c', 'src/machine.c', 'src/slot_pool.c', 'src/startup.c',
                 'src/startup_service.c', 'src/startup_files.c', 'src/native_call.c', 'src/sha256.c', 'src/memory.c',
