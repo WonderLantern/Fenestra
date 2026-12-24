@@ -21,10 +21,19 @@ def _git_output(repo: Path, args: list[str]) -> str:
         return '<unknown>'
 
 
-def _match_target(name: str, targets: list[str]) -> str | None:
+def _match_target(name: str, targets: list[str], profiles: dict | None = None) -> str | None:
     low = name.lower()
+    if profiles is None:
+        from platform_profiles import PROFILES as profiles
+    # 1. Exact declarative zplugin filename match from targets/*.json.
+    for t in targets:
+        zp = profiles.get(t, {}).get('zplugin', {})
+        for key in ('name', 'loader_name'):
+            val = zp.get(key)
+            if isinstance(val, str) and val.lower() == low:
+                return t
     ordered = sorted(targets, key=len, reverse=True)
-    # Match full target identifiers (e.g. zr-c200 vs zr-c110) before generic model prefixes.
+    # 2. Match full target identifiers (e.g. zr-c200 vs zr-c110) before generic model prefixes.
     for t in ordered:
         tl = t.lower()
         if tl in low:
@@ -33,14 +42,10 @@ def _match_target(name: str, targets: list[str]) -> str | None:
             model, ver = tl.split('-', 1)
             if f'{model}-fenestra-{ver}' in low:
                 return t
-            if model == 'z63' and f'z6iii-fenestra-{ver}' in low:
-                return t
     for t in ordered:
         prefix = t.split('-', 1)[0].lower()
         if f'{prefix}-' in low:
             return t
-    if 'z6iii-' in low and 'z63-c201' in targets:
-        return 'z63-c201'
     return None
 
 
@@ -112,7 +117,7 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             inspected += 1
             ir = subprocess.run(
-                [sys.executable, '-B', 'fenestra.py', 'zplugin-inspect', str(zp), '--original', fws[target]],
+                [sys.executable, '-B', 'fenestra.py', 'zplugin-inspect', str(zp), '--target', target, '--original', fws[target]],
                 cwd=str(repo),
                 capture_output=True,
                 text=True,

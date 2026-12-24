@@ -298,13 +298,14 @@ def pack(elf: bytes, firmware: bytes, capabilities: int = 0, *, entry_abi: int =
 def main():
     from target_c110 import load_profile, require_module_target
     from platform_profiles import PROFILES
+    from profile_registry import default_target
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("elf", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--firmware-sha256", help="32-byte hex module target identity (defaults to selected --target or portable)")
     parser.add_argument("--capabilities", default="0")
     parser.add_argument('--entry-abi', choices=('legacy','services','native'), default='legacy')
-    parser.add_argument('--target', choices=tuple(PROFILES), default='zr-c110')
+    parser.add_argument('--target', choices=tuple(PROFILES), default=default_target())
     parser.add_argument('--portable', action='store_true', help='pack as portable EL0 service-ABI module')
     parser.add_argument('--native-stack-bytes', type=lambda x: int(x,0))
     parser.add_argument('--user-stack-bytes', type=lambda x: int(x,0))
@@ -334,7 +335,7 @@ def main():
                      period_ms=args.period_ms or 0, budget_ms=args.budget_ms or 0)
     except (OSError, ValueError, struct.error) as exc:
         parser.error(str(exc))
-    if not args.portable and args.target == 'zr-c110':
+    if not args.portable and PROFILES[args.target].get('require_legacy_c110_pin'):
         load_profile()
         require_module_target(value)
     args.output.write_bytes(value)

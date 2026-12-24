@@ -13,16 +13,15 @@ import struct
 import time
 import uuid
 
+from profile_registry import observation_specs
 from ptp_rtos import RtosDebug
 
-BASE = '606d6116dc8e1560fb1608743a18840e0f7ab2617d11bcf02af025405aca1542'
-PACKAGE = '43bf4f5f1278fa6b0a551ceb6fa4ee749dc74bbc8a5ef4fba19b30062184e546'
-POOL_START, POOL_END, STRIDE = 0x8af5d9c00, 0x8f025fc00, 0x8a3400
-SEGMENTS = [('sensor',0xa02b6f4c8,408),('gain',0xa057b2250,100),
-    ('request-kind',0xa03df3d8c,4),('pool',0xa02be8df8,32),('video',0xa03df2938,192),
-    ('manager',0xa03def068,64),('update-request',0xa057b0a20,128),
-    ('send-scratch',0xa057b0eec,18),('sensor-after',0xa02b6f4c8,408),
-    ('video-after',0xa03df2938,192)]
+_OBS_SPECS = observation_specs()
+_OBS_TARGET, _OBS_SPEC = next(iter(_OBS_SPECS.items()))
+BASE = _OBS_SPEC['base_sha256']
+PACKAGE = _OBS_SPEC['package_sha256']
+POOL_START, POOL_END, STRIDE = _OBS_SPEC['pool_start'], _OBS_SPEC['pool_end'], _OBS_SPEC['stride']
+SEGMENTS = list(_OBS_SPEC['segments'])
 PHASES = ('IDLE','ARMED','RUNNING','STOPPING','COMPLETE','EXPIRED','CANCELLED','FAULT')
 
 
@@ -125,7 +124,7 @@ class Observation:
         names=('normal_ram_read','video_pool_read','configuration_snapshot','offline_observation',
                'software_submit_trace','real_rec_events','frame_completion_and_lease','roi_sample')
         from platform_profiles import PROFILES as PLATFORM_PROFILES
-        ddr_min, ddr_max = PLATFORM_PROFILES['zr-c110'].get('ddr_range', (0xa00000000, 0xa40000000)) if is_zr_fixed else (None, None)
+        ddr_min, ddr_max = PLATFORM_PROFILES[_OBS_TARGET].get('ddr_range', (0xa00000000, 0xa40000000)) if is_zr_fixed else (None, None)
         base_sha = raw[64:96].hex()
         pkg_sha = raw[128:160].hex()
         self.description=dict(schema='FXOV/1',base_sha256=base_sha,package_base_sha256=pkg_sha,
