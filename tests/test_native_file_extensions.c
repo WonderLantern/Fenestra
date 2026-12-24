@@ -81,6 +81,8 @@ void fx_native_module_fault(FxPlatformOwner *o, FxResult r) {
     assert(0);
 }
 FxHookRegistry *fx_native_hooks(void) { return 0; }
+int fx_core_has_patch_ddr(void) { return 0; }
+FxResult fx_core_patch_ddr(uintptr_t a, uint32_t e, uint32_t n) { (void)a; (void)e; (void)n; return FX_CAPABILITY; }
 FxNativeMappingRegistry *fx_native_mappings(void) { return 0; }
 FxModuleBus *fx_native_module_bus(void) { return 0; }
 FxResult fx_native_hook_page(FxPlatformOwner *o, uint8_t *p, FxHookCell *c, uint32_t *retained) {

@@ -1,4 +1,5 @@
 #include "internal/native_display_internal.h"
+#include "fenestra_core_runtime.h"
 /* Shared Nikon native GUI/render service binding. No MMIO, physical address
  * arithmetic, emulator register layout or owned scanout buffer is used.
  * The base-object/list/paint ABI is derived from this firmware's own menu
@@ -27,8 +28,7 @@ FxNativeView fx_native_current_view(void) {
 }
 
 static FxSceneLayerRegistry *display_layer_registry(void) {
-    FxHookRegistry *hooks = fx_native_hooks();
-    return hooks ? &hooks->scene_layers : 0;
+    return fx_core_scene_layers();
 }
 
 uint32_t fx_native_display_capabilities(void) {

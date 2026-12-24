@@ -124,11 +124,13 @@ class R9FixesTests(unittest.TestCase):
 #include <string.h>
 
 static FxHookRegistry g_hooks;
+static FxSceneLayerRegistry g_scene_layers;
 static uint32_t g_caps = FX_SCENE_CAP_PAGE | FX_SCENE_CAP_GLOBAL | FX_SCENE_CAP_IMAGE | FX_SCENE_CAP_ALPHA;
 static uint8_t g_page_a[128];
 static void *my_alloc(uint32_t bytes, uint32_t align) { (void)align; return calloc(1u, bytes ? bytes : 1u); }
 static void my_free(void *p) { free(p); }
 FxHookRegistry *fx_native_hooks(void) { return &g_hooks; }
+FxSceneLayerRegistry *fx_core_scene_layers(void) { return &g_scene_layers; }
 void fx_native_module_fault(FxPlatformOwner *o, FxResult e) { (void)o; (void)e; }
 const FxNamedBinding *fx_platform_find(const FxPlatformOwner *o, const char *name) {
     if (!o || !o->platform || !name) return NULL;

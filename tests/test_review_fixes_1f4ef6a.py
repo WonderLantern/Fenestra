@@ -372,8 +372,8 @@ int main(void) {
 #include <string.h>
 #include "fenestra_native_display.h"
 #include "fenestra_hooks.h"
-static FxHookRegistry g_hooks;
-FxHookRegistry *fx_native_hooks(void) { return &g_hooks; }
+static FxSceneLayerRegistry g_scene_layers;
+FxSceneLayerRegistry *fx_core_scene_layers(void) { return &g_scene_layers; }
 FxResult fx_native_vg_create_path(void) { return FX_OK; }
 FxResult fx_platform_module_transfer(FxPlatformOwner *o, uint64_t a, void *p, uint32_t b, uint32_t w) {
     (void)o; (void)a; (void)p; (void)b; (void)w; return FX_OK;
@@ -404,8 +404,8 @@ int main(void) {
     int surf = 0;
     d1.attached = 1u; d1.global_overlay = 1u; d1.surface = &surf;
     d2.attached = 1u; d2.global_overlay = 1u; d2.surface = &surf;
-    g_hooks.scene_layers.global_attach_count = 2u;
-    g_hooks.scene_layers.global_surface = &surf;
+    g_scene_layers.global_attach_count = 2u;
+    g_scene_layers.global_surface = &surf;
     g_collect_layers[0] = &d1; g_collect_layers[1] = &d2; g_collect_count = 2u;
 
     /* remove failure must NOT call insert (no duplicate GUI object). */
@@ -419,8 +419,8 @@ int main(void) {
     assert(fx_native_display_sync_global_order(m_collect, NULL, NULL) == FX_IO);
     assert(g_remove_calls == 2u && g_insert_calls == 2u);
     assert(d1.attached == 0u && d2.attached == 0u);
-    assert(g_hooks.scene_layers.global_attach_count == 0u);
-    assert(g_hooks.scene_layers.global_surface == NULL);
+    assert(g_scene_layers.global_attach_count == 0u);
+    assert(g_scene_layers.global_surface == NULL);
     return 0;
 }
 '''

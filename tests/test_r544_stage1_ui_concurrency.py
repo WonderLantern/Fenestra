@@ -1140,6 +1140,8 @@ void fx_native_module_fault(FxPlatformOwner *o, FxResult r) { (void)o; (void)r; 
 
 static FxHookRegistry g_hook_registry;
 FxHookRegistry *fx_native_hooks(void) { return &g_hook_registry; }
+int fx_core_has_patch_ddr(void) { return 0; }
+FxResult fx_core_patch_ddr(uintptr_t a, uint32_t e, uint32_t n) { (void)a; (void)e; (void)n; return FX_CAPABILITY; }
 FxResult fx_native_hook_page(FxPlatformOwner *o, uint8_t *code, FxHookCell *cells, uint32_t *retained) {
     (void)o; (void)code; (void)cells;
     if (retained) *retained = 0u;

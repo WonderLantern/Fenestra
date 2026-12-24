@@ -389,7 +389,9 @@ static uint32_t g_cur_page_id = 10u;
 static void *my_alloc(uint32_t bytes, uint32_t align) { (void)align; return calloc(1u, bytes ? bytes : 1u); }
 static void my_free(void *p) { free(p); }
 
+static FxSceneLayerRegistry g_scene_layers;
 FxHookRegistry *fx_native_hooks(void) { return &g_hooks; }
+FxSceneLayerRegistry *fx_core_scene_layers(void) { return &g_scene_layers; }
 void fx_native_module_fault(FxPlatformOwner *o, FxResult e) { (void)o; (void)e; }
 const FxNamedBinding *fx_platform_find(const FxPlatformOwner *o, const char *name) {
     if (!o || !o->platform || !name) return NULL;
@@ -503,8 +505,8 @@ int main(void) {
     /* 2. Active per-page handle switching to global while layer registry is FULL releases budget->active. */
     FxNativeSceneState dummy_layers[FX_SCENE_MAX_LAYERS] = {0};
     fx_native_scene_layers_reset();
-    g_hooks.scene_layers.count = FX_SCENE_MAX_LAYERS;
-    for (uint32_t i = 0u; i < FX_SCENE_MAX_LAYERS; ++i) g_hooks.scene_layers.layers[i] = &dummy_layers[i];
+    g_scene_layers.count = FX_SCENE_MAX_LAYERS;
+    for (uint32_t i = 0u; i < FX_SCENE_MAX_LAYERS; ++i) g_scene_layers.layers[i] = &dummy_layers[i];
     assert(do_submit(&owner, &c2, FX_SCENE_GLOBAL_PAGE, clear_cmd, 1u, NULL, 0u) == FX_BUDGET);
     assert(atomic_load(&budget->active) == NULL);
     assert(atomic_load(&((FxNativeSceneState *)(uintptr_t)c2)->display.attached) == 0u);

@@ -42,7 +42,9 @@ M1_HARNESS = r"""
 #include <time.h>
 
 static FxHookRegistry g_hooks;
+static FxSceneLayerRegistry g_scene_layers;
 FxHookRegistry *fx_native_hooks(void) { return &g_hooks; }
+FxSceneLayerRegistry *fx_core_scene_layers(void) { return &g_scene_layers; }
 static int g_disp_global_ready = 1;
 static int g_disp_current = 1;
 static uint32_t g_disp_caps = FX_SCENE_CAP_GLOBAL | FX_SCENE_CAP_IMAGE;

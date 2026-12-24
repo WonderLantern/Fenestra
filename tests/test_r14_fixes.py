@@ -81,8 +81,8 @@ class R14FixesTests(unittest.TestCase):
 #include <stdio.h>
 #include <string.h>
 
-static FxHookRegistry g_hooks;
-FxHookRegistry *fx_native_hooks(void) { return &g_hooks; }
+static FxSceneLayerRegistry g_scene_layers;
+FxSceneLayerRegistry *fx_core_scene_layers(void) { return &g_scene_layers; }
 uint32_t fx_native_vg_create_path(uintptr_t a) { (void)a; return 1u; }
 FxResult fx_platform_module_transfer(FxPlatformOwner *o, uint64_t a, void *d, uint32_t n, uint32_t w) {
     (void)o; (void)a; (void)d; (void)n; (void)w; return FX_OK;
@@ -320,13 +320,13 @@ int main(void) {
     atomic_store(&g_cur_dev, 99u); /* view/target switched away */
     fx_native_display_detach(&d1);
     assert(atomic_load(&g_vis_writes) == 0u && atomic_load(&g_en_writes) == 0u);
-    assert(g_hooks.scene_layers.global_surface == NULL);
-    assert(g_hooks.scene_layers.global_pad != 0u);
+    assert(g_scene_layers.global_surface == NULL);
+    assert(g_scene_layers.global_pad != 0u);
     /* Return to shooting view with HW still stuck at 1/1 -> next attach MUST preserve 0/0! */
     atomic_store(&g_cur_dev, 1u);
     assert(fx_native_display_attach_global(&d1, &scene) == FX_OK);
     if (d1.original_visible != 0u || d1.target_was_enabled != 0u) return 43;
-    assert(g_hooks.scene_layers.global_pad == 0u);
+    assert(g_scene_layers.global_pad == 0u);
     fx_native_display_detach(&d1);
     if (atomic_load(&g_hw_vis) != 0u || atomic_load(&g_hw_en) != 0u) return 43;
 
@@ -336,8 +336,8 @@ int main(void) {
     atomic_store(&g_cur_dev, 99u);
     atomic_store(&g_insert_fail, 1u);
     assert(fx_native_display_sync_global_order(collect_fn, NULL, NULL) == FX_IO);
-    if (g_hooks.scene_layers.global_surface != NULL) return 99;
-    if (g_hooks.scene_layers.global_pad == 0u) return 44;
+    if (g_scene_layers.global_surface != NULL) return 99;
+    if (g_scene_layers.global_pad == 0u) return 44;
     atomic_store(&g_insert_fail, 0u);
     atomic_store(&g_cur_dev, 1u);
     assert(fx_native_display_attach_global(&d1, &scene) == FX_OK);

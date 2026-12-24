@@ -491,8 +491,8 @@ H05_HARNESS = r"""
 #include <stdio.h>
 #include <string.h>
 
-static FxHookRegistry g_hooks;
-FxHookRegistry *fx_native_hooks(void) { return &g_hooks; }
+static FxSceneLayerRegistry g_scene_layers;
+FxSceneLayerRegistry *fx_core_scene_layers(void) { return &g_scene_layers; }
 uint32_t fx_native_vg_create_path(uintptr_t a) { (void)a; return 0u; }
 FxResult fx_platform_module_transfer(FxPlatformOwner *o, uint64_t a, void *d, uint32_t n, uint32_t w) {
     (void)o; (void)a; (void)d; (void)n; (void)w; return FX_OK;
@@ -594,7 +594,7 @@ static void *detach_worker(void *arg) {
         pthread_mutex_lock(&g_gui_mu);
         if (g_obj_count == 0u) { g_obj_list[g_obj_count++] = g_layers[0]->object; }
         g_layers[0]->attached = 1u;
-        g_hooks.scene_layers.global_attach_count = 2u;
+        g_scene_layers.global_attach_count = 2u;
         pthread_mutex_unlock(&g_gui_mu);
         fx_native_display_detach(g_layers[0]);
     }
@@ -610,8 +610,8 @@ int main(void) {
     memcpy(g_surf + 0x108u, d1.target, sizeof(d1.target));
     g_layers[0] = &d1; g_layers[1] = &d2;
     g_obj_list[0] = d1.object; g_obj_list[1] = d2.object; g_obj_count = 2u;
-    g_hooks.scene_layers.global_attach_count = 2u;
-    g_hooks.scene_layers.global_surface = g_surf;
+    g_scene_layers.global_attach_count = 2u;
+    g_scene_layers.global_surface = g_surf;
 
     /* 1. Concurrent sync_global_order() vs detach() mutating non-atomic g_obj_list! */
     pthread_t th1, th2, th3;
@@ -627,42 +627,42 @@ int main(void) {
      *    and restores visibility / calls draw_body STRICTLY AFTER remove! */
     g_ev_seq = g_bind_seq = g_remove_seq = g_clear_seq = g_vis_seq = g_draw_seq = 0u;
     d1.attached = 1u; d2.attached = 0u; d1.gate = &g_gate;
-    g_hooks.scene_layers.global_attach_count = 1u;
-    g_hooks.scene_layers.global_surface = g_surf;
+    g_scene_layers.global_attach_count = 1u;
+    g_scene_layers.global_surface = g_surf;
     atomic_store(&g_fake_cur_dev, 1u);
     atomic_store(&g_remove_stuck, 1u);
     fx_native_display_detach(&d1);
     /* Failed removal must keep d1.attached==1 AND global_surface intact (no state tear!). */
-    assert(d1.attached == 1u && g_hooks.scene_layers.global_surface == g_surf);
+    assert(d1.attached == 1u && g_scene_layers.global_surface == g_surf);
     assert(g_vis_seq == 0u && g_draw_seq == 0u);
     atomic_store(&g_remove_stuck, 0u);
     g_ev_seq = g_bind_seq = g_remove_seq = g_clear_seq = g_vis_seq = g_draw_seq = 0u;
     fx_native_display_detach(&d1);
     assert(g_bind_seq > 0u && g_clear_seq > g_bind_seq && g_remove_seq > g_clear_seq &&
            g_vis_seq > g_remove_seq && g_draw_seq > g_vis_seq);
-    assert(d1.attached == 0u && g_hooks.scene_layers.global_surface == NULL);
+    assert(d1.attached == 0u && g_scene_layers.global_surface == NULL);
 
     /* 3. HIGH-5: !owns_target detach still skips target clear cleanly and clears global_surface. */
     g_clear_seq = 0u; g_bind_seq = 0u;
     d1.attached = 1u;
-    g_hooks.scene_layers.global_attach_count = 1u;
-    g_hooks.scene_layers.global_surface = g_surf;
+    g_scene_layers.global_attach_count = 1u;
+    g_scene_layers.global_surface = g_surf;
     atomic_store(&g_fake_cur_dev, 99u);
     fx_native_display_detach(&d1);
     assert(g_bind_seq == 0u && g_clear_seq == 0u);
-    assert(g_hooks.scene_layers.global_surface == NULL);
+    assert(g_scene_layers.global_surface == NULL);
 
     /* 4. Last-layer insert failure tears down shared target AND calls restore_visible. */
     atomic_store(&g_fake_cur_dev, 1u);
     d1.attached = 1u; d2.attached = 1u;
-    g_hooks.scene_layers.global_attach_count = 2u;
-    g_hooks.scene_layers.global_surface = g_surf;
+    g_scene_layers.global_attach_count = 2u;
+    g_scene_layers.global_surface = g_surf;
     atomic_store(&g_vis_calls, 0u);
     atomic_store(&g_insert_fail, 1u);
     assert(fx_native_display_sync_global_order(collect_fn, NULL, NULL) == FX_IO);
     assert(d1.attached == 0u && d2.attached == 0u);
-    assert(g_hooks.scene_layers.global_attach_count == 0u);
-    assert(g_hooks.scene_layers.global_surface == NULL);
+    assert(g_scene_layers.global_attach_count == 0u);
+    assert(g_scene_layers.global_surface == NULL);
     assert(atomic_load(&g_vis_calls) == 1u);
     printf("H05_OK\n");
     return 0;

@@ -490,9 +490,9 @@ int main(void) {
 #include "fenestra_platform_native.h"
 #include "fenestra_native_ui.h"
 
-static FxHookRegistry g_hooks;
-static FxHookRegistry *g_hooks_ptr = &g_hooks;
-FxHookRegistry *fx_native_hooks(void) { return g_hooks_ptr; }
+static FxSceneLayerRegistry g_scene_layers;
+static FxSceneLayerRegistry *g_scene_layers_ptr = &g_scene_layers;
+FxSceneLayerRegistry *fx_core_scene_layers(void) { return g_scene_layers_ptr; }
 FxResult fx_native_vg_create_path(void) { return FX_OK; }
 FxResult fx_platform_module_transfer(FxPlatformOwner *o, uint64_t a, void *p, uint32_t b, uint32_t w) {
     (void)o; (void)a; (void)p; (void)b; (void)w; return FX_OK;
@@ -627,7 +627,7 @@ int main(void) {
     d1.image_cache.entries[0].valid = 1u; d1.image_cache.entries[0].handle = 22u;
     g_pair[0] = &d0; g_pair[1] = &d1;
 
-    g_hooks_ptr = NULL;
+    g_scene_layers_ptr = NULL;
     g_insert_calls = 0; g_insert_mask = 0x01u; /* d0 succeeds, d1 fails */
     assert(fx_native_display_sync_global_order(collect_pair, on_evict_count, NULL) == FX_IO);
     assert(g_collect_saw_locked == 1 && g_gui_locked == 0 && g_evicted == 1);
@@ -635,13 +635,13 @@ int main(void) {
     assert(g_vis_calls == 0 && g_en_calls == 0 && g_clear_calls == 0);
 
     /* 2. Last-layer insert failure when owns_global_target() == 0 skips restore. */
-    g_hooks_ptr = &g_hooks;
-    memset(&g_hooks, 0, sizeof(g_hooks));
+    g_scene_layers_ptr = &g_scene_layers;
+    memset(&g_scene_layers, 0, sizeof(g_scene_layers));
     d0.attached = 1u; d1.attached = 0u;
-    g_hooks.scene_layers.global_attach_count = 1u;
-    g_hooks.scene_layers.global_surface = g_surf;
-    g_hooks.scene_layers.global_orig_visible = 7u;
-    g_hooks.scene_layers.global_orig_target_enabled = 3u;
+    g_scene_layers.global_attach_count = 1u;
+    g_scene_layers.global_surface = g_surf;
+    g_scene_layers.global_orig_visible = 7u;
+    g_scene_layers.global_orig_target_enabled = 3u;
     g_cur_dev = 999u; /* mismatch -> owns_global_target == 0 */
     g_insert_calls = 0; g_insert_mask = 0u;
     assert(fx_native_display_sync_global_order(collect_pair, NULL, NULL) == FX_IO);
@@ -651,8 +651,8 @@ int main(void) {
     g_cur_dev = 10u;
     d0.attached = 1u; d0.width = 640u; d0.height = 480u;
     d0.image_cache.entries[0].valid = 1u; d0.image_cache.entries[0].handle = 33u;
-    g_hooks.scene_layers.global_attach_count = 1u;
-    g_hooks.scene_layers.global_surface = g_surf;
+    g_scene_layers.global_attach_count = 1u;
+    g_scene_layers.global_surface = g_surf;
     g_insert_calls = 0; g_insert_mask = 0u; g_destroy_calls = 0;
     assert(fx_native_display_sync_global_order(collect_pair, NULL, NULL) == FX_IO);
     assert(g_destroy_calls == 1 && g_clear_calls == 1 && g_bind_before_clear == 1 && g_draw_body_calls == 1);
@@ -668,16 +668,16 @@ int main(void) {
     assert(fx_native_scene_resource(NULL, FX_RESOURCE_ATTACH, NULL, &owner, 2u, &c1, NULL, NULL) == FX_OK);
     FxNativeSceneState *s0 = (FxNativeSceneState *)(uintptr_t)c0;
     FxNativeSceneState *s1 = (FxNativeSceneState *)(uintptr_t)c1;
-    memset(&g_hooks, 0, sizeof(g_hooks));
+    memset(&g_scene_layers, 0, sizeof(g_scene_layers));
     s0->z_order = 10u; s1->z_order = 20u;
     s0->reg_seq = 1u; s1->reg_seq = 2u;
     s0->layer_slot = 1u; s1->layer_slot = 2u;
-    g_hooks.scene_layers.slot_mask = 3u;
-    g_hooks.scene_layers.count = 2u;
-    g_hooks.scene_layers.layers[0] = s0;
-    g_hooks.scene_layers.layers[1] = s1;
-    g_hooks.scene_layers.global_attach_count = 2u;
-    g_hooks.scene_layers.global_surface = g_surf;
+    g_scene_layers.slot_mask = 3u;
+    g_scene_layers.count = 2u;
+    g_scene_layers.layers[0] = s0;
+    g_scene_layers.layers[1] = s1;
+    g_scene_layers.global_attach_count = 2u;
+    g_scene_layers.global_surface = g_surf;
     atomic_store(&s0->gate, 1u); atomic_store(&s1->gate, 1u);
     s0->display.attached = 1u; s0->display.global_overlay = 1u; s0->display.surface = g_surf;
     s1->display.attached = 1u; s1->display.global_overlay = 1u; s1->display.surface = g_surf;
@@ -690,8 +690,8 @@ int main(void) {
     FxServiceReply a = {0};
     assert(fx_native_scene_resource(NULL, FX_RESOURCE_CALL, NULL, &owner, 1u, &c0, &q, &a) == FX_IO);
     assert(s0->z_order == 10u); /* rolled back */
-    assert(g_hooks.scene_layers.count == 1u && g_hooks.scene_layers.layers[0] == s1);
-    assert(g_hooks.scene_layers.slot_mask == 2u);
+    assert(g_scene_layers.count == 1u && g_scene_layers.layers[0] == s1);
+    assert(g_scene_layers.slot_mask == 2u);
     assert((atomic_load(&s0->gate) & 1u) == 0u);
     assert(atomic_load(&s1->display.preserve_backdrop) == 0u);
     assert(s1->display.attached == 1u);
@@ -700,13 +700,13 @@ int main(void) {
     uint64_t c2 = 0u;
     assert(fx_native_scene_resource(NULL, FX_RESOURCE_ATTACH, NULL, &owner, 3u, &c2, NULL, NULL) == FX_OK);
     FxNativeSceneState *s2 = (FxNativeSceneState *)(uintptr_t)c2;
-    memset(&g_hooks, 0, sizeof(g_hooks));
+    memset(&g_scene_layers, 0, sizeof(g_scene_layers));
     s0->z_order = 10u; s1->z_order = 20u; s2->z_order = 30u;
     s0->reg_seq = 1u; s1->reg_seq = 2u; s2->reg_seq = 3u;
     s0->layer_slot = 1u; s1->layer_slot = 2u; s2->layer_slot = 3u;
-    g_hooks.scene_layers.slot_mask = 7u; g_hooks.scene_layers.count = 3u;
-    g_hooks.scene_layers.layers[0] = s0; g_hooks.scene_layers.layers[1] = s1; g_hooks.scene_layers.layers[2] = s2;
-    g_hooks.scene_layers.global_attach_count = 3u; g_hooks.scene_layers.global_surface = g_surf;
+    g_scene_layers.slot_mask = 7u; g_scene_layers.count = 3u;
+    g_scene_layers.layers[0] = s0; g_scene_layers.layers[1] = s1; g_scene_layers.layers[2] = s2;
+    g_scene_layers.global_attach_count = 3u; g_scene_layers.global_surface = g_surf;
     atomic_store(&s0->gate, 1u); atomic_store(&s1->gate, 1u); atomic_store(&s2->gate, 0u); /* even gate test! */
     s0->display.attached = 1u; s0->display.global_overlay = 1u; s0->display.surface = g_surf;
     s1->display.attached = 1u; s1->display.global_overlay = 1u; s1->display.surface = g_surf;
@@ -716,7 +716,7 @@ int main(void) {
     q.arg[2] = FX_SCENE_SET_ZORDER; q.arg[3] = 25u;
     assert(fx_native_scene_resource(NULL, FX_RESOURCE_CALL, NULL, &owner, 1u, &c0, &q, &a) == FX_IO);
     assert(s0->z_order == 10u);
-    assert(g_hooks.scene_layers.count == 2u && g_hooks.scene_layers.layers[0] == s0 && g_hooks.scene_layers.layers[1] == s1);
+    assert(g_scene_layers.count == 2u && g_scene_layers.layers[0] == s0 && g_scene_layers.layers[1] == s1);
     assert(atomic_load(&s0->display.preserve_backdrop) == 0u && atomic_load(&s1->display.preserve_backdrop) == 1u);
     /* Verify final GUI insert order matches rolled-back [s0, s1]! */
     assert(g_inserted_n == 4 && g_inserted_objs[2] == s0->display.object && g_inserted_objs[3] == s1->display.object);

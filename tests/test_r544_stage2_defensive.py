@@ -64,6 +64,7 @@ static int g_remove_fails = 0;
 static void *g_attached_obj = NULL;
 
 FxHookRegistry *fx_native_hooks(void) { return NULL; }
+FxSceneLayerRegistry *fx_core_scene_layers(void) { return NULL; }
 uint32_t fx_native_vg_create_path(uintptr_t fn) { (void)fn; return 0u; }
 FxResult fx_platform_module_transfer(FxPlatformOwner *o, uint64_t a, void *b, uint32_t c, uint32_t d) {
     (void)o; (void)a; (void)b; (void)c; (void)d; return FX_CAPABILITY;

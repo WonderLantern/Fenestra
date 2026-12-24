@@ -1,4 +1,5 @@
 #include "internal/hook_vm.h"
+#include "fenestra_core_runtime.h"
 #include "fenestra_platform_native.h"
 #include "fenestra_memory.h"
 typedef uint64_t (*Native)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t);
@@ -189,7 +190,7 @@ static FxResult install(Hook *s) {
         targets[i]=fn->address;
     }
     if(s->code_patch) {
-        if(!s->registry->patch_ddr){drop_policy(s);return FX_CAPABILITY;}
+        if(!fx_core_has_patch_ddr()){drop_policy(s);return FX_CAPABILITY;}
         const FxNamedBinding *fn=fx_platform_open_binding(s->owner,s->code_req.function_binding);
         if(!fn){drop_policy(s);return FX_STALE;}
         if(fn->kind!=FX_BIND_FUNCTION || (s->code_req.target_offset&3u)){drop_policy(s);return FX_BOUNDS;}
@@ -199,7 +200,7 @@ static FxResult install(Hook *s) {
         uint32_t branch_insn=0x14000000u|((uint32_t)(diff>>2)&0x03ffffffu);
         s->original=u->expected;
         atomic_store_explicit(&s->accept,1u,memory_order_release);
-        FxResult pr=s->registry->patch_ddr(s->registry->patch_context,target_addr,s->code_req.expected_insn,branch_insn);
+        FxResult pr=fx_core_patch_ddr(target_addr,s->code_req.expected_insn,branch_insn);
         if(pr!=FX_OK){atomic_store(&s->accept,0u);drop_policy(s);return pr;}
         s->code_addr=target_addr;s->code_orig=s->code_req.expected_insn;s->code_patched=branch_insn;
     } else {
@@ -251,8 +252,8 @@ static FxResult hook_detach(Hook *s,FxHookCell *cell,uint64_t *cookie) {
     close_gate(s);
     if(s->installed) {
         if(s->code_patch) {
-            if(!s->registry->patch_ddr)return FX_CAPABILITY;
-            FxResult pr=s->registry->patch_ddr(s->registry->patch_context,s->code_addr,s->code_patched,s->code_orig);
+            if(!fx_core_has_patch_ddr())return FX_CAPABILITY;
+            FxResult pr=fx_core_patch_ddr(s->code_addr,s->code_patched,s->code_orig);
             if(pr!=FX_OK)return FX_BUSY;
         } else {
             uintptr_t expected=s->entry;
@@ -270,7 +271,7 @@ static FxResult hook_detach(Hook *s,FxHookCell *cell,uint64_t *cookie) {
 static FxResult hook_query_call(FxHookRegistry *registry,Hook *s,const FxServiceRequest *q,FxServiceReply *a) {
     if(q->bytes || q->arg[3])return FX_ARGUMENT;
     if(q->arg[2]==FX_INTERCEPT_QUERY) {
-        uint32_t ops=0xffu|(registry->patch_ddr?(1u<<FX_INTERCEPT_CODE_PATCH):0u);
+        uint32_t ops=0xffu|(fx_core_has_patch_ddr()?(1u<<FX_INTERCEPT_CODE_PATCH):0u);
         FxHookInfo info={1u,sizeof(info),ops,FX_HOOK_VM_FUEL};memcpy(a->data,&info,sizeof(info));a->bytes=sizeof(info);
         a->value[0]=1u;a->value[1]=sizeof(FxHookProgram);a->value[2]=sizeof(FxHookProgramV1);a->value[3]=FX_HOOK_STEPS;return FX_OK;
     }
@@ -302,14 +303,14 @@ static FxResult hook_query_call(FxHookRegistry *registry,Hook *s,const FxService
     }
     a->value[0]=s->installed;a->value[1]=atomic_load(s->gate)&CALLS;a->value[2]=atomic_load(&s->fault);a->value[3]=atomic_load(&s->accept);return FX_OK;
 }
-static FxResult hook_mutate_call(FxHookRegistry *registry,Hook *s,const FxServiceRequest *q,FxServiceReply *a) {
+static FxResult hook_mutate_call(Hook *s,const FxServiceRequest *q,FxServiceReply *a) {
     if(s->pinned || atomic_load(&s->fault))return FX_STATE;
     if(q->arg[2]==FX_INTERCEPT_FAILURE_RETURN) {
         if(q->bytes!=sizeof(s->failure_result) || q->arg[3])return FX_ARGUMENT;
         memcpy(&s->failure_result,q->data,sizeof(s->failure_result));return FX_OK;
     }
     if(q->arg[2]==FX_INTERCEPT_CODE_PATCH) {
-        if(!registry->patch_ddr)return FX_CAPABILITY;
+        if(!fx_core_has_patch_ddr())return FX_CAPABILITY;
         if(q->bytes!=sizeof(FxHookCodePatch) || q->arg[3])return FX_ARGUMENT;
         FxHookCodePatch cp;memcpy(&cp,q->data,sizeof(cp));
         if(!cp.function_binding || cp.reserved || (cp.target_offset&3u))return FX_ARGUMENT;
@@ -350,5 +351,5 @@ FxResult fx_hook_resource(void *context,uint32_t op,const FxNamedBinding *bindin
     if(q->arg[2]==FX_INTERCEPT_QUERY || q->arg[2]==FX_INTERCEPT_RESOURCES ||
        q->arg[2]==FX_INTERCEPT_CAPACITY || q->arg[2]==FX_INTERCEPT_STATUS)
         return hook_query_call(registry,s,q,a);
-    return hook_mutate_call(registry,s,q,a);
+    return hook_mutate_call(s,q,a);
 }

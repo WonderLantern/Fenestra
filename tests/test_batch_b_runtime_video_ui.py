@@ -598,7 +598,6 @@ int main(void) {
 
     /* Controlled DDR code patch via FX_INTERCEPT_CODE_PATCH + QUERY + COMMIT + DETACH */
     FxHookRegistry *hreg = (FxHookRegistry *)calloc(1u, sizeof(*hreg));
-    hreg->patch_ddr = mock_patch_ddr;
     g_hreg = hreg;
     /* Open camera.test.op binding on owner so fx_platform_open_binding succeeds */
     memset(&req, 0, sizeof(req)); memset(&rep, 0, sizeof(rep));
@@ -812,6 +811,10 @@ FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) { (void)o; return 0;
 int fx_service_name(const char *s, uint32_t cap, int allow_empty) { (void)allow_empty; return s && cap && s[0] != 0; }
 void fx_native_module_fault(FxPlatformOwner *o, FxResult r) { (void)o; (void)r; }
 FxHookRegistry *fx_native_hooks(void) { return g_hreg; }
+int fx_core_has_patch_ddr(void) { return g_hreg != 0; }
+FxResult fx_core_patch_ddr(uintptr_t addr, uint32_t expected, uint32_t insn) {
+    return g_hreg ? mock_patch_ddr(0, addr, expected, insn) : FX_CAPABILITY;
+}
 ''',
         )
 
@@ -1269,7 +1272,9 @@ int main(void) {
             code + r'''
 FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) { (void)o; return 0; }
 static FxHookRegistry g_scene_hooks;
+static FxSceneLayerRegistry g_scene_layers;
 FxHookRegistry *fx_native_hooks(void) { return &g_scene_hooks; }
+FxSceneLayerRegistry *fx_core_scene_layers(void) { return &g_scene_layers; }
 ''',
         )
 

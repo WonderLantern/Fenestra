@@ -6,6 +6,7 @@
 #include "fenestra_native_menu.h"
 #include "fenestra_module_manager.h"
 #include "fenestra_hooks.h"
+#include "fenestra_core_runtime.h"
 #include "fenestra_memory.h"
 
 #include <stddef.h>
@@ -61,8 +62,7 @@ static void release_storage(FxNativeSceneState *s,void *p,uint32_t bytes,uint32_
     fx_allocation_observe(observer,bytes,retained?FX_ALLOC_FREE_PUBLISHED:FX_ALLOC_FREE_PENDING);
 }
 static FxSceneLayerRegistry *layer_registry(void) {
-    FxHookRegistry *hooks = fx_native_hooks();
-    return hooks ? &hooks->scene_layers : 0;
+    return fx_core_scene_layers();
 }
 static void layer_lock(FxSceneLayerRegistry *r) {
     uint32_t z = 0u;

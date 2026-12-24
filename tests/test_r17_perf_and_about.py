@@ -539,6 +539,7 @@ const FxNativeDisplayProfile fx_native_display_profile = {
     .vgDrawImage = (uintptr_t)m_vg_draw_img,
 };
 FxHookRegistry *fx_native_hooks(void) { return NULL; }
+FxSceneLayerRegistry *fx_core_scene_layers(void) { return NULL; }
 FxResult fx_platform_module_transfer(FxPlatformOwner *o, uint64_t remote, void *local, uint32_t bytes, uint32_t write) {
     (void)o;(void)remote;(void)local;(void)bytes;(void)write; return FX_CAPABILITY;
 }
