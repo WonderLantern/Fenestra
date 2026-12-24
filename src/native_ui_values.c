@@ -1,4 +1,5 @@
 #include "internal/native_ui_internal.h"
+#include "internal/platform_ui_internal.h"
 
 /* Text was bounded/validated at publication. Decode UTF-8 into owned native
  * UTF-16 storage; never pass module pointers to Nikon's GUI. */
@@ -164,7 +165,8 @@ FxResult fx_native_ui_picker_snapshot(FxNativeUi *u, FxNativePickerView *out) {
         }
         atomic_fetch_sub(&u->picker_readers[bank], 1u);
     }
-    atomic_fetch_add(&u->owner->dropped_inputs, 1u);
+    FxOwnerUi *oui = fxi_owner_ui(u->owner);
+    if (oui) atomic_fetch_add(&oui->dropped_inputs, 1u);
     return FX_BUSY;
 }
 

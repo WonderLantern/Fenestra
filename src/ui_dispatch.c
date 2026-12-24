@@ -1,35 +1,41 @@
 #include "fenestra_native_ui_dispatch.h"
+#include "internal/platform_ui_internal.h"
 _Static_assert(FX_NATIVE_UI_PAGES<=256u,"two retained page-route links cover one native view");
 
 FxResult fx_ui_dispatch_register(FxNativeUiDispatch *d,FxPlatformOwner *owner) {
-    if(!d || !owner || !owner->owner)return FX_ARGUMENT;
-    uintptr_t domain=(uintptr_t)d,current=atomic_load_explicit(&owner->ui_dispatch_domain,memory_order_acquire);
+    FxOwnerUi *oui=fxi_owner_ui(owner);
+    if(!d || !owner || !owner->owner || !oui)return FX_ARGUMENT;
+    uintptr_t domain=(uintptr_t)d,current=atomic_load_explicit(&oui->ui_dispatch_domain,memory_order_acquire);
     if(current==domain)return FX_OK;
     if(current)return current==(domain|1u)?FX_BUSY:FX_STALE;
-    if(!atomic_compare_exchange_strong_explicit(&owner->ui_dispatch_domain,&current,domain|1u,
+    if(!atomic_compare_exchange_strong_explicit(&oui->ui_dispatch_domain,&current,domain|1u,
             memory_order_acq_rel,memory_order_acquire))return FX_BUSY;
     uintptr_t head=atomic_load_explicit(&d->owners,memory_order_acquire);
     for(;;) {
-        for(FxPlatformOwner *p=(void *)head;p;p=(void *)p->ui_dispatch_registered_next)
+        for(FxPlatformOwner *p=(void *)head;p;p=(void *)fxi_owner_ui(p)->ui_dispatch_registered_next)
             if(p->owner==owner->owner && p->generation==owner->generation) {
-                atomic_store_explicit(&owner->ui_dispatch_domain,0u,memory_order_release);return FX_STALE;
+                atomic_store_explicit(&oui->ui_dispatch_domain,0u,memory_order_release);return FX_STALE;
             }
-        owner->ui_dispatch_registered_next=head;
+        oui->ui_dispatch_registered_next=head;
         if(atomic_compare_exchange_weak_explicit(&d->owners,&head,(uintptr_t)owner,
                 memory_order_acq_rel,memory_order_acquire))break;
     }
-    atomic_store_explicit(&owner->ui_dispatch_domain,domain,memory_order_release);return FX_OK;
+    atomic_store_explicit(&oui->ui_dispatch_domain,domain,memory_order_release);return FX_OK;
 }
 
 uint32_t fx_ui_dispatch_span_links(uint32_t first,uint32_t count) {
     if(!first || first>65535u || !count || count>65536u-first)return 0u;
     return ((first+count-1u)>>8)-(first>>8)+1u;
 }
+static int owner_in_domain(const FxPlatformOwner *owner,uintptr_t domain) {
+    FxOwnerUi *oui=fxi_owner_ui(owner);
+    return oui && atomic_load_explicit(&oui->ui_dispatch_domain,memory_order_acquire)==domain;
+}
 static FxResult bind_span(FxNativeUiDispatch *d,FxNativeUi *u,FxUiPageSpan *span,FxUiPageRoute *links,
                          uint32_t capacity,uint32_t first,uint32_t count,uint32_t logical,uint32_t primary) {
     uint32_t needed=fx_ui_dispatch_span_links(first,count);
     if(!d || !u || !u->owner || !span || !links || !needed || capacity<needed || logical>UINT32_MAX-(count-1u))return FX_ARGUMENT;
-    if(atomic_load_explicit(&u->owner->ui_dispatch_domain,memory_order_acquire)!=(uintptr_t)d)return FX_STATE;
+    if(!owner_in_domain(u->owner,(uintptr_t)d))return FX_STATE;
     uintptr_t domain=atomic_load_explicit(&span->domain,memory_order_acquire);
     if(domain)return domain==(uintptr_t)d && span->ui==u && span->first==first && span->count==count && span->logical==logical?FX_OK:FX_STALE;
     uintptr_t view_domain=atomic_load_explicit(&u->route_domain,memory_order_acquire);
@@ -104,18 +110,20 @@ FxNativeUi *fx_ui_dispatch_find_page(const FxNativeUiDispatch *d,uint32_t page) 
 }
 
 static void enqueue(FxNativeUiDispatch *d,FxPlatformOwner *owner) {
-    if(atomic_exchange_explicit(&owner->ui_dispatch_queued,1u,memory_order_acq_rel))return;
+    FxOwnerUi *oui=fxi_owner_ui(owner);
+    if(!oui || atomic_exchange_explicit(&oui->ui_dispatch_queued,1u,memory_order_acq_rel))return;
     /* Count before publication: the consumer cannot decrement an uncounted
      * node. Count with no ready head temporarily means a producer in flight. */
     atomic_fetch_add_explicit(&d->pending,1u,memory_order_relaxed);
     uintptr_t head=atomic_load_explicit(&d->ready,memory_order_acquire);
-    do {owner->ui_dispatch_ready_next=head;}
+    do {oui->ui_dispatch_ready_next=head;}
     while(!atomic_compare_exchange_weak_explicit(&d->ready,&head,(uintptr_t)owner,
                 memory_order_acq_rel,memory_order_acquire));
 }
 FxResult fx_ui_dispatch_request(FxNativeUiDispatch *d,FxPlatformOwner *owner) {
-    if(!d || !owner || !owner->owner)return FX_ARGUMENT;
-    if(atomic_load_explicit(&owner->ui_dispatch_domain,memory_order_acquire)!=(uintptr_t)d)return FX_STATE;
+    FxOwnerUi *oui=fxi_owner_ui(owner);
+    if(!d || !owner || !owner->owner || !oui)return FX_ARGUMENT;
+    if(atomic_load_explicit(&oui->ui_dispatch_domain,memory_order_acquire)!=(uintptr_t)d)return FX_STATE;
     enqueue(d,owner);atomic_fetch_add_explicit(&d->submitted,1u,memory_order_relaxed);return FX_OK;
 }
 void fx_ui_dispatch_capture(FxNativeUiDispatch *d,uintptr_t task) {
@@ -131,8 +139,10 @@ FxResult fx_ui_dispatch_poll(FxNativeUiDispatch *d,uintptr_t task,int visible,Fx
      * Take next BEFORE clearing queued: producers can then immediately reuse
      * this owner's ready_next while the current flush is in progress. */
     for(uint32_t i=0;i<FX_UI_DISPATCH_BATCH && d->backlog;++i) {
-        FxPlatformOwner *owner=(void *)d->backlog;d->backlog=owner->ui_dispatch_ready_next;
-        (void)atomic_exchange_explicit(&owner->ui_dispatch_queued,0u,memory_order_acq_rel);
+        FxPlatformOwner *owner=(void *)d->backlog;
+        FxOwnerUi *oui=fxi_owner_ui(owner);
+        d->backlog=oui->ui_dispatch_ready_next;
+        (void)atomic_exchange_explicit(&oui->ui_dispatch_queued,0u,memory_order_acq_rel);
         atomic_fetch_sub_explicit(&d->pending,1u,memory_order_relaxed);
         atomic_store(&d->last_task,task);FxResult r=flush(owner);
         if(r!=FX_OK && r!=FX_EMPTY){enqueue(d,owner);result=r;}

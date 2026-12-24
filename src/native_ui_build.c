@@ -1,4 +1,5 @@
 #include "internal/native_ui_internal.h"
+#include "internal/platform_ui_internal.h"
 
 static int build_picker_entries(FxNativeUi *u, const FxNativeDialogStyle *dialog,
                                 FxNativeEntry entries[FX_NATIVE_ROWS], uint32_t *count_out, uint32_t *title_out) {
@@ -228,7 +229,8 @@ static int resolve_page_chain(FxNativeUi *u, uint32_t slot, uint8_t chain[FX_NAT
 FxNativePage *fx_native_ui_view_page(FxNativeUi *u, uint32_t page) {
     uint32_t slot = fx_native_ui_slot(u, page);
     if (!u || !u->owner || slot >= FX_NATIVE_UI_PAGES) return 0;
-    if (slot == FX_NATIVE_UI_PAGES - 1u && atomic_load_explicit(&u->owner->ui_cancel_state, memory_order_acquire))
+    FxOwnerUi *oui = fxi_owner_ui(u->owner);
+    if (slot == FX_NATIVE_UI_PAGES - 1u && oui && atomic_load_explicit(&oui->ui_cancel_state, memory_order_acquire))
         return 0;
     if (slot == FX_NATIVE_UI_PAGES - 1u && fx_native_ui_editor_current(u)) return &u->editor->native.page;
     FxNativeMenu *cached = u->pages[slot];

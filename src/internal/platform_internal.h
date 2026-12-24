@@ -2,6 +2,7 @@
 #define FENESTRA_INTERNAL_PLATFORM_H
 #include "fenestra_memory.h"
 #include "fenestra_platform.h"
+#include "platform_ui_internal.h"
 
 /* Internal extended UTF-8 / 32-option storage layout (private to Core). */
 struct FxUiControlExt {

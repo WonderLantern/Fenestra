@@ -1,4 +1,5 @@
 #include "internal/native_ui_internal.h"
+#include "internal/platform_ui_internal.h"
 
 void fx_native_ui_account_retained(FxNativeUi *u) {
     if (!u) return;
@@ -15,7 +16,7 @@ void fx_native_ui_account_retained(FxNativeUi *u) {
  * identity. No firmware runtime path consumes this observation table. */
 const uint32_t fx_native_ui_topology_metadata[10] = {0x46585554u, 2u,
     offsetof(FxNativeUi, page_base), offsetof(FxNativeUi, row_base), offsetof(FxNativeUi, order),
-    offsetof(FxNativeUi, layout_revisions), offsetof(FxPlatformOwner, ui_order),
+    offsetof(FxNativeUi, layout_revisions), offsetof(FxOwnerUi, ui_order),
     offsetof(FxNativeUi, actions), offsetof(FxNativeUi, profile) + offsetof(FxNativeMenuProfile, select_events),
     FX_UI_CONTROLS};
 
@@ -33,8 +34,10 @@ FxResult fx_native_ui_presented(FxNativeUi *u, uint32_t revision) {
     if (u->picker_staged && u->picker_staged_revision != revision) return FX_STALE;
     fxi_native_ui_picker_publish(u);
     atomic_store_explicit(&u->presented_revision, revision, memory_order_release);
-    uint64_t focus = atomic_load_explicit(&u->owner->ui_focus, memory_order_acquire);
-    atomic_store_explicit(&u->owner->ui_submission, ((uint64_t)revision << 32) | (focus >> 33), memory_order_release);
+    FxOwnerUi *oui = fxi_owner_ui(u->owner);
+    if (!oui) return FX_STATE;
+    uint64_t focus = atomic_load_explicit(&oui->ui_focus, memory_order_acquire);
+    atomic_store_explicit(&oui->ui_submission, ((uint64_t)revision << 32) | (focus >> 33), memory_order_release);
     if (u->projection_pending == 2u && !u->pinned[FX_NATIVE_UI_PAGES - 1u]) {
         u->projection_pending = 0u;
         u->return_focus = 0u;
@@ -143,8 +146,9 @@ FxResult fx_native_ui_action(FxNativeUi *u, uint32_t slot) {
     /* Selecting a row does not prove the target page opened. Its original
      * native open callback publishes focus, even when this queue is full. */
     if (c->kind != FX_UI_PAGE) {
+        FxOwnerUi *oui = fxi_owner_ui(u->owner);
         if (u->pinned[FX_NATIVE_UI_PAGES - 1u] ||
-            atomic_load_explicit(&u->owner->ui_cancel_state, memory_order_acquire))
+            (oui && atomic_load_explicit(&oui->ui_cancel_state, memory_order_acquire)))
             return FX_BUSY;
         if (u->source) {
             /* A fresh forward session cannot reuse another control's native
@@ -266,7 +270,8 @@ FxResult fx_native_ui_open(FxNativeUi *u, uint32_t page) {
     if (!u || !u->owner || i >= FX_NATIVE_UI_PAGES) return FX_ARGUMENT;
     uint32_t control = u->root_control;
     if (i == FX_NATIVE_UI_PAGES - 1u) {
-        if (atomic_load_explicit(&u->owner->ui_cancel_state, memory_order_acquire)) return FX_BUSY;
+        FxOwnerUi *oui = fxi_owner_ui(u->owner);
+        if (oui && atomic_load_explicit(&oui->ui_cancel_state, memory_order_acquire)) return FX_BUSY;
         if (u->editing >= u->count) return FX_STATE;
         control = u->controls[u->editing].id;
     } else if (i) {
