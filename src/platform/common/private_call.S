@@ -1,12 +1,12 @@
-/* Normal call boundary for an owned EL1 module view in private QEMU.
+/* Normal call boundary for an owned EL1 module view across EXPEED 7 Ports.
  * Saves/restores the caller's native system registers and interrupt mask.
  * No kernel task frame, PC register or firmware translation table is patched.
  */
 #include "fenestra_simd.h"
 .text
-.global fx_z9_private_call
-.type fx_z9_private_call,%function
-fx_z9_private_call:
+.global fx_port_private_call
+.type fx_port_private_call,%function
+fx_port_private_call:
     sub sp,sp,#FX_PRIVATE_FRAME_BYTES
     stp x19,x20,[sp]
     stp x21,x22,[sp,#16]
@@ -64,8 +64,8 @@ fx_z9_private_call:
     mov x8,sp
     msr sp_el0,x8
     msr tpidrro_el0,x21
-    adrp x8,fx_z9_private_vectors
-    add x8,x8,:lo12:fx_z9_private_vectors
+    adrp x8,fx_port_private_vectors
+    add x8,x8,:lo12:fx_port_private_vectors
     msr vbar_el1,x8
     mov x8,#0xff
     msr mair_el1,x8
@@ -89,7 +89,7 @@ fx_z9_private_call:
     isb
     mov x0,x21
     blr x20
-fx_z9_private_restore:
+fx_port_private_restore:
     mov x19,x0
     fx_simd_restore sp,192
     ldr x8,[sp,#176]
@@ -132,20 +132,20 @@ fx_z9_private_restore:
     msr daif,x8
     ret
 .balign 2048
-fx_z9_private_vectors:
+fx_port_private_vectors:
 .rept 8
-    b fx_z9_private_exception
+    b fx_port_private_exception
     .space 124
 .endr
-    b fx_z9_private_exception /* lower EL AArch64 synchronous */
+    b fx_port_private_exception /* lower EL AArch64 synchronous */
     .space 124
-    b fx_z9_private_irq       /* lower EL AArch64 IRQ */
+    b fx_port_private_irq       /* lower EL AArch64 IRQ */
     .space 124
 .rept 6
-    b fx_z9_private_exception
+    b fx_port_private_exception
     .space 124
 .endr
-fx_z9_private_irq:
+fx_port_private_irq:
     /* Do not acknowledge GIC or enter the native handler on private tables.
      * Save only EL0-owned state into protected memory and unwind our gate.
      * The still-pending IRQ is handled natively once original DAIF is restored. */
@@ -183,8 +183,8 @@ fx_z9_private_irq:
     ldr x1,[x0,#232]
     mov sp,x1
     mov x0,#13 /* FX_INTERRUPTED; no CPU fault was asserted. */
-    b fx_z9_private_restore
-fx_z9_private_exception:
+    b fx_port_private_restore
+fx_port_private_exception:
     mov x4,x0 /* SVC argument, ignored for other exception classes. */
     mrs x0,tpidrro_el0
     mrs x1,esr_el1
@@ -204,8 +204,8 @@ fx_z9_private_exception:
     mrs x5,spsr_el1
     and x5,x5,#0x1f
     cbnz x5,3f
-    adrp x5,fx_z9_user_return
-    add x5,x5,:lo12:fx_z9_user_return
+    adrp x5,fx_port_user_return
+    add x5,x5,:lo12:fx_port_user_return
     add x5,x5,#4
     cmp x2,x5
     b.ne 3f
@@ -220,10 +220,10 @@ fx_z9_private_exception:
     str xzr,[x0,#544]
     mov sp,x8
     mov x0,x4
-    b fx_z9_user_resume
+    b fx_port_user_resume
 3:
     ldr x8,[x0,#232]
     mov sp,x8
-    bl fx_z9_private_fault
+    bl fx_port_private_fault
     mov x0,#10 /* FX_INTEGRITY: a synchronous CPU exception is not a timeout. */
-    b fx_z9_private_restore
+    b fx_port_private_restore

@@ -59,11 +59,10 @@ class ReviewFixes5f5e81bTests(unittest.TestCase):
             self.assertIsNotNone(m, port)
             body = m.group(0)
             self.assertLess(body.index('dmb ish'), body.index('FX_PORT_FONT_MAP_ROOT'), port)
-        # L-05: private_call.S places isb between msr ttbr0_el1 and tlbi.
-        for port in ('zr_c110', 'z9_c532', 'z63_c201'):
-            asm = (ROOT / f'src/platform/{port}/private_call.S').read_text(encoding='utf-8')
-            self.assertIn('msr ttbr0_el1,x8\n    isb\n    dsb ish\n    tlbi vmalle1', asm, port)
-            self.assertIn('msr ttbr0_el1,x9\n    isb\n    dsb ish\n    mov x10,#0x1000000000000\n    tlbi aside1', asm, port)
+        # L-05: shared private_call.S places isb between msr ttbr0_el1 and tlbi.
+        asm = (ROOT / 'src/platform/common/private_call.S').read_text(encoding='utf-8')
+        self.assertIn('msr ttbr0_el1,x8\n    isb\n    dsb ish\n    tlbi vmalle1', asm, 'common')
+        self.assertIn('msr ttbr0_el1,x9\n    isb\n    dsb ish\n    mov x10,#0x1000000000000\n    tlbi aside1', asm, 'common')
         # L-02: Z9/Z6III worker period upper bound uses FX_MODULE_PERIOD_MAX.
         for port in ('z9_c532', 'z63_c201'):
             wk = (ROOT / f'src/platform/{port}/module_worker.c').read_text(encoding='utf-8')

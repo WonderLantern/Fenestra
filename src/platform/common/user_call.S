@@ -1,10 +1,11 @@
-/* EL0 component gate. Kernel stack, call frames, tables and Loader state
- * remain EL1-only. Normal return uses a dedicated read-only SVC page. */
+/* EL0 component gate shared across EXPEED 7 Ports. Kernel stack, call frames,
+ * tables and Loader state remain EL1-only. Normal return uses a dedicated
+ * read-only SVC page. */
 #include "fenestra_simd.h"
 .text
-.global fx_z9_user_call
-.type fx_z9_user_call,%function
-fx_z9_user_call:
+.global fx_port_user_call
+.type fx_port_user_call,%function
+fx_port_user_call:
     stp x19,x20,[sp,#-128]!
     stp x21,x22,[sp,#16]
     stp x23,x24,[sp,#32]
@@ -16,7 +17,7 @@ fx_z9_user_call:
     stp x8,x9,[sp,#96]
     str x4,[sp,#112]
     mov x8,sp
-    str x8,[x4,#240] /* FxZ9ExecContext.user_anchor, protected from EL0 */
+    str x8,[x4,#240] /* FxPortExecContext.user_anchor, protected from EL0 */
     ldr x9,[x4,#544] /* continuation.pending */
     cbnz x9,3f
     ldr w8,[x4,#264]
@@ -64,8 +65,8 @@ fx_z9_user_call:
     mov x27,xzr
     mov x28,xzr
     mov x29,xzr
-    adrp x30,fx_z9_user_return
-    add x30,x30,:lo12:fx_z9_user_return
+    adrp x30,fx_port_user_return
+    add x30,x30,:lo12:fx_port_user_return
     eret
 4:  add x30,x4,#272
     fx_simd_restore x30,(FX_MODULE_SIMD_OFFSET-272)
@@ -92,8 +93,8 @@ fx_z9_user_call:
     ldp x28,x29,[x30,#224]
     ldr x30,[x30,#240]
     eret
-.global fx_z9_user_resume
-fx_z9_user_resume:
+.global fx_port_user_resume
+fx_port_user_resume:
     ldp x8,x9,[sp,#96]
     msr sp_el0,x8
     msr ttbr0_el1,x9 /* ASID 1: switch back to non-global private EL1 view without TLB flush */
@@ -110,7 +111,7 @@ fx_z9_user_resume:
     ret
 .section .text.user_return,"ax"
 .balign 4096
-.global fx_z9_user_return
-fx_z9_user_return:
+.global fx_port_user_return
+fx_port_user_return:
     svc #0x4652
     .space 4092

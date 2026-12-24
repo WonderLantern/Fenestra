@@ -57,10 +57,12 @@ def build(firmware,output,*,target=None,card_port_inputs=False,overwrite=False,t
     tools=[shutil.which(n) for n in ('clang','ld.lld','llvm-objcopy','llvm-nm')]
     if not all(tools):raise RuntimeError('LLVM tools required')
     cc,ld,objcopy,nm=tools
-    names=[*EMBEDDED_CORE_SOURCES, *('src/platform/z9_c532/'+s for s in (
+    names=[*EMBEDDED_CORE_SOURCES,
+        'src/platform/common/private_call.S','src/platform/common/user_call.S',
+        *('src/platform/z9_c532/'+s for s in (
         'display_profile.c','menu.c','services.c','task.c','card.c','module_stage.c',
         'address_space.c','exec_context.c','module_session.c','module_worker.c',
-        'private_call.S','user_call.S','startup_trampoline.S','ui_dispatch_profile.c',
+        'startup_trampoline.S','ui_dispatch_profile.c',
         'startup_files.c','ptp.c','ptp_trampoline.S','rtos.c','rtos_printf.S','usb_debug.c'))]
     identity_inputs=sorted(set([canon(p) for p in displaced_inputs]+generated_headers+['host/displaced.py']+names+['host/build_z9_core.py','host/core_sources.py','host/platform_profiles.py',
         'host/compiler_dependencies.py','host/inspect_nor_layout.py','host/inspect_nor_access.py','host/inspect_nor_resource.py','host/inspect_nor_cpu.py','src/native_rtos_printf.inc','src/native_translation_impl.h','emulation/z9_core.ld','emulation/native_ui_dispatch_sites.py','emulation/native_font_sites.py']+

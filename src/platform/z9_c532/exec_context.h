@@ -26,6 +26,10 @@ _Static_assert(offsetof(FxZ9ExecContext,user_entries)==264 && offsetof(FxZ9ExecC
 _Static_assert(offsetof(FxZ9ExecContext,continuation)==272,"interrupt continuation");
 _Static_assert(offsetof(FxZ9ExecContext,simd_enabled)==FX_MODULE_SIMD_ENABLE_OFFSET,"SIMD capability offset");
 _Static_assert(offsetof(FxZ9ExecContext,module_simd)==FX_MODULE_SIMD_OFFSET,"SIMD continuation offset");
+#define fx_z9_private_call fx_port_private_call
+#define fx_z9_private_fault fx_port_private_fault
+#define fx_z9_user_call fx_port_user_call
+#define fx_z9_user_return fx_port_user_return
 FxResult fx_z9_exec_call(FxZ9ExecContext *,uintptr_t owned_root,int (*operation)(FxZ9ExecContext *));
 void fx_z9_private_fault(FxZ9ExecContext *,uint64_t esr,uint64_t elr,uint64_t far,uint64_t argument);
 int fx_z9_user_call(uintptr_t entry,const void *api,uintptr_t owned_user_root,uintptr_t stack,FxZ9ExecContext *);
