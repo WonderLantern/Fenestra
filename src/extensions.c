@@ -31,7 +31,7 @@ struct Client {
     FxExtensionDomain *domain;
     FxPlatformOwner *owner;
     Timer *timers;
-    uint64_t now, next_log, dropped;
+    uint64_t now, next_log, oldest_log, dropped;
     FxLogRecord *logs;
     uint32_t log_capacity, timers_armed, closed;
     _Atomic uint32_t lock;
@@ -300,6 +300,7 @@ static FxResult client(FxExtensionDomain *d, FxPlatformOwner *o, Client **out) {
         c->owner = o;
         c->domain = d;
         c->next_log = 1u;
+        c->oldest_log = 1u;
         c->next = atomic_load_explicit(&d->clients, memory_order_relaxed);
         atomic_store_explicit(&d->clients, c, memory_order_release);
         atomic_store_explicit(&o->extensions, (uintptr_t)c, memory_order_release);
@@ -364,7 +365,7 @@ static FxResult stream_register(Client *c, const FxServiceRequest *q, FxServiceR
             r = FX_BUSY;
             break;
         }
-        if (!s && (!cur->info.active || !cur->owner || cur->owner->phase != FX_OWNER_RUNNING)) {
+        if (!s && !cur->info.active) {
             s = cur;
             reused = 1;
         }
@@ -387,7 +388,7 @@ static FxResult stream_register(Client *c, const FxServiceRequest *q, FxServiceR
                 r = FX_BUSY;
                 break;
             }
-            if (!s && (!cur->info.active || !cur->owner || cur->owner->phase != FX_OWNER_RUNNING)) {
+            if (!s && !cur->info.active) {
                 s = cur;
                 reused = 1;
             }
@@ -499,7 +500,7 @@ static FxResult logs(Client *c, const FxServiceRequest *q, FxServiceReply *a) {
         if (!buf)
             return FX_BUDGET;
         if (c->logs) {
-            uint64_t oldest_cur = c->next_log > c->log_capacity ? c->next_log - c->log_capacity : 1u;
+            uint64_t oldest_cur = c->oldest_log;
             uint64_t keep_from = c->next_log > want ? c->next_log - want : 1u;
             if (keep_from < oldest_cur)
                 keep_from = oldest_cur;
@@ -507,6 +508,7 @@ static FxResult logs(Client *c, const FxServiceRequest *q, FxServiceReply *a) {
                 c->dropped += (keep_from - oldest_cur);
             for (uint64_t seq = keep_from; seq < c->next_log; ++seq)
                 buf[(seq - 1u) % want] = c->logs[(seq - 1u) % c->log_capacity];
+            c->oldest_log = keep_from;
             release_unlocked(c->domain, c->logs, c->log_capacity * (uint32_t)sizeof(FxLogRecord));
         }
         c->logs = buf;
@@ -521,7 +523,7 @@ static FxResult logs(Client *c, const FxServiceRequest *q, FxServiceReply *a) {
         c->log_capacity = FX_LOG_DEFAULT_CAPACITY;
         c->logs = buf;
     }
-    uint64_t oldest = c->next_log > c->log_capacity ? c->next_log - c->log_capacity : 1u;
+    uint64_t oldest = c->oldest_log;
     if (q->arg[2] == FX_LOG_QUERY) {
         if (q->bytes || q->arg[3])
             return FX_ARGUMENT;
@@ -539,6 +541,10 @@ static FxResult logs(Client *c, const FxServiceRequest *q, FxServiceReply *a) {
             return FX_ARGUMENT;
         if (c->next_log == UINT64_MAX)
             return FX_BUDGET;
+        if (c->next_log - c->oldest_log >= c->log_capacity) {
+            ++c->dropped;
+            ++c->oldest_log;
+        }
         FxLogRecord *r = &c->logs[(c->next_log - 1u) % c->log_capacity];
         *r = (FxLogRecord){.sequence = c->next_log++,
                            .time_ms = c->owner->module_time_ms,
@@ -547,8 +553,6 @@ static FxResult logs(Client *c, const FxServiceRequest *q, FxServiceReply *a) {
                            .level = p.level,
                            .bytes = p.bytes};
         memcpy(r->text, p.text, p.bytes);
-        if (r->sequence > c->log_capacity)
-            ++c->dropped;
         a->value[0] = r->sequence;
         return FX_OK;
     }

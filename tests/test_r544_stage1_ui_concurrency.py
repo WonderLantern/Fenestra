@@ -701,6 +701,345 @@ int main(void) {
 """
 
 
+COMMIT3_EXTENSIONS_HARNESS = r"""
+#define _POSIX_C_SOURCE 200809L
+#include "fenestra_extensions.h"
+#include "fenestra_platform.h"
+#include "fenestra_stream.h"
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static FxExtensionDomain *g_dom = NULL;
+FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) { (void)o; return g_dom; }
+
+static pthread_mutex_t g_alloc_mu = PTHREAD_MUTEX_INITIALIZER;
+static void *g_allocs[2048];
+static uint32_t g_alloc_n = 0u;
+static void *mem_alloc(void *ctx, uint32_t bytes) {
+    (void)ctx;
+    void *p = calloc(1u, (size_t)bytes);
+    pthread_mutex_lock(&g_alloc_mu);
+    if (p && g_alloc_n < 2048u) g_allocs[g_alloc_n++] = p;
+    pthread_mutex_unlock(&g_alloc_mu);
+    return p;
+}
+static void mem_free(void *ctx, void *p) {
+    (void)ctx;
+    if (!p) return;
+    pthread_mutex_lock(&g_alloc_mu);
+    for (uint32_t i = 0u; i < g_alloc_n; ++i) {
+        if (g_allocs[i] == p) { g_allocs[i] = NULL; break; }
+    }
+    pthread_mutex_unlock(&g_alloc_mu);
+    free(p);
+}
+static void mem_free_all(void) {
+    pthread_mutex_lock(&g_alloc_mu);
+    for (uint32_t i = 0u; i < g_alloc_n; ++i) {
+        free(g_allocs[i]);
+        g_allocs[i] = NULL;
+    }
+    g_alloc_n = 0u;
+    pthread_mutex_unlock(&g_alloc_mu);
+}
+static void *host_alloc(uint32_t bytes, uint32_t flags) { (void)flags; return calloc(1u, (size_t)bytes); }
+static void host_free(void *p) { free(p); }
+
+static FxResult ext_call(FxExtensionDomain *d, FxPlatformOwner *o, uint64_t *cookie,
+                         const char *svc, uint64_t op, uint64_t arg3,
+                         const void *data, uint32_t bytes, FxServiceReply *a) {
+    FxNamedBinding b = {.name = svc};
+    FxServiceRequest q = {0};
+    q.arg[2] = op;
+    q.arg[3] = arg3;
+    q.bytes = bytes;
+    if (bytes) memcpy(q.data, data, bytes);
+    memset(a, 0, sizeof(*a));
+    return fx_extensions_resource(d, FX_RESOURCE_CALL, &b, o, 1u, cookie, &q, a);
+}
+
+static int test_log_ring_shrink_grow(FxExtensionDomain *d, FxPlatformOwner *o) {
+    uint64_t cookie = 0u;
+    assert(fx_extensions_resource(d, FX_RESOURCE_ATTACH, NULL, o, 1u, &cookie, NULL, NULL) == FX_OK);
+    FxServiceReply a;
+
+    /* 1. Configure capacity = 32, write 40 records -> seq 1..8 dropped, 9..40 retained. */
+    assert(ext_call(d, o, &cookie, "core.logs", FX_LOG_CONFIGURE, 32u, NULL, 0u, &a) == FX_OK);
+    for (uint32_t i = 1u; i <= 40u; ++i) {
+        FxLogWrite w = {.level = FX_LOG_INFO};
+        int n = snprintf(w.text, sizeof(w.text), "msg-%u", i);
+        w.bytes = (uint32_t)n;
+        assert(ext_call(d, o, &cookie, "core.logs", FX_LOG_WRITE, 0u, &w, sizeof(w), &a) == FX_OK);
+        assert(a.value[0] == i);
+    }
+    assert(ext_call(d, o, &cookie, "core.logs", FX_LOG_QUERY, 0u, NULL, 0u, &a) == FX_OK);
+    FxLogInfo info;
+    memcpy(&info, a.data, sizeof(info));
+    assert(info.oldest == 9u && info.next == 41u && info.dropped == 8u && info.capacity == 32u);
+
+    /* 2. Shrink to 16 -> seq 9..24 dropped (total dropped = 24), 25..40 retained. */
+    assert(ext_call(d, o, &cookie, "core.logs", FX_LOG_CONFIGURE, 16u, NULL, 0u, &a) == FX_OK);
+    assert(ext_call(d, o, &cookie, "core.logs", FX_LOG_QUERY, 0u, NULL, 0u, &a) == FX_OK);
+    memcpy(&info, a.data, sizeof(info));
+    if (info.oldest != 25u || info.dropped != 24u || info.capacity != 16u) {
+        fprintf(stderr, "FAIL R17-03 shrink: oldest=%llu dropped=%llu cap=%u\n",
+                (unsigned long long)info.oldest, (unsigned long long)info.dropped, info.capacity);
+        return 10;
+    }
+
+    /* 3. Grow to 64 -> MUST keep oldest=25, dropped=24, NOT resurrect seq 1..24 as zeros! */
+    assert(ext_call(d, o, &cookie, "core.logs", FX_LOG_CONFIGURE, 64u, NULL, 0u, &a) == FX_OK);
+    assert(ext_call(d, o, &cookie, "core.logs", FX_LOG_QUERY, 0u, NULL, 0u, &a) == FX_OK);
+    memcpy(&info, a.data, sizeof(info));
+    if (info.oldest != 25u || info.next != 41u || info.dropped != 24u || info.capacity != 64u) {
+        fprintf(stderr, "FAIL R17-03/R217 grow resurrected sequences: oldest=%llu next=%llu dropped=%llu cap=%u\n",
+                (unsigned long long)info.oldest, (unsigned long long)info.next,
+                (unsigned long long)info.dropped, info.capacity);
+        return 11;
+    }
+    /* Reading discarded sequence 5 MUST return FX_STALE, NOT FX_OK with zeros! */
+    FxResult rr = ext_call(d, o, &cookie, "core.logs", FX_LOG_READ, 5u, NULL, 0u, &a);
+    if (rr != FX_STALE) {
+        fprintf(stderr, "FAIL R17-03/R217 READ discarded seq 5 returned rc=%u\n", (unsigned)rr);
+        return 12;
+    }
+    /* Default read (arg3==0) MUST return seq 25 with real text "msg-25". */
+    assert(ext_call(d, o, &cookie, "core.logs", FX_LOG_READ, 0u, NULL, 0u, &a) == FX_OK);
+    FxLogRecord rec;
+    memcpy(&rec, a.data, sizeof(rec));
+    if (rec.sequence != 25u || rec.bytes != 6u || memcmp(rec.text, "msg-25", 6u) != 0) {
+        fprintf(stderr, "FAIL R17-03 READ default returned seq=%u text='%.*s'\n",
+                (unsigned)rec.sequence, (int)rec.bytes, rec.text);
+        return 13;
+    }
+
+    /* 4. Write 48 more records into the grown 64-slot ring (seq 41..88 -> 64 retained: 25..88).
+     *    dropped MUST stay 24 until the 65th retained record (seq 89) evicts seq 25! */
+    for (uint32_t i = 41u; i <= 88u; ++i) {
+        FxLogWrite w = {.level = FX_LOG_WARNING};
+        int n = snprintf(w.text, sizeof(w.text), "grow-%u", i);
+        w.bytes = (uint32_t)n;
+        assert(ext_call(d, o, &cookie, "core.logs", FX_LOG_WRITE, 0u, &w, sizeof(w), &a) == FX_OK);
+    }
+    assert(ext_call(d, o, &cookie, "core.logs", FX_LOG_QUERY, 0u, NULL, 0u, &a) == FX_OK);
+    memcpy(&info, a.data, sizeof(info));
+    if (info.oldest != 25u || info.next != 89u || info.dropped != 24u) {
+        fprintf(stderr, "FAIL R17-03/R217 overcounted dropped during fill: oldest=%llu next=%llu dropped=%llu\n",
+                (unsigned long long)info.oldest, (unsigned long long)info.next, (unsigned long long)info.dropped);
+        return 14;
+    }
+    /* Now ring is full (64 retained: 25..88). Next write (seq 89) evicts seq 25 -> oldest=26, dropped=25! */
+    FxLogWrite w89 = {.level = FX_LOG_ERROR, .bytes = 6u};
+    memcpy(w89.text, "evict1", 6u);
+    assert(ext_call(d, o, &cookie, "core.logs", FX_LOG_WRITE, 0u, &w89, sizeof(w89), &a) == FX_OK);
+    assert(ext_call(d, o, &cookie, "core.logs", FX_LOG_QUERY, 0u, NULL, 0u, &a) == FX_OK);
+    memcpy(&info, a.data, sizeof(info));
+    if (info.oldest != 26u || info.next != 90u || info.dropped != 25u) {
+        fprintf(stderr, "FAIL R17-03 eviction at full cap: oldest=%llu next=%llu dropped=%llu\n",
+                (unsigned long long)info.oldest, (unsigned long long)info.next, (unsigned long long)info.dropped);
+        return 15;
+    }
+    assert(ext_call(d, o, &cookie, "core.logs", FX_LOG_READ, 25u, NULL, 0u, &a) == FX_STALE);
+    assert(ext_call(d, o, &cookie, "core.logs", FX_LOG_READ, 26u, NULL, 0u, &a) == FX_OK);
+    memcpy(&rec, a.data, sizeof(rec));
+    assert(rec.sequence == 26u && memcmp(rec.text, "msg-26", 6u) == 0);
+    assert(fx_extensions_resource(d, FX_RESOURCE_DETACH, NULL, o, 1u, &cookie, NULL, NULL) == FX_OK);
+    return 0;
+}
+
+typedef struct {
+    FxExtensionDomain *domain;
+    FxPlatformOwner *owner_b;
+    uint8_t *ring_b;
+    uint32_t ring_bytes;
+    _Atomic int ready;
+    _Atomic int go;
+    FxResult reg_result;
+    uint64_t token_b;
+} RegBArg;
+
+static void *thread_b_register(void *arg) {
+    RegBArg *ctx = arg;
+    uint64_t cookie_b = 0u;
+    assert(fx_extensions_resource(ctx->domain, FX_RESOURCE_ATTACH, NULL, ctx->owner_b, 2u, &cookie_b, NULL, NULL) == FX_OK);
+    atomic_store_explicit(&ctx->ready, 1, memory_order_release);
+    while (!atomic_load_explicit(&ctx->go, memory_order_acquire)) {}
+    FxStreamRegistration reg = {.address = (uint64_t)(uintptr_t)ctx->ring_b, .bytes = ctx->ring_bytes, .epoch = 200u};
+    memcpy(reg.name, "stream.b", 9u);
+    FxServiceReply a;
+    FxResult r;
+    do {
+        r = ext_call(ctx->domain, ctx->owner_b, &cookie_b, "core.streams", FX_STREAM_REGISTER, 0u, &reg, sizeof(reg), &a);
+    } while (r == FX_BUSY);
+    ctx->reg_result = r;
+    if (r == FX_OK) {
+        FxStreamInfo si;
+        memcpy(&si, a.data, sizeof(si));
+        ctx->token_b = si.token;
+    }
+    assert(fx_extensions_resource(ctx->domain, FX_RESOURCE_DETACH, NULL, ctx->owner_b, 2u, &cookie_b, NULL, NULL) == FX_OK);
+    return NULL;
+}
+
+static void bind_stream_module(FxPlatformOwner *o, uint8_t *buf, uint32_t buf_bytes) {
+    FxModule mod = {0};
+    mod.abi = FX_ABI;
+    mod.isa = FX_ISA_AARCH64;
+    mod.bytes = buf_bytes;
+    mod.prepared = 1u;
+    mod.segment_count = 1u;
+    mod.segments[0] = (FxSegment){
+        .image_offset = 0u, .file_offset = 0u, .file_bytes = buf_bytes,
+        .memory_bytes = buf_bytes, .flags = FX_READ | FX_WRITE, .alignment = 4096u,
+    };
+    assert(fx_platform_bind_module(o, &mod, buf, buf_bytes) == FX_OK);
+}
+
+static int test_stream_stopping_race(const FxPlatform *platform) {
+    /* Deterministic + concurrent pthread check for R160/R161:
+     * Owner A registers stream A -> A enters FX_OWNER_STOPPING BEFORE fx_extensions_stop(A) ->
+     * Owner B registers stream B concurrently -> fx_extensions_stop(A) MUST close A's ring
+     * AND MUST NOT close B's ring! */
+    uint32_t ring_bytes = 0u, stride = 0u;
+    assert(fx_stream_layout(4u, 64u, &ring_bytes, &stride) == FX_OK);
+    uint32_t img_bytes = (ring_bytes + 4095u) & ~4095u;
+    if (img_bytes < 4096u) img_bytes = 4096u;
+
+    for (uint32_t round = 0u; round < 32u; ++round) {
+        FxIndexMemory im = {NULL, mem_alloc, mem_free};
+        FxExtensionDomain *d = fx_extensions_create(im, 256u * 1024u);
+        assert(d != NULL);
+        g_dom = d;
+
+        uint8_t *img_a = aligned_alloc(64u, img_bytes);
+        uint8_t *img_b = aligned_alloc(64u, img_bytes);
+        assert(img_a && img_b);
+        memset(img_a, 0, img_bytes);
+        memset(img_b, 0, img_bytes);
+        assert(fx_stream_init(img_a, ring_bytes, 4u, 64u, 100u + round) == FX_OK);
+        assert(fx_stream_init(img_b, ring_bytes, 4u, 64u, 200u) == FX_OK);
+
+        FxPlatformOwner oa = {0}, ob = {0};
+        assert(fx_platform_init(&oa, platform, 1u, 1u, UINT32_MAX) == FX_OK);
+        assert(fx_platform_init(&ob, platform, 2u, 1u, UINT32_MAX) == FX_OK);
+        bind_stream_module(&oa, img_a, img_bytes);
+        bind_stream_module(&ob, img_b, img_bytes);
+
+        uint64_t cookie_a = 0u;
+        assert(fx_extensions_resource(d, FX_RESOURCE_ATTACH, NULL, &oa, 1u, &cookie_a, NULL, NULL) == FX_OK);
+        FxStreamRegistration reg_a = {.address = (uint64_t)(uintptr_t)img_a, .bytes = ring_bytes, .epoch = 100u + round};
+        memcpy(reg_a.name, "stream.a", 9u);
+        FxServiceReply a;
+        assert(ext_call(d, &oa, &cookie_a, "core.streams", FX_STREAM_REGISTER, 0u, &reg_a, sizeof(reg_a), &a) == FX_OK);
+
+        if (round == 0u) {
+            /* Deterministic exact window: A sets FX_OWNER_STOPPING before fx_extensions_stop(A). */
+            atomic_store_explicit(&oa.phase, FX_OWNER_STOPPING, memory_order_release);
+            uint64_t cookie_b = 0u;
+            assert(fx_extensions_resource(d, FX_RESOURCE_ATTACH, NULL, &ob, 2u, &cookie_b, NULL, NULL) == FX_OK);
+            FxStreamRegistration reg_b = {.address = (uint64_t)(uintptr_t)img_b, .bytes = ring_bytes, .epoch = 200u};
+            memcpy(reg_b.name, "stream.b", 9u);
+            assert(ext_call(d, &ob, &cookie_b, "core.streams", FX_STREAM_REGISTER, 0u, &reg_b, sizeof(reg_b), &a) == FX_OK);
+            FxStreamInfo si_b;
+            memcpy(&si_b, a.data, sizeof(si_b));
+            assert(fx_extensions_stop(&oa) == FX_OK);
+            const FxStream *sa = (const FxStream *)img_a;
+            const FxStream *sb = (const FxStream *)img_b;
+            if (!atomic_load_explicit(&sa->closed, memory_order_acquire)) {
+                fprintf(stderr, "FAIL R160/R161 deterministic: stream A left UNCLOSED after owner B registered during STOPPING!\n");
+                return 20;
+            }
+            if (atomic_load_explicit(&sb->closed, memory_order_acquire)) {
+                fprintf(stderr, "FAIL R160/R161 deterministic: stream B wrongly closed!\n");
+                return 21;
+            }
+            FxStreamInfo check_b;
+            assert(fx_extensions_stream(d, si_b.token, &check_b) == FX_OK);
+            assert(fx_extensions_stop(&ob) == FX_OK);
+            assert(atomic_load_explicit(&sb->closed, memory_order_acquire) != 0u);
+            assert(fx_extensions_resource(d, FX_RESOURCE_DETACH, NULL, &ob, 2u, &cookie_b, NULL, NULL) == FX_OK);
+        } else {
+            /* Real multi-threaded race: A calls fx_platform_stop while B registers stream. */
+            RegBArg barg = {.domain = d, .owner_b = &ob, .ring_b = img_b, .ring_bytes = ring_bytes};
+            atomic_init(&barg.ready, 0);
+            atomic_init(&barg.go, 0);
+            pthread_t th;
+            assert(pthread_create(&th, NULL, thread_b_register, &barg) == 0);
+            while (!atomic_load_explicit(&barg.ready, memory_order_acquire)) {}
+            atomic_store_explicit(&barg.go, 1, memory_order_release);
+            FxResult sr;
+            do { sr = fx_platform_stop(&oa, 0u); } while (sr == FX_BUSY);
+            assert(sr == FX_OK);
+            pthread_join(th, NULL);
+            assert(barg.reg_result == FX_OK);
+            const FxStream *sa = (const FxStream *)img_a;
+            const FxStream *sb = (const FxStream *)img_b;
+            if (!atomic_load_explicit(&sa->closed, memory_order_acquire)) {
+                fprintf(stderr, "FAIL R160/R161 concurrent round=%u: stream A left UNCLOSED!\n", round);
+                return 22;
+            }
+            if (atomic_load_explicit(&sb->closed, memory_order_acquire)) {
+                fprintf(stderr, "FAIL R160/R161 concurrent round=%u: stream B wrongly closed!\n", round);
+                return 23;
+            }
+            FxStreamInfo check_b;
+            assert(fx_extensions_stream(d, barg.token_b, &check_b) == FX_OK);
+            do { sr = fx_platform_stop(&ob, 0u); } while (sr == FX_BUSY);
+            assert(sr == FX_OK);
+            assert(atomic_load_explicit(&sb->closed, memory_order_acquire) != 0u);
+        }
+
+        assert(fx_extensions_resource(d, FX_RESOURCE_DETACH, NULL, &oa, 1u, &cookie_a, NULL, NULL) == FX_OK);
+        assert(fx_binding_store_destroy(&oa.bindings) == FX_OK);
+        assert(fx_binding_store_destroy(&ob.bindings) == FX_OK);
+        g_dom = NULL;
+        mem_free_all();
+        free(img_a);
+        free(img_b);
+    }
+    return 0;
+}
+
+int main(void) {
+    FxNamedBinding bindings[2] = {
+        {.name = "rtos.memory.allocate", .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uint64_t)(uintptr_t)host_alloc},
+        {.name = "rtos.memory.release",  .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uint64_t)(uintptr_t)host_free},
+    };
+    FxPlatform platform = {
+        .abi = FX_PLATFORM_ABI, .count = 2u, .model = "test", .firmware = "1.0",
+        .bindings = bindings,
+    };
+
+    /* Part 1: Log ring shrink -> grow -> write -> read (R17-03/R217) */
+    FxIndexMemory im = {NULL, mem_alloc, mem_free};
+    FxExtensionDomain *d = fx_extensions_create(im, 256u * 1024u);
+    assert(d != NULL);
+    g_dom = d;
+    FxPlatformOwner o = {0};
+    assert(fx_platform_init(&o, &platform, 1u, 1u, UINT32_MAX) == FX_OK);
+    int rc = test_log_ring_shrink_grow(d, &o);
+    if (rc != 0) { mem_free_all(); return rc; }
+    assert(fx_extensions_stop(&o) == FX_OK);
+    assert(fx_binding_store_destroy(&o.bindings) == FX_OK);
+    g_dom = NULL;
+    mem_free_all();
+
+    /* Part 2: Stream STOPPING reuse race (R160/R161) */
+    rc = test_stream_stopping_race(&platform);
+    mem_free_all();
+    if (rc != 0) return rc;
+
+    printf("PASS R160/R161+R17-03/R217 stream stopping race & log ring invariants\n");
+    return 0;
+}
+"""
+
+
 class R544Stage1UiConcurrencyTests(unittest.TestCase):
     def test_commit1_ui_document_monotonic_version_anti_aba(self) -> None:
         """Wave 4A (R17-02/R369): owner-monotonic UI document version prevents cross-slot ABA splicing."""
@@ -736,6 +1075,24 @@ class R544Stage1UiConcurrencyTests(unittest.TestCase):
                     f'Wave 4B ({san}) failed (rc={res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}',
                 )
                 self.assertIn('PASS R435/R437/R438+R41/R44', res.stdout)
+
+    def test_commit3_extensions_stream_stopping_and_log_ring(self) -> None:
+        """Wave 6A (R160/R161 + R17-03/R217): stream STOPPING reuse race & monotonic log ring (ASan + TSan)."""
+        ensure_tsan_ready(self)
+        with tempfile.TemporaryDirectory(prefix='r544-c3-', dir=TMP_ROOT) as tmp:
+            for san in ('asan', 'tsan'):
+                res = _compile_and_run_sanitizer(
+                    Path(tmp),
+                    f'c3_ext_{san}',
+                    CORE_PLATFORM_SRCS,
+                    COMMIT3_EXTENSIONS_HARNESS,
+                    sanitizer=san,
+                )
+                self.assertEqual(
+                    res.returncode, 0,
+                    f'Wave 6A ({san}) failed (rc={res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}',
+                )
+                self.assertIn('PASS R160/R161+R17-03/R217', res.stdout)
 
 
 if __name__ == '__main__':
