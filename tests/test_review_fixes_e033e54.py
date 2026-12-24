@@ -8,6 +8,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -170,11 +171,13 @@ int main(void) {
         # must have sizeof(Fx...) covered in fx_core_abi_descriptor[] (catches future ABI gaps!).
         covered = set(re.findall(r'sizeof\((Fx\w+)\)', core_port_txt))
         bcf = (ROOT / 'host/build_card_fenestra.py').read_text(encoding='utf-8')
-        ms = re.search(r"SHARED\s*=\s*tuple\('src/'\s*\+\s*name\s+for\s+name\s+in\s+'''(.*?)'''", bcf, re.S)
-        assert ms is not None
+        self.assertIn('CORE_SHARED_SOURCES', bcf)
+        if str(ROOT / 'host') not in sys.path:
+            sys.path.insert(0, str(ROOT / 'host'))
+        import core_sources
         shared_fns = set()
-        for sf in ms.group(1).split():
-            shared_fns |= set(re.findall(r'\b(fx_\w+)\s*\(', (ROOT / 'src' / sf).read_text(encoding='utf-8', errors='replace')))
+        for sf in core_sources.CORE_SHARED_SOURCES:
+            shared_fns |= set(re.findall(r'\b(fx_\w+)\s*\(', (ROOT / sf).read_text(encoding='utf-8', errors='replace')))
         plat_text = '\n'.join(p.read_text(encoding='utf-8', errors='replace') for p in (ROOT / 'src/platform').rglob('*.c'))
         plat_fns = shared_fns & set(re.findall(r'\bfx_\w+\b', plat_text))
         hdr_clean = re.sub(r'/\*.*?\*/', '', '\n'.join(p.read_text(encoding='utf-8', errors='replace') for p in sorted((ROOT / 'include').glob('*.h'))), flags=re.S)

@@ -22,6 +22,8 @@ import io
 import os
 from pathlib import Path
 import platform
+import posixpath
+import re
 import shutil
 import subprocess
 import tarfile
@@ -243,40 +245,101 @@ def _snapshot_dir_sigs(host_dir: Path) -> dict[str, tuple[int, int]]:
     return sigs
 
 
+_LOCAL_INCLUDE_RE = re.compile(r'^\s*#\s*include\s+"([^"]+)"', re.M)
+_LOCAL_INCLUDE_EXTS = frozenset({'.c', '.h', '.inc', '.s', '.cc', '.cpp'})
+
+
+def _collect_local_includes(host_file: Path, wsl_file: str, stage_root: str, seen: set[Path]) -> list[tuple[str, Path]]:
+    """Discover existing relative quoted #include targets alongside a staged C/header file."""
+    if host_file.suffix.lower() not in _LOCAL_INCLUDE_EXTS:
+        return []
+    try:
+        text = host_file.read_text(encoding='utf-8', errors='ignore')
+    except OSError:
+        return []
+    found: list[tuple[str, Path]] = []
+    wsl_parent = posixpath.dirname(wsl_file)
+    stage_prefix = stage_root + '/m/'
+    for raw_inc in _LOCAL_INCLUDE_RE.findall(text):
+        inc = raw_inc.replace('\\', '/').strip()
+        if not inc or inc.startswith('/'):
+            continue
+        try:
+            cand = (host_file.parent / inc).resolve()
+        except OSError:
+            continue
+        if cand in seen or not cand.is_file():
+            continue
+        cand_wsl = posixpath.normpath(posixpath.join(wsl_parent, inc))
+        if not cand_wsl.startswith(stage_prefix):
+            continue
+        seen.add(cand)
+        found.append((cand_wsl, cand))
+        found.extend(_collect_local_includes(cand, cand_wsl, stage_root, seen))
+    return found
+
+
 def _sync_staged_args(args: list[str]) -> None:
-    """Sync any Windows files/dirs referenced via staged WSL paths before exec."""
+    """Sync Windows files/dirs registered via to_runner_path() before WSL exec.
+
+    Syncs all live registered entries whenever any staged path appears in ``args``
+    (covering paths embedded in generated C ``#include`` or ``fopen`` strings)
+    plus any relative quoted ``#include "..."`` siblings of staged C/header files.
+    """
     if is_native_posix():
         return
     with _STAGE_LOCK:
         stage_root = _STAGE_ROOT
         if not stage_root or not _STAGE_REGISTERED:
             return
-        referenced: list[tuple[str, Path]] = []
-        seen_wsl: set[str] = set()
-        for arg in args:
-            if stage_root not in arg:
-                continue
-            for wsl_path, host_path in _STAGE_REGISTERED.items():
-                if wsl_path in arg and wsl_path not in seen_wsl:
-                    seen_wsl.add(wsl_path)
-                    referenced.append((wsl_path, host_path))
-
-    if not referenced:
-        return
+        if not any(stage_root in arg for arg in args):
+            return
+        registered_items = list(_STAGE_REGISTERED.items())
 
     to_pack: list[tuple[str, Path]] = []
+    packed_wsl: set[str] = set()
     dirs_to_create: set[str] = set()
     new_file_sigs: dict[str, tuple[int, int]] = {}
     new_dirs: set[str] = set()
     updated_dir_sigs: dict[str, dict[str, tuple[int, int]]] = {}
+    discovered_regs: dict[str, Path] = {}
+    stale_keys: list[str] = []
+    dropped_sigs: list[str] = []
+    seen_inc: set[Path] = set()
 
-    for wsl_path, host_path in referenced:
+    def _queue_file(wsl_path: str, host_path: Path, in_args: bool) -> None:
         rel = wsl_path.removeprefix(stage_root + '/')
-        parent_wsl = wsl_path.rsplit('/', 1)[0]
-        dirs_to_create.add(parent_wsl)
+        parent_wsl = posixpath.dirname(wsl_path)
+        if in_args:
+            dirs_to_create.add(parent_wsl)
+        st = host_path.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+        if _STAGE_SYNCED_FILES.get(wsl_path) != sig and wsl_path not in packed_wsl:
+            packed_wsl.add(wsl_path)
+            dirs_to_create.add(parent_wsl)
+            to_pack.append((rel, host_path))
+            new_file_sigs[wsl_path] = sig
+            seen_inc.add(host_path.resolve())
+            for inc_wsl, inc_path in _collect_local_includes(host_path, wsl_path, stage_root, seen_inc):
+                discovered_regs[inc_wsl] = inc_path
+                inc_st = inc_path.stat()
+                inc_sig = (inc_st.st_mtime_ns, inc_st.st_size)
+                if _STAGE_SYNCED_FILES.get(inc_wsl) != inc_sig and inc_wsl not in packed_wsl:
+                    packed_wsl.add(inc_wsl)
+                    dirs_to_create.add(posixpath.dirname(inc_wsl))
+                    to_pack.append((inc_wsl.removeprefix(stage_root + '/'), inc_path))
+                    new_file_sigs[inc_wsl] = inc_sig
+
+    for wsl_path, host_path in registered_items:
+        in_args = any(wsl_path in arg for arg in args)
+        rel = wsl_path.removeprefix(stage_root + '/')
+        parent_wsl = posixpath.dirname(wsl_path)
         if host_path.is_dir():
+            if in_args:
+                dirs_to_create.add(parent_wsl)
             cur_sigs = _snapshot_dir_sigs(host_path)
             if wsl_path not in _STAGE_SYNCED_DIRS:
+                dirs_to_create.add(parent_wsl)
                 to_pack.append((rel, host_path))
                 new_dirs.add(wsl_path)
                 updated_dir_sigs[wsl_path] = cur_sigs
@@ -284,6 +347,7 @@ def _sync_staged_args(args: list[str]) -> None:
                 prev_sigs = _STAGE_SYNCED_DIR_FILES.get(wsl_path, {})
                 dirty_subs = [sub for sub, sig in cur_sigs.items() if prev_sigs.get(sub) != sig]
                 if dirty_subs:
+                    dirs_to_create.add(parent_wsl)
                     for sub in dirty_subs:
                         to_pack.append((f'{rel}/{sub}', host_path / sub))
                     merged = dict(prev_sigs)
@@ -291,11 +355,13 @@ def _sync_staged_args(args: list[str]) -> None:
                         merged[sub] = cur_sigs[sub]
                     updated_dir_sigs[wsl_path] = merged
         elif host_path.is_file():
-            st = host_path.stat()
-            sig = (st.st_mtime_ns, st.st_size)
-            if _STAGE_SYNCED_FILES.get(wsl_path) != sig:
-                to_pack.append((rel, host_path))
-                new_file_sigs[wsl_path] = sig
+            _queue_file(wsl_path, host_path, in_args)
+        else:
+            dropped_sigs.append(wsl_path)
+            if in_args:
+                dirs_to_create.add(parent_wsl)
+            elif not host_path.parent.exists():
+                stale_keys.append(wsl_path)
 
     prefix = runner_prefix()
     dirs_to_create.add(f'{stage_root}/tmp')
@@ -310,10 +376,6 @@ def _sync_staged_args(args: list[str]) -> None:
             check=True,
             timeout=120,
         )
-        with _STAGE_LOCK:
-            _STAGE_SYNCED_FILES.update(new_file_sigs)
-            _STAGE_SYNCED_DIRS.update(new_dirs)
-            _STAGE_SYNCED_DIR_FILES.update(updated_dir_sigs)
     elif dirs_to_create:
         mkdir_part = ' '.join(f"'{d}'" for d in sorted(dirs_to_create))
         subprocess.run(
@@ -323,6 +385,17 @@ def _sync_staged_args(args: list[str]) -> None:
             check=True,
             timeout=30,
         )
+    with _STAGE_LOCK:
+        _STAGE_REGISTERED.update(discovered_regs)
+        for k in dropped_sigs:
+            _STAGE_SYNCED_FILES.pop(k, None)
+            _STAGE_SYNCED_DIRS.discard(k)
+            _STAGE_SYNCED_DIR_FILES.pop(k, None)
+        for k in stale_keys:
+            _STAGE_REGISTERED.pop(k, None)
+        _STAGE_SYNCED_FILES.update(new_file_sigs)
+        _STAGE_SYNCED_DIRS.update(new_dirs)
+        _STAGE_SYNCED_DIR_FILES.update(updated_dir_sigs)
 
 
 def resolve_tool_command(name: str) -> str:

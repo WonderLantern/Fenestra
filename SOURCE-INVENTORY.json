@@ -125,7 +125,7 @@
     {
       "path": "docs/validation.md",
       "bytes": 24793,
-      "sha256": "a11d81449a4d7192c6deab88ee37c224347fd13f1d0c69ac6f843aac15ac1374"
+      "sha256": "13e0a62ab91d9bc0d9ad3df49b8dab88fd334ef5f868e70cc4a07d7e47e5d68e"
     },
     {
       "path": "emulation/c110_menu.ld",
@@ -2329,8 +2329,8 @@
     },
     {
       "path": "tests/_native_runner.py",
-      "bytes": 16616,
-      "sha256": "2bc17aac277a4c5e71c905c718f2be402752724f85e1b47ee6c76dddd54ad8bf"
+      "bytes": 19804,
+      "sha256": "90323ab2a2a35c4c0b289cd1ddc9721bb1fad38cfbb66884983eccc06eaf946b"
     },
     {
       "path": "tests/card_payload_fixture.c",
@@ -2479,8 +2479,8 @@
     },
     {
       "path": "tests/test_native_runner_portable.py",
-      "bytes": 6909,
-      "sha256": "ae463f97425e3ccb19d766bb45e799961c4f3b08add9ef32720ea5d9b6399e81"
+      "bytes": 10429,
+      "sha256": "d9aaa8eac5568f94284152f6bbb37135f14373ef90bf275ca98f1abc09956934"
     },
     {
       "path": "tests/test_nor.py",
@@ -2599,8 +2599,8 @@
     },
     {
       "path": "tests/test_review_fixes_5eb2977.py",
-      "bytes": 31176,
-      "sha256": "18033a18ac3b349638113ea6ecc17cb35917d131e3ae9f8c7b39987e84027488"
+      "bytes": 31313,
+      "sha256": "0546710b4a2b1470c7aabd00be45e891db6fd5d9f88fab8c8030203bf190c3d4"
     },
     {
       "path": "tests/test_review_fixes_5f5e81b.py",
@@ -2614,13 +2614,13 @@
     },
     {
       "path": "tests/test_review_fixes_b4870e7.py",
-      "bytes": 116535,
-      "sha256": "4cb4117585bf8d93ef379056ac5aa5ab400c505b7bb5dab4f18a766596296ba1"
+      "bytes": 117162,
+      "sha256": "91352dd39adcc77513950be26bf1a9ed855ab04fe195bb1515a175c7399acfa9"
     },
     {
       "path": "tests/test_review_fixes_e033e54.py",
-      "bytes": 58180,
-      "sha256": "31ea86290d007469418f089eb338a909e81f3dd96ca9d511adb0a8c8289e5fa2"
+      "bytes": 58233,
+      "sha256": "c29600ec41838a5930de57d76b49726120285cea1bd2ee6094887df53c1915f1"
     },
     {
       "path": "tests/test_sdk_cpp17_and_abi.py",

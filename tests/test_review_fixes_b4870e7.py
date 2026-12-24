@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -47,6 +48,7 @@ from _native_runner import (
     require_sanitizers,
     run_cmd,
     to_runner_path,
+    tool_available,
     tsan_exec_prefix,
 )
 
@@ -2223,7 +2225,11 @@ int main(void) {{
         self.assertIn('if((source!=1u && source!=2u) || ', fn)
         # Also compile with clang -fsanitize=unsigned-integer-overflow if available on host/WSL.
         req_fn = _extract_c_function(ROOT / 'src/platform/zr_c110/frame_debug.c', 'static uint32_t request(')
-        ensure_clang_ready(self)
+        host_clang: str | None = None
+        if not tool_available('clang'):
+            host_clang = shutil.which('clang') if os.name == 'nt' else None
+            if not host_clang:
+                ensure_clang_ready(self)
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
         harness = f"""
 #include "fenestra_ptp.h"
@@ -2266,21 +2272,37 @@ int main(void) {{
     return 0;
 }}
 """
-        with tempfile.TemporaryDirectory(prefix='fenestra-rfix9-i10-', dir=TMP_ROOT) as td:
-            d = Path(td)
-            hp = d / 'i10.c'
-            hp.write_text(harness, encoding='ascii', newline='\n')
-            exe = d / 'i10.elf'
-            comp = run_cmd([
+        def _compile_and_run_clang(c_path: Path, exe_base: Path) -> tuple[subprocess.CompletedProcess[str], subprocess.CompletedProcess[str]]:
+            if host_clang:
+                exe_path = exe_base.with_suffix('.exe')
+                comp_p = subprocess.run([
+                    host_clang, '-std=c11', '-Werror',
+                    '-fsanitize=undefined,unsigned-integer-overflow',
+                    '-fsanitize-trap=undefined,unsigned-integer-overflow',
+                    '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
+                    '-I', str(ROOT / 'src/platform/zr_c110'),
+                    str(c_path), str(ROOT / 'src/ptp.c'), str(ROOT / 'src/memory.c'), '-o', str(exe_path),
+                ], capture_output=True, text=True, timeout=60)
+                self.assertEqual(comp_p.returncode, 0, comp_p.stdout + comp_p.stderr)
+                run_p = subprocess.run([str(exe_path)], capture_output=True, text=True, timeout=30)
+                return comp_p, run_p
+            comp_p = run_cmd([
                 'clang', '-std=c11', '-Werror',
                 '-fsanitize=undefined,unsigned-integer-overflow',
                 '-fsanitize-trap=undefined,unsigned-integer-overflow',
                 '-I', _to_wsl(ROOT / 'include'), '-I', _to_wsl(ROOT / 'src'),
                 '-I', _to_wsl(ROOT / 'src/platform/zr_c110'),
-                _to_wsl(hp), _to_wsl(ROOT / 'src/ptp.c'), _to_wsl(ROOT / 'src/memory.c'), '-o', _to_wsl(exe),
+                _to_wsl(c_path), _to_wsl(ROOT / 'src/ptp.c'), _to_wsl(ROOT / 'src/memory.c'), '-o', _to_wsl(exe_base),
             ], capture_output=True, text=True, timeout=60)
-            self.assertEqual(comp.returncode, 0, comp.stdout + comp.stderr)
-            run = run_cmd([_to_wsl(exe)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(comp_p.returncode, 0, comp_p.stdout + comp_p.stderr)
+            run_p = run_cmd([_to_wsl(exe_base)], capture_output=True, text=True, timeout=30)
+            return comp_p, run_p
+
+        with tempfile.TemporaryDirectory(prefix='fenestra-rfix9-i10-', dir=TMP_ROOT) as td:
+            d = Path(td)
+            hp = d / 'i10.c'
+            hp.write_text(harness, encoding='ascii', newline='\n')
+            _, run = _compile_and_run_clang(hp, d / 'i10.elf')
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn('ITEM10_PASS', run.stdout)
             # Positive control: computing (w*bpp+7u)/8u before w>FX_FS_MAX_ROI MUST trap!
@@ -2292,17 +2314,7 @@ int main(void) {{
             )
             hp_bad = d / 'i10_bad.c'
             hp_bad.write_text(harness.replace(fn, bad_fn, 1), encoding='ascii', newline='\n')
-            exe_bad = d / 'i10_bad.elf'
-            comp_bad = run_cmd([
-                'clang', '-std=c11', '-Werror',
-                '-fsanitize=undefined,unsigned-integer-overflow',
-                '-fsanitize-trap=undefined,unsigned-integer-overflow',
-                '-I', _to_wsl(ROOT / 'include'), '-I', _to_wsl(ROOT / 'src'),
-                '-I', _to_wsl(ROOT / 'src/platform/zr_c110'),
-                _to_wsl(hp_bad), _to_wsl(ROOT / 'src/ptp.c'), _to_wsl(ROOT / 'src/memory.c'), '-o', _to_wsl(exe_bad),
-            ], capture_output=True, text=True, timeout=60)
-            self.assertEqual(comp_bad.returncode, 0, comp_bad.stdout + comp_bad.stderr)
-            run_bad = run_cmd([_to_wsl(exe_bad)], capture_output=True, text=True, timeout=30)
+            _, run_bad = _compile_and_run_clang(hp_bad, d / 'i10_bad.elf')
             self.assertNotEqual(run_bad.returncode, 0, 'positive control did not trap on unsigned overflow')
         self.assertIn('w>FX_FS_MAX_ROI', full)
 
