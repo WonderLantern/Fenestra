@@ -249,6 +249,8 @@ static FxResult install(Hook *s) {
         u->table=v1.table;u->offset=v1.offset;u->expected=v1.expected;
         memcpy(u->before,v1.before,v1.before_count*sizeof(FxHookInstruction));
         memcpy(u->after,v1.after,v1.after_count*sizeof(FxHookInstruction));
+        s->upload_target=(uint32_t)sizeof(*u);
+        s->uploaded=(uint32_t)sizeof(*u);
     }
     FxResult r=fx_hook_program_check(u);if(r!=FX_OK)return r;
     uint32_t count=u->before_count+u->after_count;

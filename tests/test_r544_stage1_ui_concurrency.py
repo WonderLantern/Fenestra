@@ -84,6 +84,7 @@ COMMIT1_UI_DOCUMENT_HARNESS = r"""
 #include <string.h>
 
 FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) { (void)o; return NULL; }
+void fx_native_module_fault(FxPlatformOwner *o, FxResult r) { (void)o; (void)r; }
 
 static void *host_alloc(uint32_t bytes, uint32_t flags) {
     (void)flags;
@@ -300,6 +301,7 @@ COMMIT2_UI_V2_HARNESS = r"""
 #include <string.h>
 
 FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) { (void)o; return NULL; }
+void fx_native_module_fault(FxPlatformOwner *o, FxResult r) { (void)o; (void)r; }
 FxNativeUi *fx_native_ui_editor_input_owner(void) { return NULL; }
 void fx_native_ui_refresh_owner(FxPlatformOwner *o) { (void)o; }
 
@@ -1040,6 +1042,238 @@ int main(void) {
 """
 
 
+COMMIT4_BINDING_HOOKS_HARNESS = r"""
+#define _POSIX_C_SOURCE 200809L
+#include "fenestra_binding_store.h"
+#include "fenestra_hooks.h"
+#include "fenestra_extensions.h"
+#include "fenestra_platform.h"
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) { (void)o; return NULL; }
+void fx_native_module_fault(FxPlatformOwner *o, FxResult r) { (void)o; (void)r; }
+
+static FxHookRegistry g_hook_registry;
+FxHookRegistry *fx_native_hooks(void) { return &g_hook_registry; }
+FxResult fx_native_hook_page(FxPlatformOwner *o, uint8_t *code, FxHookCell *cells, uint32_t *retained) {
+    (void)o; (void)code; (void)cells;
+    if (retained) *retained = 0u;
+    return FX_OK;
+}
+
+static _Atomic int g_fail_next_alloc = 0;
+static void *hook_host_alloc(uint32_t bytes, uint32_t flags) {
+    (void)flags;
+    int expected = 1;
+    if (atomic_compare_exchange_strong_explicit(&g_fail_next_alloc, &expected, 0,
+            memory_order_acq_rel, memory_order_relaxed)) {
+        return NULL;
+    }
+    return calloc(1u, (size_t)bytes);
+}
+static void hook_host_free(void *p) { free(p); }
+
+static void *bs_alloc(void *ctx, uint32_t bytes) { (void)ctx; return calloc(1u, (size_t)bytes); }
+static void bs_free(void *ctx, void *p) { (void)ctx; free(p); }
+
+typedef struct {
+    FxBindingStore *store;
+    uint32_t total;
+    _Atomic int done;
+    _Atomic uint64_t found_ok;
+    _Atomic uint64_t null_bugs;
+} ReaderCtx;
+
+static void *binding_reader_thread(void *arg) {
+    ReaderCtx *rc = arg;
+    char name[32];
+    while (!atomic_load_explicit(&rc->done, memory_order_acquire)) {
+        for (uint32_t i = 0u; i < rc->total; ++i) {
+            snprintf(name, sizeof(name), "dyn.bind.%u", i);
+            uint32_t idx = UINT32_MAX;
+            const FxNamedBinding *f = fx_binding_store_find(rc->store, name, &idx, NULL);
+            if (f) {
+                const FxNamedBinding *d = fx_binding_store_declaration(rc->store, idx);
+                if (!d || d != f) {
+                    atomic_fetch_add_explicit(&rc->null_bugs, 1u, memory_order_relaxed);
+                } else {
+                    atomic_fetch_add_explicit(&rc->found_ok, 1u, memory_order_relaxed);
+                }
+            }
+        }
+    }
+    return NULL;
+}
+
+static int test_binding_store_publish_order(void) {
+    /* Stress concurrent declare() vs find()->declaration(idx) across inline + directory blocks. */
+    for (uint32_t round = 0u; round < 150u; ++round) {
+        FxBindingStore store;
+        FxIndexMemory im = {NULL, bs_alloc, bs_free};
+        fx_binding_store_init(&store, im);
+        ReaderCtx rc = {.store = &store, .total = 96u};
+        atomic_init(&rc.done, 0);
+        atomic_init(&rc.found_ok, 0u);
+        atomic_init(&rc.null_bugs, 0u);
+
+        pthread_t th[3];
+        for (int t = 0; t < 3; ++t) assert(pthread_create(&th[t], NULL, binding_reader_thread, &rc) == 0);
+
+        char name[32];
+        for (uint32_t i = 0u; i < rc.total; ++i) {
+            snprintf(name, sizeof(name), "dyn.bind.%u", i);
+            FxNamedBinding b = {
+                .name = name, .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8,
+                .version = 1u, .address = 0x400000u + (uint64_t)i * 8u,
+            };
+            uint32_t out_idx = UINT32_MAX;
+            assert(fx_binding_store_declare(&store, &b, &out_idx) == FX_OK);
+            assert(out_idx == i);
+        }
+
+        atomic_store_explicit(&rc.done, 1, memory_order_release);
+        for (int t = 0; t < 3; ++t) pthread_join(th[t], NULL);
+        assert(fx_binding_store_destroy(&store) == FX_OK);
+
+        uint64_t bugs = atomic_load(&rc.null_bugs);
+        if (bugs > 0u) {
+            fprintf(stderr, "FAIL R17-04 round=%u: find()->declaration(idx) returned NULL/mismatch %llu times!\n",
+                    round, (unsigned long long)bugs);
+            return 10;
+        }
+    }
+    return 0;
+}
+
+static FxResult hook_call(FxPlatformOwner *o, uint64_t token, uint64_t *cookie,
+                          uint64_t op, uint64_t arg3, const void *data, uint32_t bytes, FxServiceReply *a) {
+    FxServiceRequest q = {0};
+    q.arg[2] = op;
+    q.arg[3] = arg3;
+    q.bytes = bytes;
+    if (bytes) memcpy(q.data, data, bytes);
+    memset(a, 0, sizeof(*a));
+    return fx_hook_resource(NULL, FX_RESOURCE_CALL, NULL, o, token, cookie, &q, a);
+}
+
+static int test_hook_abi1_commit_retry(void) {
+    memset(&g_hook_registry, 0, sizeof(g_hook_registry));
+    _Atomic uintptr_t target_table[2];
+    uintptr_t orig_fn = 0x1122334455667788ull;
+    uintptr_t wrong_fn = 0x9988776655443322ull;
+    atomic_init(&target_table[0], wrong_fn); /* Start mismatched for CAS FX_STALE test */
+    atomic_init(&target_table[1], 0u);
+
+    FxNamedBinding bindings[3] = {
+        {.name = "rtos.memory.allocate", .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uint64_t)(uintptr_t)hook_host_alloc},
+        {.name = "rtos.memory.release",  .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uint64_t)(uintptr_t)hook_host_free},
+        {.name = "test.fn.table",        .kind = FX_BIND_TABLE,    .abi = FX_CALL_BYTES, .version = 1u, .flags = FX_BIND_READ | FX_BIND_WRITE,
+         .bytes = sizeof(target_table),  .address = (uint64_t)(uintptr_t)target_table},
+    };
+    FxPlatform platform = {
+        .abi = FX_PLATFORM_ABI, .count = 3u, .model = "test", .firmware = "1.0",
+        .bindings = bindings,
+    };
+    FxPlatformOwner owner = {0};
+    assert(fx_platform_init(&owner, &platform, 1u, 1u, UINT32_MAX) == FX_OK);
+
+    /* Open test.fn.table binding so hooks.c can resolve u->table token */
+    FxServiceRequest oq = {0};
+    FxServiceReply oa = {0};
+    oq.operation = FX_S_PLATFORM;
+    oq.arg[0] = FX_BIND_OPEN;
+    oq.bytes = 64u;
+    memcpy(oq.data, "test.fn.table", 14u);
+    assert(fx_platform_dispatch(&owner, &oq, &oa) == FX_OK);
+    uint64_t table_token = oa.value[0];
+    assert(table_token != 0u);
+
+    uint64_t cookie = 0u;
+    assert(fx_hook_resource(NULL, FX_RESOURCE_ATTACH, NULL, &owner, 100u, &cookie, NULL, NULL) == FX_OK);
+
+    /* Build a valid ABI 1 (FxHookProgramV1) program */
+    FxHookProgramV1 prog = {0};
+    prog.abi = 1u;
+    prog.bytes = (uint32_t)sizeof(prog);
+    prog.before_count = 1u;
+    prog.after_count = 0u;
+    prog.table = table_token;
+    prog.offset = 0u;
+    prog.expected = (uint64_t)orig_fn;
+    prog.before[0] = (FxHookInstruction){.op = FX_VM_CONSTANT, .dst = 9u, .value = 42u};
+
+    FxServiceReply a;
+    assert(hook_call(&owner, 100u, &cookie, FX_INTERCEPT_BEGIN, sizeof(prog), NULL, 0u, &a) == FX_OK);
+    const uint8_t *raw = (const uint8_t *)&prog;
+    uint32_t sent = 0u;
+    while (sent < sizeof(prog)) {
+        uint32_t chunk = (uint32_t)sizeof(prog) - sent;
+        if (chunk > FX_SERVICE_BYTES) chunk = FX_SERVICE_BYTES;
+        assert(hook_call(&owner, 100u, &cookie, FX_INTERCEPT_APPEND, sent, raw + sent, chunk, &a) == FX_OK);
+        sent += chunk;
+    }
+
+    /* Failure 1: force hook_allocate failure -> COMMIT must return FX_BUDGET */
+    atomic_store_explicit(&g_fail_next_alloc, 1, memory_order_release);
+    FxResult r1 = hook_call(&owner, 100u, &cookie, FX_INTERCEPT_COMMIT, 0u, NULL, 0u, &a);
+    assert(r1 == FX_BUDGET);
+
+    /* Failure 2: retry COMMIT when table slot still holds wrong_fn -> must return FX_STALE (NOT FX_ARGUMENT!) */
+    FxResult r2 = hook_call(&owner, 100u, &cookie, FX_INTERCEPT_COMMIT, 0u, NULL, 0u, &a);
+    if (r2 != FX_STALE) {
+        fprintf(stderr, "FAIL R26-01 retry after FX_BUDGET returned rc=%u instead of FX_STALE!\n", (unsigned)r2);
+        return 20;
+    }
+
+    /* Success 3: restore expected slot value and retry COMMIT -> MUST succeed with FX_OK! */
+    atomic_store_explicit(&target_table[0], orig_fn, memory_order_release);
+    FxResult r3 = hook_call(&owner, 100u, &cookie, FX_INTERCEPT_COMMIT, 0u, NULL, 0u, &a);
+    if (r3 != FX_OK) {
+        fprintf(stderr, "FAIL R26-01 retry after FX_STALE returned rc=%u instead of FX_OK!\n", (unsigned)r3);
+        return 21;
+    }
+    assert(atomic_load(&target_table[0]) != orig_fn);
+
+    /* Cleanly detach hook (restores target_table[0]) and free retained test allocations */
+    assert(fx_hook_resource(NULL, FX_RESOURCE_DETACH, NULL, &owner, 100u, &cookie, NULL, NULL) == FX_OK);
+    assert(atomic_load(&target_table[0]) == orig_fn);
+    FxServiceRequest cq = {0};
+    cq.operation = FX_S_PLATFORM;
+    cq.arg[0] = FX_BIND_CLOSE;
+    cq.arg[1] = table_token;
+    assert(fx_platform_dispatch(&owner, &cq, &oa) == FX_OK);
+    assert(fx_binding_store_destroy(&owner.bindings) == FX_OK);
+    /* Free permanent hook page & Hook struct (retained until reboot in production) for clean LSan */
+    FxHookPage *pg = atomic_load(&g_hook_registry.pages);
+    while (pg) {
+        FxHookPage *next = pg->next;
+        for (uint32_t i = 0u; i < FX_HOOK_GATES_PER_PAGE; ++i) {
+            uintptr_t hptr = atomic_load(&pg->cells[i].slot);
+            if (hptr > 1u) free((void *)hptr);
+        }
+        free(pg);
+        pg = next;
+    }
+    return 0;
+}
+
+int main(void) {
+    int rc = test_binding_store_publish_order();
+    if (rc != 0) return rc;
+    rc = test_hook_abi1_commit_retry();
+    if (rc != 0) return rc;
+    printf("PASS R17-04+R26-01 BindingStore publish order & Hook ABI1 commit retry\n");
+    return 0;
+}
+"""
+
+
 class R544Stage1UiConcurrencyTests(unittest.TestCase):
     def test_commit1_ui_document_monotonic_version_anti_aba(self) -> None:
         """Wave 4A (R17-02/R369): owner-monotonic UI document version prevents cross-slot ABA splicing."""
@@ -1093,6 +1327,24 @@ class R544Stage1UiConcurrencyTests(unittest.TestCase):
                     f'Wave 6A ({san}) failed (rc={res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}',
                 )
                 self.assertIn('PASS R160/R161+R17-03/R217', res.stdout)
+
+    def test_commit4_binding_store_order_and_hook_abi1_retry(self) -> None:
+        """Wave 6B-1 (R17-04 + R26-01): BindingStore publish ordering & Hook ABI1 COMMIT retry (ASan + TSan)."""
+        ensure_tsan_ready(self)
+        with tempfile.TemporaryDirectory(prefix='r544-c4-', dir=TMP_ROOT) as tmp:
+            for san in ('asan', 'tsan'):
+                res = _compile_and_run_sanitizer(
+                    Path(tmp),
+                    f'c4_bind_hook_{san}',
+                    [*CORE_PLATFORM_SRCS, 'src/hooks.c'],
+                    COMMIT4_BINDING_HOOKS_HARNESS,
+                    sanitizer=san,
+                )
+                self.assertEqual(
+                    res.returncode, 0,
+                    f'Wave 6B-1 ({san}) failed (rc={res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}',
+                )
+                self.assertIn('PASS R17-04+R26-01', res.stdout)
 
 
 if __name__ == '__main__':
