@@ -348,7 +348,7 @@ FxResult fx_core_port_resolve_iat(const FxCoreExport *exports,uint32_t export_co
 }
 
 #if defined(FX_UNIVERSAL_CORE)
-#include "card_boot_native.h"
+#include "fenestra_boot_control.h"
 #include <stdatomic.h>
 
 /* Writable Core .data globals (unlocked by SL-04 PIE DDR). */
