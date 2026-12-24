@@ -834,13 +834,22 @@ static FxResult input(FxPlatformOwner *s, uint32_t id, uint32_t event, uint32_t 
     }
     ++s->event_count;fx_platform_wake(s);
     if (event == FX_INPUT_CHANGE && (c->kind == FX_UI_SWITCH || c->kind == FX_UI_CHOICE)) {
-        uint32_t cmp_opts = c->option_count < FX_UI_OPTIONS ? c->option_count : FX_UI_OPTIONS;
-        int same=c->kind!=FX_UI_CHOICE || (c->option_count<=FX_UI_OPTIONS && c->option_count==view->option_count &&
-            !memcmp(c->options,view->options,cmp_opts*sizeof(c->options[0])));
+        uint32_t idx = ui_control_index(s, c->id);
+        int same = 1;
+        if (c->kind == FX_UI_CHOICE && observed) {
+            uint32_t cur_rev = *ui_control_revision(s, idx);
+            const FxUiControlExt *ext = ui_control_ext_const(s, idx);
+            int has_v2 = (c->option_count > FX_UI_OPTIONS) || (ext != 0);
+            same = (cur_rev == revision);
+            if (!same && !has_v2) {
+                same = (c->option_count == view->option_count &&
+                        !memcmp(c->options, view->options, c->option_count * sizeof(c->options[0])));
+            }
+        }
         if(same) {
             c->value = value;
             ui_revision_next(s);
-            (*ui_control_revision(s,ui_control_index(s,c->id)))=s->revision;
+            (*ui_control_revision(s,idx))=s->revision;
         }
     }
     return FX_OK;

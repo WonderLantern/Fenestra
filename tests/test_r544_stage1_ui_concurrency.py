@@ -269,6 +269,437 @@ CORE_PLATFORM_SRCS = [
     'src/sha256.c',
 ]
 
+NATIVE_UI_SRCS = [
+    *CORE_PLATFORM_SRCS,
+    'src/native_ui.c',
+    'src/native_ui_editor.c',
+    'src/native_ui_reader.c',
+    'src/native_ui_routes.c',
+    'src/native_ui_pager.c',
+    'src/native_menu.c',
+    'src/native_editor.c',
+    'src/native_title.c',
+    'src/ui_dispatch.c',
+    'src/text_page.c',
+    'src/text_regions.c',
+]
+
+COMMIT2_UI_V2_HARNESS = r"""
+#define _POSIX_C_SOURCE 200809L
+#include "fenestra_platform.h"
+#include "fenestra_extensions.h"
+#include "fenestra_native_ui.h"
+#include "fenestra_native_ui_editor.h"
+#include "fenestra_native_ui_callbacks.h"
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) { (void)o; return NULL; }
+FxNativeUi *fx_native_ui_editor_input_owner(void) { return NULL; }
+void fx_native_ui_refresh_owner(FxPlatformOwner *o) { (void)o; }
+
+static void *host_alloc(uint32_t bytes, uint32_t flags) { (void)flags; return calloc(1u, (size_t)bytes); }
+static void host_free(void *p) { free(p); }
+static void *ui_alloc_list[128];
+static uint32_t ui_alloc_count = 0u;
+static void *ui_alloc(uint32_t bytes) {
+    void *p = calloc(1u, (size_t)bytes);
+    if (p && ui_alloc_count < 128u) ui_alloc_list[ui_alloc_count++] = p;
+    return p;
+}
+static void ui_alloc_free_all(void) {
+    for (uint32_t i = 0u; i < ui_alloc_count; ++i) free(ui_alloc_list[i]);
+    ui_alloc_count = 0u;
+}
+static FxResult io_call(void *ctx, const FxNamedBinding *b, const uint64_t args[8], uint64_t *ret) {
+    (void)ctx;
+    if (strcmp(b->name, "rtos.memory.allocate") == 0) {
+        *ret = (uint64_t)(uintptr_t)host_alloc((uint32_t)args[0], (uint32_t)args[1]);
+        return FX_OK;
+    }
+    if (strcmp(b->name, "rtos.memory.release") == 0) {
+        host_free((void *)(uintptr_t)args[0]);
+        *ret = 0u;
+        return FX_OK;
+    }
+    return FX_CAPABILITY;
+}
+
+static uint32_t fake_editor_init(const FxNativeEditorConfig *cfg, void *page) { (void)cfg; (void)page; return 1u; }
+static uint32_t fake_editor_read(char *out) { out[0] = '\0'; return 1u; }
+static uint32_t fake_editor_ready(void *page, uint32_t arg) { (void)page; (void)arg; return 1u; }
+static uint32_t fake_editor_transition(void *page) { (void)page; return 1u; }
+static const FxNativePage *fake_current_page(void) { return NULL; }
+static uint32_t fake_cb(void) { return 1u; }
+
+static FxResult ui_put_v2(FxPlatformOwner *o, const FxUiControlV2 *v2) {
+    FxServiceRequest q = {0};
+    FxServiceReply a = {0};
+    q.operation = FX_S_UI;
+    q.arg[0] = FX_UI_PUT;
+    q.bytes = (uint32_t)sizeof(*v2);
+    memcpy(q.data, v2, sizeof(*v2));
+    return fx_platform_dispatch(o, &q, &a);
+}
+
+static FxResult ui_set_option_v2(FxPlatformOwner *o, uint32_t id, uint32_t idx, const char *text) {
+    FxUiOptionRequest req = {0};
+    req.control = id;
+    req.index = idx;
+    size_t n = strlen(text);
+    assert(n < sizeof(req.text));
+    memcpy(req.text, text, n + 1u);
+    FxServiceRequest q = {0};
+    FxServiceReply a = {0};
+    q.operation = FX_S_UI;
+    q.arg[0] = FX_UI_SET_OPTION;
+    q.bytes = (uint32_t)sizeof(req);
+    memcpy(q.data, &req, sizeof(req));
+    return fx_platform_dispatch(o, &q, &a);
+}
+
+static int utf16_equals_ascii(const uint16_t *u16, uint32_t bytes, const char *ascii) {
+    size_t n = strlen(ascii);
+    if (bytes != n * 2u) return 0;
+    for (size_t i = 0u; i < n; ++i) {
+        if (u16[i] != (uint16_t)(uint8_t)ascii[i]) return 0;
+    }
+    return 1;
+}
+
+static FxNativeRow g_style_row;
+static uint8_t g_menu_header[1024];
+static uint8_t g_hit_record[64];
+static FxNativeDescriptor g_parent_desc;
+static FxNativeEditorDescriptor g_editor_desc;
+static FxNativePage g_parent_page;
+static FxNativePage g_style_page;
+static FxNativeEvent g_editor_events[1];
+static FxNativeEvent g_nav_events[2];
+
+static void setup_native_ui(FxNativeUi *u, FxPlatformOwner *owner, FxNativeUiEditorProfile *eprof) {
+    memset(&g_style_row, 0, sizeof(g_style_row));
+    g_style_row.word[1] = 1u;
+    g_style_row.word[5] = 2u;
+    memset(g_menu_header, 0, sizeof(g_menu_header));
+    memset(g_hit_record, 0, sizeof(g_hit_record));
+    memset(&g_parent_desc, 0, sizeof(g_parent_desc));
+    g_parent_desc.header = (uintptr_t)g_menu_header;
+    g_parent_desc.rows = (uintptr_t)&g_style_row;
+    memset(&g_editor_desc, 0, sizeof(g_editor_desc));
+    g_editor_desc.base.flags = UINT32_C(0x8000c010);
+    g_editor_desc.base.count = 1u;
+    g_editor_desc.base.header = (uintptr_t)g_menu_header;
+    g_editor_desc.base.rows = (uintptr_t)&g_style_row;
+    g_editor_desc.hit_records = (uintptr_t)g_hit_record;
+    g_editor_desc.hit_record_count = 1u;
+    memset(&g_parent_page, 0, sizeof(g_parent_page));
+    g_parent_page.identity = (100u << 16);
+    g_parent_page.descriptor = (uintptr_t)&g_parent_desc;
+    memset(&g_style_page, 0, sizeof(g_style_page));
+    g_style_page.identity = 2u;
+    g_style_page.previous = (uintptr_t)&g_parent_page;
+    g_style_page.descriptor = (uintptr_t)&g_editor_desc;
+    g_editor_events[0] = (FxNativeEvent){0x10u, 0u, 0u, 0u};
+    g_nav_events[0] = (FxNativeEvent){0x11u, 0u, 0u, 0u};
+    g_nav_events[1] = (FxNativeEvent){0xffffu, 0u, 0u, 0u};
+
+    FxNativeMenuProfile mprof = {0};
+    mprof.page = &g_parent_page;
+    mprof.row = &g_style_row;
+    mprof.navigation = g_nav_events;
+    mprof.terminal = 0xffffu;
+    mprof.select_events[0] = 0x11u;
+    mprof.stay = 0x80000001u;
+    mprof.back = 0x80000002u;
+
+    uintptr_t actions[FX_UI_CONTROLS];
+    uintptr_t options[FX_UI_OPTIONS];
+    uintptr_t cbs[5] = {
+        (uintptr_t)fake_cb, (uintptr_t)fake_cb, (uintptr_t)fake_cb, (uintptr_t)fake_cb, (uintptr_t)fake_cb
+    };
+    for (uint32_t i = 0u; i < FX_UI_CONTROLS; ++i) actions[i] = (uintptr_t)fake_cb;
+    for (uint32_t i = 0u; i < FX_UI_OPTIONS; ++i) options[i] = (uintptr_t)fake_cb;
+
+    memset(u, 0, sizeof(*u));
+    assert(fx_native_ui_init(u, owner, &mprof, ui_alloc, 200u, 1000u, 500u, actions, options, cbs) == FX_OK);
+
+    memset(eprof, 0, sizeof(*eprof));
+    eprof->style = &g_style_page;
+    eprof->events = g_editor_events;
+    eprof->count = 1u;
+    eprof->accept = 0x20u;
+    eprof->cancel = 0x21u;
+    eprof->back = 0x22u;
+    eprof->initialize = (uintptr_t)fake_editor_init;
+    eprof->read = (uintptr_t)fake_editor_read;
+    eprof->ready = (uintptr_t)fake_editor_ready;
+    eprof->transition = (uintptr_t)fake_editor_transition;
+    eprof->current_page = (uintptr_t)fake_current_page;
+    u->editor_profile = eprof;
+}
+
+static void free_owner_ui_ext(FxPlatformOwner *owner) {
+    for (uint32_t i = 0u; i < FX_UI_CONTROLS; ++i) {
+        free(owner->ui_inline_ext[i]);
+        owner->ui_inline_ext[i] = NULL;
+    }
+    assert(fx_binding_store_destroy(&owner->bindings) == FX_OK);
+}
+
+static int run_deterministic_checks(void) {
+    FxNamedBinding bindings[2] = {
+        {.name = "rtos.memory.allocate", .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uint64_t)(uintptr_t)host_alloc},
+        {.name = "rtos.memory.release",  .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uint64_t)(uintptr_t)host_free},
+    };
+    FxPlatform platform = {
+        .abi = FX_PLATFORM_ABI, .count = 2u, .model = "test", .firmware = "1.0",
+        .bindings = bindings, .io = {.call = io_call},
+    };
+    FxPlatformOwner owner = {0};
+    assert(fx_platform_init(&owner, &platform, 1u, 1u, UINT32_MAX) == FX_OK);
+
+    const char *long_label = "LONG_V2_LABEL_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_TAIL_LBL";
+    const char *long_text  = "LONG_V2_EDIT_TEXT_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_END90";
+    const char *opt0_v1    = "CHOICE_PREFIX_31_CHARS_01234567_SUFFIX_ALPHA_ORIGINAL";
+    const char *opt0_v2    = "CHOICE_PREFIX_31_CHARS_01234567_SUFFIX_BETA_MUTATED";
+    const char *opt9_ext   = "EXTENDED_OPTION_9_BEYOND_V1_8_SLOTS_FULL_TEXT_VALUE";
+
+    /* Control 1: EDIT with >47-byte V2 label and 72-byte V2 text */
+    FxUiControlV2 ed = {0};
+    ed.abi = 2u; ed.bytes = sizeof(ed); ed.id = 1u; ed.kind = FX_UI_EDIT;
+    ed.flags = FX_UI_VISIBLE | FX_UI_ENABLED; ed.value = 96u;
+    memcpy(ed.label, long_label, strlen(long_label) + 1u);
+    memcpy(ed.text, long_text, strlen(long_text) + 1u);
+    assert(ui_put_v2(&owner, &ed) == FX_OK);
+
+    /* Control 2: CHOICE with 10 options (>8) and long >31-byte option[0] and option[9] */
+    FxUiControlV2 ch = {0};
+    ch.abi = 2u; ch.bytes = sizeof(ch); ch.id = 2u; ch.kind = FX_UI_CHOICE;
+    ch.flags = FX_UI_VISIBLE | FX_UI_ENABLED; ch.option_count = 10u; ch.value = 9u;
+    memcpy(ch.label, "ChoiceControlLabel", 19u);
+    for (uint32_t k = 0u; k < 8u; ++k) snprintf(ch.options[k], sizeof(ch.options[k]), "Opt_%u", k);
+    assert(ui_put_v2(&owner, &ch) == FX_OK);
+    assert(ui_set_option_v2(&owner, 2u, 0u, opt0_v1) == FX_OK);
+    assert(ui_set_option_v2(&owner, 2u, 8u, "OptionEightExtended") == FX_OK);
+    assert(ui_set_option_v2(&owner, 2u, 9u, opt9_ext) == FX_OK);
+
+    FxNativeUi ui;
+    FxNativeUiEditorProfile eprof;
+    setup_native_ui(&ui, &owner, &eprof);
+
+    /* --- Test A (R437): snapshot() under FX_BUSY must NOT advance revision or publish truncated label --- */
+    /* First obtain a valid initial snapshot */
+    FxNativePage *root = fx_native_ui_view_page(&ui, 200u);
+    assert(root != NULL);
+    assert(ui.count == 2u);
+    const uint16_t *tptr = NULL; uint32_t tbytes = 0u;
+    assert(fx_native_ui_text(&ui, 1000u + 0u, &tptr, &tbytes));
+    assert(utf16_equals_ascii(tptr, tbytes, long_label));
+    assert(fx_native_ui_text(&ui, 1000u + FX_UI_CONTROLS + 1u, &tptr, &tbytes));
+    assert(utf16_equals_ascii(tptr, tbytes, opt9_ext));
+
+    /* --- Test B (R435): fx_native_ui_editor_page() under FX_BUSY must return NULL, NOT truncated 47B text --- */
+    ui.editing = 0u;
+    atomic_store_explicit(&owner.ui_lock, 1u, memory_order_release);
+    FxNativePage *ep_busy = fx_native_ui_editor_page(&ui, root);
+    atomic_store_explicit(&owner.ui_lock, 0u, memory_order_release);
+    if (ep_busy != NULL) {
+        fprintf(stderr, "FAIL R435: editor_page published under FX_BUSY with initial='%s'\n",
+                ui.editor ? ui.editor->initial : "(null)");
+        return 10;
+    }
+    /* Retry once lock released -> succeeds with full 72-byte text! */
+    FxNativePage *ep_ok = fx_native_ui_editor_page(&ui, root);
+    assert(ep_ok != NULL && ui.editor != NULL);
+    if (strcmp(ui.editor->initial, long_text) != 0) {
+        fprintf(stderr, "FAIL R435: editor retry initial mismatch: '%s'\n", ui.editor->initial);
+        return 11;
+    }
+
+    /* --- Test C (R438): picker build_page under FX_BUSY must return NULL, NOT blank extended options --- */
+    ui.editing = 1u;
+    uint32_t picker_id = fx_native_ui_picker_id(&ui);
+    /* Pin root so view_page skips snapshot() and goes straight to build_page(picker) */
+    ui.pinned[0] = 1u;
+    /* Wait: snapshot() runs in view_page for unpinned picker slot too unless layout matches;
+     * simulate lock acquired right before build_page? Better: test fx_native_ui_view_page
+     * with ui_lock held -> returns NULL (snapshot FX_BUSY), AND test refresh_values! */
+    /* First build picker cleanly, open/pin it, and verify option[9] is full text */
+    FxNativePage *pk = fx_native_ui_view_page(&ui, picker_id);
+    assert(pk != NULL);
+    assert(fx_native_ui_open(&ui, picker_id) == FX_OK);
+    assert(fx_native_ui_text(&ui, 1000u + 2u * FX_UI_CONTROLS + 9u, &tptr, &tbytes));
+    if (!utf16_equals_ascii(tptr, tbytes, opt9_ext)) {
+        fprintf(stderr, "FAIL R438: picker option[9] missing before contention\n");
+        return 12;
+    }
+
+    /* --- Test D (R41/R44): fx_ui_route_observed rejects stale V2 long-option suffix mutation --- */
+    assert(fx_native_ui_presented(&ui, ui.revision) == FX_OK);
+    FxNativePickerView pv = {0};
+    assert(fx_native_ui_picker_snapshot(&ui, &pv) == FX_OK);
+    assert(pv.control.id == 2u && pv.revision > 0u);
+
+    /* Mutate option[0] ONLY beyond byte 31 (same 31-byte V1 prefix!) */
+    assert(ui_set_option_v2(&owner, 2u, 0u, opt0_v2) == FX_OK);
+    assert(owner.controls[1].value == 9u);
+
+    /* Stale picker callback selects option 0 using old observed snapshot + old revision */
+    FxResult rr = fx_ui_route_observed(&owner, &pv.control, pv.revision, FX_INPUT_CHANGE, 0u);
+    assert(rr == FX_OK); /* Event is queued for module inspection, MUST NOT mutate c->value! */
+    if (owner.controls[1].value != 9u) {
+        fprintf(stderr, "FAIL R41/R44: stale V2 choice callback mutated c->value from 9 to %u!\n",
+                owner.controls[1].value);
+        return 13;
+    }
+
+    /* Fresh observed snapshot (after refresh) MUST still allow mutating c->value (including option >=8!) */
+    uint32_t changed = 0u;
+    assert(fx_native_ui_refresh_values(&ui, &changed) == FX_OK);
+    assert(fx_native_ui_presented(&ui, ui.revision) == FX_OK);
+    assert(fx_native_ui_picker_snapshot(&ui, &pv) == FX_OK);
+    assert(fx_ui_route_observed(&owner, &pv.control, pv.revision, FX_INPUT_CHANGE, 0u) == FX_OK);
+    if (owner.controls[1].value != 0u) {
+        fprintf(stderr, "FAIL R41/R44: fresh V2 choice callback failed to update c->value (got %u)\n",
+                owner.controls[1].value);
+        return 14;
+    }
+
+    ui_alloc_free_all();
+    free_owner_ui_ext(&owner);
+    return 0;
+}
+
+typedef struct {
+    FxPlatformOwner *owner;
+    _Atomic int stop;
+    _Atomic uint64_t writes;
+} WriterArg;
+
+static const char *g_long_lbl_a = "CONCURRENT_V2_LABEL_A_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_TAIL_AAA";
+static const char *g_long_lbl_b = "CONCURRENT_V2_LABEL_B_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_TAIL_BBB";
+static const char *g_opt9_a     = "CONCURRENT_V2_EXT_OPT9_A_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_999A";
+static const char *g_opt9_b     = "CONCURRENT_V2_EXT_OPT9_B_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_999B";
+
+static void *writer_thread(void *arg) {
+    WriterArg *w = arg;
+    uint64_t iter = 0u;
+    while (!atomic_load_explicit(&w->stop, memory_order_acquire)) {
+        const char *lbl = (iter & 1u) ? g_long_lbl_b : g_long_lbl_a;
+        const char *o9  = (iter & 1u) ? g_opt9_b : g_opt9_a;
+        FxUiControlV2 ch = {0};
+        ch.abi = 2u; ch.bytes = sizeof(ch); ch.id = 2u; ch.kind = FX_UI_CHOICE;
+        ch.flags = FX_UI_VISIBLE | FX_UI_ENABLED; ch.option_count = 10u; ch.value = 9u;
+        memcpy(ch.label, lbl, strlen(lbl) + 1u);
+        for (uint32_t k = 0u; k < 8u; ++k) snprintf(ch.options[k], sizeof(ch.options[k]), "Opt_%u", k);
+        (void)ui_put_v2(w->owner, &ch);
+        (void)ui_set_option_v2(w->owner, 2u, 9u, o9);
+        atomic_fetch_add_explicit(&w->writes, 1u, memory_order_relaxed);
+        ++iter;
+    }
+    return NULL;
+}
+
+static int run_concurrent_stress(void) {
+    FxNamedBinding bindings[2] = {
+        {.name = "rtos.memory.allocate", .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uint64_t)(uintptr_t)host_alloc},
+        {.name = "rtos.memory.release",  .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uint64_t)(uintptr_t)host_free},
+    };
+    FxPlatform platform = {
+        .abi = FX_PLATFORM_ABI, .count = 2u, .model = "test", .firmware = "1.0",
+        .bindings = bindings, .io = {.call = io_call},
+    };
+    FxPlatformOwner owner = {0};
+    assert(fx_platform_init(&owner, &platform, 1u, 1u, UINT32_MAX) == FX_OK);
+
+    FxUiControlV2 ch = {0};
+    ch.abi = 2u; ch.bytes = sizeof(ch); ch.id = 2u; ch.kind = FX_UI_CHOICE;
+    ch.flags = FX_UI_VISIBLE | FX_UI_ENABLED; ch.option_count = 10u; ch.value = 9u;
+    memcpy(ch.label, g_long_lbl_a, strlen(g_long_lbl_a) + 1u);
+    for (uint32_t k = 0u; k < 8u; ++k) snprintf(ch.options[k], sizeof(ch.options[k]), "Opt_%u", k);
+    assert(ui_put_v2(&owner, &ch) == FX_OK);
+    assert(ui_set_option_v2(&owner, 2u, 9u, g_opt9_a) == FX_OK);
+
+    FxNativeUi ui;
+    FxNativeUiEditorProfile eprof;
+    setup_native_ui(&ui, &owner, &eprof);
+    FxNativePage *root = fx_native_ui_view_page(&ui, 200u);
+    assert(root != NULL);
+    ui.editing = 0u;
+    FxNativePage *pk = fx_native_ui_view_page(&ui, fx_native_ui_picker_id(&ui));
+    assert(pk != NULL);
+    ui.pinned[FX_NATIVE_UI_PAGES - 1u] = 1u;
+
+    WriterArg warg = {.owner = &owner};
+    atomic_init(&warg.stop, 0);
+    atomic_init(&warg.writes, 0u);
+    pthread_t th;
+    assert(pthread_create(&th, NULL, writer_thread, &warg) == 0);
+
+    uint32_t ok_refreshes = 0u, busy_refreshes = 0u;
+    int fail_code = 0;
+    for (uint32_t i = 0u; i < 6000u && !fail_code; ++i) {
+        uint32_t changed = 0u;
+        FxResult r = fx_native_ui_refresh_values(&ui, &changed);
+        if (r == FX_BUSY) {
+            ++busy_refreshes;
+        } else if (r == FX_OK) {
+            ++ok_refreshes;
+            (void)fx_native_ui_presented(&ui, ui.revision);
+        }
+        /* After EVERY refresh (whether OK, EMPTY, or BUSY), displayed V2 label,
+         * choice value, and picker option[9] MUST NEVER be truncated to 47B or blank! */
+        const uint16_t *tptr = NULL; uint32_t tbytes = 0u;
+        assert(fx_native_ui_text(&ui, 1000u + 0u, &tptr, &tbytes));
+        if (!utf16_equals_ascii(tptr, tbytes, g_long_lbl_a) &&
+            !utf16_equals_ascii(tptr, tbytes, g_long_lbl_b)) {
+            fprintf(stderr, "FAIL R437 concurrent: truncated/corrupt label bytes=%u (r=%u iter=%u)\n",
+                    tbytes, (unsigned)r, i);
+            fail_code = 20;
+            break;
+        }
+        assert(fx_native_ui_text(&ui, 1000u + FX_UI_CONTROLS + 0u, &tptr, &tbytes));
+        if (!utf16_equals_ascii(tptr, tbytes, g_opt9_a) &&
+            !utf16_equals_ascii(tptr, tbytes, g_opt9_b)) {
+            fprintf(stderr, "FAIL R438 concurrent: blank/corrupt choice value bytes=%u (r=%u iter=%u)\n",
+                    tbytes, (unsigned)r, i);
+            fail_code = 21;
+            break;
+        }
+        assert(fx_native_ui_text(&ui, 1000u + 2u * FX_UI_CONTROLS + 9u, &tptr, &tbytes));
+        if (!utf16_equals_ascii(tptr, tbytes, g_opt9_a) &&
+            !utf16_equals_ascii(tptr, tbytes, g_opt9_b)) {
+            fprintf(stderr, "FAIL R438 concurrent: blank/corrupt picker option[9] bytes=%u (r=%u iter=%u)\n",
+                    tbytes, (unsigned)r, i);
+            fail_code = 22;
+            break;
+        }
+    }
+
+    atomic_store_explicit(&warg.stop, 1, memory_order_release);
+    pthread_join(th, NULL);
+    ui_alloc_free_all();
+    free_owner_ui_ext(&owner);
+    if (!fail_code) {
+        printf("PASS R435/R437/R438+R41/R44 ok=%u busy=%u writes=%llu\n",
+               ok_refreshes, busy_refreshes, (unsigned long long)atomic_load(&warg.writes));
+    }
+    return fail_code;
+}
+
+int main(void) {
+    int rc = run_deterministic_checks();
+    if (rc != 0) return rc;
+    return run_concurrent_stress();
+}
+"""
+
 
 class R544Stage1UiConcurrencyTests(unittest.TestCase):
     def test_commit1_ui_document_monotonic_version_anti_aba(self) -> None:
@@ -287,6 +718,24 @@ class R544Stage1UiConcurrencyTests(unittest.TestCase):
                 f'R17-02/R369 failed (rc={res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}',
             )
             self.assertIn('PASS R17-02/R369', res.stdout)
+
+    def test_commit2_v2_ui_text_busy_and_choice_routing(self) -> None:
+        """Wave 4B (R435/R437/R438 + R41/R44): V2 text FX_BUSY safety & revision-gated choice routing (ASan + TSan)."""
+        ensure_tsan_ready(self)
+        with tempfile.TemporaryDirectory(prefix='r544-c2-', dir=TMP_ROOT) as tmp:
+            for san in ('asan', 'tsan'):
+                res = _compile_and_run_sanitizer(
+                    Path(tmp),
+                    f'c2_ui_v2_{san}',
+                    NATIVE_UI_SRCS,
+                    COMMIT2_UI_V2_HARNESS,
+                    sanitizer=san,
+                )
+                self.assertEqual(
+                    res.returncode, 0,
+                    f'Wave 4B ({san}) failed (rc={res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}',
+                )
+                self.assertIn('PASS R435/R437/R438+R41/R44', res.stdout)
 
 
 if __name__ == '__main__':

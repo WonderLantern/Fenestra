@@ -92,7 +92,10 @@ FxNativePage *fx_native_ui_editor_page(FxNativeUi *u,const FxNativePage *parent)
     FxNativeUiEditor *e=u->editor;memset(e,0,sizeof(*e));e->ui=u;
     e->observed=(FxNativePickerView){*control,u->control_revisions[u->editing]};
     char ext_text[FX_UI_TEXT_V2];
-    if(control->id && u->owner && fx_ui_get_label_text(u->owner,control->id,0,ext_text)==FX_OK) {
+    FxResult text_result=control->id && u->owner ?
+        fx_ui_get_label_text(u->owner,control->id,0,ext_text) : FX_EMPTY;
+    if(text_result==FX_BUSY)return 0;
+    if(text_result==FX_OK) {
         memcpy(e->initial,ext_text,sizeof(e->initial));
         e->initial[sizeof(e->initial)-1u]='\0';
     } else {
