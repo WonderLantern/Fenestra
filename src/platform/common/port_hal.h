@@ -92,4 +92,66 @@ typedef struct FxPortHal {
 
 extern const FxPortHal *fx_port_hal(void);
 
+/* Shared typed profile & trampoline declaration macros so camera hal_profile.c
+ * files stay pure data tables without duplicating externs or cast boilerplate. */
+#define FX_PORT_DECLARE_TRAMPOLINES(prefix) \
+    extern uint64_t fx_##prefix##_system_original(void *, uint32_t); \
+    extern uint64_t fx_##prefix##_navigate_original(uint32_t); \
+    extern const FxNativePtpDescriptor *fx_##prefix##_ptp_original_lookup(uint32_t); \
+    extern void fx_##prefix##_ptp_original_session(uint32_t); \
+    extern uint32_t fx_##prefix##_ptp_original_operations(uint8_t *, uint32_t, const uint8_t *)
+
+#define FX_PORT_COMM_BUNDLE(prefix, caps, ident_ptr) { \
+        .ptp_capabilities = (caps), .ptp_identity = (ident_ptr), \
+        .system_original = fx_##prefix##_system_original, \
+        .navigate_original = fx_##prefix##_navigate_original, \
+        .ptp_original_lookup = fx_##prefix##_ptp_original_lookup, \
+        .ptp_original_session = fx_##prefix##_ptp_original_session, \
+        .ptp_original_operations = fx_##prefix##_ptp_original_operations, \
+    }
+
+#define FX_PORT_DEFINE_UI_LAYOUT(var, cur_fn, f0, f1, f2, f3, f4, f5, f6, f7) \
+    static const FxNativeLayoutProfile var = { \
+        (uintptr_t)(cur_fn), (uintptr_t)(f0), (uintptr_t)(f1), (uintptr_t)(f2), \
+        (uintptr_t)(f3), (uintptr_t)(f4), (uintptr_t)(f5), (uintptr_t)(f6), (uintptr_t)(f7) \
+    }
+
+#define FX_PORT_DEFINE_PTP_PROFILE(prefix, buf_fn, len_fn, hdr_fn, send_fn, recv_fn, \
+                                   state_ptr, resp_buf, resp_bytes) \
+    const FxNativePtpProfile fx_native_ptp_profile = { \
+        fx_port_menu_ptp, fx_port_menu_ptp_active, \
+        FX_PORT_FN((buf_fn), uint8_t *(*)(void)), \
+        FX_PORT_FN((len_fn), uint32_t (*)(void)), \
+        FX_PORT_FN((hdr_fn), const uint8_t *(*)(void)), \
+        FX_PORT_FN((send_fn), void (*)(const uint8_t *, uint32_t, uint32_t, const void *, uint32_t)), \
+        FX_PORT_FN((recv_fn), uint32_t (*)(const uint8_t *, const uint8_t *, uint32_t, uint32_t)), \
+        fx_##prefix##_ptp_original_lookup, fx_##prefix##_ptp_original_session, \
+        fx_##prefix##_ptp_original_operations, fx_port_ptp_disconnect, \
+        (const volatile uint32_t *)(uintptr_t)(state_ptr), \
+        (const uint8_t *)(uintptr_t)(resp_buf), (resp_bytes) \
+    }
+
+#define FX_PORT_DEFINE_LINUX_PROFILE(ready_p, addr_p, state_p, chan_p, base_p, \
+                                     ipc_lo, ipc_hi, ipc_sz, ver_str, \
+                                     send_fn, alloc_fn, free_fn, submit_fn, \
+                                     h0, h1, h2, h3, slots, mode) \
+    const FxNativeLinuxProfile fx_native_linux_profile = { \
+        fx_port_menu_linux, fx_port_menu_ptp, \
+        FX_PORT_FN((ready_p), const volatile uint8_t *), \
+        FX_PORT_FN((addr_p), const volatile uint64_t *), \
+        FX_PORT_FN((state_p), const volatile uint32_t *), \
+        FX_PORT_FN((chan_p), _Atomic uintptr_t *), \
+        FX_PORT_FN((base_p), const volatile uintptr_t *), \
+        (ipc_lo), (ipc_hi), (ipc_sz), (ver_str), \
+        FX_PORT_FN((send_fn), uint32_t (*)(uint32_t, const uint8_t *)), \
+        FX_PORT_FN((alloc_fn), uint8_t *(*)(uint32_t)), \
+        FX_PORT_FN((free_fn), void (*)(void *)), \
+        FX_PORT_FN((submit_fn), int32_t (*)(const void *)), \
+        FX_PORT_FN((h0), int32_t (*)(void *)), \
+        FX_PORT_FN((h1), int32_t (*)(void *)), \
+        FX_PORT_FN((h2), int32_t (*)(uintptr_t, const void *, uint32_t)), \
+        FX_PORT_FN((h3), int32_t (*)(uintptr_t)), \
+        (slots), (mode) \
+    }
+
 #endif

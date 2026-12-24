@@ -335,7 +335,7 @@ def main():
     if args.native_file_test_backend:
         sources += ['emulation/pcie_nvme.c','emulation/c110_file_card.c','src/exfat.c']
     local_headers=[p.relative_to(ROOT).as_posix() for p in (ROOT/'src/platform/zr_c110').glob('*.h')]
-    common_headers=[p.relative_to(ROOT).as_posix() for p in (ROOT/'src/platform/common').glob('*.h')]
+    common_headers=[p.relative_to(ROOT).as_posix() for p in (ROOT/'src/platform/common').glob('*.h')]+[p.relative_to(ROOT).as_posix() for p in (ROOT/'src/platform/common').glob('*.inc')]
     identity_inputs=sorted(set([canon(p) for p in displaced_inputs]+['host/displaced.py']+sources+local_headers+common_headers+generated_headers+host_inputs+['host/build_c110_menu.py']+
         [p.relative_to(ROOT).as_posix() for p in (ROOT/'include').glob('*.h')]))
     debug_configuration={}

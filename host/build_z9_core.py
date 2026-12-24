@@ -8,7 +8,7 @@ import struct
 import subprocess,sys
 from platform_profiles import PROFILES,generate,load,verify_page_namespace,ROOT,BASE,native_optimization
 from compiler_dependencies import dependencies,identity_configuration,finalize_identity
-from core_sources import EMBEDDED_CORE_SOURCES
+from core_sources import EMBEDDED_CORE_SOURCES, PORT_COMMON_SOURCES
 from file_io import prepare_output_dir,resolve_source_path
 
 CODE=0x401a0000
@@ -57,15 +57,7 @@ def build(firmware,output,*,target=None,card_port_inputs=False,overwrite=False,t
     tools=[shutil.which(n) for n in ('clang','ld.lld','llvm-objcopy','llvm-nm')]
     if not all(tools):raise RuntimeError('LLVM tools required')
     cc,ld,objcopy,nm=tools
-    names=[*EMBEDDED_CORE_SOURCES,
-        'src/platform/common/private_call.S','src/platform/common/user_call.S',
-        'src/platform/common/port_address_space.c','src/platform/common/port_exec_context.c','src/platform/common/port_task.c',
-        'src/platform/common/port_card.c','src/platform/common/port_module_stage.c','src/platform/common/port_services.c',
-        'src/platform/common/port_module_session.c','src/platform/common/port_module_worker.c',
-        'src/platform/common/port_state.c','src/platform/common/port_ptp_shell.c',
-        'src/platform/common/port_loader.c','src/platform/common/port_lifecycle.c',
-        'src/platform/common/port_about_ui.c','src/platform/common/port_module_ui.c',
-        'src/platform/common/port_menu_ui.c',
+    names=[*EMBEDDED_CORE_SOURCES,*PORT_COMMON_SOURCES,
         *('src/platform/z9_c532/'+s for s in (
         'display_profile.c','hal_profile.c',
         'startup_trampoline.S','ui_dispatch_profile.c',
@@ -74,6 +66,7 @@ def build(firmware,output,*,target=None,card_port_inputs=False,overwrite=False,t
         'host/compiler_dependencies.py','host/inspect_nor_layout.py','host/inspect_nor_access.py','host/inspect_nor_resource.py','host/inspect_nor_cpu.py','src/native_rtos_printf.inc','src/native_translation_impl.h','emulation/z9_core.ld','emulation/native_ui_dispatch_sites.py','emulation/native_font_sites.py']+
         [p.relative_to(ROOT).as_posix() for p in (ROOT/'include').rglob('*.h')]+
         [p.relative_to(ROOT).as_posix() for p in (ROOT/'src/platform/common').glob('*.h')]+
+        [p.relative_to(ROOT).as_posix() for p in (ROOT/'src/platform/common').glob('*.inc')]+
         [p.relative_to(ROOT).as_posix() for p in (ROOT/'src/platform/z9_c532').glob('*.h')]))
     debug_configuration={}
     def write_debug_identity(inputs):
@@ -101,7 +94,7 @@ def build(firmware,output,*,target=None,card_port_inputs=False,overwrite=False,t
                '-ffreestanding','-fno-builtin','-mgeneral-regs-only','-mstrict-align','-fno-stack-protector',
                '-fno-unwind-tables','-fno-asynchronous-unwind-tables','-ffunction-sections','-fdata-sections',
                '-DFX_FREESTANDING=1','-DFX_PLATFORM_PROFILE=1','-DFX_NATIVE_SCENE=1','-DFX_NATIVE_TASKS=1','-DFX_NATIVE_UI_INPUT=1','-I','include','-I','src/platform/common','-I',str(out/'bindings'),'-I',str(out)]
-        if name.endswith('.S'):flags=['--target=aarch64-none-elf','-I','include','-I',str(out)]
+        if name.endswith('.S'):flags=['--target=aarch64-none-elf','-I','include','-I','src/platform/common','-I',str(out)]
         elif card_port_inputs:flags += ['-fpie','-fvisibility=hidden','-DFX_CARD_NOR_REDIRECT=1','-DFX_CARD_PORT_INPUTS=1']
         dep=obj.with_suffix('.d')
         command=[cc,*flags,'-MMD','-MF',str(dep),'-MT','fx_core','-c',name,'-o',str(obj)]
@@ -156,6 +149,7 @@ def build(firmware,output,*,target=None,card_port_inputs=False,overwrite=False,t
                   'host/compiler_dependencies.py','src/native_rtos_printf.inc','src/native_translation_impl.h','emulation/z9_core.ld','host/build_z9_core.py','host/platform_profiles.py','emulation/native_ui_dispatch_sites.py','emulation/native_font_sites.py',
                   *[p.relative_to(ROOT).as_posix() for p in (ROOT/'include').glob('*.h')],
                   *[p.relative_to(ROOT).as_posix() for p in (ROOT/'src/platform/common').glob('*.h')],
+                  *[p.relative_to(ROOT).as_posix() for p in (ROOT/'src/platform/common').glob('*.inc')],
                   *[p.relative_to(ROOT).as_posix() for p in (ROOT/'src/platform/z9_c532').glob('*.h')]]
     result=dict(schema='fenestra.native-core/v1',target=target,base_sha256=profile['sha256'],
         code_bytes=len(extension),code_sha256=hashlib.sha256(extension).hexdigest(),

@@ -9,7 +9,7 @@ import subprocess
 import sys
 from platform_profiles import generate, load, verify_page_namespace, ROOT, BASE, native_optimization
 from compiler_dependencies import dependencies, identity_configuration, finalize_identity
-from core_sources import EMBEDDED_CORE_SOURCES
+from core_sources import EMBEDDED_CORE_SOURCES, PORT_COMMON_SOURCES
 from file_io import prepare_output_dir, resolve_source_path
 
 CODE = 0x401a0000
@@ -72,14 +72,7 @@ def build(firmware, output, *, card_port_inputs=False, overwrite=False, timeout=
     cc, ld, objcopy, nm = tools
     names = [
         *EMBEDDED_CORE_SOURCES,
-        'src/platform/common/private_call.S', 'src/platform/common/user_call.S',
-        'src/platform/common/port_address_space.c', 'src/platform/common/port_exec_context.c', 'src/platform/common/port_task.c',
-        'src/platform/common/port_card.c', 'src/platform/common/port_module_stage.c', 'src/platform/common/port_services.c',
-        'src/platform/common/port_module_session.c', 'src/platform/common/port_module_worker.c',
-        'src/platform/common/port_state.c', 'src/platform/common/port_ptp_shell.c',
-        'src/platform/common/port_loader.c', 'src/platform/common/port_lifecycle.c',
-        'src/platform/common/port_about_ui.c', 'src/platform/common/port_module_ui.c',
-        'src/platform/common/port_menu_ui.c',
+        *PORT_COMMON_SOURCES,
         *('src/platform/z63_c201/' + s for s in (
             'display_profile.c', 'hal_profile.c',
             'startup_trampoline.S', 'ui_dispatch_profile.c',
@@ -94,6 +87,7 @@ def build(firmware, output, *, card_port_inputs=False, overwrite=False, timeout=
             'emulation/z63_core.ld', 'emulation/native_ui_dispatch_sites.py', 'emulation/native_font_sites.py',
         ] + [p.relative_to(ROOT).as_posix() for p in (ROOT / 'include').rglob('*.h')]
         + [p.relative_to(ROOT).as_posix() for p in (ROOT / 'src/platform/common').glob('*.h')]
+        + [p.relative_to(ROOT).as_posix() for p in (ROOT / 'src/platform/common').glob('*.inc')]
         + [p.relative_to(ROOT).as_posix() for p in (ROOT / 'src/platform/z63_c201').glob('*.h')]
     ))
     debug_configuration = {}
@@ -139,7 +133,7 @@ def build(firmware, output, *, card_port_inputs=False, overwrite=False, timeout=
             '-I', 'include', '-I', 'src/platform/common', '-I', str(out / 'bindings'), '-I', str(out),
         ]
         if name.endswith('.S'):
-            flags = ['--target=aarch64-none-elf', '-I', 'include', '-I', str(out)]
+            flags = ['--target=aarch64-none-elf', '-I', 'include', '-I', 'src/platform/common', '-I', str(out)]
         elif card_port_inputs:
             flags += ['-fpie', '-fvisibility=hidden', '-DFX_CARD_NOR_REDIRECT=1', '-DFX_CARD_PORT_INPUTS=1']
         dep = obj.with_suffix('.d')
@@ -230,6 +224,7 @@ def build(firmware, output, *, card_port_inputs=False, overwrite=False, timeout=
         'emulation/native_ui_dispatch_sites.py', 'emulation/native_font_sites.py',
         *[p.relative_to(ROOT).as_posix() for p in (ROOT / 'include').glob('*.h')],
         *[p.relative_to(ROOT).as_posix() for p in (ROOT / 'src/platform/common').glob('*.h')],
+        *[p.relative_to(ROOT).as_posix() for p in (ROOT / 'src/platform/common').glob('*.inc')],
         *[p.relative_to(ROOT).as_posix() for p in (ROOT / 'src/platform/z63_c201').glob('*.h')],
     ]
     result = dict(
