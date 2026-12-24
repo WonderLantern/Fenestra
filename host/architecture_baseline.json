@@ -26,13 +26,17 @@
     "src/hud.c",
     "src/machine.c",
     "src/memory.c",
+    "src/mmu_geometry.c",
     "src/module.c",
     "src/module_bus.c",
     "src/module_load_buffer.c",
     "src/module_manager.c",
     "src/nor.c",
     "src/nor_cpu.c",
+    "src/nor_redirect_dma.c",
+    "src/nor_redirect_spans.c",
     "src/nvm_guard.c",
+    "src/nvm_virtual_codec.c",
     "src/observation.c",
     "src/overlay.c",
     "src/overlay_bulk.c",
@@ -113,12 +117,7 @@
     "src/card_boot_native.h": "8bc427dfb6a8cf487e311272f11e1aa69966735998f36438a2312ee31e7f1387",
     "src/native_translation_impl.h": "ff8e2c3cfd1cdf5ec77de495731ebc986d17ad9c8b653ff3ca9737bbc9ed3346"
   },
-  "grandfathered_c_inc_merges": [
-    "src/native_resources.c -> src/native_events.inc",
-    "src/native_resources.c -> src/native_files.inc",
-    "src/native_resources.c -> src/native_irq.inc",
-    "src/native_resources.c -> src/native_mapping.inc"
-  ],
+  "grandfathered_c_inc_merges": [],
   "grandfathered_complexity": {
     "linux/fenestra_agent.c": {
       "max_fn_lines": 128,
@@ -180,12 +179,6 @@
       "max_fn_lines": 203,
       "max_fn_cc": 103
     },
-    "src/native_mmu_engine.c": {
-      "max_fn_lines": 108
-    },
-    "src/native_resources.c": {
-      "max_fn_cc": 81
-    },
     "src/native_rtos.c": {
       "max_fn_lines": 131,
       "max_fn_cc": 69
@@ -199,16 +192,6 @@
     },
     "src/nor_cpu.c": {
       "max_fn_cc": 46
-    },
-    "src/nor_redirect.c": {
-      "sloc": 2425,
-      "max_fn_lines": 404,
-      "max_fn_cc": 192
-    },
-    "src/nvm_virtual.c": {
-      "sloc": 717,
-      "max_fn_lines": 142,
-      "max_fn_cc": 59
     },
     "src/observation.c": {
       "max_fn_cc": 77

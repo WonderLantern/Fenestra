@@ -135,7 +135,7 @@ class ArchitectureBoundariesTests(unittest.TestCase):
 
         # R-ARCH-06: Grandfathered god-file SLOC growth
         self._assert_rule_catches(
-            'src/nor_redirect.c',
+            'src/services.c',
             lambda p: p.write_text(p.read_text(encoding='utf-8') + '\nstatic int neg_extra(void){return 1;}\n', encoding='utf-8'),
             'R-ARCH-06',
         )
