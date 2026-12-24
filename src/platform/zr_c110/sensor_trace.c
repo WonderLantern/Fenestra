@@ -42,17 +42,21 @@ static void header(uint8_t *r,const FxSensorTrace *s,const FxObservationIO *io,
     memcpy(r+(FX_SENSOR_TRACE_RECORD-32u),io->build,32u);
 }
 uint64_t fx_sensor_trace_enter(FxSensorTrace *s,const FxObservationIO *io,const FxSensorTraceFrame *f,int admitted) {
-    if(!s || !atomic_load_explicit(&s->accepting,memory_order_acquire))return 0;
-    atomic_fetch_add_explicit(&s->callbacks,1u,memory_order_acquire);
-    if(!atomic_load_explicit(&s->accepting,memory_order_acquire)) {
+    if(!s)return 0;
+    uint32_t admission=atomic_load_explicit(&s->accepting,memory_order_acquire);
+    if(!admission)return 0;
+    atomic_fetch_add_explicit(&s->callbacks,1u,memory_order_acq_rel);
+    /* A callback preempted before pinning must not join a different capture
+     * after STOP/RELEASE/ARM (boolean accepting=1 would permit that ABA race). */
+    if(atomic_load_explicit(&s->accepting,memory_order_acquire)!=admission) {
         atomic_fetch_sub_explicit(&s->callbacks,1u,memory_order_release);return 0;
     }
     if(!lock(s)) {
         atomic_fetch_add_explicit(&s->dropped,1u,memory_order_relaxed);
         atomic_fetch_sub_explicit(&s->callbacks,1u,memory_order_release);return 0;
     }
-    if(!authorized(s,io,admitted) || s->pairs>=s->maximum) {
-        if(s->pairs>=s->maximum)fx_sensor_trace_cancel(s,FX_OBS_LIMIT_COUNT);
+    if(s->generation!=admission || !authorized(s,io,admitted) || s->pairs>=s->maximum) {
+        if(s->generation==admission && s->pairs>=s->maximum)fx_sensor_trace_cancel(s,FX_OBS_LIMIT_COUNT);
         unlock(s);atomic_fetch_sub_explicit(&s->callbacks,1u,memory_order_release);return 0;
     }
     uint32_t pair=s->pairs++;uint64_t token=(uint64_t)s->generation<<32 | (uint64_t)(pair+1u);
@@ -144,11 +148,14 @@ uint32_t fx_sensor_trace_request(FxSensorTrace *s,const FxObservationIO *io,cons
                 s->boot==io->boot && s->activation==io->activation?status(s,io,out,n,out_cap):FX_PTP_STALE;goto done;
         }
         if(s->phase!=FX_OBS_IDLE){result=FX_PTP_BUSY;goto done;}
+        if(atomic_load_explicit(&s->callbacks,memory_order_acquire) ||
+           atomic_load_explicit(&s->inflight,memory_order_acquire)){result=FX_PTP_BUSY;goto done;}
         uint64_t now=io->clock(io->context);
         uint64_t span=(io->frequency/1000u)*duration + ((io->frequency%1000u)*duration)/1000u;
         if(io->frequency>UINT64_C(10000000000) || !span || now>UINT64_MAX-span)goto done;
         memcpy(s->nonce,in+4,16u);memcpy(s->nonces[s->jobs%FX_OBS_JOBS],in+4,16u);++s->jobs;
-        ++s->generation;s->duration_ms=duration;s->maximum=maximum;s->flags=flags;
+        if(!++s->generation)++s->generation;
+        s->duration_ms=duration;s->maximum=maximum;s->flags=flags;
         s->boot=io->boot;s->activation=io->activation;s->connection=io->connection;s->frequency=io->frequency;
         s->start=now;s->end=0;s->deadline=now+span;
         uint8_t identity[72],digest[32];memcpy(identity,s->nonce,16u);memcpy(identity+16,io->build,32u);
@@ -156,7 +163,7 @@ uint32_t fx_sensor_trace_request(FxSensorTrace *s,const FxObservationIO *io,cons
         fx_sha256(identity,sizeof(identity),digest);s->id=fx_ptp_get64(digest);if(!s->id)s->id=1;
         s->pairs=s->reason=s->error=0;memset(s->digest,0,sizeof(s->digest));
         atomic_store(&s->stop,0u);atomic_store(&s->inflight,0u);atomic_store(&s->dropped,0u);atomic_store(&s->invalid_return,0u);
-        s->phase=FX_OBS_ARMED;atomic_store_explicit(&s->accepting,1u,memory_order_release);
+        s->phase=FX_OBS_ARMED;atomic_store_explicit(&s->accepting,s->generation,memory_order_release);
         result=status(s,io,out,n,out_cap);
     } else if(op==FX_ST_FIND && bytes==20u) {
         result=s->phase!=FX_OBS_IDLE && s->boot==io->boot && s->activation==io->activation &&

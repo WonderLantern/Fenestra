@@ -1601,6 +1601,288 @@ int main(void) {
 """
 
 
+COMMIT6_OVERLAY_SENSOR_HARNESS = r"""
+#define _POSIX_C_SOURCE 200809L
+#include "fenestra_overlay_file.h"
+#include "fenestra_ptp.h"
+#include "sensor_trace.h"
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---------------- Part 1: R22-01 Overlay Quiesce & Bulk Card Cancel ---------------- */
+static const uint8_t g_orig[] = "mode=original\n";
+static const uint8_t g_repl[] = "mode=card-replacement-data\n";
+
+typedef struct {
+    uint32_t opens, closes, frees, pos;
+    int fail_close;
+    FxOverlay *stop_during_read;
+} OvFix;
+
+static FxResult ov_reserve(void *ctx, uint32_t sz, FxOverlayAllocation *out) {
+    (void)ctx;
+    uint8_t *d = malloc(sz);
+    if (!d) return FX_BUDGET;
+    *out = (FxOverlayAllocation){d, sz, (uint64_t)(uintptr_t)d};
+    return FX_OK;
+}
+static FxResult ov_release(void *ctx, uint64_t tok) {
+    OvFix *f = ctx;
+    ++f->frees;
+    free((void *)(uintptr_t)tok);
+    return FX_OK;
+}
+static FxResult ov_policy(void *ctx, uint32_t target, FxOverlayActor actor, uint64_t lease,
+                          const uint8_t *data, uint32_t bytes, const uint8_t schema[32]) {
+    (void)ctx; (void)schema;
+    return target == 1u && actor.owner == 2u && lease == 42u && data && bytes ? FX_OK : FX_CAPABILITY;
+}
+static int32_t ov_open(void *ctx, const char *path, uint32_t mode) {
+    (void)path; (void)mode;
+    OvFix *f = ctx;
+    ++f->opens;
+    f->pos = 0u;
+    return 7;
+}
+static uint32_t ov_read(void *ctx, int32_t fd, void *data, uint32_t max, uint32_t *actual) {
+    assert(fd == 7);
+    OvFix *f = ctx;
+    uint32_t rem = (uint32_t)sizeof(g_repl) - f->pos;
+    if (rem > max) rem = max;
+    if (rem > 4u) rem = 4u;
+    memcpy(data, g_repl + f->pos, rem);
+    f->pos += rem;
+    *actual = rem;
+    if (f->stop_during_read) {
+        FxOverlay *st = f->stop_during_read;
+        f->stop_during_read = NULL;
+        assert(fx_overlay_stop(st) == FX_OK);
+    }
+    return 0u;
+}
+static uint32_t ov_close(void *ctx, int32_t fd) {
+    assert(fd == 7);
+    OvFix *f = ctx;
+    ++f->closes;
+    return (uint32_t)f->fail_close;
+}
+
+static int test_r22_overlay_quiesce_cancel(void) {
+    /* Scenario A: fx_overlay_stop() during open card bulk read -> bulk_cancel + card_reset MUST succeed! */
+    OvFix fix = {0};
+    FxOverlay store;
+    FxOverlayCardLoad job = {0};
+    const FxOverlayActor pub = {2u, 3u};
+    FxOverlayTargetSpec spec = {
+        .id = 1u, .publisher = 2u, .original = g_orig,
+        .original_bytes = sizeof(g_orig), .max_bytes = 64u, .binding = "/system/cfg"
+    };
+    fx_sha256(g_orig, sizeof(g_orig), spec.original_sha256);
+    fx_overlay_init(&store, 3u, 512u, (FxOverlayMemory){&fix, ov_reserve, ov_release}, (FxOverlayPolicy){NULL, ov_policy});
+    assert(fx_overlay_register(&store, &spec) == FX_OK);
+    assert(fx_overlay_activate(&store) == FX_OK);
+
+    FxOverlayCardSource src = {
+        .files = {.context = &fix, .open = ov_open, .read = ov_read, .close = ov_close},
+        .directory = "A:/FENESTRA/OVERLAY/", .missing_error = (uint32_t)-4,
+    };
+    FxOverlayCardImage img = {.target = 1u, .revision = 1u, .bytes = sizeof(g_repl)};
+    memcpy(img.original_sha256, spec.original_sha256, 32u);
+    fx_sha256(g_repl, sizeof(g_repl), img.replacement_sha256);
+
+    assert(fx_overlay_card_begin(&job, &store, pub, &src, "cfg.bin", &img) == FX_OK);
+    assert(fix.opens == 1u && job.open == 1u);
+    assert(fx_overlay_bulk_step(&job.bulk) == FX_BUSY); /* Partial read, still open */
+
+    /* Normal shutdown transitions store to QUIESCING and retires WRITING stage (retained==0) */
+    assert(fx_overlay_stop(&store) == FX_OK);
+    assert(store.phase == FX_OVERLAY_QUIESCING && store.retained == 0u);
+
+    /* Now bulk_cancel MUST close the open card FD cleanly and return FX_OK! */
+    FxResult cr = fx_overlay_bulk_cancel(&job.bulk);
+    if (cr != FX_OK) {
+        fprintf(stderr, "FAIL R22-01 bulk_cancel in QUIESCING returned rc=%u (open=%u closes=%u)\n",
+                (unsigned)cr, job.open, fix.closes);
+        return 10;
+    }
+    if (job.open != 0u || fix.closes != 1u || job.bulk.phase != FX_OVERLAY_BULK_CANCELLED) {
+        fprintf(stderr, "FAIL R22-01 open=%u closes=%u phase=%u\n", job.open, fix.closes, job.bulk.phase);
+        return 11;
+    }
+    /* Double cancel must reject with FX_STATE */
+    assert(fx_overlay_bulk_cancel(&job.bulk) == FX_STATE);
+    /* Now fx_overlay_card_reset MUST succeed! */
+    FxResult rr = fx_overlay_card_reset(&job);
+    if (rr != FX_OK) {
+        fprintf(stderr, "FAIL R22-01 card_reset after cancel returned rc=%u\n", (unsigned)rr);
+        return 12;
+    }
+
+    /* Scenario B: store stops INSIDE source.read -> bulk_step returns FX_STATE, bulk_cancel STILL closes FD! */
+    memset(&fix, 0, sizeof(fix));
+    memset(&job, 0, sizeof(job));
+    fx_overlay_init(&store, 4u, 512u, (FxOverlayMemory){&fix, ov_reserve, ov_release}, (FxOverlayPolicy){NULL, ov_policy});
+    assert(fx_overlay_register(&store, &spec) == FX_OK);
+    assert(fx_overlay_activate(&store) == FX_OK);
+    const FxOverlayActor pub4 = {2u, 4u};
+    assert(fx_overlay_card_begin(&job, &store, pub4, &src, "cfg.bin", &img) == FX_OK);
+    fix.stop_during_read = &store;
+    assert(fx_overlay_bulk_step(&job.bulk) == FX_STATE);
+    assert(store.phase == FX_OVERLAY_QUIESCING && job.open == 1u);
+    assert(fx_overlay_bulk_cancel(&job.bulk) == FX_OK);
+    assert(job.open == 0u && fix.closes == 1u);
+    assert(fx_overlay_card_reset(&job) == FX_OK);
+
+    /* Scenario C: close failure during QUIESCING cancel latches FAULT and retains job (card_reset -> FX_BUSY) */
+    memset(&fix, 0, sizeof(fix));
+    memset(&job, 0, sizeof(job));
+    fx_overlay_init(&store, 5u, 512u, (FxOverlayMemory){&fix, ov_reserve, ov_release}, (FxOverlayPolicy){NULL, ov_policy});
+    assert(fx_overlay_register(&store, &spec) == FX_OK);
+    assert(fx_overlay_activate(&store) == FX_OK);
+    const FxOverlayActor pub5 = {2u, 5u};
+    assert(fx_overlay_card_begin(&job, &store, pub5, &src, "cfg.bin", &img) == FX_OK);
+    assert(fx_overlay_stop(&store) == FX_OK);
+    fix.fail_close = 1;
+    assert(fx_overlay_bulk_cancel(&job.bulk) == FX_CLOSE);
+    assert(store.phase == FX_OVERLAY_FAULT && job.open == 1u);
+    assert(fx_overlay_card_reset(&job) == FX_BUSY);
+    return 0;
+}
+
+/* ---------------- Part 2: R29-01 ZR sensor_trace generation-tagged admission ---------------- */
+static _Atomic uint64_t g_clock = 1000u;
+static uint64_t st_clock(void *ctx) { (void)ctx; return atomic_fetch_add(&g_clock, 1u); }
+static int st_read(void *ctx, uint64_t addr, uint32_t bytes, uint8_t *out, uint64_t *par) {
+    (void)ctx; (void)addr;
+    if (par) *par = 0u;
+    if (bytes == 24u) {
+        memset(out, 0, 24u);
+        fx_ptp_put64((uint8_t *)out, UINT64_C(0xa057af9ec));
+        fx_ptp_put32((uint8_t *)out + 16u, 4u);
+        fx_ptp_put32((uint8_t *)out + 20u, 4u);
+        return 1;
+    }
+    memset(out, 0x5au, bytes);
+    return 1;
+}
+
+static uint32_t st_arm(FxSensorTrace *s, const FxObservationIO *io, uint32_t nonce_seed, uint64_t *id_out) {
+    uint8_t in[36] = {0}, out[256] = {0};
+    uint32_t n = sizeof(out);
+    fx_ptp_put32(in, FX_ST_ARM);
+    for (uint32_t i = 0u; i < 16u; ++i) in[4u + i] = (uint8_t)((nonce_seed + i + 1u) & 0xffu);
+    fx_ptp_put32(in + 20u, 5000u); /* duration_ms */
+    fx_ptp_put32(in + 24u, 64u);   /* maximum pairs */
+    uint32_t rc = fx_sensor_trace_request(s, io, in, sizeof(in), out, &n);
+    if (rc == FX_PTP_OK && id_out) *id_out = fx_ptp_get64(out + 16u);
+    return rc;
+}
+static uint32_t st_op28(FxSensorTrace *s, const FxObservationIO *io, uint32_t op, uint64_t id) {
+    uint8_t in[28] = {0}, out[256] = {0};
+    uint32_t n = sizeof(out);
+    fx_ptp_put32(in, op);
+    fx_ptp_put64(in + 4u, id);
+    fx_ptp_put64(in + 12u, io->boot);
+    fx_ptp_put64(in + 20u, io->activation);
+    return fx_sensor_trace_request(s, io, in, sizeof(in), out, &n);
+}
+
+typedef struct {
+    FxSensorTrace *st;
+    const FxObservationIO *io;
+    _Atomic int stop;
+    _Atomic uint32_t entered;
+} StCbArg;
+
+static void *sensor_cb_thread(void *arg) {
+    StCbArg *a = arg;
+    while (!atomic_load_explicit(&a->stop, memory_order_acquire)) {
+        FxSensorTraceFrame f = {0};
+        f.x[1] = (uint64_t)(uintptr_t)&f + FX_SENSOR_TRACE_FRAME;
+        f.x[29] = 4u;
+        uint64_t tok = fx_sensor_trace_enter(a->st, a->io, &f, 1);
+        if (tok) {
+            f.token = tok;
+            fx_sensor_trace_leave(a->st, a->io, &f);
+            atomic_fetch_add_explicit(&a->entered, 1u, memory_order_relaxed);
+        }
+    }
+    return NULL;
+}
+
+static int test_r29_sensor_trace_generation_admission(void) {
+    static FxSensorTrace st;
+    fx_sensor_trace_init(&st);
+    FxObservationIO io = {
+        .boot = 0x1111u, .activation = 0x2222u, .connection = 0x3333u,
+        .frequency = 1000000u, .clock = st_clock, .read = st_read,
+    };
+
+    /* 1. Arm generation 1 -> accepting MUST equal generation (1), NOT boolean 1 across all generations! */
+    uint64_t id1 = 0u;
+    assert(st_arm(&st, &io, 1u, &id1) == FX_PTP_OK);
+    assert(st.generation == 1u);
+    assert(atomic_load_explicit(&st.accepting, memory_order_acquire) == 1u);
+
+    /* Stop, step to quiesce, release, arm generation 2 */
+    assert(st_op28(&st, &io, FX_ST_STOP, id1) == FX_PTP_OK);
+    fx_sensor_trace_step(&st, &io, 1);
+    assert(fx_sensor_trace_quiesced(&st));
+    assert(st_op28(&st, &io, FX_ST_RELEASE, id1) == FX_PTP_OK);
+
+    uint64_t id2 = 0u;
+    assert(st_arm(&st, &io, 2u, &id2) == FX_PTP_OK);
+    assert(st.generation == 2u);
+    uint32_t acc2 = atomic_load_explicit(&st.accepting, memory_order_acquire);
+    if (acc2 != 2u) {
+        fprintf(stderr, "FAIL R29-01 generation=2 but accepting=%u (boolean accepting allows cross-session ABA!)\n", acc2);
+        return 20;
+    }
+
+    /* Cleanly stop & release gen 2 */
+    assert(st_op28(&st, &io, FX_ST_STOP, id2) == FX_PTP_OK);
+    fx_sensor_trace_step(&st, &io, 1);
+    assert(st_op28(&st, &io, FX_ST_RELEASE, id2) == FX_PTP_OK);
+
+    /* 2. Concurrent pthread stress: callbacks racing STOP -> step -> RELEASE -> ARM across 32 generations */
+    StCbArg carg = {.st = &st, .io = &io};
+    atomic_init(&carg.stop, 0);
+    atomic_init(&carg.entered, 0u);
+    pthread_t th;
+    assert(pthread_create(&th, NULL, sensor_cb_thread, &carg) == 0);
+    for (uint32_t g = 3u; g < 35u; ++g) {
+        uint64_t id = 0u;
+        uint32_t rc;
+        do { rc = st_arm(&st, &io, g * 7u, &id); } while (rc == FX_PTP_BUSY);
+        assert(rc == FX_PTP_OK);
+        assert(atomic_load_explicit(&st.accepting, memory_order_acquire) == st.generation);
+        do { rc = st_op28(&st, &io, FX_ST_STOP, id); } while (rc == FX_PTP_BUSY);
+        assert(rc == FX_PTP_OK);
+        while (st.phase < FX_OBS_COMPLETE) fx_sensor_trace_step(&st, &io, 1);
+        do { rc = st_op28(&st, &io, FX_ST_RELEASE, id); } while (rc == FX_PTP_BUSY);
+        assert(rc == FX_PTP_OK);
+    }
+    atomic_store_explicit(&carg.stop, 1, memory_order_release);
+    pthread_join(th, NULL);
+    return 0;
+}
+
+int main(void) {
+    int rc = test_r22_overlay_quiesce_cancel();
+    if (rc != 0) return rc;
+    rc = test_r29_sensor_trace_generation_admission();
+    if (rc != 0) return rc;
+    printf("PASS R22-01+R29-01 overlay quiesce cancel & sensor_trace generation admission\n");
+    return 0;
+}
+"""
+
+
 class R544Stage1UiConcurrencyTests(unittest.TestCase):
     def test_commit1_ui_document_monotonic_version_anti_aba(self) -> None:
         """Wave 4A (R17-02/R369): owner-monotonic UI document version prevents cross-slot ABA splicing."""
@@ -1689,6 +1971,33 @@ class R544Stage1UiConcurrencyTests(unittest.TestCase):
                 f'Wave 6B-2/7C failed (rc={res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}',
             )
             self.assertIn('PASS R98+R64+R325', res.stdout)
+
+    def test_commit6_overlay_quiesce_and_sensor_trace_aba(self) -> None:
+        """Wave 6C-1 (R22-01 + R29-01): overlay bulk QUIESCING cancel & sensor_trace generation admission (ASan + TSan)."""
+        ensure_tsan_ready(self)
+        with tempfile.TemporaryDirectory(prefix='r544-c6-', dir=TMP_ROOT) as tmp:
+            for san in ('asan', 'tsan'):
+                res = _compile_and_run_sanitizer(
+                    Path(tmp),
+                    f'c6_ov_st_{san}',
+                    [
+                        'src/overlay.c',
+                        'src/overlay_bulk.c',
+                        'src/overlay_file.c',
+                        'src/platform/zr_c110/sensor_trace.c',
+                        'src/ptp.c',
+                        'src/sha256.c',
+                        'src/memory.c',
+                    ],
+                    COMMIT6_OVERLAY_SENSOR_HARNESS,
+                    sanitizer=san,
+                    include_dirs=['src/platform/zr_c110'],
+                )
+                self.assertEqual(
+                    res.returncode, 0,
+                    f'Wave 6C-1 ({san}) failed (rc={res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}',
+                )
+                self.assertIn('PASS R22-01+R29-01', res.stdout)
 
 
 if __name__ == '__main__':

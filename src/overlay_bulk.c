@@ -11,20 +11,25 @@ static FxOverlayVersion *writing(FxOverlayBulk *job) {
 static FxResult failed(FxOverlayBulk *job,FxResult reason) {
     job->phase=FX_OVERLAY_BULK_FAILED;return fx_overlay_panic(job->store,reason);
 }
-static FxResult close_source(FxOverlayBulk *job) {
+static FxResult close_source(FxOverlayBulk *job,int allow_quiescing) {
     if(job->close_attempted)return FX_STATE;
     job->close_attempted=1u;
     FxResult r=job->source.close(job->source.context);
     if(r!=FX_OK)return failed(job,r);
     job->closed=1u;
-    if(job->store->phase!=FX_OVERLAY_ACTIVE) {job->phase=FX_OVERLAY_BULK_FAILED;return FX_STATE;}
+    uint32_t phase=job->store->phase;
+    if(phase==FX_OVERLAY_FAULT ||
+       (!allow_quiescing && phase!=FX_OVERLAY_ACTIVE) ||
+       (allow_quiescing && phase!=FX_OVERLAY_ACTIVE && phase!=FX_OVERLAY_QUIESCING)) {
+        job->phase=FX_OVERLAY_BULK_FAILED;return FX_STATE;
+    }
     return FX_OK;
 }
 /* The source uses synchronous reads. A known-owned file can close cleanly
  * after a read or integrity error. Keep the previously published version. */
 static FxResult reject(FxOverlayBulk *job,FxResult reason) {
     if(!job->closed) {
-        const FxResult closed=close_source(job);
+        const FxResult closed=close_source(job,0);
         if(closed!=FX_OK)return closed;
     }
     job->phase=FX_OVERLAY_BULK_FAILED;
@@ -47,11 +52,14 @@ FxResult fx_overlay_bulk_step(FxOverlayBulk *job) {
     if(requested>FX_OVERLAY_BULK_CHUNK)requested=FX_OVERLAY_BULK_CHUNK;
     FxResult r=job->source.read(job->source.context,remaining?v->allocation.data+v->written:&extra,
                                remaining?requested:1u,&done);
-    if(job->store->phase!=FX_OVERLAY_ACTIVE) {job->phase=FX_OVERLAY_BULK_FAILED;return FX_STATE;}
+    if(job->store->phase!=FX_OVERLAY_ACTIVE) {
+        if(job->store->phase!=FX_OVERLAY_QUIESCING)job->phase=FX_OVERLAY_BULK_FAILED;
+        return FX_STATE;
+    }
     if(r!=FX_OK)return reject(job,r);
     if(!remaining) {
         if(done)return reject(job,FX_BOUNDS);
-        r=close_source(job);if(r!=FX_OK)return r;
+        r=close_source(job,0);if(r!=FX_OK)return r;
         r=fx_overlay_seal(job->store,job->actor,job->stage);
         if(r!=FX_OK)return reject(job,r);
         job->phase=FX_OVERLAY_BULK_READY;
@@ -64,12 +72,14 @@ FxResult fx_overlay_bulk_step(FxOverlayBulk *job) {
 }
 FxResult fx_overlay_bulk_cancel(FxOverlayBulk *job) {
     if(!job || !job->store)return FX_ARGUMENT;
-    if(job->store->phase!=FX_OVERLAY_ACTIVE || job->phase==FX_OVERLAY_BULK_CANCELLED ||
-       job->phase==FX_OVERLAY_BULK_FAILED)return FX_STATE;
+    if((job->store->phase!=FX_OVERLAY_ACTIVE && job->store->phase!=FX_OVERLAY_QUIESCING) ||
+       job->phase==FX_OVERLAY_BULK_CANCELLED || job->phase==FX_OVERLAY_BULK_FAILED)return FX_STATE;
+    if(job->actor.generation!=job->store->generation)return FX_STALE;
     if(!job->closed) {
-        FxResult r=close_source(job);if(r!=FX_OK)return r;
+        FxResult r=close_source(job,1);if(r!=FX_OK)return r;
     }
     FxResult r=fx_overlay_abort(job->store,job->actor,job->stage);
+    if(r==FX_STALE && job->store->phase==FX_OVERLAY_QUIESCING)r=FX_OK;
     if(r==FX_OK)job->phase=FX_OVERLAY_BULK_CANCELLED;
     return r;
 }
