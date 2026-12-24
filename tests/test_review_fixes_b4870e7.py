@@ -1049,7 +1049,7 @@ int main(void) {{
 """
                 srcs = [
                     sess_c,
-                    ROOT / f'src/platform/{folder}/module_stage.c',
+                    ROOT / 'src/platform/common/port_module_stage.c',
                     ROOT / 'src/module_load_buffer.c',
                     ROOT / 'src/file_card.c',
                     ROOT / 'src/card.c',
@@ -1064,7 +1064,7 @@ int main(void) {{
                 res = _compile_run_wsl(
                     d, f'i4_{pref}', srcs, harness, 'asan',
                     extra_defs=['-Wno-unused-function'],
-                    extra_includes=[inc_dir, ROOT / f'src/platform/{folder}'],
+                    extra_includes=[inc_dir, ROOT / 'src/platform/common', ROOT / f'src/platform/{folder}'],
                 )
                 self.assertIn(f'ITEM4_{pu}_PASS', res.stdout)
 
