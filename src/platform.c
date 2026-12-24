@@ -1037,11 +1037,16 @@ static void fill_control_v2(const FxPlatformOwner *s, uint32_t slot, FxUiControl
             utf8_copy_safe(out->options[i], FX_UI_OPTION_TEXT_V2, c->options[i], 32u);
     }
 }
-FxResult fx_ui_get_label_text(FxPlatformOwner *s,uint32_t id,char label[FX_UI_TEXT_V2],char text_out[FX_UI_TEXT_V2]) {
+int fxi_ui_try_lock(FxPlatformOwner *s) {
+    return s?lock(s):0;
+}
+void fxi_ui_unlock(FxPlatformOwner *s) {
+    if(s)unlock(s);
+}
+FxResult fxi_ui_get_label_text_locked(FxPlatformOwner *s,uint32_t id,char label[FX_UI_TEXT_V2],char text_out[FX_UI_TEXT_V2]) {
     if(!s || !id || (!label && !text_out))return FX_ARGUMENT;
-    if(!lock(s))return FX_BUSY;
     uint32_t idx=ui_control_index(s,id);
-    if(idx==UINT32_MAX){unlock(s);return FX_EMPTY;}
+    if(idx==UINT32_MAX)return FX_EMPTY;
     const FxUiControl *c=ui_control_at(s,idx);
     const FxUiControlExt *ext=ui_control_ext_const(s,idx);
     if(label) {
@@ -1052,15 +1057,14 @@ FxResult fx_ui_get_label_text(FxPlatformOwner *s,uint32_t id,char label[FX_UI_TE
         if(ext && ext->has_text)utf8_copy_safe(text_out,FX_UI_TEXT_V2,ext->text,FX_UI_TEXT_V2);
         else utf8_copy_safe(text_out,FX_UI_TEXT_V2,c->text,sizeof(c->text));
     }
-    unlock(s);return FX_OK;
+    return FX_OK;
 }
-FxResult fx_ui_get_option_text(FxPlatformOwner *s,uint32_t id,uint32_t index,char out[FX_UI_TEXT_V2]) {
+FxResult fxi_ui_get_option_text_locked(FxPlatformOwner *s,uint32_t id,uint32_t index,char out[FX_UI_TEXT_V2]) {
     if(!s || !id || !out || index>=FX_UI_MAX_OPTIONS)return FX_ARGUMENT;
-    if(!lock(s))return FX_BUSY;
     uint32_t idx=ui_control_index(s,id);
-    if(idx==UINT32_MAX){unlock(s);return FX_EMPTY;}
+    if(idx==UINT32_MAX)return FX_EMPTY;
     const FxUiControl *c=ui_control_at(s,idx);
-    if(c->kind!=FX_UI_CHOICE || index>=c->option_count){unlock(s);return FX_BOUNDS;}
+    if(c->kind!=FX_UI_CHOICE || index>=c->option_count)return FX_BOUNDS;
     const FxUiControlExt *ext=ui_control_ext_const(s,idx);
     if(ext && (ext->option_mask&(1u<<index)))
         utf8_copy_safe(out,FX_UI_TEXT_V2,ext->options[index],FX_UI_TEXT_V2);
@@ -1068,7 +1072,19 @@ FxResult fx_ui_get_option_text(FxPlatformOwner *s,uint32_t id,uint32_t index,cha
         utf8_copy_safe(out,FX_UI_TEXT_V2,c->options[index],32u);
     else
         out[0]='\0';
-    unlock(s);return FX_OK;
+    return FX_OK;
+}
+FxResult fx_ui_get_label_text(FxPlatformOwner *s,uint32_t id,char label[FX_UI_TEXT_V2],char text_out[FX_UI_TEXT_V2]) {
+    if(!s || !id || (!label && !text_out))return FX_ARGUMENT;
+    if(!lock(s))return FX_BUSY;
+    FxResult r=fxi_ui_get_label_text_locked(s,id,label,text_out);
+    unlock(s);return r;
+}
+FxResult fx_ui_get_option_text(FxPlatformOwner *s,uint32_t id,uint32_t index,char out[FX_UI_TEXT_V2]) {
+    if(!s || !id || !out || index>=FX_UI_MAX_OPTIONS)return FX_ARGUMENT;
+    if(!lock(s))return FX_BUSY;
+    FxResult r=fxi_ui_get_option_text_locked(s,id,index,out);
+    unlock(s);return r;
 }
 FxResult fx_ui_get_control_v2(FxPlatformOwner *s,uint32_t id,FxUiControlV2 *out) {
     if(!s || !id || !out)return FX_ARGUMENT;

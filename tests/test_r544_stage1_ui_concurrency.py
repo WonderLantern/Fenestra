@@ -446,6 +446,22 @@ static void setup_native_ui(FxNativeUi *u, FxPlatformOwner *owner, FxNativeUiEdi
     u->editor_profile = eprof;
 }
 
+static int g_arm_post_snapshot_busy = 0;
+static void *src_alloc_cb(FxNativeUi *u, uint32_t bytes) { (void)u; return ui_alloc(bytes); }
+static void src_release_cb(FxNativeUi *u, void *p, uint32_t bytes, uint32_t pub) {
+    (void)u; (void)p; (void)bytes; (void)pub;
+}
+static uint32_t src_dest_cb(FxNativeUi *u, uint32_t slot) { return u->page_base + slot + 1u; }
+static FxResult busy_after_snapshot_cb(FxNativeUi *u, FxUiControl *out, uint32_t *count,
+                                       uint32_t *revision, uint32_t *versions, uint8_t *order) {
+    FxResult r = fx_ui_snapshot_layout(u->owner, out, FX_UI_CONTROLS, count, revision, versions, order);
+    if (r == FX_OK && g_arm_post_snapshot_busy) {
+        g_arm_post_snapshot_busy = 0;
+        atomic_store_explicit(&u->owner->ui_lock, 1u, memory_order_release);
+    }
+    return r;
+}
+
 static void free_owner_ui_ext(FxPlatformOwner *owner) {
     for (uint32_t i = 0u; i < FX_UI_CONTROLS; ++i) {
         free(owner->ui_inline_ext[i]);
@@ -572,6 +588,61 @@ static int run_deterministic_checks(void) {
                 owner.controls[1].value);
         return 14;
     }
+
+    /* --- Test E (atomic multi-control + picker FX_BUSY -> retry with presented_revision == revision) --- */
+    /* First refresh after c->value changed so presented_revision == revision (unsubmitted == 0) */
+    changed = 0u;
+    assert(fx_native_ui_refresh_values(&ui, &changed) == FX_OK);
+    assert(fx_native_ui_presented(&ui, ui.revision) == FX_OK);
+    uint32_t rev_before = ui.revision;
+
+    const char *lbl_updated  = "UPDATED_V2_LABEL_AFTER_BUSY_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_NEW";
+    const char *opt0_updated = "UPDATED_OPT0_LONG_V2_TEXT_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_000";
+    const char *opt9_updated = "UPDATED_OPT9_LONG_V2_EXTENDED_TEXT_0123456789_ABCDEFGHIJKLMNOPQ_999";
+    memcpy(ed.label, lbl_updated, strlen(lbl_updated) + 1u);
+    assert(ui_put_v2(&owner, &ed) == FX_OK);
+    assert(ui_set_option_v2(&owner, 2u, 0u, opt0_updated) == FX_OK);
+    assert(ui_set_option_v2(&owner, 2u, 9u, opt9_updated) == FX_OK);
+
+    /* Hold ui_lock AFTER copied_layout succeeds so we directly exercise the
+     * post-snapshot fxi_ui_try_lock() contention path (routes_abort + picker_staged=0)
+     * with presented_revision == revision (unsubmitted == 0). */
+    FxNativeUiSource busy_src = {
+        .allocate = src_alloc_cb,
+        .release = src_release_cb,
+        .snapshot = busy_after_snapshot_cb,
+        .destination = src_dest_cb,
+    };
+    ui.source = &busy_src;
+    g_arm_post_snapshot_busy = 1;
+    changed = 0u;
+    FxResult rbusy = fx_native_ui_refresh_values(&ui, &changed);
+    atomic_store_explicit(&owner.ui_lock, 0u, memory_order_release);
+    ui.source = NULL;
+    assert(g_arm_post_snapshot_busy == 0);
+    assert(rbusy == FX_BUSY && changed == 0u && ui.revision == rev_before);
+    assert(ui.picker_staged == 0u && ui.title_pending == 0u && ui.picker_rows_pending == 0u);
+    assert(fx_native_ui_text(&ui, 1000u + 0u, &tptr, &tbytes));
+    assert(utf16_equals_ascii(tptr, tbytes, long_label));
+    assert(fx_native_ui_text(&ui, 1000u + 2u * FX_UI_CONTROLS + 0u, &tptr, &tbytes));
+    assert(utf16_equals_ascii(tptr, tbytes, opt0_v2));
+    assert(fx_native_ui_text(&ui, 1000u + 2u * FX_UI_CONTROLS + 9u, &tptr, &tbytes));
+    assert(utf16_equals_ascii(tptr, tbytes, opt9_ext));
+
+    /* Retry once lock released: MUST report full changed_rows (row 0, TITLE, picker opt0, STRUCTURE for opt9) */
+    changed = 0u;
+    assert(fx_native_ui_refresh_values(&ui, &changed) == FX_OK);
+    assert(ui.revision > rev_before);
+    assert((changed & (1u << 0)) != 0u);
+    assert((changed & FX_NATIVE_UI_TITLE) != 0u);
+    assert((changed & (1u << (FX_UI_CONTROLS + 0u))) != 0u);
+    assert((changed & FX_NATIVE_UI_STRUCTURE) != 0u);
+    assert(fx_native_ui_text(&ui, 1000u + 0u, &tptr, &tbytes));
+    assert(utf16_equals_ascii(tptr, tbytes, lbl_updated));
+    assert(fx_native_ui_text(&ui, 1000u + 2u * FX_UI_CONTROLS + 0u, &tptr, &tbytes));
+    assert(utf16_equals_ascii(tptr, tbytes, opt0_updated));
+    assert(fx_native_ui_text(&ui, 1000u + 2u * FX_UI_CONTROLS + 9u, &tptr, &tbytes));
+    assert(utf16_equals_ascii(tptr, tbytes, opt9_updated));
 
     ui_alloc_free_all();
     free_owner_ui_ext(&owner);
