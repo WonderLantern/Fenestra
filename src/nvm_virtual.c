@@ -132,6 +132,85 @@ static int try_load_slot_file(const FxNvmVirtualIO *io, uint32_t block_id, uint3
     return FX_NVM_LOAD_VALID;
 }
 
+static int nvm_ensure_slot_locked(FxNvmVirtualStore *store, uint32_t block_id) {
+    int idx = find_slot_locked(store, block_id);
+    if (idx < 0 && store->slot_count < FX_NVM_VIRTUAL_MAX_BLOCKS) {
+        idx = (int)store->slot_count++;
+        memset(&store->slots[idx], 0, sizeof(store->slots[idx]));
+        store->slots[idx].block_id = block_id;
+    }
+    return idx;
+}
+
+static int nvm_prepare_dir(const FxNvmVirtualIO *io) {
+    if (!io->mkdir) return 1;
+    char d1[64], d2[64];
+    fxi_nvm_build_dir_path(io->drive, io->tag6, 0, d1);
+    fxi_nvm_build_dir_path(io->drive, io->tag6, 1, d2);
+    (void)io->mkdir(d1);
+    if (io->mkdir(d2) == 0u) return 1;
+    char probe[64];
+    uint32_t pos = 0u;
+    while (d2[pos] && pos + 9u < sizeof(probe)) { probe[pos] = d2[pos]; ++pos; }
+    static const char leaf[] = "\\FXCHK.0";
+    for (uint32_t i = 0u; leaf[i]; ++i) probe[pos++] = leaf[i];
+    probe[pos] = '\0';
+    int32_t pfd = io->open(probe, 0x301u, 0u);
+    if (pfd < 0) return 0;
+    uint32_t pcl = io->close(pfd);
+    uint32_t pur = io->unlink ? io->unlink(probe) : 0u;
+    return (pcl == 0u && pur == 0u) ? 1 : 0;
+}
+
+static void nvm_replay_one_spec(FxNvmVirtualStore *store, const FxNvmVirtualIO *io,
+                                const FxNvmReplaySpec *sp, int *dir_ok) {
+    if (!sp->block_id || sp->bytes > FX_NVM_VIRTUAL_MAX_BLOCK_BYTES) return;
+    FxNvmRecordHeader h[2];
+    uint8_t *d[2] = {NULL, NULL};
+    uint32_t cap[2] = {0u, 0u};
+    int st0 = try_load_slot_file(io, sp->block_id, sp->bytes, 0u, &h[0], &d[0], &cap[0]);
+    int st1 = try_load_slot_file(io, sp->block_id, sp->bytes, 1u, &h[1], &d[1], &cap[1]);
+    int pick = fxi_nvm_pick_slot(st0, &h[0], st1, &h[1]);
+    if (pick == -2) {
+        if (d[0]) io->release(d[0]);
+        if (d[1]) io->release(d[1]);
+        *dir_ok = 0;
+        lock_enter(store);
+        int uidx = nvm_ensure_slot_locked(store, sp->block_id);
+        if (uidx >= 0) store->slots[uidx].replayed |= FX_NVM_SLOT_UNCERTAIN_BIT;
+        else atomic_fetch_or_explicit(&store->active, FX_NVM_DROPPED_WRITE_BIT, memory_order_release);
+        lock_leave(store);
+        return;
+    }
+    if (pick < 0) return;
+    if (d[pick ^ 1]) io->release(d[pick ^ 1]);
+    int is_erased = (h[pick].flags & FX_NVM_VIRTUAL_FLAG_ERASED) != 0u;
+    uint32_t replayed = 0u;
+    if (!is_erased && sp->ram_addr && sp->bytes && h[pick].payload_bytes == sp->bytes && d[pick] &&
+        (!io->ram_writable || io->ram_writable(sp->ram_addr, sp->bytes))) {
+        memcpy((void *)sp->ram_addr, d[pick], sp->bytes);
+        nvm_dmb();
+        replayed = 1u;
+    }
+    lock_enter(store);
+    int idx = nvm_ensure_slot_locked(store, sp->block_id);
+    uint8_t *old_buf = NULL;
+    if (idx >= 0) {
+        FxNvmShadowSlot *sl = &store->slots[idx];
+        if (!sl->dirty && (!sl->valid || h[pick].generation > sl->generation)) {
+            old_buf = sl->data;
+            sl->data = d[pick]; sl->capacity = cap[pick]; sl->bytes = h[pick].payload_bytes;
+            sl->active_slot = (uint32_t)pick; sl->valid = 1u; sl->erased = (uint32_t)is_erased;
+            sl->dirty = 0u; sl->replayed = (sl->replayed & FX_NVM_SLOT_UNCERTAIN_BIT) | replayed;
+            sl->generation = h[pick].generation;
+            d[pick] = NULL;
+        }
+    }
+    lock_leave(store);
+    if (old_buf) io->release(old_buf);
+    if (d[pick]) io->release(d[pick]);
+}
+
 FxResult fx_nvm_virtual_activate(FxNvmVirtualStore *store, const FxNvmVirtualIO *io,
                                  const FxNvmReplaySpec *specs, uint32_t spec_count) {
     if (!store || !io || !io->allocate || !io->release || !io->open || !io->read ||
@@ -152,112 +231,10 @@ FxResult fx_nvm_virtual_activate(FxNvmVirtualStore *store, const FxNvmVirtualIO 
     atomic_store_explicit(&store->card_healthy, 0u, memory_order_relaxed);
     lock_leave(store);
 
-    /* Ensure <drive>:\FENESTRA\NVM and <drive>:\FENESTRA\NVM\<TAG6> exist and are writable (H-02). */
-    int dir_ok = 1;
-    if (io->mkdir) {
-        char d1[64], d2[64];
-        fxi_nvm_build_dir_path(io->drive, io->tag6, 0, d1);
-        fxi_nvm_build_dir_path(io->drive, io->tag6, 1, d2);
-        (void)io->mkdir(d1);
-        uint32_t m2 = io->mkdir(d2);
-        if (m2 != 0u) {
-            /* Probe writability directly instead of assuming an unverified EEXIST code. */
-            char probe[64];
-            uint32_t pos = 0u;
-            while (d2[pos] && pos + 9u < sizeof(probe)) { probe[pos] = d2[pos]; ++pos; }
-            static const char leaf[] = "\\FXCHK.0";
-            for (uint32_t i = 0u; leaf[i]; ++i) probe[pos++] = leaf[i];
-            probe[pos] = '\0';
-            int32_t pfd = io->open(probe, 0x301u, 0u);
-            if (pfd < 0) {
-                dir_ok = 0;
-            } else {
-                uint32_t pcl = io->close(pfd);
-                uint32_t pur = io->unlink ? io->unlink(probe) : 0u;
-                if (pcl != 0u || pur != 0u) dir_ok = 0;
-            }
-        }
-    }
+    int dir_ok = nvm_prepare_dir(io);
+    for (uint32_t i = 0u; i < spec_count; ++i)
+        nvm_replay_one_spec(store, io, &specs[i], &dir_ok);
 
-    for (uint32_t i = 0u; i < spec_count; ++i) {
-        const FxNvmReplaySpec *sp = &specs[i];
-        if (!sp->block_id || sp->bytes > FX_NVM_VIRTUAL_MAX_BLOCK_BYTES) continue;
-        FxNvmRecordHeader h[2];
-        uint8_t *d[2] = {NULL, NULL};
-        uint32_t cap[2] = {0u, 0u};
-        int st0 = try_load_slot_file(io, sp->block_id, sp->bytes, 0u, &h[0], &d[0], &cap[0]);
-        int st1 = try_load_slot_file(io, sp->block_id, sp->bytes, 1u, &h[1], &d[1], &cap[1]);
-        int pick = fxi_nvm_pick_slot(st0, &h[0], st1, &h[1]);
-        if (pick == -2) {
-            /* Transient I/O, close, or alloc uncertainty on either slot: never replay
-             * a potentially stale sibling slot or allow subsequent flushes to overwrite
-             * an intact newer on-card record until explicitly cleared (R17-01 / R343). */
-            if (d[0]) { io->release(d[0]); d[0] = NULL; }
-            if (d[1]) { io->release(d[1]); d[1] = NULL; }
-            dir_ok = 0;
-            lock_enter(store);
-            int uidx = find_slot_locked(store, sp->block_id);
-            if (uidx < 0 && store->slot_count < FX_NVM_VIRTUAL_MAX_BLOCKS) {
-                uidx = (int)store->slot_count++;
-                memset(&store->slots[uidx], 0, sizeof(store->slots[uidx]));
-                store->slots[uidx].block_id = sp->block_id;
-            }
-            if (uidx >= 0) {
-                store->slots[uidx].replayed |= FX_NVM_SLOT_UNCERTAIN_BIT;
-            } else {
-                atomic_fetch_or_explicit(&store->active, FX_NVM_DROPPED_WRITE_BIT, memory_order_release);
-            }
-            lock_leave(store);
-            continue;
-        }
-        if (pick < 0) continue;
-        int other = pick ^ 1;
-        if (d[other]) { io->release(d[other]); d[other] = NULL; }
-
-        int is_erased = (h[pick].flags & FX_NVM_VIRTUAL_FLAG_ERASED) != 0u;
-        uint32_t replayed = 0u;
-        if (!is_erased && sp->ram_addr && sp->bytes && h[pick].payload_bytes == sp->bytes && d[pick]) {
-            if (!io->ram_writable || io->ram_writable(sp->ram_addr, sp->bytes)) {
-                memcpy((void *)sp->ram_addr, d[pick], sp->bytes);
-                nvm_dmb();
-                replayed = 1u;
-            }
-        }
-        lock_enter(store);
-        int idx = find_slot_locked(store, sp->block_id);
-        if (idx < 0 && store->slot_count < FX_NVM_VIRTUAL_MAX_BLOCKS) {
-            idx = (int)store->slot_count++;
-            memset(&store->slots[idx], 0, sizeof(store->slots[idx]));
-            store->slots[idx].block_id = sp->block_id;
-        }
-        if (idx >= 0) {
-            FxNvmShadowSlot *sl = &store->slots[idx];
-            /* Never overwrite a newer dirty slot or drop dirty_count during replay (H-02). */
-            if (!sl->dirty && (!sl->valid || h[pick].generation > sl->generation)) {
-                uint8_t *old_buf = sl->data;
-                sl->data = d[pick];
-                sl->capacity = cap[pick];
-                sl->bytes = h[pick].payload_bytes;
-                sl->active_slot = (uint32_t)pick;
-                sl->valid = 1u;
-                sl->erased = (uint32_t)is_erased;
-                sl->dirty = 0u;
-                sl->replayed = (sl->replayed & FX_NVM_SLOT_UNCERTAIN_BIT) | replayed;
-                sl->generation = h[pick].generation;
-                d[pick] = NULL;
-                lock_leave(store);
-                if (old_buf) io->release(old_buf);
-            } else {
-                lock_leave(store);
-            }
-        } else {
-            lock_leave(store);
-        }
-        if (d[pick]) io->release(d[pick]);
-    }
-
-    /* Publish io, replayed slots, and card_healthy BEFORE setting ACTIVE_BIT so
-     * concurrent writers/readers never observe partially initialized state (H-02). */
     atomic_store_explicit(&store->card_healthy, dir_ok ? 1u : 0u, memory_order_release);
     nvm_dmb();
     for (;;) {
@@ -300,14 +277,7 @@ int fx_nvm_virtual_write(FxNvmVirtualStore *store, uint32_t block_id, const void
 
         uint64_t now = store->io.now_ms ? store->io.now_ms() : 0u;
         lock_enter(store);
-        idx = find_slot_locked(store, block_id);
-        if (idx < 0) {
-            if (store->slot_count < FX_NVM_VIRTUAL_MAX_BLOCKS) {
-                idx = (int)store->slot_count++;
-                memset(&store->slots[idx], 0, sizeof(store->slots[idx]));
-                store->slots[idx].block_id = block_id;
-            }
-        }
+        idx = nvm_ensure_slot_locked(store, block_id);
         if (idx >= 0) {
             FxNvmShadowSlot *sl = &store->slots[idx];
             if (sl->capacity < bytes) {
@@ -352,12 +322,7 @@ int fx_nvm_virtual_erase(FxNvmVirtualStore *store, uint32_t block_id) {
     uint64_t now = store->io.now_ms ? store->io.now_ms() : 0u;
     int stored = 0;
     lock_enter(store);
-    int idx = find_slot_locked(store, block_id);
-    if (idx < 0 && store->slot_count < FX_NVM_VIRTUAL_MAX_BLOCKS) {
-        idx = (int)store->slot_count++;
-        memset(&store->slots[idx], 0, sizeof(store->slots[idx]));
-        store->slots[idx].block_id = block_id;
-    }
+    int idx = nvm_ensure_slot_locked(store, block_id);
     if (idx >= 0) {
         FxNvmShadowSlot *sl = &store->slots[idx];
         sl->bytes = 0u;
@@ -405,112 +370,95 @@ int fx_nvm_virtual_read(FxNvmVirtualStore *store, uint32_t block_id, void *dst, 
     return hit;
 }
 
-static FxResult flush_one_slot(FxNvmVirtualStore *store, uint32_t index, uint64_t now_ms, int force_all, uint32_t *did_flush) {
-    uint32_t block_id = 0u, bytes = 0u, erased = 0u, next_slot = 0u;
-    uint64_t gen = 0u;
-    int should_flush = 0;
-    if (did_flush) *did_flush = 0u;
+typedef struct {
+    uint32_t block_id, bytes, erased, next_slot;
+    uint64_t gen;
+} NvmFlushMeta;
 
-    int uncertain_slot = 0;
+static int snapshot_slot_for_flush(FxNvmVirtualStore *store, uint32_t index, uint64_t now_ms,
+                                   int force_all, NvmFlushMeta *meta, uint8_t **snap_out, FxResult *err_out) {
+    int should_flush = 0, uncertain_slot = 0;
     lock_enter(store);
     if (index < store->slot_count) {
         const FxNvmShadowSlot *sl = &store->slots[index];
         if (sl->valid && sl->dirty) {
-            if (sl->replayed & FX_NVM_SLOT_UNCERTAIN_BIT) {
-                uncertain_slot = 1;
-            } else {
+            if (sl->replayed & FX_NVM_SLOT_UNCERTAIN_BIT) uncertain_slot = 1;
+            else {
                 uint64_t age = (now_ms >= sl->dirty_since_ms) ? (now_ms - sl->dirty_since_ms) : FX_NVM_VIRTUAL_DEBOUNCE_MS;
                 if (force_all || age >= FX_NVM_VIRTUAL_DEBOUNCE_MS) {
                     should_flush = 1;
-                    block_id = sl->block_id;
-                    bytes = sl->erased ? 0u : sl->bytes;
-                    erased = sl->erased;
-                    gen = sl->generation;
-                    next_slot = sl->active_slot ^ 1u;
+                    *meta = (NvmFlushMeta){sl->block_id, sl->erased ? 0u : sl->bytes, sl->erased, sl->active_slot ^ 1u, sl->generation};
                 }
             }
         }
     }
     lock_leave(store);
-    if (uncertain_slot) {
-        atomic_store_explicit(&store->card_healthy, 0u, memory_order_release);
-        atomic_fetch_add_explicit(&store->write_errors, 1u, memory_order_relaxed);
-        return FX_IO;
-    }
-    if (!should_flush) return FX_OK;
-
-    /* Allocate snapshot buffer OUTSIDE spinlock so card I/O never holds store->lock. */
+    if (uncertain_slot) { *err_out = FX_IO; return -1; }
+    if (!should_flush) { *err_out = FX_OK; return 0; }
     uint8_t *snap = NULL;
-    uint32_t snap_cap = bytes;
+    uint32_t snap_cap = meta->bytes;
     if (snap_cap) {
         snap = store->io.allocate(snap_cap, 0u);
-        if (!snap) {
-            atomic_store_explicit(&store->card_healthy, 0u, memory_order_release);
-            atomic_fetch_add_explicit(&store->write_errors, 1u, memory_order_relaxed);
-            return FX_BUDGET;
-        }
+        if (!snap) { *err_out = FX_BUDGET; return -1; }
     }
-
     lock_enter(store);
     int ready = 0;
-    if (index < store->slot_count && store->slots[index].block_id == block_id && store->slots[index].dirty) {
+    if (index < store->slot_count && store->slots[index].block_id == meta->block_id && store->slots[index].dirty) {
         const FxNvmShadowSlot *sl = &store->slots[index];
-        erased = sl->erased;
-        bytes = erased ? 0u : sl->bytes;
-        gen = sl->generation;
-        next_slot = sl->active_slot ^ 1u;
-        if (!bytes) {
-            ready = 1;
-        } else if (bytes <= snap_cap && sl->data) {
-            memcpy(snap, sl->data, bytes);
-            ready = 1;
-        }
+        meta->erased = sl->erased;
+        meta->bytes = sl->erased ? 0u : sl->bytes;
+        meta->gen = sl->generation;
+        meta->next_slot = sl->active_slot ^ 1u;
+        if (!meta->bytes) ready = 1;
+        else if (meta->bytes <= snap_cap && sl->data) { memcpy(snap, sl->data, meta->bytes); ready = 1; }
     }
     lock_leave(store);
+    if (!ready) { if (snap && store->io.release) store->io.release(snap); *err_out = FX_BUSY; return 0; }
+    *snap_out = snap;
+    return 1;
+}
 
-    if (!ready) {
-        if (snap && store->io.release) store->io.release(snap);
-        return FX_BUSY;
+static FxResult flush_one_slot(FxNvmVirtualStore *store, uint32_t index, uint64_t now_ms, int force_all, uint32_t *did_flush) {
+    if (did_flush) *did_flush = 0u;
+    NvmFlushMeta m = {0};
+    uint8_t *snap = NULL;
+    FxResult prep_err = FX_OK;
+    int st = snapshot_slot_for_flush(store, index, now_ms, force_all, &m, &snap, &prep_err);
+    if (st < 0) {
+        atomic_store_explicit(&store->card_healthy, 0u, memory_order_release);
+        atomic_fetch_add_explicit(&store->write_errors, 1u, memory_order_relaxed);
+        return prep_err;
     }
-
+    if (st == 0) return prep_err;
     char path[64];
-    if (!fx_nvm_virtual_path(store->io.drive, store->io.tag6, block_id, next_slot, path)) {
+    if (!fx_nvm_virtual_path(store->io.drive, store->io.tag6, m.block_id, m.next_slot, path)) {
         if (snap && store->io.release) store->io.release(snap);
         return FX_ARGUMENT;
     }
     FxNvmRecordHeader hdr;
-    fxi_nvm_encode_header(&hdr, block_id, gen, erased, store->io.target_sha256, snap, bytes);
-
-    /* 0x301 = O_WRONLY | O_CREAT | O_TRUNC (verified Nikon PrFILE2 flags). */
+    fxi_nvm_encode_header(&hdr, m.block_id, m.gen, m.erased, store->io.target_sha256, snap, m.bytes);
     int32_t fd = store->io.open(path, 0x301u, 0u);
     FxResult r = (fd < 0) ? FX_IO : FX_OK;
     if (r == FX_OK) r = write_exact(&store->io, fd, &hdr, (uint32_t)sizeof(hdr));
-    if (r == FX_OK && bytes) r = write_exact(&store->io, fd, snap, bytes);
-    if (fd >= 0) {
-        uint32_t cl = store->io.close(fd);
-        if (cl && r == FX_OK) r = FX_CLOSE;
-    }
+    if (r == FX_OK && m.bytes) r = write_exact(&store->io, fd, snap, m.bytes);
+    if (fd >= 0 && store->io.close(fd) && r == FX_OK) r = FX_CLOSE;
     if (snap && store->io.release) store->io.release(snap);
-
     if (r != FX_OK) {
         atomic_store_explicit(&store->card_healthy, 0u, memory_order_release);
         atomic_fetch_add_explicit(&store->write_errors, 1u, memory_order_relaxed);
         return r;
     }
-
     lock_enter(store);
-    if (index < store->slot_count && store->slots[index].block_id == block_id) {
+    if (index < store->slot_count && store->slots[index].block_id == m.block_id) {
         FxNvmShadowSlot *sl = &store->slots[index];
-        sl->active_slot = next_slot;
-        /* Only clear dirty if no newer concurrent DataService write arrived during card I/O! */
-        if (sl->dirty && sl->generation == gen) {
+        sl->active_slot = m.next_slot;
+        if (sl->dirty && sl->generation == m.gen) {
             sl->dirty = 0u;
-            uint32_t cur = atomic_load_explicit(&store->dirty_count, memory_order_relaxed);
-            if (cur) atomic_fetch_sub_explicit(&store->dirty_count, 1u, memory_order_release);
+            if (atomic_load_explicit(&store->dirty_count, memory_order_relaxed))
+                atomic_fetch_sub_explicit(&store->dirty_count, 1u, memory_order_release);
         }
     }
     lock_leave(store);
-
     atomic_fetch_add_explicit(&store->flush_count, 1u, memory_order_relaxed);
     if (did_flush) *did_flush = 1u;
     return FX_OK;

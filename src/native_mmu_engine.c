@@ -347,6 +347,30 @@ FxResult fx_native_mmu_ensure_l3_locked(const FxNativeMmuContext *mmu,
     return FX_OK;
 }
 
+static uint8_t *find_direct_ddr_write_ptr(uint64_t target_va, uint64_t target_pa,
+                                          uint64_t page_pa, uint32_t page_off,
+                                          uint64_t (*pa_to_va)(void *, uint64_t), void *pa_ctx) {
+    if (pa_to_va) {
+        uint64_t mapped = pa_to_va(pa_ctx, page_pa);
+        if (mapped && !(mapped & 4095u))
+            return (uint8_t *)(uintptr_t)mapped + page_off;
+    }
+#if defined(__aarch64__)
+    /* Fast path 0: target_va itself is already RW (e.g. live .data in DDR). */
+    uint64_t par_va = fx_translation_probe((uintptr_t)target_va, FX_TRANSLATE_EL1_WRITE);
+    if (!(par_va & 1u) && (par_va & FX_MMU_PA_MASK) == page_pa)
+        return (uint8_t *)(uintptr_t)target_va;
+    /* Fast path 1: physical DDR address is identity-mapped RW (EXPEED 7 DDR). */
+    uint64_t par = fx_translation_probe((uintptr_t)target_pa, FX_TRANSLATE_EL1_WRITE);
+    if (!(par & 1u) && (par & FX_MMU_PA_MASK) == page_pa)
+        return (uint8_t *)(uintptr_t)target_pa;
+#else
+    (void)target_va;
+    (void)target_pa;
+#endif
+    return NULL;
+}
+
 FxResult fx_native_mmu_patch_ddr_in_place(const FxNativeMmuContext *mmu,
                                           FxNativeL3Pool *pool,
                                           const FxNativeMmuGeometry *geo,
@@ -363,28 +387,7 @@ FxResult fx_native_mmu_patch_ddr_in_place(const FxNativeMmuContext *mmu,
     if ((target_pa & (FX_MMU_PAGE_BYTES - 1u)) != page_off) return FX_INTEGRITY;
 
     uint64_t page_pa = target_pa & ~(uint64_t)(FX_MMU_PAGE_BYTES - 1u);
-    uint8_t *write_ptr = NULL;
-
-    /* Fast path 1: host/test PA->VA callback or direct writable identity mapping (EXPEED 7 DDR). */
-    if (pa_to_va) {
-        uint64_t mapped = pa_to_va(pa_ctx, page_pa);
-        if (mapped && !(mapped & 4095u))
-            write_ptr = (uint8_t *)(uintptr_t)mapped + page_off;
-    }
-#if defined(__aarch64__)
-    if (!write_ptr) {
-        /* Fast path 0: target_va itself is already RW (e.g. live .data in DDR). */
-        uint64_t par_va = fx_translation_probe((uintptr_t)target_va, FX_TRANSLATE_EL1_WRITE);
-        if (!(par_va & 1u) && (par_va & FX_MMU_PA_MASK) == page_pa)
-            write_ptr = (uint8_t *)(uintptr_t)target_va;
-    }
-    if (!write_ptr) {
-        /* Fast path 1: physical DDR address is identity-mapped RW (EXPEED 7 DDR). */
-        uint64_t par = fx_translation_probe((uintptr_t)target_pa, FX_TRANSLATE_EL1_WRITE);
-        if (!(par & 1u) && (par & FX_MMU_PA_MASK) == page_pa)
-            write_ptr = (uint8_t *)(uintptr_t)target_pa;
-    }
-#endif
+    uint8_t *write_ptr = find_direct_ddr_write_ptr(target_va, target_pa, page_pa, page_off, pa_to_va, pa_ctx);
     if (write_ptr) {
         const uint8_t *src = (const uint8_t *)src_bytes;
         volatile uint8_t *dst = (volatile uint8_t *)write_ptr;

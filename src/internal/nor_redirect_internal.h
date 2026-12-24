@@ -150,6 +150,24 @@ int fxi_nor_resource_touched(const FxNorRedirectPort *port, uint32_t id,
     FxNorGlobalSpan *const *spans, uint32_t span_count, FxNorResourceInfo *info, uint64_t *rom_va);
 int fxi_nor_block_already_split(const FxNorRedirectRegistry *r, uint64_t code_begin, uint64_t va);
 void fxi_nor_mark_block_split(FxNorRedirectRegistry *r, uint64_t code_begin, uint64_t va);
+FxResult fxi_nor_original_matches(const FxNorRedirectPort *port, const FxNorRedirectSpec *spec, uint32_t *kind_out);
+FxResult fxi_nor_batch_validate_spans(FxNorRedirectRegistry *r, const FxNorRedirectPort *port,
+    FxNorGlobalSpan *const *spans, uint32_t span_count, int is_commit, uint32_t *max_pages_out);
+FxResult fxi_nor_batch_prepare_shadow_and_l3(FxNorRedirectRegistry *r, const FxNorRedirectPort *port,
+    FxNorCpuPort *cpu, void *(*alloc_fn)(uint32_t, uint32_t), void (*free_fn)(void *),
+    FxNorGlobalSpan *const *spans, uint32_t span_count, int is_commit,
+    FxNorPagePlan *plans, uint32_t page_count);
+void fxi_nor_batch_sync_latched_slots(FxNorRedirectRegistry *r, const FxNorRedirectPort *port,
+    const FxNorResPlan *rp, FxNorResourceOverride *prev_ov, FxNorResourceOverride *next_ov);
+void fxi_nor_batch_cleanup_failure(FxNorRedirectRegistry *r, void (*free_fn)(void *), FxResult result,
+    FxNorGlobalSpan *const *spans, uint32_t span_count, int is_commit,
+    FxNorPagePlan *plans, uint32_t page_count, FxNorDdrPlan *ddr_plans, uint32_t ddr_count,
+    const FxNorResPlan *res_plans, uint32_t res_count, FxNorSpanTable *next_span_table);
+FxResult fxi_nor_span_list_append(FxNorRedirectRegistry *r, void *(*alloc_fn)(uint32_t, uint32_t),
+    void (*free_fn)(void *), FxNorGlobalSpan ***spans_io, uint32_t *count_io, uint32_t *cap_io,
+    FxNorGlobalSpan *sp);
+FxResult fxi_nor_query_common_info(FxNorRedirectRegistry *r, const FxNorRedirectPort *port,
+    uint64_t command, const FxServiceRequest *q, FxServiceReply *a);
 
 /* Pure Layer-2 DMA descriptor checks, alignment & copy_submit engine (src/nor_redirect_dma.c). */
 int fxi_nor_dma_linear_desc(const void *desc);

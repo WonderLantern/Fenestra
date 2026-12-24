@@ -36,73 +36,6 @@ static void *session_alloc(Session *s, uint32_t bytes) {
     return fxi_nor_alloc_budget(s->registry, s->allocate, s->release, bytes);
 }
 
-static FxResult original_matches(const Session *s, const FxNorRedirectSpec *spec, uint32_t *kind_out) {
-    if (!spec->bytes || spec->caller) return FX_ARGUMENT;
-    if (!s->port->cpu_port) return FX_CAPABILITY;
-    if (spec->resource == FX_NOR_REDIRECT_LIVE_DATA) {
-        if (spec->source_offset && spec->source_offset != spec->original_pointer) return FX_ARGUMENT;
-        FxResult r = fxi_nor_check_live_data_target(s->port, spec->original_pointer, spec->bytes);
-        if (r == FX_OK && kind_out) *kind_out = FXI_NOR_SPAN_LIVE_DATA;
-        return r;
-    }
-    if (spec->resource != FX_NOR_REDIRECT_CODE && spec->resource != FX_NOR_REDIRECT_SNOR_USER)
-        return FX_ARGUMENT;
-    const FxNorGeometry *g = &s->port->window->geometry;
-    if (!g->bytes || g->mapped > UINT64_MAX - g->bytes || g->offset > UINT64_MAX - g->bytes ||
-        spec->source_offset < g->offset || spec->source_offset - g->offset > g->bytes ||
-        spec->bytes > g->bytes - (spec->source_offset - g->offset) ||
-        spec->original_pointer != g->mapped + (spec->source_offset - g->offset))
-        return FX_BOUNDS;
-    if (spec->resource == FX_NOR_REDIRECT_SNOR_USER &&
-        s->port->code_end > s->port->code_begin && spec->original_pointer < s->port->code_end)
-        return FX_CAPABILITY;
-    FxResult r = fxi_nor_check_span_target(s->port, spec->original_pointer, spec->bytes);
-    if (r == FX_OK && kind_out) *kind_out = FXI_NOR_SPAN_NOR;
-    return r;
-}
-
-static FxResult batch_validate_spans(FxNorRedirectRegistry *r, const FxNorRedirectPort *port,
-    FxNorGlobalSpan *const *spans, uint32_t span_count, int is_commit, uint32_t *max_pages_out) {
-    uint32_t max_pages = 0u;
-    for (uint32_t k = 0u; k < span_count; ++k) {
-        const FxNorGlobalSpan *ns = spans[k];
-        if (is_commit) {
-            FxResult result = (ns->kind == FXI_NOR_SPAN_LIVE_DATA)
-                ? fxi_nor_check_live_data_target(port, ns->va, ns->bytes)
-                : fxi_nor_check_span_target(port, ns->va, ns->bytes);
-            if (result != FX_OK) return result;
-            for (uint32_t j = 0u; j < k; ++j)
-                if (fxi_nor_range_overlaps(ns->va, ns->bytes, spans[j]->va, spans[j]->bytes))
-                    return FX_ARGUMENT;
-            for (FxNorGlobalSpan *es = atomic_load_explicit(&r->global_spans, memory_order_acquire);
-                 es; es = atomic_load_explicit(&es->next, memory_order_acquire)) {
-                uint32_t st = atomic_load_explicit(&es->enabled, memory_order_acquire);
-                if (st == FXI_SPAN_UNCERTAIN) {
-                    if (es->kind == FXI_NOR_SPAN_NOR && ns->kind == FXI_NOR_SPAN_NOR &&
-                        es->va < port->code_end && ns->va < port->code_end &&
-                        !atomic_load_explicit(&es->ddr_meta, memory_order_acquire)) {
-                        uint64_t ef = es->va & ~UINT64_C(4095), ee = (es->va + es->bytes + 4095u) & ~UINT64_C(4095);
-                        uint64_t nf = ns->va & ~UINT64_C(4095), ne = (ns->va + ns->bytes + 4095u) & ~UINT64_C(4095);
-                        if (ef < ne && nf < ee) return FX_BUSY;
-                    } else if (fxi_nor_range_overlaps(ns->va, ns->bytes, es->va, es->bytes)) {
-                        return FX_BUSY;
-                    }
-                } else if (st == FXI_SPAN_LIVE && fxi_nor_range_overlaps(ns->va, ns->bytes, es->va, es->bytes)) {
-                    return FX_BUSY;
-                }
-            }
-        }
-        if (ns->kind == FXI_NOR_SPAN_NOR && ns->va < port->code_end) {
-            uint64_t first = ns->va & ~UINT64_C(4095), end = (ns->va + ns->bytes + 4095u) & ~UINT64_C(4095);
-            uint64_t pcount = (end - first) / FX_NOR_CPU_PAGE;
-            if (pcount > UINT32_MAX - max_pages) return FX_BOUNDS;
-            max_pages += (uint32_t)pcount;
-        }
-    }
-    *max_pages_out = max_pages;
-    return FX_OK;
-}
-
 static FxResult batch_verify_ddr_sha(FxNorRedirectRegistry *r, void (*free_fn)(void *),
                                      const FxNorGlobalSpan *sp, FxNorDdrMeta *meta) {
     if (!sp->has_orig_sha) return FX_OK;
@@ -166,77 +99,6 @@ static FxResult batch_classify_spans(FxNorRedirectRegistry *r, const FxNorRedire
     }
     *ddr_count_out = ddr_count;
     *page_count_out = page_count;
-    return result;
-}
-
-static FxResult batch_prepare_shadow_and_l3(FxNorRedirectRegistry *r, const FxNorRedirectPort *port,
-    FxNorCpuPort *cpu, void *(*alloc_fn)(uint32_t, uint32_t), void (*free_fn)(void *),
-    FxNorGlobalSpan *const *spans, uint32_t span_count, int is_commit,
-    FxNorPagePlan *plans, uint32_t page_count) {
-    uint32_t shadow_alloc_size = FX_NOR_CPU_PAGE + (FX_NOR_CPU_PAGE - 1u);
-    FxResult result = FX_OK;
-    for (uint32_t i = 0u; i < page_count && result == FX_OK; ++i) {
-        FxNorShadowPage *sp = plans[i].sp;
-        int has_live = is_commit;
-        if (!has_live) {
-            for (FxNorGlobalSpan *es = atomic_load_explicit(&r->global_spans, memory_order_acquire);
-                 es; es = atomic_load_explicit(&es->next, memory_order_acquire)) {
-                if (es->kind != FXI_NOR_SPAN_NOR ||
-                    atomic_load_explicit(&es->enabled, memory_order_acquire) != FXI_SPAN_LIVE ||
-                    atomic_load_explicit(&es->ddr_meta, memory_order_acquire) ||
-                    fxi_nor_span_in_list(es, spans, span_count))
-                    continue;
-                if (fxi_nor_range_overlaps(sp->va, FX_NOR_CPU_PAGE, es->va, es->bytes)) { has_live = 1; break; }
-            }
-        }
-        if (!has_live) {
-            plans[i].target_mapped = FXI_PAGE_ORIGINAL;
-            plans[i].target_pa = sp->orig_pa[0];
-            continue;
-        }
-        uint8_t *raw = fxi_nor_alloc_budget(r, alloc_fn, free_fn, shadow_alloc_size);
-        if (!raw) return FX_BUDGET;
-        uint8_t *img = (uint8_t *)(((uintptr_t)raw + (FX_NOR_CPU_PAGE - 1u)) & ~(uintptr_t)(FX_NOR_CPU_PAGE - 1u));
-        memcpy(img, sp->orig_page, FX_NOR_CPU_PAGE);
-        for (FxNorGlobalSpan *es = atomic_load_explicit(&r->global_spans, memory_order_acquire);
-             es; es = atomic_load_explicit(&es->next, memory_order_acquire)) {
-            if (atomic_load_explicit(&es->enabled, memory_order_acquire) != FXI_SPAN_LIVE) continue;
-            if (!is_commit && fxi_nor_span_in_list(es, spans, span_count)) continue;
-            (void)fxi_nor_overlay_span_into(sp->va, img, FX_NOR_CPU_PAGE, es);
-        }
-        if (is_commit)
-            for (uint32_t k = 0u; k < span_count; ++k)
-                (void)fxi_nor_overlay_span_into(sp->va, img, FX_NOR_CPU_PAGE, spans[k]);
-        result = cpu->sync(cpu->context, (uintptr_t)img, FX_NOR_CPU_PAGE, 0u);
-        uint64_t new_pa = 0u;
-        if (result == FX_OK) result = cpu->physical(cpu->context, (uintptr_t)img, &new_pa);
-        if (result == FX_OK && (new_pa & 4095u)) result = FX_INTEGRITY;
-        plans[i].raw_alloc = raw; plans[i].aligned_img = img;
-        plans[i].target_pa = new_pa; plans[i].target_mapped = FXI_PAGE_SHADOW;
-    }
-    if (result == FX_OK && page_count && cpu->prepare_tables) {
-        uint64_t new_blocks = 0u;
-        uint32_t max_roots = 1u;
-        for (uint32_t i = 0u; i < page_count; ++i) {
-            FxNorShadowPage *sp = plans[i].sp;
-            if (sp->root_count > max_roots) max_roots = sp->root_count;
-            if (plans[i].target_mapped != FXI_PAGE_SHADOW ||
-                atomic_load_explicit(&sp->mapped, memory_order_relaxed) == FXI_PAGE_SHADOW)
-                continue;
-            uint64_t blk = sp->va >> 21u;
-            int dup = 0;
-            for (uint32_t j = 0u; j < i; ++j)
-                if (plans[j].target_mapped == FXI_PAGE_SHADOW &&
-                    atomic_load_explicit(&plans[j].sp->mapped, memory_order_relaxed) != FXI_PAGE_SHADOW &&
-                    (plans[j].sp->va >> 21u) == blk) { dup = 1; break; }
-            if (!dup && !fxi_nor_block_already_split(r, port->code_begin, sp->va)) ++new_blocks;
-        }
-        if (new_blocks) {
-            uint64_t need = new_blocks * (uint64_t)max_roots * 2u;
-            result = need > UINT32_MAX ? FX_BUDGET
-                                       : cpu->prepare_tables(cpu->context, (uint32_t)need, alloc_fn, free_fn);
-        }
-    }
     return result;
 }
 
@@ -310,37 +172,6 @@ static FxResult batch_prepare_res_plans(FxNorRedirectRegistry *r, const FxNorRed
     return result;
 }
 
-static void batch_sync_latched_slots(FxNorRedirectRegistry *r, const FxNorRedirectPort *port,
-                                     const FxNorResPlan *rp, FxNorResourceOverride *prev_ov,
-                                     FxNorResourceOverride *next_ov) {
-    if (!port->latched_slots) return;
-    for (uint32_t s = 0u; s < port->latched_count; ++s) {
-        if (port->latched_slots[s].resource != rp->resource_id || !port->latched_slots[s].slot_address)
-            continue;
-        _Atomic uintptr_t *slot_ptr = (_Atomic uintptr_t *)port->latched_slots[s].slot_address;
-        uintptr_t cur = atomic_load_explicit(slot_ptr, memory_order_acquire);
-        if (next_ov) {
-            uintptr_t prev_data = prev_ov ? (uintptr_t)prev_ov->data : 0u;
-            if (cur && (cur == prev_data || cur == rp->original_cache || cur == rp->original_rom)) {
-                if (s < FX_NOR_MAX_LATCHED && !r->latched_prev[s])
-                    r->latched_prev[s] = (prev_ov && prev_ov->latched_prev) ? prev_ov->latched_prev : cur;
-                next_ov->latched_prev = (s < FX_NOR_MAX_LATCHED && r->latched_prev[s]) ? r->latched_prev[s] : cur;
-                (void)atomic_compare_exchange_strong_explicit(
-                    slot_ptr, &cur, (uintptr_t)next_ov->data, memory_order_acq_rel, memory_order_relaxed);
-            }
-        } else if (prev_ov) {
-            uintptr_t saved_slot = s < FX_NOR_MAX_LATCHED ? r->latched_prev[s] : 0u;
-            uintptr_t restore_ptr = saved_slot ? saved_slot
-                : (prev_ov->latched_prev ? prev_ov->latched_prev
-                   : (rp->original_cache ? rp->original_cache : rp->original_rom));
-            if (restore_ptr && cur == (uintptr_t)prev_ov->data)
-                (void)atomic_compare_exchange_strong_explicit(
-                    slot_ptr, &cur, restore_ptr, memory_order_acq_rel, memory_order_relaxed);
-            if (s < FX_NOR_MAX_LATCHED) r->latched_prev[s] = 0u;
-        }
-    }
-}
-
 static void batch_publish_success(FxNorRedirectRegistry *r, const FxNorRedirectPort *port,
     void (*free_fn)(void *), FxNorGlobalSpan *const *spans, uint32_t span_count, int is_commit,
     FxNorPagePlan *plans, uint32_t page_count, FxNorDdrPlan *ddr_plans, uint32_t ddr_count,
@@ -391,43 +222,10 @@ static void batch_publish_success(FxNorRedirectRegistry *r, const FxNorRedirectP
         FxNorResourceOverride *prev_ov = atomic_exchange_explicit(&res_tbl->slots[rid], next_ov, memory_order_acq_rel);
         if (!prev_ov && next_ov) atomic_fetch_add_explicit(&r->override_count, 1u, memory_order_release);
         else if (prev_ov && !next_ov) atomic_fetch_sub_explicit(&r->override_count, 1u, memory_order_release);
-        batch_sync_latched_slots(r, port, &res_plans[i], prev_ov, next_ov);
+        fxi_nor_batch_sync_latched_slots(r, port, &res_plans[i], prev_ov, next_ov);
     }
     atomic_fetch_add_explicit(&r->revision, 1u, memory_order_release);
     fxi_nor_retire_drain_if_quiesced(r);
-}
-
-static void batch_cleanup_failure(FxNorRedirectRegistry *r, void (*free_fn)(void *), FxResult result,
-    FxNorGlobalSpan *const *spans, uint32_t span_count, int is_commit,
-    FxNorPagePlan *plans, uint32_t page_count, FxNorDdrPlan *ddr_plans, uint32_t ddr_count,
-    const FxNorResPlan *res_plans, uint32_t res_count, FxNorSpanTable *next_span_table) {
-    uint32_t shadow_alloc_size = FX_NOR_CPU_PAGE + (FX_NOR_CPU_PAGE - 1u);
-    if (next_span_table)
-        fxi_nor_free_budget(r, free_fn, next_span_table, next_span_table->retired.alloc_bytes);
-    if (result == FX_CLOSE) {
-        for (uint32_t i = 0u; i < page_count; ++i)
-            atomic_store_explicit(&plans[i].sp->mapped, FXI_PAGE_UNCERTAIN, memory_order_release);
-        for (uint32_t k = 0u; k < span_count; ++k) {
-            FxNorGlobalSpan *sp = spans[k];
-            atomic_store_explicit(&sp->enabled, FXI_SPAN_UNCERTAIN, memory_order_release);
-            if (!sp->linked) {
-                atomic_store_explicit(&sp->next, atomic_load_explicit(&r->global_spans, memory_order_relaxed),
-                                      memory_order_relaxed);
-                atomic_store_explicit(&r->global_spans, sp, memory_order_release);
-                sp->linked = 1u;
-            }
-        }
-    } else {
-        for (uint32_t i = 0u; i < page_count; ++i)
-            if (plans[i].raw_alloc) fxi_nor_free_budget(r, free_fn, plans[i].raw_alloc, shadow_alloc_size);
-    }
-    if (is_commit) {
-        for (uint32_t d = 0u; d < ddr_count; ++d)
-            if (ddr_plans[d].meta)
-                fxi_nor_free_budget(r, free_fn, ddr_plans[d].meta, ddr_plans[d].meta->retired.alloc_bytes);
-    }
-    for (uint32_t i = 0u; i < res_count; ++i)
-        if (res_plans[i].ov) fxi_nor_free_budget(r, free_fn, res_plans[i].ov, res_plans[i].alloc_bytes);
 }
 
 FxResult fxi_nor_global_apply_batch(FxNorRedirectRegistry *r, const FxNorRedirectPort *port,
@@ -438,7 +236,7 @@ FxResult fxi_nor_global_apply_batch(FxNorRedirectRegistry *r, const FxNorRedirec
     if (!enter(r)) return FX_BUSY;
     FxNorCpuPort cpu = port->cpu_port(port->cpu_context);
     uint32_t max_pages = 0u;
-    FxResult result = batch_validate_spans(r, port, spans, span_count, is_commit, &max_pages);
+    FxResult result = fxi_nor_batch_validate_spans(r, port, spans, span_count, is_commit, &max_pages);
     if (result != FX_OK) { leave(r); return result; }
     if (max_pages > UINT32_MAX / (uint32_t)sizeof(FxNorPagePlan) ||
         span_count > UINT32_MAX / (uint32_t)sizeof(FxNorDdrPlan)) {
@@ -467,8 +265,8 @@ FxResult fxi_nor_global_apply_batch(FxNorRedirectRegistry *r, const FxNorRedirec
     result = batch_classify_spans(r, port, &cpu, alloc_fn, free_fn, spans, span_count, is_commit,
                                   ddr_plans, &ddr_count, plans, &page_count);
     if (result == FX_OK)
-        result = batch_prepare_shadow_and_l3(r, port, &cpu, alloc_fn, free_fn, spans, span_count,
-                                             is_commit, plans, page_count);
+        result = fxi_nor_batch_prepare_shadow_and_l3(r, port, &cpu, alloc_fn, free_fn, spans, span_count,
+                                                     is_commit, plans, page_count);
     if (result == FX_OK)
         result = batch_prepare_res_plans(r, port, alloc_fn, free_fn, cache_fn, cache_ctx, spans, span_count,
                                          is_commit, &res_tbl, &res_plans, &res_count, &res_plans_bytes);
@@ -482,8 +280,8 @@ FxResult fxi_nor_global_apply_batch(FxNorRedirectRegistry *r, const FxNorRedirec
         batch_publish_success(r, port, free_fn, spans, span_count, is_commit, plans, page_count,
                               ddr_plans, ddr_count, res_tbl, res_plans, res_count, next_span_table);
     else
-        batch_cleanup_failure(r, free_fn, result, spans, span_count, is_commit, plans, page_count,
-                              ddr_plans, ddr_count, res_plans, res_count, next_span_table);
+        fxi_nor_batch_cleanup_failure(r, free_fn, result, spans, span_count, is_commit, plans, page_count,
+                                      ddr_plans, ddr_count, res_plans, res_count, next_span_table);
 
     if (res_plans) fxi_nor_free_budget(r, free_fn, res_plans, res_plans_bytes);
     if (plans) fxi_nor_free_budget(r, free_fn, plans, plans_bytes);
@@ -572,7 +370,7 @@ static FxResult begin_span(Session *s, const FxServiceRequest *q, int is_batch_a
     memcpy(&spec, q->data, sizeof(spec));
     if (spec.bytes > UINT32_MAX - (uint32_t)sizeof(FxNorGlobalSpan)) return FX_BOUNDS;
     uint32_t kind = FXI_NOR_SPAN_NOR;
-    FxResult result = original_matches(s, &spec, &kind);
+    FxResult result = fxi_nor_original_matches(s->port, &spec, &kind);
     if (result != FX_OK) return result;
     if (is_batch_add) {
         for (uint32_t i = 0u; i < s->batch_count; ++i)
@@ -605,23 +403,8 @@ static FxResult begin_batch(Session *s) {
 }
 
 static FxResult batch_append(Session *s, FxNorGlobalSpan *sp) {
-    if (s->batch_count == s->batch_cap) {
-        uint32_t next_cap = s->batch_cap ? s->batch_cap * 2u : 8u;
-        if (next_cap < s->batch_cap || next_cap > UINT32_MAX / (uint32_t)sizeof(FxNorGlobalSpan *))
-            return FX_BOUNDS;
-        uint32_t next_bytes = next_cap * (uint32_t)sizeof(FxNorGlobalSpan *);
-        FxNorGlobalSpan **grown = session_alloc(s, next_bytes);
-        if (!grown) return FX_BUDGET;
-        if (s->batch_spans) {
-            memcpy(grown, s->batch_spans, s->batch_count * sizeof(FxNorGlobalSpan *));
-            fxi_nor_free_budget(s->registry, s->release, s->batch_spans,
-                                s->batch_cap * (uint32_t)sizeof(FxNorGlobalSpan *));
-        }
-        s->batch_spans = grown;
-        s->batch_cap = next_cap;
-    }
-    s->batch_spans[s->batch_count++] = sp;
-    return FX_OK;
+    return fxi_nor_span_list_append(s->registry, s->allocate, s->release,
+                                    &s->batch_spans, &s->batch_count, &s->batch_cap, sp);
 }
 
 static FxResult feed(Session *s, const FxServiceRequest *q) {
@@ -694,7 +477,7 @@ static FxResult verify(Session *s) {
 
 static FxResult commit(Session *s) {
     if (s->batch_mode || s->phase != FX_NOR_REDIRECT_READY) return FX_STATE;
-    FxResult result = original_matches(s, &s->spec, NULL);
+    FxResult result = fxi_nor_original_matches(s->port, &s->spec, NULL);
     if (result != FX_OK) return result;
     const FxPlatformIO *io = &s->owner->platform->io;
     FxNorGlobalSpan *one[1] = {s->global_span};
@@ -733,38 +516,8 @@ static FxResult restore(Session *s) {
 }
 
 static FxResult session_query_call(Session *s, uint64_t command, const FxServiceRequest *q, FxServiceReply *a) {
-    if (command == FX_NOR_REDIRECT_QUERY) {
-        uint32_t ops = s->port->cpu_port ? 0x3fffu : 0x21ffu;
-        FxNorRedirectInfo info = {1u, sizeof(info), ops,
-            FX_SERVICE_BYTES - (uint32_t)sizeof(FxNorRedirectFeed),
-            FX_NOR_REDIRECT_BUDGET, atomic_load_explicit(&s->registry->used, memory_order_relaxed)};
-        memcpy(a->data, &info, sizeof(info)); a->bytes = sizeof(info); return FX_OK;
-    }
-    if (command == FX_NOR_REDIRECT_CODE_INFO) {
-        if (!s->port->cpu_port) return FX_CAPABILITY;
-        FxNorCpuPort cpu = s->port->cpu_port(s->port->cpu_context);
-        uint32_t cflags = FX_NOR_CODE_FLAG_BATCH;
-        if (cpu.patch_ddr && cpu.is_ddr_pa) cflags |= FX_NOR_CODE_FLAG_IN_PLACE_DDR;
-        if (cpu.patch_ddr && cpu.is_ddr_pa && cpu.target_live_data) cflags |= FX_NOR_CODE_FLAG_LIVE_DATA;
-        FxNorRedirectCodeInfo info = {s->port->code_begin, s->port->code_end, FX_NOR_CPU_PAGE, cflags};
-        memcpy(a->data, &info, sizeof(info)); a->bytes = sizeof(info); return FX_OK;
-    }
-    if (command == FX_NOR_REDIRECT_DESCRIBE_OVERLAY) {
-        FxNorRedirectOverlayInfo info;
-        FxResult r = fx_nor_redirect_describe_overlay(s->registry, &info);
-        if (r != FX_OK) return r;
-        memcpy(a->data, &info, sizeof(info)); a->bytes = sizeof(info); return FX_OK;
-    }
-    if (command == FX_NOR_REDIRECT_DESCRIBE) {
-        if (q->bytes != sizeof(FxNorRedirectIndex)) return FX_ARGUMENT;
-        FxNorRedirectIndex index;
-        memcpy(&index, q->data, sizeof(index));
-        if (index.reserved) return FX_ARGUMENT;
-        FxNorRedirectDescription description;
-        FxResult r = fxi_nor_describe_resource(s->port, index.value, &description);
-        if (r != FX_OK) return r;
-        memcpy(a->data, &description, sizeof(description)); a->bytes = sizeof(description); return FX_OK;
-    }
+    if (command != FX_NOR_REDIRECT_STATUS)
+        return fxi_nor_query_common_info(s->registry, s->port, command, q, a);
     uint64_t hits = 0u;
     if (s->batch_mode && s->batch_spans) {
         for (uint32_t i = 0u; i < s->batch_count; ++i)
@@ -774,6 +527,33 @@ static FxResult session_query_call(Session *s, uint64_t command, const FxService
     }
     FxNorRedirectStatus status = {1u, sizeof(status), s->phase, s->uploaded, s->verified, (uint32_t)s->error, hits};
     memcpy(a->data, &status, sizeof(status)); a->bytes = sizeof(status); return FX_OK;
+}
+
+static FxResult session_mutate_call(Session *s, FxPlatformOwner *owner, uint64_t command, const FxServiceRequest *q) {
+    if (command == FX_NOR_REDIRECT_RESTORE) return restore(s);
+    if (command == FX_NOR_REDIRECT_CANCEL) {
+        if (s->phase == FX_NOR_REDIRECT_UNCERTAIN) return FX_CLOSE;
+        if (s->phase == FX_NOR_REDIRECT_PUBLISHED) return FX_BUSY;
+        return discard(s) ? FX_OK : FX_BUSY;
+    }
+    if (s->phase == FX_NOR_REDIRECT_UNCERTAIN) return FX_CLOSE;
+    if (atomic_load_explicit(&owner->phase, memory_order_acquire) != FX_OWNER_RUNNING) return FX_STATE;
+    FxResult result;
+    if (command == FX_NOR_REDIRECT_BEGIN) result = begin_span(s, q, 0);
+    else if (command == FX_NOR_REDIRECT_BEGIN_BATCH) result = begin_batch(s);
+    else if (command == FX_NOR_REDIRECT_ADD_SPAN) result = begin_span(s, q, 1);
+    else if (command == FX_NOR_REDIRECT_FEED) result = feed(s, q);
+    else if (command == FX_NOR_REDIRECT_VERIFY) result = verify(s);
+    else if (command == FX_NOR_REDIRECT_COMMIT) result = commit(s);
+    else if (command == FX_NOR_REDIRECT_COMMIT_BATCH) result = commit_batch(s);
+    else return FX_CAPABILITY;
+    if (result == FX_INTEGRITY || result == FX_IO || result == FX_CLOSE ||
+        (command == FX_NOR_REDIRECT_VERIFY && result != FX_OK && result != FX_BUSY)) {
+        s->error = result;
+        if (s->phase != FX_NOR_REDIRECT_UNCERTAIN)
+            s->phase = (result == FX_CLOSE) ? FX_NOR_REDIRECT_UNCERTAIN : FX_NOR_REDIRECT_FAILED;
+    }
+    return result;
 }
 
 FxResult fx_nor_redirect_resource(FxNorRedirectRegistry *registry, const FxNorRedirectPort *port,
@@ -806,7 +586,7 @@ FxResult fx_nor_redirect_resource(FxNorRedirectRegistry *registry, const FxNorRe
         return FX_OK;
     }
     if (op != FX_RESOURCE_CALL || !q || !a || q->arg[3] || q->bytes > FX_SERVICE_BYTES) return FX_ARGUMENT;
-    a->bytes = 0u; uint64_t command = q->arg[2]; FxResult result;
+    a->bytes = 0u; uint64_t command = q->arg[2];
     if (command != FX_NOR_REDIRECT_BEGIN && command != FX_NOR_REDIRECT_FEED &&
         command != FX_NOR_REDIRECT_DESCRIBE && command != FX_NOR_REDIRECT_ADD_SPAN && q->bytes)
         return FX_ARGUMENT;
@@ -814,27 +594,5 @@ FxResult fx_nor_redirect_resource(FxNorRedirectRegistry *registry, const FxNorRe
         command == FX_NOR_REDIRECT_DESCRIBE_OVERLAY || command == FX_NOR_REDIRECT_DESCRIBE ||
         command == FX_NOR_REDIRECT_STATUS)
         return session_query_call(s, command, q, a);
-    if (command == FX_NOR_REDIRECT_RESTORE) return restore(s);
-    if (command == FX_NOR_REDIRECT_CANCEL) {
-        if (s->phase == FX_NOR_REDIRECT_UNCERTAIN) return FX_CLOSE;
-        if (s->phase == FX_NOR_REDIRECT_PUBLISHED) return FX_BUSY;
-        return discard(s) ? FX_OK : FX_BUSY;
-    }
-    if (s->phase == FX_NOR_REDIRECT_UNCERTAIN) return FX_CLOSE;
-    if (atomic_load_explicit(&owner->phase, memory_order_acquire) != FX_OWNER_RUNNING) return FX_STATE;
-    if (command == FX_NOR_REDIRECT_BEGIN) result = begin_span(s, q, 0);
-    else if (command == FX_NOR_REDIRECT_BEGIN_BATCH) result = begin_batch(s);
-    else if (command == FX_NOR_REDIRECT_ADD_SPAN) result = begin_span(s, q, 1);
-    else if (command == FX_NOR_REDIRECT_FEED) result = feed(s, q);
-    else if (command == FX_NOR_REDIRECT_VERIFY) result = verify(s);
-    else if (command == FX_NOR_REDIRECT_COMMIT) result = commit(s);
-    else if (command == FX_NOR_REDIRECT_COMMIT_BATCH) result = commit_batch(s);
-    else return FX_CAPABILITY;
-    if (result == FX_INTEGRITY || result == FX_IO || result == FX_CLOSE ||
-        (command == FX_NOR_REDIRECT_VERIFY && result != FX_OK && result != FX_BUSY)) {
-        s->error = result;
-        if (s->phase != FX_NOR_REDIRECT_UNCERTAIN)
-            s->phase = (result == FX_CLOSE) ? FX_NOR_REDIRECT_UNCERTAIN : FX_NOR_REDIRECT_FAILED;
-    }
-    return result;
+    return session_mutate_call(s, owner, command, q);
 }
