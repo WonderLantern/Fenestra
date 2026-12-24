@@ -192,7 +192,14 @@ int main(void) {
             mm = re.search(r'\b(fx_\w+)\s*\((.*)\)\s*$', stmt.strip(), re.S)
             if mm and mm.group(1) in plat_fns:
                 proto_types |= set(re.findall(r'\b(Fx\w+)\b', mm.group(0)))
-        intentionally_opaque = {'FxResident', 'FxResult'} | enum_types | fn_types
+        # Structs embedded by value inside a covered struct whose size and a
+        # subsequent field offset are both fingerprinted in fx_core_abi_descriptor[].
+        startup_hdr = (ROOT / 'include/fenestra_startup_service.h').read_text(encoding='utf-8')
+        self.assertIn('FxStartupBackend backend;', startup_hdr)
+        self.assertIn('sizeof(FxStartupService)', core_port_txt)
+        self.assertIn('offsetof(FxStartupService,shutdown_epoch)', core_port_txt)
+        covered_by_embedding = {'FxStartupBackend'}
+        intentionally_opaque = {'FxResident', 'FxResult'} | enum_types | fn_types | covered_by_embedding
         missing_structs = sorted(t for t in proto_types if t in inc_defs and t not in covered and t not in intentionally_opaque)
         self.assertEqual(missing_structs, [], f'Uncovered Core<->Port ABI structs: {missing_structs}')
         # Ensure dynamic desc_size validation rejects invalid sizes in build_card_fenestra.py.

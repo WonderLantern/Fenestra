@@ -16,7 +16,7 @@ CORE_SHARED_SOURCES = tuple('src/' + name for name in '''
     overlay_bulk.c overlay_file.c overlay_ranges.c overlay_service.c nor.c native_nor.c
     nor_redirect.c native_nor_redirect.c nor_cpu.c native_nor_cpu.c platform.c ptp.c
     ptp_device_info.c records.c resident.c resident_native.c runtime.c scene.c services.c sha256.c slot_pool.c
-    startup.c startup_files.c stream.c tasks.c text_fit.c text_page.c text_regions.c
+    startup.c startup_files.c startup_service.c stream.c tasks.c text_fit.c text_page.c text_regions.c
     transfers.c ui_dispatch.c ui_document.c video_configuration.c worker_wait.c
 '''.split())
 
@@ -48,7 +48,6 @@ EMBEDDED_CORE_SOURCES = (
     *CORE_COMMON_SOURCES,
     *CORE_CAPTURE_SOURCES,
     'src/platform_native.c',
-    'src/startup_service.c',
 )
 
 # Embedded ZR base Core translation units (excluding camera-specific src/platform/zr_c110/*
