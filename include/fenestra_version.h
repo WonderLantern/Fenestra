@@ -22,7 +22,7 @@
 #define FX_STREAM_ABI_VER            1u
 #define FX_AUDIO_ABI_VER             1u
 #define FX_SCENE_ABI_VER             1u
-#define FX_FRAME_BROKER_ABI_VER      1u
+#define FX_FRAME_BROKER_ABI_VER      2u
 #define FX_HUD_ABI_VER               1u
 #define FX_MANIFEST_ABI_VER          1u
 

@@ -77,7 +77,8 @@ class PreV10FreezeAuditTests(unittest.TestCase):
 _Static_assert(sizeof(FxStream) == 192u, "FxStream cache-line-split v1.0 layout");
 _Static_assert(offsetof(FxStream, written) == 64u, "producer atomics on CL1");
 _Static_assert(offsetof(FxStream, read) == 128u, "consumer atomics on CL2");
-_Static_assert(sizeof(FxFrameSlot) == 128u, "FxFrameSlot 2-cache-line layout");
+_Static_assert(sizeof(FxFrameSlot) == 384u, "FxFrameSlot 6-cache-line v2 layout");
+_Static_assert(offsetof(FxFrameSlot, leases) == 128u, "FxFrameSlot leases cache-line alignment");
 _Static_assert(sizeof(FxFrameConsumer) == 64u, "FxFrameConsumer 1-cache-line layout");
 _Static_assert(offsetof(FxCriticalCall, call) == 32u, "FxCriticalCall explicit reserved2");
 
@@ -732,8 +733,9 @@ int main(void) {
     assert(fx_frame_broker_acquire(&b, 0u, &l0) == FX_OK);
     assert(fx_frame_broker_acquire(&b, 1u, &l1) == FX_OK);
     assert(l0.slot == l1.slot && l0.generation == l1.generation);
+    assert(l0.lease_slot < FX_FRAME_BROKER_MAX_LEASES && l1.lease_slot < FX_FRAME_BROKER_MAX_LEASES);
+    assert(l0.lease_slot != l1.lease_slot);
     assert(l0.lease_token != 0u && l1.lease_token != 0u && l0.lease_token != l1.lease_token);
-    assert((l0.lease_token & (l0.lease_token - 1u)) == 0u);
 
     /* Copy l0, release l0, then release stale copy while l1 is still held:
      * MUST return FX_STALE and MUST NOT consume l1's active lease! */
@@ -753,12 +755,15 @@ int main(void) {
     assert(fx_frame_broker_release(&b, &l1) == FX_OK);
     assert(fx_frame_broker_release(&b, &l2) == FX_OK);
 
-    /* FB-04: Unsubscribe clears policy BEFORE FREE; stale active_acquires blocks re-subscribe. */
+    /* FB-04: Unsubscribe clears policy BEFORE FREE; in-flight acquire_busy blocks unsubscribe & re-subscribe. */
+    atomic_store(&b.consumers[0].acquire_busy, 1u);
+    assert(fx_frame_broker_unsubscribe(&b, 0u) == FX_BUSY);
+    atomic_store(&b.consumers[0].acquire_busy, 0u);
     assert(fx_frame_broker_unsubscribe(&b, 0u) == FX_OK);
     assert(atomic_load(&b.consumers[0].policy) == 0u);
-    atomic_store(&b.consumers[0].active_acquires, 1u);
+    atomic_store(&b.consumers[0].acquire_busy, 1u);
     assert(fx_frame_broker_subscribe(&b, 0u, FX_FRAME_POLICY_LATEST) == FX_BUSY);
-    atomic_store(&b.consumers[0].active_acquires, 0u);
+    atomic_store(&b.consumers[0].acquire_busy, 0u);
     assert(fx_frame_broker_subscribe(&b, 0u, FX_FRAME_POLICY_LATEST) == FX_OK);
     assert(atomic_load(&b.consumers[0].policy) == FX_FRAME_POLICY_LATEST);
 
