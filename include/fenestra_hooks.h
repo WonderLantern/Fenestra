@@ -1,8 +1,6 @@
 #ifndef FENESTRA_HOOKS_H
 #define FENESTRA_HOOKS_H
 #include "fenestra_platform.h"
-#include "fenestra_nor_redirect.h"
-#include "fenestra_nor_cpu_native.h"
 /* core.hooks/v1: synchronous interception of an aligned native RAM function
  * pointer slot, AAPCS64 integer/pointer x0..x7 -> x0. Executable trampolines
  * belong to core; callback policy is copied data, never an EL0 code pointer.
@@ -58,25 +56,9 @@ typedef struct { _Atomic uintptr_t slot;_Atomic uint32_t state,storage;
 typedef struct FxHookPage FxHookPage;
 struct FxHookPage {FxHookPage *next;uint8_t *code;uint32_t ready,reserved;
     FxHookCell cells[FX_HOOK_GATES_PER_PAGE];};
-#ifndef FX_SCENE_MAX_LAYERS
-#define FX_SCENE_MAX_LAYERS 8u
-#endif
-typedef struct {
-    _Atomic uint32_t lock;
-    uint32_t count,slot_mask,reserved;
-    uint64_t seq;
-    void *layers[FX_SCENE_MAX_LAYERS];
-    /* global_pad stores an optional un-restored baseline tag (bit 31 set | FNV-31 of
-     * surface+target) when !owns_target prevents hardware restore; layout is unchanged. */
-    uint32_t global_attach_count,global_orig_visible,global_orig_target_enabled,global_pad;
-    void *global_surface;
-} FxSceneLayerRegistry;
 typedef struct { _Atomic(FxHookPage *) pages;_Atomic uint32_t growing,used,peak;
     FxAllocationObserver page_observer;FxAllocationObserver (*owner_account)(FxPlatformOwner *);
-    FxNorRedirectRegistry nor_pointers;FxNorCpuNativeState nor_cpu;
-    FxSceneLayerRegistry scene_layers;
-    FxResult (*patch_ddr)(void *context,uintptr_t address,uint32_t expected_insn,uint32_t new_insn);
-    void *patch_context;} FxHookRegistry;
+} FxHookRegistry;
 /* Native backend seals an owned full page, preserving memory attributes.
  * Failure with retained=1 means permissions could not be restored: keep the
  * allocation pinned and never expose a gate from that page. */

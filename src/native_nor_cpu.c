@@ -1,5 +1,5 @@
 #include "fenestra_nor_cpu_native.h"
-#include "fenestra_hooks.h"
+#include "fenestra_core_runtime.h"
 #include "fenestra_memory.h"
 #include "native_translation_impl.h"
 #ifdef FX_UNIVERSAL_CORE
@@ -35,7 +35,7 @@ static inline void cpu_daif_restore(uint64_t daif){(void)daif;}
 #endif
 
 static FxNorCpuNativeState *state(void) {
-    FxHookRegistry *r=fx_native_hooks();return r?&r->nor_cpu:NULL;
+    return fx_core_nor_cpu();
 }
 FxNativeL3Pool *fx_native_mmu_l3_pool(void) {
     FxNorCpuNativeState *s=state();

@@ -400,6 +400,7 @@ int main(void) {{
 #include <string.h>
 #include "fenestra_about.h"
 #include "fenestra_native_display.h"
+#include "fenestra_native_scene.h"
 #include "fenestra_hooks.h"
 
 static FxNativePage *g_cur_page = NULL;

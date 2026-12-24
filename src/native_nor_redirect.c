@@ -1,21 +1,19 @@
 #include "fenestra_nor_redirect.h"
-#include "fenestra_hooks.h"
+#include "fenestra_core_runtime.h"
 #include "native_translation_impl.h"
 
 uintptr_t fx_native_nor_redirect_pointer(uint32_t resource, uintptr_t original) {
-    FxHookRegistry *registry = fx_native_hooks();
-    return fx_nor_redirect_resolve(registry ? &registry->nor_pointers : NULL, resource, original);
+    return fx_nor_redirect_resolve(fx_core_nor_redirect(), resource, original);
 }
 FxResult fx_native_nor_redirect_resource(const FxNorRedirectPort *port, uint32_t operation,
     FxPlatformOwner *owner, uint64_t token, uint64_t *cookie, const FxServiceRequest *q, FxServiceReply *a) {
-    FxHookRegistry *registry = fx_native_hooks();
-    if (!registry) return FX_STATE;
-    return fx_nor_redirect_resource(&registry->nor_pointers, port, operation, owner, token, cookie, q, a);
+    FxNorRedirectRegistry *nor = fx_core_nor_redirect();
+    if (!nor) return FX_STATE;
+    return fx_nor_redirect_resource(nor, port, operation, owner, token, cookie, q, a);
 }
 uint32_t fx_native_nor_copy_submit(uint32_t channel, uint64_t dst, uint64_t src,
     uint32_t bytes, void *desc, const FxNorCopySubmitPort *port) {
-    FxHookRegistry *registry = fx_native_hooks();
-    return fx_nor_redirect_copy_submit(registry ? &registry->nor_pointers : NULL, port, channel, dst, src, bytes, desc);
+    return fx_nor_redirect_copy_submit(fx_core_nor_redirect(), port, channel, dst, src, bytes, desc);
 }
 static int in_window(uintptr_t address, uint32_t bytes, uint64_t begin, uint64_t end) {
     return end > begin && address >= begin && address < end && bytes <= end - address;

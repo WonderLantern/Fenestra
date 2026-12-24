@@ -484,7 +484,7 @@ int main(void) {
 H05_HARNESS = r"""
 #define _POSIX_C_SOURCE 200809L
 #include "fenestra_native_display.h"
-#include "fenestra_hooks.h"
+#include "fenestra_native_scene.h"
 #include <assert.h>
 #include <pthread.h>
 #include <stdatomic.h>

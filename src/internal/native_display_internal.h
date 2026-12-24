@@ -2,8 +2,8 @@
 #define FENESTRA_INTERNAL_NATIVE_DISPLAY_H
 #include "../core_port_profiles.h"
 #include "fenestra_native_display.h"
+#include "fenestra_native_scene.h"
 #include "fenestra_memory.h"
-#include "fenestra_hooks.h"
 
 #define FN(name, t) ((t)(uintptr_t)fx_native_display_profile.name)
 #define GUI_LOCK fx_native_display_profile.gui_mutex

@@ -1,5 +1,6 @@
 #include "fenestra_extensions.h"
 #include "fenestra_hooks.h"
+#include "fenestra_nor_cpu_native.h"
 #include "fenestra_module_bus.h"
 #include "fenestra_native_mapping.h"
 #include "fenestra_resources.h"
@@ -81,6 +82,7 @@ void fx_native_module_fault(FxPlatformOwner *o, FxResult r) {
     assert(0);
 }
 FxHookRegistry *fx_native_hooks(void) { return 0; }
+FxNorCpuNativeState *fx_core_nor_cpu(void) { return 0; }
 int fx_core_has_patch_ddr(void) { return 0; }
 FxResult fx_core_patch_ddr(uintptr_t a, uint32_t e, uint32_t n) { (void)a; (void)e; (void)n; return FX_CAPABILITY; }
 FxNativeMappingRegistry *fx_native_mappings(void) { return 0; }

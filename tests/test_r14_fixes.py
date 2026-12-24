@@ -72,7 +72,7 @@ class R14FixesTests(unittest.TestCase):
         harness = r"""
 #define _POSIX_C_SOURCE 200809L
 #include "fenestra_native_display.h"
-#include "fenestra_hooks.h"
+#include "fenestra_native_scene.h"
 #include "fenestra_scene.h"
 #include <assert.h>
 #include <pthread.h>

@@ -48,6 +48,7 @@ class Stage2DefensiveHardeningTests(unittest.TestCase):
         code = r'''
 #include "fenestra_native_display.h"
 #include "fenestra_native_menu.h"
+#include "fenestra_native_scene.h"
 #include "fenestra_hooks.h"
 #include <assert.h>
 #include <stdint.h>

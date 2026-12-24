@@ -67,8 +67,8 @@ MMU_ENGINE_C = r"""
 #include <stdlib.h>
 #include <string.h>
 
-static FxHookRegistry g_hooks;
-FxHookRegistry *fx_native_hooks(void) { return &g_hooks; }
+static FxNorCpuNativeState g_nor_cpu;
+FxNorCpuNativeState *fx_core_nor_cpu(void) { return &g_nor_cpu; }
 
 /* Simulated 64-table contiguous physical/virtual memory arena for 3-level & 4-level walks. */
 #define ARENA_PAGES 128u

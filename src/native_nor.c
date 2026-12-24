@@ -1,5 +1,5 @@
 #include "fenestra_nor_sdk.h"
-#include "fenestra_hooks.h"
+#include "fenestra_core_runtime.h"
 #include "fenestra_memory.h"
 #include "native_translation_impl.h"
 
@@ -19,7 +19,7 @@ FxResult fx_native_nor_read_words(void *context,uint64_t mapped,uint64_t physica
     if(!out || !count || count>FX_NOR_READ_MAX_WORDS || ((mapped|physical)&3u))return FX_ARGUMENT;
     /* A CPU-visible shadow is not the original source. Pre-validate every page
      * translation before touching out so failures stay atomic without huge stack buffers. */
-    FxHookRegistry *hooks=fx_native_hooks();
+    FxNorRedirectRegistry *nor=fx_core_nor_redirect();
     uint32_t total=4u*count;
     for(uint32_t done=0u;done<total;) {
         uint64_t at=mapped+done,exp_pa=physical+done;
@@ -28,7 +28,7 @@ FxResult fx_native_nor_read_words(void *context,uint64_t mapped,uint64_t physica
         uint64_t par=fx_translation_probe(at,FX_TRANSLATE_EL1_READ);
         if(par&1u)return FX_STATE;
         uint64_t actual=(par&UINT64_C(0x0000fffffffff000))|(at&4095u);
-        if(actual!=exp_pa && !hooks)return FX_STATE;
+        if(actual!=exp_pa && !nor)return FX_STATE;
         done+=step;
     }
     uint8_t *dst=(uint8_t *)out;
@@ -44,7 +44,7 @@ FxResult fx_native_nor_read_words(void *context,uint64_t mapped,uint64_t physica
             uint32_t *word_dst=(uint32_t *)(dst+done);
             for(uint32_t i=0u;i<step/4u;++i)word_dst[i]=source[i];
         } else {
-            FxResult r=fx_nor_redirect_read_original(&hooks->nor_pointers,at,exp_pa,dst+done,step);
+            FxResult r=fx_nor_redirect_read_original(nor,at,exp_pa,dst+done,step);
             if(r!=FX_OK)return r;
         }
         done+=step;
@@ -52,13 +52,13 @@ FxResult fx_native_nor_read_words(void *context,uint64_t mapped,uint64_t physica
     return FX_OK;
 }
 
-static FxResult read_page_span(FxHookRegistry *hooks,uint64_t at,uint64_t exp_pa,uint8_t *dst,uint32_t step) {
+static FxResult read_page_span(FxNorRedirectRegistry *nor,uint64_t at,uint64_t exp_pa,uint8_t *dst,uint32_t step) {
     uint64_t par=fx_translation_probe(at,FX_TRANSLATE_EL1_READ);
     if(par&1u)return FX_STATE;
     uint64_t actual=(par&UINT64_C(0x0000fffffffff000))|(at&4095u);
     if(actual!=exp_pa) {
-        if(!hooks)return FX_STATE;
-        return fx_nor_redirect_read_original(&hooks->nor_pointers,at,exp_pa,dst,step);
+        if(!nor)return FX_STATE;
+        return fx_nor_redirect_read_original(nor,at,exp_pa,dst,step);
     }
     uint32_t pos=0u;
     if((at&3u) && pos<step) {
@@ -102,7 +102,7 @@ FxResult fx_native_nor_bulk_read(const void *context,uint64_t offset,void *desti
     if(mutex<=0)return FX_STATE;
     int32_t acquired=guard->try_lock(mutex);
     if(acquired)return acquired==-50?FX_BUSY:FX_STATE;
-    FxHookRegistry *hooks=fx_native_hooks();
+    FxNorRedirectRegistry *nor=fx_core_nor_redirect();
     uint64_t base_off=offset-g->offset;
     FxResult result=FX_OK;
     uint32_t done=0u;
@@ -110,7 +110,7 @@ FxResult fx_native_nor_bulk_read(const void *context,uint64_t offset,void *desti
         uint64_t at=g->mapped+base_off+done,exp_pa=g->physical+base_off+done;
         uint32_t step=(uint32_t)(4096u-(at&4095u));
         if(step>take-done)step=take-done;
-        result=read_page_span(hooks,at,exp_pa,(uint8_t *)destination+done,step);
+        result=read_page_span(nor,at,exp_pa,(uint8_t *)destination+done,step);
         if(result!=FX_OK)break;
         done+=step;
     }

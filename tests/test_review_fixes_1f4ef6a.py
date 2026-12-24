@@ -371,7 +371,7 @@ int main(void) {
 #include <stdint.h>
 #include <string.h>
 #include "fenestra_native_display.h"
-#include "fenestra_hooks.h"
+#include "fenestra_native_scene.h"
 static FxSceneLayerRegistry g_scene_layers;
 FxSceneLayerRegistry *fx_core_scene_layers(void) { return &g_scene_layers; }
 FxResult fx_native_vg_create_path(void) { return FX_OK; }

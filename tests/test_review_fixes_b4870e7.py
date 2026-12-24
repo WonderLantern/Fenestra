@@ -1716,6 +1716,7 @@ int main(void) {{
 #include "fenestra_events.h"
 #include "fenestra_extensions.h"
 #include "fenestra_hooks.h"
+#include "fenestra_nor_cpu_native.h"
 #include "fenestra_module_bus.h"
 #include "fenestra_memory.h"
 #include <assert.h>
@@ -1748,6 +1749,7 @@ static int32_t h_evt_wait(int32_t id, uint32_t b, uint32_t m, uint32_t *o, int32
 FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) { (void)o; return 0; }
 void fx_native_module_fault(FxPlatformOwner *o, FxResult e) { (void)o;(void)e; }
 FxHookRegistry *fx_native_hooks(void) { return 0; }
+FxNorCpuNativeState *fx_core_nor_cpu(void) { return 0; }
 int fx_core_has_patch_ddr(void) { return 0; }
 FxResult fx_core_patch_ddr(uintptr_t a, uint32_t e, uint32_t n) { (void)a;(void)e;(void)n; return FX_CAPABILITY; }
 FxNativeMappingRegistry *fx_native_mappings(void) { return 0; }
@@ -1960,6 +1962,7 @@ int main(void) {
 #include "fenestra_resources.h"
 #include "fenestra_extensions.h"
 #include "fenestra_hooks.h"
+#include "fenestra_nor_cpu_native.h"
 #include "fenestra_module_bus.h"
 #include "fenestra_memory.h"
 #include <assert.h>
@@ -1974,6 +1977,7 @@ static void p_free(void *p) { free(p); }
 FxModuleBus *fx_native_module_bus(void) { return &g_bus; }
 void fx_native_module_fault(FxPlatformOwner *o, FxResult e) { (void)o;(void)e; }
 FxHookRegistry *fx_native_hooks(void) { return 0; }
+FxNorCpuNativeState *fx_core_nor_cpu(void) { return 0; }
 int fx_core_has_patch_ddr(void) { return 0; }
 FxResult fx_core_patch_ddr(uintptr_t a, uint32_t e, uint32_t n) { (void)a;(void)e;(void)n; return FX_CAPABILITY; }
 FxNativeMappingRegistry *fx_native_mappings(void) { return 0; }
