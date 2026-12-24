@@ -216,6 +216,267 @@ int main(void) {
         out = _run_host_c(self, ['src/startup.c', 'src/memory.c'], code)
         self.assertIn('WAVE2A_STARTUP_OK', out)
 
+    def test_wave2b_r17_01_r62_r42_virtual_nvm_tristate_cleared_and_recovery(self) -> None:
+        """Wave 2B (R17-01/R343, R62, R42): tri-state load, R62 CLEARED->VOLATILE on drop, R42 clean-flush recovery."""
+        code = r'''
+#include "fenestra_nvm_virtual.h"
+#include "fenestra_memory.h"
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static uint8_t g_files[2][1024];
+static uint32_t g_lens[2];
+static int g_active_fd = 0;
+static uint32_t g_pos = 0u;
+static uint32_t g_blk = 0x100u;
+static uint32_t g_latest = 0u;
+static uint32_t g_fault_mode = 0u; /* 0=none,1=open,2=read,3=close,4=alloc */
+static int g_fault_hit = 0;
+static int g_fail_alloc_all = 0;
+static int g_fail_write_io = 0;
+
+static int slot_from_path(const char *p) {
+    char expected[64];
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        if (fx_nvm_virtual_path('A', "ABC123", g_blk, i, expected) && strcmp(expected, p) == 0)
+            return (int)i;
+    }
+    return -1;
+}
+
+static void *m_alloc(uint32_t n, uint32_t flags) {
+    (void)flags;
+    if (g_fail_alloc_all) return NULL;
+    if (g_fault_mode == 4u && g_active_fd == (int)(10u + g_latest) && !g_fault_hit) {
+        g_fault_hit = 1;
+        return NULL;
+    }
+    return calloc(1u, n ? n : 1u);
+}
+static void m_free(void *p) { free(p); }
+static uint32_t m_mkdir(const char *p) { (void)p; return 0u; }
+static uint64_t m_now(void) { return 1000u; }
+
+static int32_t m_open(const char *p, uint32_t flags, uint32_t attr) {
+    (void)attr;
+    int s = slot_from_path(p);
+    if (s < 0) return (int32_t)UINT32_C(0x80000010);
+    if (g_fault_mode == 1u && (uint32_t)s == g_latest && flags == 0u && !g_fault_hit) {
+        g_fault_hit = 1;
+        return -7; /* non-ENOENT transient open error */
+    }
+    if (flags == 0u && !g_lens[s]) return (int32_t)UINT32_C(0x80000010);
+    if (flags != 0u) g_lens[s] = 0u;
+    g_pos = 0u;
+    g_active_fd = 10 + s;
+    return g_active_fd;
+}
+
+static uint32_t m_read(int32_t fd, void *buf, uint32_t n, uint32_t *got) {
+    int s = fd - 10;
+    if (g_fault_mode == 2u && (uint32_t)s == g_latest && !g_fault_hit) {
+        g_fault_hit = 1;
+        *got = 0u;
+        return 3u;
+    }
+    uint32_t rem = g_lens[s] - g_pos;
+    uint32_t take = rem < n ? rem : n;
+    if (take) memcpy(buf, g_files[s] + g_pos, take);
+    g_pos += take;
+    *got = take;
+    return 0u;
+}
+
+static uint32_t m_write(int32_t fd, const void *buf, uint32_t n, uint32_t *put, void *res) {
+    (void)res;
+    if (g_fail_write_io) { *put = 0u; return 9u; }
+    int s = fd - 10;
+    if (g_pos + n > sizeof(g_files[s])) return 1u;
+    memcpy(g_files[s] + g_pos, buf, n);
+    g_pos += n;
+    g_lens[s] = g_pos;
+    *put = n;
+    return 0u;
+}
+
+static uint32_t m_close(int32_t fd) {
+    g_active_fd = 0;
+    if (g_fault_mode == 3u && fd == (int)(10u + g_latest) && !g_fault_hit) {
+        g_fault_hit = 1;
+        return 8u;
+    }
+    return 0u;
+}
+
+static uint32_t m_unlink(const char *p) {
+    int s = slot_from_path(p);
+    if (s >= 0) g_lens[s] = 0u;
+    return 0u;
+}
+
+static void write_record(uint32_t slot, uint64_t gen, const uint8_t *data, uint32_t sz, const FxNvmVirtualIO *io) {
+    FxNvmRecordHeader h;
+    memset(&h, 0, sizeof(h));
+    memcpy(h.magic, FX_NVM_VIRTUAL_MAGIC, 4u);
+    h.version = FX_NVM_VIRTUAL_VERSION;
+    h.header_bytes = FX_NVM_VIRTUAL_HEADER_BYTES;
+    memcpy(h.target_sha256, io->target_sha256, 32u);
+    h.generation = gen;
+    h.block_id = g_blk;
+    h.payload_bytes = sz;
+    h.crc32 = fx_nvm_virtual_crc32(&h, data, sz);
+    memcpy(g_files[slot], &h, sizeof(h));
+    memcpy(g_files[slot] + sizeof(h), data, sz);
+    g_lens[slot] = (uint32_t)sizeof(h) + sz;
+}
+
+int main(void) {
+    FxNvmVirtualIO io;
+    memset(&io, 0, sizeof(io));
+    io.allocate = m_alloc;
+    io.release = m_free;
+    io.open = m_open;
+    io.read = m_read;
+    io.write = m_write;
+    io.close = m_close;
+    io.unlink = m_unlink;
+    io.mkdir = m_mkdir;
+    io.now_ms = m_now;
+    io.drive = 'A';
+    memcpy(io.tag6, "ABC123", 7u);
+    io.target_sha256[0] = 1u;
+
+    uint8_t old_data[64], new_data[64], rep_data[64], ram[64];
+    memset(old_data, 0x11, sizeof(old_data));
+    memset(new_data, 0x22, sizeof(new_data));
+    memset(rep_data, 0x33, sizeof(rep_data));
+
+    /* Part 1 (R17-01 / R343): transient open/read/close/alloc failure on latest slot MUST NOT replay stale slot or overwrite latest! */
+    for (uint32_t latest = 0u; latest < 2u; ++latest) {
+        g_latest = latest;
+        for (uint32_t mode = 0u; mode <= 4u; ++mode) {
+            FxNvmVirtualStore store;
+            memset(&store, 0, sizeof(store));
+            g_fault_mode = mode;
+            g_fault_hit = 0;
+            g_fail_alloc_all = 0;
+            g_fail_write_io = 0;
+            g_active_fd = 0;
+            write_record(latest, 2u, new_data, 64u, &io);
+            write_record(latest ^ 1u, 1u, old_data, 64u, &io);
+            memset(ram, 0xEE, sizeof(ram));
+            FxNvmReplaySpec spec = {g_blk, 64u, (uintptr_t)ram};
+            if (fx_nvm_virtual_activate(&store, &io, &spec, 1u) != FX_OK) return 10;
+            if (mode == 0u) {
+                if (fx_nvm_virtual_status(&store, 1, 0) != FX_NVM_STATUS_VIRTUAL) return 11;
+                if (memcmp(ram, new_data, 64u) != 0) return 12;
+                if (!fx_nvm_virtual_write(&store, g_blk, rep_data, 64u)) return 13;
+                if (fx_nvm_virtual_poll_flush(&store, 500u, 1) != FX_OK) return 14;
+                FxNvmRecordHeader hdr;
+                memcpy(&hdr, g_files[latest ^ 1u], sizeof(hdr));
+                if (hdr.generation != 3u) return 15;
+            } else {
+                if (!g_fault_hit) return 16;
+                if (fx_nvm_virtual_status(&store, 1, 0) != FX_NVM_STATUS_VOLATILE) {
+                    fprintf(stderr, "R17-01 REPRO: transient mode=%u reported non-VOLATILE\n", mode);
+                    return 17;
+                }
+                if (memcmp(ram, old_data, 64u) == 0) {
+                    fprintf(stderr, "R17-01 REPRO: transient mode=%u replayed stale gen1 into RAM\n", mode);
+                    return 18;
+                }
+                /* Subsequent write + flush MUST NOT overwrite the intact latest gen2 slot on card! */
+                if (!fx_nvm_virtual_write(&store, g_blk, rep_data, 64u)) return 19;
+                if (fx_nvm_virtual_poll_flush(&store, 500u, 1) == FX_OK) {
+                    fprintf(stderr, "R17-01 REPRO: flush succeeded despite uncertain boot slot (mode=%u)\n", mode);
+                    return 20;
+                }
+                FxNvmRecordHeader latest_hdr;
+                memcpy(&latest_hdr, g_files[latest], sizeof(latest_hdr));
+                if (latest_hdr.generation != 2u || memcmp(g_files[latest] + sizeof(latest_hdr), new_data, 64u) != 0) {
+                    fprintf(stderr, "R17-01 REPRO: intact gen2 on card was overwritten (mode=%u)\n", mode);
+                    return 21;
+                }
+            }
+            if (fx_nvm_virtual_clear(&store, &spec, 1u) != FX_OK) return 22;
+        }
+    }
+
+    /* Corrupt CRC on latest slot MUST still fall back cleanly to valid older slot (not confused with transient IO). */
+    {
+        FxNvmVirtualStore store;
+        memset(&store, 0, sizeof(store));
+        g_fault_mode = 0u;
+        write_record(0u, 2u, new_data, 64u, &io);
+        write_record(1u, 1u, old_data, 64u, &io);
+        g_files[0][sizeof(FxNvmRecordHeader) + 5u] ^= 0xFFu;
+        memset(ram, 0xEE, sizeof(ram));
+        FxNvmReplaySpec spec = {g_blk, 64u, (uintptr_t)ram};
+        if (fx_nvm_virtual_activate(&store, &io, &spec, 1u) != FX_OK) return 25;
+        if (fx_nvm_virtual_status(&store, 1, 0) != FX_NVM_STATUS_VIRTUAL) return 26;
+        if (memcmp(ram, old_data, 64u) != 0) return 27;
+        if (fx_nvm_virtual_clear(&store, &spec, 1u) != FX_OK) return 28;
+    }
+
+    /* Part 2 (R62): clear -> CLEARED -> failed write allocation -> MUST be VOLATILE (NOT CLEARED),
+     * and unrelated clean flush MUST NOT falsely clear the dropped-write VOLATILE state until clear(). */
+    {
+        FxNvmVirtualStore store;
+        memset(&store, 0, sizeof(store));
+        g_fault_mode = 0u; g_fail_alloc_all = 0; g_fail_write_io = 0;
+        g_lens[0] = g_lens[1] = 0u;
+        if (fx_nvm_virtual_activate(&store, &io, NULL, 0u) != FX_OK) return 30;
+        if (fx_nvm_virtual_clear(&store, NULL, 0u) != FX_OK) return 31;
+        if (fx_nvm_virtual_status(&store, 1, 0) != FX_NVM_STATUS_CLEARED) return 32;
+        g_fail_alloc_all = 1;
+        if (fx_nvm_virtual_write(&store, g_blk, new_data, 64u) != 0) return 33;
+        g_fail_alloc_all = 0;
+        if (fx_nvm_virtual_status(&store, 1, 0) != FX_NVM_STATUS_VOLATILE) {
+            fprintf(stderr, "R62 REPRO: status stayed CLEARED after dropped write allocation failure\n");
+            return 34;
+        }
+        /* Subsequent write+flush on same/other block cannot silently erase dropped-write uncertainty. */
+        if (!fx_nvm_virtual_write(&store, g_blk, rep_data, 64u)) return 35;
+        if (fx_nvm_virtual_poll_flush(&store, 500u, 1) != FX_OK) return 36;
+        if (fx_nvm_virtual_status(&store, 1, 0) != FX_NVM_STATUS_VOLATILE) {
+            fprintf(stderr, "R42 SAFETY VIOLATION: recovered VIRTUAL despite prior dropped write\n");
+            return 37;
+        }
+        /* Explicit clear resets dropped-write state cleanly back to CLEARED. */
+        if (fx_nvm_virtual_clear(&store, NULL, 0u) != FX_OK) return 38;
+        if (fx_nvm_virtual_status(&store, 1, 0) != FX_NVM_STATUS_CLEARED) return 39;
+    }
+
+    /* Part 3 (R42): transient card write error degrades to VOLATILE; subsequent clean flush auto-recovers VIRTUAL. */
+    {
+        FxNvmVirtualStore store;
+        memset(&store, 0, sizeof(store));
+        g_fault_mode = 0u; g_fail_alloc_all = 0; g_fail_write_io = 0;
+        g_lens[0] = g_lens[1] = 0u;
+        if (fx_nvm_virtual_activate(&store, &io, NULL, 0u) != FX_OK) return 40;
+        if (fx_nvm_virtual_status(&store, 1, 0) != FX_NVM_STATUS_VIRTUAL) return 41;
+        if (!fx_nvm_virtual_write(&store, g_blk, new_data, 64u)) return 42;
+        g_fail_write_io = 1;
+        if (fx_nvm_virtual_poll_flush(&store, 500u, 1) != FX_IO) return 43;
+        if (fx_nvm_virtual_status(&store, 1, 0) != FX_NVM_STATUS_VOLATILE) return 44;
+        g_fail_write_io = 0;
+        if (fx_nvm_virtual_poll_flush(&store, 1000u, 1) != FX_OK) return 45;
+        if (fx_nvm_virtual_status(&store, 1, 0) != FX_NVM_STATUS_VIRTUAL) {
+            fprintf(stderr, "R42 REPRO: status stayed VOLATILE after clean flush recovered all dirty blocks\n");
+            return 46;
+        }
+        if (fx_nvm_virtual_clear(&store, NULL, 0u) != FX_OK) return 47;
+    }
+
+    puts("WAVE2B_NVM_OK");
+    return 0;
+}
+'''
+        out = _run_host_c(self, ['src/nvm_virtual.c', 'src/memory.c'], code)
+        self.assertIn('WAVE2B_NVM_OK', out)
+
 
 if __name__ == '__main__':
     unittest.main()
