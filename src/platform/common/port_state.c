@@ -2,10 +2,10 @@
 #include "fenestra_memory.h"
 #include "fenestra_nvm_guard.h"
 #ifdef FX_CARD_PORT_INPUTS
-#include "fenestra_core_port.h"
 extern uintptr_t fx_card_port_state_get(void);
 extern uintptr_t fx_card_port_state_publish(uintptr_t);
 extern int fx_card_port_nvm_on_latch(void);
+extern const FxNorCpuNativeProfile fx_card_nor_cpu_profile;
 #endif
 
 extern const uint8_t __fx_core_code_begin[], __fx_core_code_end[];
@@ -87,6 +87,14 @@ FxRtos *fx_port_core_rtos(FxPortState *s) { return s ? &s->core.rtos : 0; }
 FxLinuxBridge *fx_port_core_linux(FxPortState *s) { return s ? &s->core.linux_bridge : 0; }
 FxNativeFont *fx_port_core_font(FxPortState *s) { return s ? &s->core.font_scope : 0; }
 FxTextRegions *fx_port_core_text_regions(FxPortState *s) { return s ? &s->core.text_regions : 0; }
+FxTextRegion *fx_port_core_text_region(FxPortState *s, uint32_t slot) {
+    if (!s) return 0;
+    if (slot == FX_CORE_TEXT_SLOT_STATE) return &s->core.state_text_region;
+    if (slot == FX_CORE_TEXT_SLOT_IMAGE) return &s->core.image_text_region;
+    if (slot == FX_CORE_TEXT_SLOT_CORE) return &s->core.core_text_region;
+    if (slot == FX_CORE_TEXT_SLOT_ABOUT) return &s->core.about_text_region;
+    return 0;
+}
 FxSharedAccounts *fx_port_core_accounts(FxPortState *s) { return s ? &s->core.accounting : 0; }
 FxCapacityRegistry *fx_port_core_capacity(FxPortState *s) { return s ? &s->core.capacity_registry : 0; }
 FxNativeCapacityDomains *fx_port_core_capacity_domains(FxPortState *s) { return s ? &s->core.capacity_domains : 0; }
@@ -318,18 +326,18 @@ FxPortState *fx_port_ensure_early_state(void) {
     FxImageBounds img = {0};
     fx_core_image_bounds(&img);
     if (fx_startup_files(&startup->io, sf) != FX_OK ||
-        fx_text_regions_add(tr, &s->core.state_text_region, s, sizeof(*s)) != FX_OK ||
-        fx_text_regions_add(tr, &s->core.image_text_region, (const void *)img.port_rx_begin,
+        fx_text_regions_add(tr, fx_port_core_text_region(s, FX_CORE_TEXT_SLOT_STATE), s, sizeof(*s)) != FX_OK ||
+        fx_text_regions_add(tr, fx_port_core_text_region(s, FX_CORE_TEXT_SLOT_IMAGE), (const void *)img.port_rx_begin,
                             img.port_rx_end - img.port_rx_begin) != FX_OK ||
-        fx_text_regions_add(tr, &s->core.core_text_region, (const void *)img.core_rx_begin,
+        fx_text_regions_add(tr, fx_port_core_text_region(s, FX_CORE_TEXT_SLOT_CORE), (const void *)img.core_rx_begin,
                             img.core_rx_end - img.core_rx_begin) != FX_OK) {
         fx_port_release(s);
         return 0;
     }
 #else
     if (fx_startup_files(&startup->io, sf) != FX_OK ||
-        fx_text_regions_add(tr, &s->core.state_text_region, s, sizeof(*s)) != FX_OK ||
-        fx_text_regions_add(tr, &s->core.image_text_region, __fx_core_code_begin,
+        fx_text_regions_add(tr, fx_port_core_text_region(s, FX_CORE_TEXT_SLOT_STATE), s, sizeof(*s)) != FX_OK ||
+        fx_text_regions_add(tr, fx_port_core_text_region(s, FX_CORE_TEXT_SLOT_IMAGE), __fx_core_code_begin,
                             (uintptr_t)__fx_core_code_end - (uintptr_t)__fx_core_code_begin) != FX_OK) {
         fx_port_release(s);
         return 0;
@@ -370,6 +378,54 @@ const uint32_t fx_native_font_index_metadata[] = {
     (uint32_t)offsetof(FxTextRegion, end), (uint32_t)offsetof(FxTextRegionBranch, child),
     (uint32_t)offsetof(FxTextRegionBranch, prefix), (uint32_t)offsetof(FxTextRegionBranch, bit),
     (uint32_t)offsetof(FxNativeFont, error), (uint32_t)(sizeof(uintptr_t) * 8u)
+};
+
+static void *port_svc_allocate(uint32_t bytes, uint32_t flags) {
+    return FX_PORT_FN(FX_PORT_HEAP_ALLOCATE, void *(*)(uint32_t, uint32_t))(bytes, flags);
+}
+
+static int32_t port_svc_delay_ms(uint32_t ms) {
+    return FX_PORT_FN(FX_PORT_TASK_DELAY, int32_t (*)(uint32_t))(ms);
+}
+
+static uint64_t port_svc_now_ms(void) {
+    uint64_t ticks = 0u, freq = 0u;
+    __asm__ volatile("isb; mrs %0, cntpct_el0; mrs %1, cntfrq_el0" : "=&r"(ticks), "=r"(freq));
+    if (!freq || freq > UINT64_MAX / 1000u) return 0u;
+    return (ticks / freq) * 1000u + ((ticks % freq) * 1000u) / freq;
+}
+
+const FxPortServicesV3 fx_port_services = {
+    .abi = FX_PORT_SERVICES_ABI,
+    .bytes = (uint32_t)sizeof(FxPortServicesV3),
+    .callbacks = {
+        .allocate = port_svc_allocate,
+        .release = fx_port_release,
+        .delay_ms = port_svc_delay_ms,
+        .now_ms = port_svc_now_ms,
+        .module_fault = fx_native_module_fault,
+        .module_loaded = fx_native_module_loaded,
+        .apps_flush_native = fx_native_apps_flush_native,
+        .ui_flush_owner = fx_native_ui_flush_owner,
+    },
+    .display_ui = {
+        .display = &fx_native_display_profile,
+        .ui_dispatch = &fx_native_ui_dispatch_profile,
+        .font = &fx_port_font_profile,
+    },
+    .comm = {
+        .ptp = &fx_native_ptp_profile,
+        .linux_ipc = &fx_native_linux_profile,
+        .rtos = &fx_native_rtos_profile,
+        .startup_files = &fx_port_startup_file_profile,
+    },
+    .nor = {
+#ifdef FX_CARD_PORT_INPUTS
+        .nor_cpu = &fx_card_nor_cpu_profile,
+#else
+        .nor_cpu = 0,
+#endif
+    },
 };
 
 const uint32_t fx_port_menu_metadata[] = {

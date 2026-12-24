@@ -1059,6 +1059,7 @@ uint32_t fx_port_about_text_base(void) { return 3600u; }
 FxNativeMenu *fx_port_core_menu(FxPortState *s) { return &s->core.core; }
 FxNativeFont *fx_port_core_font(FxPortState *s) { return &s->core.font_scope; }
 FxTextRegions *fx_port_core_text_regions(FxPortState *s) { return &s->core.text_regions; }
+FxTextRegion *fx_port_core_text_region(FxPortState *s, uint32_t slot) { (void)slot; return &s->core.about_text_region; }
 FxNativeMenuProfile fx_port_make_menu_profile(const FxPortState *s, const FxNativePage *p, const FxNativeRow *r, uint64_t b) {
     (void)s; (void)p; (void)r; (void)b; FxNativeMenuProfile out = {0}; return out;
 }

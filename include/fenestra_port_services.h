@@ -45,26 +45,26 @@ typedef struct {
     const FxNativeDisplayProfile    *display;
     const FxNativeUiDispatchProfile *ui_dispatch;
     const FxNativeFontProfile       *font;
-} FxPortDisplayUiBundle;
+} FxPortServiceDisplayUi;
 
 typedef struct {
     const FxNativePtpProfile   *ptp;
     const FxNativeLinuxProfile *linux_ipc;
     const FxNativeRtosProfile  *rtos;
     const FxStartupFileProfile *startup_files;
-} FxPortCommBundle;
+} FxPortServiceComm;
 
 typedef struct {
     const FxNorCpuNativeProfile *nor_cpu;
-} FxPortNorBundle;
+} FxPortServiceNor;
 
 typedef struct {
     uint32_t abi;    /* FX_PORT_SERVICES_ABI (3u) */
     uint32_t bytes;  /* sizeof(FxPortServicesV3) */
-    FxPortCoreCallbacks   callbacks;
-    FxPortDisplayUiBundle display_ui;
-    FxPortCommBundle      comm;
-    FxPortNorBundle       nor;
+    FxPortCoreCallbacks    callbacks;
+    FxPortServiceDisplayUi display_ui;
+    FxPortServiceComm      comm;
+    FxPortServiceNor       nor;
 } FxPortServicesV3;
 
 #endif

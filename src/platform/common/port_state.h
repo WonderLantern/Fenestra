@@ -2,6 +2,8 @@
 #define FENESTRA_PORT_STATE_H
 #include "port_hal.h"
 #include "port_worker.h"
+#include "fenestra_core_port.h"
+#include "fenestra_core_runtime.h"
 #include "fenestra_native_apps.h"
 #include "fenestra_native_modules.h"
 #include "fenestra_native_ui_pager.h"
@@ -29,8 +31,9 @@
 #define FX_PORT_MODULE_TEXT_STRIDE (FX_NATIVE_UI_TEXTS + 2u)
 #define FX_PORT_LANGUAGES FX_PORT_STOCK_LANGUAGE_COUNT
 
+#if FX_CORE_PORT_ABI == 2
 /* v2 inline storage of Core-ABI structs, isolated behind fx_port_core_*()
- * accessors so a future Core ABI v3 opaque-handle swap only touches port_state.c. */
+ * accessors so Core ABI v3 swaps backing cleanly to Core-owned FxCoreRuntime. */
 typedef struct FxPortCoreInline {
     FxNativeMenu core, wonder;
     FxHookRegistry hooks;
@@ -52,6 +55,7 @@ typedef struct FxPortCoreInline {
     FxWorkerWait loader_wait;
     FxLoadTiming load_timing;
 } FxPortCoreInline;
+#endif
 
 struct FxPortState {
     /* Must remain at offset 0: Nikon Setup page->descriptor points to (uintptr_t)s. */
@@ -86,7 +90,10 @@ struct FxPortState {
     _Atomic uint64_t observation_boot, observation_disconnect;
     _Atomic uint32_t boot_settled, task_start_error, loader_started;
     void *feature_state;
+    FxCoreRuntime *runtime;
+#if FX_CORE_PORT_ABI == 2
     FxPortCoreInline core;
+#endif
 };
 _Static_assert(offsetof(FxPortState, setup) == 0, "Setup descriptor prefix at offset 0");
 
@@ -107,6 +114,10 @@ void fx_port_map_release(void *context, void *memory);
 uint32_t fx_port_noop(void *p);
 FxPortState *fx_port_ensure_early_state(void);
 
+/* --- Core<->Port v3 immutable services bundle (port_state.c) --- */
+extern const FxPortServicesV3 fx_port_services;
+extern const FxNativeFontProfile fx_port_font_profile;
+
 /* --- v3-ready opaque Core-struct accessors (port_state.c) --- */
 FxNativeMenu *fx_port_core_menu(FxPortState *s);
 FxNativeMenu *fx_port_core_wonder(FxPortState *s);
@@ -121,6 +132,7 @@ FxRtos *fx_port_core_rtos(FxPortState *s);
 FxLinuxBridge *fx_port_core_linux(FxPortState *s);
 FxNativeFont *fx_port_core_font(FxPortState *s);
 FxTextRegions *fx_port_core_text_regions(FxPortState *s);
+FxTextRegion *fx_port_core_text_region(FxPortState *s, uint32_t slot);
 FxSharedAccounts *fx_port_core_accounts(FxPortState *s);
 FxCapacityRegistry *fx_port_core_capacity(FxPortState *s);
 FxNativeCapacityDomains *fx_port_core_capacity_domains(FxPortState *s);
@@ -220,23 +232,8 @@ uint64_t fx_port_menu_navigate(uint32_t page);
     int fx_##prefix##_menu_ptp_active(void) { return fx_port_menu_ptp_active(); } \
     FX_PORT_DEFINE_CARD_ATTACH(prefix)
 
-/* Helper macro so thin camera hal_profile.c exports camera-prefixed metadata tables
- * matching the exact layout of fx_port_menu_metadata / startup / ptp metadata. */
-#define FX_PORT_DEFINE_METADATA(prefix, menu_magic, startup_magic, ptp_magic) \
-    const uint32_t fx_##prefix##_menu_metadata[] = { \
-        (menu_magic), 4u, (uint32_t)sizeof(FxPortState), \
-        (uint32_t)offsetof(FxPortState, magic), \
-        (uint32_t)offsetof(FxPortState, phase), \
-        (uint32_t)offsetof(FxPortState, activation), \
-        (uint32_t)offsetof(FxPortState, error), \
-        (uint32_t)offsetof(FxPortState, modules), \
-        (uint32_t)offsetof(FxPortState, workers), \
-        (uint32_t)offsetof(FxPortState, services), \
-        (uint32_t)offsetof(FxPortState, management), \
-        (uint32_t)offsetof(FxPortState, bus), \
-        (uint32_t)offsetof(FxPortState, ui), \
-        (uint32_t)offsetof(FxPlatformOwner, native_ui) \
-    }; \
+#if FX_CORE_PORT_ABI == 2
+#define FX_PORT_DEFINE_CORE_METADATA(prefix, startup_magic, ptp_magic) \
     const uint32_t fx_##prefix##_startup_metadata[] = { \
         (startup_magic), 2u, (uint32_t)offsetof(FxPortState, core.startup), \
         (uint32_t)offsetof(FxStartupService, phase), \
@@ -254,5 +251,44 @@ uint64_t fx_port_menu_navigate(uint32_t page);
         (uint32_t)offsetof(FxPtp, generation), \
         (uint32_t)offsetof(FxPtp, executions) \
     }
+#else
+#define FX_PORT_DEFINE_CORE_METADATA(prefix, startup_magic, ptp_magic) \
+    const uint32_t fx_##prefix##_startup_metadata[] = { \
+        (startup_magic), 3u, (uint32_t)offsetof(FxPortState, runtime), \
+        (uint32_t)offsetof(FxStartupService, phase), \
+        (uint32_t)offsetof(FxStartupService, desired), \
+        (uint32_t)offsetof(FxStartupService, error), \
+        (uint32_t)offsetof(FxStartupService, shutdown_epoch), \
+        (uint32_t)offsetof(FxStartupService, shutdown_done_epoch), \
+        (uint32_t)offsetof(FxStartupService, abnormal_flag), \
+        (uint32_t)offsetof(FxStartupFiles, native_error) \
+    }; \
+    const uint32_t fx_##prefix##_ptp_metadata[] = { \
+        (ptp_magic), 2u, (uint32_t)offsetof(FxPortState, runtime), \
+        (uint32_t)sizeof(FxPtp), \
+        (uint32_t)offsetof(FxPtp, enabled), \
+        (uint32_t)offsetof(FxPtp, generation), \
+        (uint32_t)offsetof(FxPtp, executions) \
+    }
+#endif
+
+/* Helper macro so thin camera hal_profile.c exports camera-prefixed metadata tables
+ * matching the exact layout of fx_port_menu_metadata / startup / ptp metadata. */
+#define FX_PORT_DEFINE_METADATA(prefix, menu_magic, startup_magic, ptp_magic) \
+    const uint32_t fx_##prefix##_menu_metadata[] = { \
+        (menu_magic), 4u, (uint32_t)sizeof(FxPortState), \
+        (uint32_t)offsetof(FxPortState, magic), \
+        (uint32_t)offsetof(FxPortState, phase), \
+        (uint32_t)offsetof(FxPortState, activation), \
+        (uint32_t)offsetof(FxPortState, error), \
+        (uint32_t)offsetof(FxPortState, modules), \
+        (uint32_t)offsetof(FxPortState, workers), \
+        (uint32_t)offsetof(FxPortState, services), \
+        (uint32_t)offsetof(FxPortState, management), \
+        (uint32_t)offsetof(FxPortState, bus), \
+        (uint32_t)offsetof(FxPortState, ui), \
+        (uint32_t)offsetof(FxPlatformOwner, native_ui) \
+    }; \
+    FX_PORT_DEFINE_CORE_METADATA(prefix, startup_magic, ptp_magic)
 
 #endif

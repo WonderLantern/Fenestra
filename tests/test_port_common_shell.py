@@ -1069,6 +1069,7 @@ FxPortState *fx_port_state(void) { return &g_state; }
 FxNativeMenu *fx_port_core_menu(FxPortState *s) { return &s->core.core; }
 FxNativeFont *fx_port_core_font(FxPortState *s) { return &s->core.font_scope; }
 FxTextRegions *fx_port_core_text_regions(FxPortState *s) { return &s->core.text_regions; }
+FxTextRegion *fx_port_core_text_region(FxPortState *s, uint32_t slot) { (void)slot; return &s->core.about_text_region; }
 uint32_t fx_port_about_text_base(void) { return FX_PORT_TEXT_BASE + 26u + FX_NATIVE_UI_TEXTS; }
 void *fx_port_allocate(uint32_t bytes) { return g_fail_alloc ? NULL : calloc(1u, bytes ? bytes : 1u); }
 void fx_port_release(void *memory) { ++g_free_calls; free(memory); }

@@ -1,5 +1,6 @@
 #include "fenestra_core_port.h"
 
+#if FX_CORE_PORT_ABI == 2
 .text
 .macro FX_PORT_GATE name,slot
 .p2align 2
@@ -30,3 +31,4 @@ FX_CORE_PORT_IMPORTS(FX_PORT_DECLARE)
 
 #define FX_PORT_DECLARE_PROFILE(object,accessor,type,slot) FX_PORT_PTR accessor,slot ;
 FX_CORE_PORT_PROFILES(FX_PORT_DECLARE_PROFILE)
+#endif

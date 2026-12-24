@@ -1,3 +1,5 @@
+#include "fenestra_core_port.h"
+#include "fenestra_core_runtime.h"
 #include "fenestra_nvm_guard.h"
 #include "fenestra_nvm_virtual.h"
 #include "native_translation_impl.h"
@@ -14,7 +16,12 @@ static const FxNvmGuard fx_port_nvm_guard = {
 
 static const FxNvmReplaySpec fx_port_nvm_replay_specs[] = FX_PORT_NVM_REPLAY_SPECS;
 
+#if FX_CORE_PORT_ABI == 2
 static FxNvmVirtualStore fx_port_nvm_store;
+static FxNvmVirtualStore *port_nvm_store(void) { return &fx_port_nvm_store; }
+#else
+static FxNvmVirtualStore *port_nvm_store(void) { return fx_core_nvm_store(); }
+#endif
 
 static uint64_t fx_port_nvm_now_ms(void) {
     uint64_t ticks = 0u, freq = 0u;
@@ -53,28 +60,36 @@ static const FxNvmVirtualIO fx_port_nvm_io = {
 };
 
 int fx_card_port_nvm_on_latch(void) {
+    FxNvmVirtualStore *store = port_nvm_store();
+    if (!store) return (int)FX_STATE;
     uint32_t spec_n = (uint32_t)(sizeof(fx_port_nvm_replay_specs) / sizeof(fx_port_nvm_replay_specs[0]));
-    FxResult r = fx_nvm_virtual_activate(&fx_port_nvm_store, &fx_port_nvm_io, fx_port_nvm_replay_specs, spec_n);
+    FxResult r = fx_nvm_virtual_activate(store, &fx_port_nvm_io, fx_port_nvm_replay_specs, spec_n);
     int32_t (*delay_fn)(uint32_t) = (int32_t (*)(uint32_t))(uintptr_t)FX_PORT_NVM_TASK_DELAY;
     for (uint32_t wait = 0u; r == FX_BUSY && wait < 5000u; ++wait) {
         (void)delay_fn(1u);
-        r = fx_nvm_virtual_activate(&fx_port_nvm_store, &fx_port_nvm_io, fx_port_nvm_replay_specs, spec_n);
+        r = fx_nvm_virtual_activate(store, &fx_port_nvm_io, fx_port_nvm_replay_specs, spec_n);
     }
     return (int)r;
 }
 
 int fx_card_port_nvm_poll(uint64_t now_ms, int force_all) {
+    FxNvmVirtualStore *store = port_nvm_store();
+    if (!store) return (int)FX_STATE;
     if (!now_ms && !force_all) now_ms = fx_port_nvm_now_ms();
-    return (int)fx_nvm_virtual_poll_flush(&fx_port_nvm_store, now_ms, force_all);
+    return (int)fx_nvm_virtual_poll_flush(store, now_ms, force_all);
 }
 
 int fx_card_port_nvm_clear(void) {
-    return (int)fx_nvm_virtual_clear(&fx_port_nvm_store,
+    FxNvmVirtualStore *store = port_nvm_store();
+    if (!store) return (int)FX_STATE;
+    return (int)fx_nvm_virtual_clear(store,
         fx_port_nvm_replay_specs, (uint32_t)(sizeof(fx_port_nvm_replay_specs) / sizeof(fx_port_nvm_replay_specs[0])));
 }
 
 uint32_t fx_card_port_nvm_status(int clearing) {
-    return fx_nvm_virtual_status(&fx_port_nvm_store, fx_port_nvm_guard_active(), clearing);
+    FxNvmVirtualStore *store = port_nvm_store();
+    if (!store) return FX_NVM_STATUS_NORMAL;
+    return fx_nvm_virtual_status(store, fx_port_nvm_guard_active(), clearing);
 }
 
 int fx_card_port_nvm_should_block(uint32_t block_id) {
@@ -83,39 +98,47 @@ int fx_card_port_nvm_should_block(uint32_t block_id) {
 
 int fx_card_port_nvm_write_schema(uint32_t block_id, const void *desc) {
     if (!fx_nvm_guard_should_block(&fx_port_nvm_guard, block_id)) return 0;
-    if (desc) {
+    FxNvmVirtualStore *store = port_nvm_store();
+    if (store && desc) {
         const void *buf = *(const void *const *)desc;
         uint32_t bytes = *(const uint32_t *)((const uint8_t *)desc + 8u);
-        (void)fx_nvm_virtual_write(&fx_port_nvm_store, block_id, buf, bytes);
+        (void)fx_nvm_virtual_write(store, block_id, buf, bytes);
     }
     return 1;
 }
 
 int fx_card_port_nvm_write_block(uint32_t block_id, const void *buf, uint32_t bytes) {
     if (!fx_nvm_guard_should_block(&fx_port_nvm_guard, block_id)) return 0;
-    (void)fx_nvm_virtual_write(&fx_port_nvm_store, block_id, buf, bytes);
+    FxNvmVirtualStore *store = port_nvm_store();
+    if (store) (void)fx_nvm_virtual_write(store, block_id, buf, bytes);
     return 1;
 }
 
 int fx_card_port_nvm_erase_block(uint32_t block_id) {
     if (!fx_nvm_guard_should_block(&fx_port_nvm_guard, block_id)) return 0;
-    (void)fx_nvm_virtual_erase(&fx_port_nvm_store, block_id);
+    FxNvmVirtualStore *store = port_nvm_store();
+    if (store) (void)fx_nvm_virtual_erase(store, block_id);
     return 1;
 }
 
 int fx_card_port_nvm_read_pre(uint32_t block_id) {
     if (!fx_nvm_guard_should_block(&fx_port_nvm_guard, block_id)) return 0;
-    return fx_nvm_virtual_is_erased(&fx_port_nvm_store, block_id);
+    FxNvmVirtualStore *store = port_nvm_store();
+    return store ? fx_nvm_virtual_is_erased(store, block_id) : 0;
 }
 
 uint32_t fx_card_port_nvm_read_schema_post(uint32_t block_id, void *desc, uint32_t orig_res) {
     if (!fx_nvm_guard_should_block(&fx_port_nvm_guard, block_id) || !desc) return orig_res;
+    FxNvmVirtualStore *store = port_nvm_store();
+    if (!store) return orig_res;
     void *buf = *(void *const *)desc;
     uint32_t bytes = *(const uint32_t *)((const uint8_t *)desc + 8u);
-    return fx_nvm_virtual_read(&fx_port_nvm_store, block_id, buf, bytes) ? 1u : orig_res;
+    return fx_nvm_virtual_read(store, block_id, buf, bytes) ? 1u : orig_res;
 }
 
 uint32_t fx_card_port_nvm_read_block_post(uint32_t block_id, void *buf, uint32_t bytes, uint32_t orig_res) {
     if (!fx_nvm_guard_should_block(&fx_port_nvm_guard, block_id) || !buf) return orig_res;
-    return fx_nvm_virtual_read(&fx_port_nvm_store, block_id, buf, bytes) ? 1u : orig_res;
+    FxNvmVirtualStore *store = port_nvm_store();
+    if (!store) return orig_res;
+    return fx_nvm_virtual_read(store, block_id, buf, bytes) ? 1u : orig_res;
 }

@@ -15,8 +15,9 @@ static uint32_t about_reader_next(void *);
 
 static FxAboutState *about_register(FxPortState *s, FxAboutState *ab) {
     if (!s || !ab) return 0;
-    return fx_native_text_regions_add(fx_port_core_text_regions(s),
-                                      &s->core.about_text_region, ab, sizeof(*ab)) == FX_OK ? ab : 0;
+    FxTextRegion *slot = fx_port_core_text_region(s, FX_CORE_TEXT_SLOT_ABOUT);
+    return slot && fx_native_text_regions_add(fx_port_core_text_regions(s),
+                                              slot, ab, sizeof(*ab)) == FX_OK ? ab : 0;
 }
 
 FxAboutState *fx_port_about_ensure(FxPortState *s) {
