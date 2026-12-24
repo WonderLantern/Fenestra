@@ -359,7 +359,7 @@ int main(void) {
                 ROOT / 'src/platform.c', ROOT / 'src/platform_bindings.c', ROOT / 'src/platform_ui_events.c',
                 ROOT / 'src/platform_ui_snapshot.c', ROOT / 'src/platform_ui_store.c', ROOT / 'src/binding_store.c', ROOT / 'src/services.c',
                 ROOT / 'src/accounting.c', ROOT / 'src/native_call.c', ROOT / 'src/slot_pool.c',
-                ROOT / 'src/module.c', ROOT / 'src/extensions.c', ROOT / 'src/stream.c',
+                ROOT / 'src/module.c', ROOT / 'src/extensions.c', ROOT / 'src/extensions_providers.c', ROOT / 'src/extensions_streams.c', ROOT / 'src/stream.c',
                 ROOT / 'src/module_bus.c', ROOT / 'src/sha256.c', ROOT / 'src/memory.c',
             ]
             r = _compile_run_wsl(Path(td), 'res7f7', srcs, harness, 'tsan')

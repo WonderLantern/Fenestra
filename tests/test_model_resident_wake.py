@@ -701,7 +701,7 @@ def _m1_sources(root: Path, overrides: dict[str, Path] | None = None) -> list[Pa
         'src/platform.c', 'src/platform_bindings.c', 'src/platform_ui_events.c',
         'src/platform_ui_snapshot.c', 'src/platform_ui_store.c', 'src/binding_store.c', 'src/services.c',
         'src/accounting.c', 'src/native_call.c', 'src/slot_pool.c',
-        'src/module.c', 'src/extensions.c', 'src/stream.c',
+        'src/module.c', 'src/extensions.c', 'src/extensions_providers.c', 'src/extensions_streams.c', 'src/stream.c',
         'src/module_bus.c', 'src/sha256.c', 'src/memory.c',
         'src/native_scene.c', 'src/scene.c', 'src/native_resources.c',
     ]
@@ -714,7 +714,7 @@ def _ex_sources(root: Path) -> list[Path]:
         'src/platform.c', 'src/platform_bindings.c', 'src/platform_ui_events.c',
         'src/platform_ui_snapshot.c', 'src/platform_ui_store.c', 'src/binding_store.c', 'src/services.c',
         'src/accounting.c', 'src/native_call.c', 'src/slot_pool.c',
-        'src/module.c', 'src/extensions.c', 'src/stream.c',
+        'src/module.c', 'src/extensions.c', 'src/extensions_providers.c', 'src/extensions_streams.c', 'src/stream.c',
         'src/module_bus.c', 'src/sha256.c', 'src/memory.c',
     )]
 

@@ -822,12 +822,12 @@ int main(void) {
             folder = Path(td)
             h = folder / 'h.c'
             h.write_text(harness, encoding='ascii')
-            _build_and_run(self, folder, 'ext_tsan', [h, ROOT / 'src/extensions.c', ROOT / 'src/stream.c', ROOT / 'src/memory.c'], tsan=True)
-            _build_and_run(self, folder, 'ext_asan', [h, ROOT / 'src/extensions.c', ROOT / 'src/stream.c', ROOT / 'src/memory.c'], tsan=False)
+            _build_and_run(self, folder, 'ext_tsan', [h, ROOT / 'src/extensions.c', ROOT / 'src/extensions_providers.c', ROOT / 'src/extensions_streams.c', ROOT / 'src/stream.c', ROOT / 'src/memory.c'], tsan=True)
+            _build_and_run(self, folder, 'ext_asan', [h, ROOT / 'src/extensions.c', ROOT / 'src/extensions_providers.c', ROOT / 'src/extensions_streams.c', ROOT / 'src/stream.c', ROOT / 'src/memory.c'], tsan=False)
             for mname, mtxt in (('mut_logs', mut_logs), ('mut_timers', mut_timers)):
                 mp = folder / f'{mname}.c'
                 mp.write_text(mtxt, encoding='utf-8')
-                mr = _build_and_run(self, folder, mname, [h, mp, ROOT / 'src/stream.c', ROOT / 'src/memory.c'], tsan=True, expect_fail=True)
+                mr = _build_and_run(self, folder, mname, [h, mp, ROOT / 'src/extensions_providers.c', ROOT / 'src/extensions_streams.c', ROOT / 'src/stream.c', ROOT / 'src/memory.c'], tsan=True, expect_fail=True)
                 self.assertEqual(mr.returncode, 45, f'{mname} rc={mr.returncode}\nSTDOUT:{mr.stdout}\nSTDERR:{mr.stderr}')
 
     def test_native_modules_ascii_dirent_and_native_files_sfn(self) -> None:

@@ -262,6 +262,8 @@ CORE_PLATFORM_SRCS = [
     'src/platform_ui_store.c',
     'src/binding_store.c',
     'src/extensions.c',
+    'src/extensions_providers.c',
+    'src/extensions_streams.c',
     'src/stream.c',
     'src/module_bus.c',
     'src/slot_pool.c',

@@ -1177,7 +1177,7 @@ int main(void) {{
                 ROOT / 'src/platform_ui_snapshot.c', ROOT / 'src/platform_ui_store.c',
                 ROOT / 'src/binding_store.c', ROOT / 'src/services.c', ROOT / 'src/accounting.c',
                 ROOT / 'src/native_call.c', ROOT / 'src/slot_pool.c', ROOT / 'src/module.c',
-                ROOT / 'src/extensions.c', ROOT / 'src/stream.c', ROOT / 'src/module_bus.c',
+                ROOT / 'src/extensions.c', ROOT / 'src/extensions_providers.c', ROOT / 'src/extensions_streams.c', ROOT / 'src/stream.c', ROOT / 'src/module_bus.c',
                 ROOT / 'src/sha256.c', ROOT / 'src/memory.c',
             ]
             res = _compile_run_wsl(d, 'i5_tsan', i5_srcs, harness, 'tsan')
@@ -1804,7 +1804,7 @@ int main(void) {
             ROOT / 'src/platform.c', ROOT / 'src/platform_bindings.c', ROOT / 'src/platform_ui_events.c',
             ROOT / 'src/platform_ui_snapshot.c', ROOT / 'src/platform_ui_store.c', ROOT / 'src/binding_store.c', ROOT / 'src/native_call.c',
             ROOT / 'src/accounting.c', ROOT / 'src/services.c', ROOT / 'src/module.c',
-            ROOT / 'src/sha256.c', ROOT / 'src/memory.c', ROOT / 'src/extensions.c', ROOT / 'src/stream.c',
+            ROOT / 'src/sha256.c', ROOT / 'src/memory.c', ROOT / 'src/extensions.c', ROOT / 'src/extensions_providers.c', ROOT / 'src/extensions_streams.c', ROOT / 'src/stream.c',
         ]
         with tempfile.TemporaryDirectory(prefix='fenestra-rfix9-i7-', dir=TMP_ROOT) as td:
             res = _compile_run_wsl(Path(td), 'i7_ok', srcs, harness, 'asan')
@@ -2013,7 +2013,7 @@ int main(void) {
 }
 """
         srcs = [
-            ROOT / 'src/extensions_native.c', ROOT / 'src/extensions.c', ROOT / 'src/module_bus.c',
+            ROOT / 'src/extensions_native.c', ROOT / 'src/extensions.c', ROOT / 'src/extensions_providers.c', ROOT / 'src/extensions_streams.c', ROOT / 'src/module_bus.c',
             ROOT / 'src/slot_pool.c', ROOT / 'src/platform.c', ROOT / 'src/platform_bindings.c',
             ROOT / 'src/platform_ui_events.c', ROOT / 'src/platform_ui_snapshot.c',
             ROOT / 'src/platform_ui_store.c', ROOT / 'src/binding_store.c',
