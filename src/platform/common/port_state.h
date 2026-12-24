@@ -26,11 +26,7 @@
 #define FX_PORT_WONDER_ID FX_NATIVE_WONDER_PAGE
 #define FX_PORT_TEXT_BASE FX_PORT_STOCK_TEXT_COUNT
 #define FX_PORT_UI_PAGE_BASE FX_NATIVE_MODULE_PAGE_BASE
-#define FX_PORT_UI_TEXT_BASE (FX_PORT_TEXT_BASE + 26u)
-#define FX_PORT_ABOUT_TEXT_BASE (FX_PORT_UI_TEXT_BASE + FX_NATIVE_UI_TEXTS)
-#define FX_PORT_MODULE_TEXT_BASE (FX_PORT_ABOUT_TEXT_BASE + FX_ABOUT_TEXT_COUNT)
 #define FX_PORT_MODULE_TEXT_STRIDE (FX_NATIVE_UI_TEXTS + 2u)
-#define FX_PORT_TEXT_COUNT (FX_PORT_MODULE_TEXT_BASE - FX_PORT_TEXT_BASE)
 #define FX_PORT_LANGUAGES FX_PORT_STOCK_LANGUAGE_COUNT
 
 /* v2 inline storage of Core-ABI structs, isolated behind fx_port_core_*()
@@ -93,6 +89,12 @@ struct FxPortState {
     FxPortCoreInline core;
 };
 _Static_assert(offsetof(FxPortState, setup) == 0, "Setup descriptor prefix at offset 0");
+
+/* --- Dynamic text-ID layout helpers (port_state.c) --- */
+uint32_t fx_port_ui_text_base(void);
+uint32_t fx_port_about_text_base(void);
+uint32_t fx_port_module_text_base(void);
+uint32_t fx_port_text_count(void);
 
 /* --- State & heap primitives (port_state.c) --- */
 FxPortState *fx_port_state(void);
@@ -192,6 +194,31 @@ uint64_t fx_port_menu_navigate(uint32_t page);
         FX_PORT_PTP_VERSION_CODE, (caps), 3u | FX_PTP_FLAG_CONTROL, \
         FX_TARGET_MODEL, FX_TARGET_VERSION, (app_sha), (mod_sha), (bld_sha) \
     }
+
+#ifdef FX_CARD_PORT_INPUTS
+#define FX_PORT_DEFINE_CARD_ATTACH(prefix) \
+    FxResult fx_##prefix##_card_port_attach(void) { return fx_port_card_port_attach(); }
+#else
+#define FX_PORT_DEFINE_CARD_ATTACH(prefix)
+#endif
+
+/* Helper macro defining target-prefixed entry adapters forwarding to shared port_* shell. */
+#define FX_PORT_DEFINE_TARGET_EXPORTS(prefix) \
+    FxNativePage *fx_##prefix##_menu_page(uint32_t g, uint32_t id) { return fx_port_menu_page(g, id); } \
+    void fx_##prefix##_menu_text(int32_t l, int32_t id, const uint16_t **t, uint32_t *b) { fx_port_menu_text(l, id, t, b); } \
+    uint64_t fx_##prefix##_menu_navigate(uint32_t p) { return fx_port_menu_navigate(p); } \
+    uint64_t fx_##prefix##_system_dispatch(void *m, uint32_t s) { return fx_port_system_dispatch(m, s); } \
+    void fx_##prefix##_font_enter(const void *r) { fx_port_font_enter(r); } \
+    uint32_t fx_##prefix##_font_line_metrics(uintptr_t e, uintptr_t l, int32_t d[2]) { return fx_port_font_line_metrics(e, l, d); } \
+    void fx_##prefix##_font_leave(void) { fx_port_font_leave(); } \
+    const FxNativePtpDescriptor *fx_##prefix##_ptp_lookup(uint32_t o) { return fx_port_ptp_lookup(o); } \
+    void fx_##prefix##_ptp_session(uint32_t s) { fx_port_ptp_session(s); } \
+    uint32_t fx_##prefix##_ptp_operations(uint8_t *o, uint32_t c, const uint8_t *ops) { return fx_port_ptp_operations(o, c, ops); } \
+    FxPtp *fx_##prefix##_menu_ptp(void) { return fx_port_menu_ptp(); } \
+    FxRtos *fx_##prefix##_menu_rtos(void) { return fx_port_menu_rtos(); } \
+    FxLinuxBridge *fx_##prefix##_menu_linux(void) { return fx_port_menu_linux(); } \
+    int fx_##prefix##_menu_ptp_active(void) { return fx_port_menu_ptp_active(); } \
+    FX_PORT_DEFINE_CARD_ATTACH(prefix)
 
 /* Helper macro so thin camera hal_profile.c exports camera-prefixed metadata tables
  * matching the exact layout of fx_port_menu_metadata / startup / ptp metadata. */

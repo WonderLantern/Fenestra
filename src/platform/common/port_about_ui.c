@@ -40,7 +40,7 @@ FxAboutState *fx_port_about_ensure(FxPortState *s) {
                             close_cb, (uintptr_t)fx_port_noop, (uintptr_t)fx_port_noop};
     uintptr_t reader_cb[5] = {(uintptr_t)about_reader_opened, (uintptr_t)about_reader_closed,
                               close_cb, (uintptr_t)fx_port_noop, (uintptr_t)fx_port_noop};
-    if (fx_about_build_pages(ab, &profile, hal->ui.dialog, hal->ui.reader, FX_PORT_ABOUT_TEXT_BASE,
+    if (fx_about_build_pages(ab, &profile, hal->ui.dialog, hal->ui.reader, fx_port_about_text_base(),
                              FX_PORT_TEXT_BASE + 21u, FX_PORT_TEXT_BASE + 22u, FX_PORT_TEXT_BASE + 4u,
                              row_actions, (uintptr_t)about_reader_prev, (uintptr_t)about_reader_next,
                              list_cb, reader_cb) != FX_OK) {

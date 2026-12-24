@@ -10,6 +10,13 @@ extern int fx_card_port_nvm_on_latch(void);
 
 extern const uint8_t __fx_core_code_begin[], __fx_core_code_end[];
 
+uint32_t fx_port_ui_text_base(void) {
+    return FX_PORT_TEXT_BASE + 26u + fx_port_hal()->menu.feature_text_slots;
+}
+uint32_t fx_port_about_text_base(void) { return fx_port_ui_text_base() + FX_NATIVE_UI_TEXTS; }
+uint32_t fx_port_module_text_base(void) { return fx_port_about_text_base() + FX_ABOUT_TEXT_COUNT; }
+uint32_t fx_port_text_count(void) { return fx_port_module_text_base() - FX_PORT_TEXT_BASE; }
+
 FxNativePage *fx_port_stock_page(uint32_t group, uint32_t id) {
     if (group > 6u) return 0;
     uintptr_t root = ((volatile uintptr_t *)(uintptr_t)FX_PORT_PAGE_ROOTS)[group];
@@ -331,13 +338,16 @@ FxPortState *fx_port_ensure_early_state(void) {
     fx_port_ptp_init(fx_port_core_ptp(s));
     fx_port_core_ui_dispatch(s)->text_regions = tr;
     const FxPortHal *hal = fx_port_hal();
-    if (hal->features && hal->features->on_state_init)
-        hal->features->on_state_init(s);
+    if (hal->features && hal->features->on_state_init && !hal->features->on_state_init(s)) {
+        fx_port_release(s);
+        return 0;
+    }
     s->magic = hal->menu.state_magic;
     atomic_store_explicit(&s->installed, 1u, memory_order_release);
 #ifdef FX_CARD_PORT_INPUTS
     uintptr_t published = fx_card_port_state_publish((uintptr_t)s);
     if (published != (uintptr_t)s) {
+        if (hal->features && hal->features->on_state_free) hal->features->on_state_free(s);
         fx_port_release(s);
         return (FxPortState *)published;
     }

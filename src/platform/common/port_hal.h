@@ -18,7 +18,8 @@ typedef struct FxPortState FxPortState;
 /* Optional camera-specific feature extension hooks (NULL on Z9/Z6III;
  * populated by ZR in Track B5a for capture/trace/observation extensions). */
 typedef struct FxPortFeatureHooks {
-    void (*on_state_init)(FxPortState *s);
+    int (*on_state_init)(FxPortState *s);
+    void (*on_state_free)(FxPortState *s);
     int (*check_attach_prereqs)(FxPortState *s);
     uint32_t (*extra_menu_entries)(FxPortState *s, const FxNativeMenuProfile *profile,
                                    FxNativeEntry *out, uint32_t capacity);
@@ -67,6 +68,7 @@ typedef struct FxPortMenuBundle {
     uintptr_t entry_link_action; /* 0 = use common noop callback */
     uint32_t setup_row_id_fenestra;
     uint32_t setup_row_id_wonder;
+    uint32_t feature_text_slots; /* Extra text IDs reserved after +26 before manager UI (e.g. ZR capture). */
 } FxPortMenuBundle;
 
 /* Grouped immutable comm / identity / displaced-trampoline HAL bundle. */

@@ -143,11 +143,12 @@ static FxResult ui_space_text(void *context, uint32_t required) {
 }
 
 FxResult fx_port_ui_space_ready(FxPortState *s) {
+    uint32_t mod_base = fx_port_module_text_base();
     return fx_native_ui_space_init(fx_port_core_ui_space(s), fx_port_core_ui_dispatch(s),
         (FxIndexMemory){0, fx_port_map_allocate, fx_port_map_release}, s, ui_space_text,
-        FX_PORT_UI_PAGE_BASE, FX_NATIVE_EXTENSION_PAGE_LIMIT, FX_PORT_MODULE_TEXT_BASE,
+        FX_PORT_UI_PAGE_BASE, FX_NATIVE_EXTENSION_PAGE_LIMIT, mod_base,
         FX_PORT_MODULE_TEXT_STRIDE,
-        FX_PORT_MODULE_TEXT_BASE + FX_NATIVE_UI_OWNERS * FX_PORT_MODULE_TEXT_STRIDE);
+        mod_base + FX_NATIVE_UI_OWNERS * FX_PORT_MODULE_TEXT_STRIDE);
 }
 
 static void ui_pager_if_needed(FxPortState *s, FxNativeUi *u) {
@@ -183,7 +184,8 @@ static FxNativeUi *instance_ui(FxPortState *s, uint32_t index, const FxNativePag
     }
     if (fx_port_ui_space_ready(s) != FX_OK) return 0;
     uint32_t slot = s->ui_count;
-    if (slot >= s->ui_capacity || !fx_port_text_ensure(s, FX_PORT_MODULE_TEXT_BASE + (slot + 1u) * FX_PORT_MODULE_TEXT_STRIDE))
+    uint32_t mod_base = fx_port_module_text_base();
+    if (slot >= s->ui_capacity || !fx_port_text_ensure(s, mod_base + (slot + 1u) * FX_PORT_MODULE_TEXT_STRIDE))
         return 0;
     FxAllocationObserver observer = fx_platform_account_observer(owner, "ui.native");
     FxNativeUi *u = fx_port_allocate((uint32_t)sizeof(*u));
@@ -207,7 +209,7 @@ static FxNativeUi *instance_ui(FxPortState *s, uint32_t index, const FxNativePag
         return 0;
     }
     if (fx_native_ui_init(u, owner, &profile, fx_port_allocate, physical,
-                          FX_PORT_MODULE_TEXT_BASE + slot * FX_PORT_MODULE_TEXT_STRIDE,
+                          mod_base + slot * FX_PORT_MODULE_TEXT_STRIDE,
                           0x8000u + slot * 64u, fx_native_ui_actions_table(),
                           fx_native_ui_options_table(), callbacks) != FX_OK) {
         fx_native_ui_space_rollback(space, physical, primary_pages);
@@ -299,9 +301,10 @@ FxNativePage *fx_port_apps_page(FxPortState *s, uint32_t page) {
 
 int fx_port_module_text(FxPortState *s, uint32_t id, const uint16_t **text, uint32_t *bytes) {
     if (fx_native_ui_pager_text(fx_port_core_ui_space(s), id, text, bytes)) return 1;
-    if (id < FX_PORT_MODULE_TEXT_BASE) return 0;
-    uint32_t slot = (id - FX_PORT_MODULE_TEXT_BASE) / FX_PORT_MODULE_TEXT_STRIDE;
-    uint32_t offset = (id - FX_PORT_MODULE_TEXT_BASE) % FX_PORT_MODULE_TEXT_STRIDE;
+    uint32_t mod_base = fx_port_module_text_base();
+    if (id < mod_base) return 0;
+    uint32_t slot = (id - mod_base) / FX_PORT_MODULE_TEXT_STRIDE;
+    uint32_t offset = (id - mod_base) % FX_PORT_MODULE_TEXT_STRIDE;
     FxNativeUi *u = fx_port_module_ui(slot, 0);
     static const uint16_t empty[] = u"";
     *text = empty;
@@ -330,7 +333,7 @@ uint32_t fx_port_manage_modules(void *p) {
         uintptr_t callbacks[5] = {(uintptr_t)fx_port_page_opened, (uintptr_t)fx_native_ui_page_close,
                                   (uintptr_t)fx_port_noop, (uintptr_t)fx_port_noop, (uintptr_t)fx_port_noop};
         if (fx_native_modules_init(m, fx_platform_target(), &profile, fx_port_allocate,
-                                   FX_PORT_UI_TEXT_BASE, 0x7d00u, callbacks,
+                                   fx_port_ui_text_base(), 0x7d00u, callbacks,
                                    atomic_load(&s->activation) != 0u) != FX_OK) {
             fx_port_release(m);
             return 0u;

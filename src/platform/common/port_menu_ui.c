@@ -58,7 +58,7 @@ static uint32_t resolve_row_value(FxPortState *s, const FxNativePage *page, uint
     FxStartupService *startup = fx_port_core_startup(s);
     if (row >= 0x7b00u && row <= 0x7b14u)
         return fx_native_apps_value(atomic_load_explicit(&s->apps, memory_order_acquire), page, row, enabled);
-    if (row == FX_ABOUT_ROW_OVERVIEW) return FX_PORT_ABOUT_TEXT_BASE + 6u;
+    if (row == FX_ABOUT_ROW_OVERVIEW) return fx_port_about_text_base() + 6u;
     if (row == FX_ABOUT_READER_PREV) {
         *enabled = fx_about_reader_enabled(atomic_load_explicit(&s->about, memory_order_acquire), 0u);
         return 0u;
@@ -262,7 +262,7 @@ static int build_core_and_setup(FxPortState *s, const FxPortHal *hal, FxNativePa
         {FX_PORT_TEXT_BASE + 7u, 0x7ffbu, 0u, 0u, (uintptr_t)clear_nvm_action, profile.stay},
 #endif
         {FX_PORT_TEXT_BASE + 16u, 0x7ff9u, 0u, 0u, (uintptr_t)reset_settings, profile.stay},
-        {FX_PORT_ABOUT_TEXT_BASE, 0x7ffcu, 1u, 0u, (uintptr_t)fx_port_about_open_action, FX_NATIVE_ABOUT_PAGE},
+        {fx_port_about_text_base(), 0x7ffcu, 1u, 0u, (uintptr_t)fx_port_about_open_action, FX_NATIVE_ABOUT_PAGE},
     };
 #ifdef FX_CARD_PORT_INPUTS
     uint32_t core_count = 8u;
@@ -346,7 +346,7 @@ void fx_port_try_install_menu(void) {
     }
     FxNativeTextBank *bank = 0;
     if (fx_native_text_bank_create((FxIndexMemory){0, fx_port_map_allocate, fx_port_map_release},
-            font, attributes, FX_PORT_TEXT_BASE, FX_PORT_LANGUAGES, FX_PORT_TEXT_BASE + FX_PORT_TEXT_COUNT,
+            font, attributes, FX_PORT_TEXT_BASE, FX_PORT_LANGUAGES, FX_PORT_TEXT_BASE + fx_port_text_count(),
             font[FX_PORT_SETUP_TEMPLATE_TEXT_ID], ((const uint8_t *)attributes[1])[FX_PORT_SETUP_FIRST_TEXT_ID],
             &bank) != FX_OK) {
         atomic_store_explicit(&s->text_lock, 0u, memory_order_release);
@@ -483,13 +483,16 @@ void fx_port_menu_text(int32_t language, int32_t id, const uint16_t **text, uint
     const FxPortHal *hal = fx_port_hal();
     if (s && hal->features && hal->features->lookup_text && hal->features->lookup_text(s, id, text, bytes))
         return;
-    if (s && id >= (int32_t)FX_PORT_MODULE_TEXT_BASE && fx_port_module_text(s, (uint32_t)id, text, bytes))
+    uint32_t ui_base = fx_port_ui_text_base();
+    uint32_t about_base = fx_port_about_text_base();
+    uint32_t mod_base = fx_port_module_text_base();
+    if (s && id >= (int32_t)mod_base && fx_port_module_text(s, (uint32_t)id, text, bytes))
         return;
-    if (s && id >= (int32_t)FX_PORT_ABOUT_TEXT_BASE && id < (int32_t)(FX_PORT_ABOUT_TEXT_BASE + FX_ABOUT_TEXT_COUNT)) {
+    if (s && id >= (int32_t)about_base && id < (int32_t)(about_base + FX_ABOUT_TEXT_COUNT)) {
         FxAboutState *ab = atomic_load_explicit(&s->about, memory_order_acquire);
-        if (fx_about_menu_text(ab, (uint32_t)id - FX_PORT_ABOUT_TEXT_BASE, text, bytes)) return;
+        if (fx_about_menu_text(ab, (uint32_t)id - about_base, text, bytes)) return;
     }
-    if (s && id >= (int32_t)FX_PORT_UI_TEXT_BASE && id < (int32_t)(FX_PORT_UI_TEXT_BASE + FX_NATIVE_UI_TEXTS)) {
+    if (s && id >= (int32_t)ui_base && id < (int32_t)(ui_base + FX_NATIVE_UI_TEXTS)) {
         FxNativeUi *u = fx_port_module_ui(UINT32_MAX, 0);
         if (fx_native_ui_text(u, (uint32_t)id, text, bytes)) return;
         static const uint16_t empty[] = u"";
