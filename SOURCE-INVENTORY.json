@@ -9,8 +9,8 @@
     },
     {
       "path": ".github/workflows/source-tests.yml",
-      "bytes": 1583,
-      "sha256": "99029e4e6a6cc6ba20afa6096f8233f954a40c319e2e8ce537847802588a4045"
+      "bytes": 1961,
+      "sha256": "0e5b0f2c7e890a2c5a96d06aa08011daf8daf0f62139666a1cfec45da1f36bb3"
     },
     {
       "path": ".gitignore",
@@ -124,8 +124,8 @@
     },
     {
       "path": "docs/validation.md",
-      "bytes": 23075,
-      "sha256": "cf8fb3f6dee627dc4a7fe24eb87599d6e4b6a920a16e056a585b881da0cc3507"
+      "bytes": 23517,
+      "sha256": "eebf42e78925b8c54f6e78e2a17612625fbf048a13ba88839ea0fbb66b917d33"
     },
     {
       "path": "emulation/c110_menu.ld",
@@ -178,14 +178,19 @@
       "sha256": "5f42cdc365a179284f9d3230c0685b1a7158d4779ca0a5c344775e06a34f7a43"
     },
     {
+      "path": "host/architecture_baseline.json",
+      "bytes": 12604,
+      "sha256": "6bb6a90f84ef9333dc3562468d6f8718bb728b4c26643908941ca6ca74c012d9"
+    },
+    {
       "path": "host/build_c110_menu.py",
-      "bytes": 51142,
-      "sha256": "57153f70e4be82a1af225b039d2bf630f06728196d9938151e2b628980d0a8ad"
+      "bytes": 49065,
+      "sha256": "2188a44ea2a210388d850df1901d8cb9030204869233cdb4fc01b98f44c8f333"
     },
     {
       "path": "host/build_card_fenestra.py",
-      "bytes": 54246,
-      "sha256": "3d9d8ca3773819e845bf44604917568ebf245d3d6a0667e7bf2ab483d9b8937b"
+      "bytes": 52878,
+      "sha256": "5291313fe9ea0ce487f3512255b4186b9cdda1349ae331d0db1382221254d1c8"
     },
     {
       "path": "host/build_card_loader.py",
@@ -214,13 +219,13 @@
     },
     {
       "path": "host/build_z63_core.py",
-      "bytes": 16748,
-      "sha256": "1365abbfcfd9277919c8709fbd68f2ce5f20c35d8710931981d9b4fea1bf8887"
+      "bytes": 14752,
+      "sha256": "3839a977343a7cf898d29264b905753b55e2e0d29ee939f42d9e025d51470d33"
     },
     {
       "path": "host/build_z9_core.py",
-      "bytes": 16099,
-      "sha256": "bdb7a8d94e86bf45b7d2be5dd96663642871187d3775aca757f324de06e49c54"
+      "bytes": 14341,
+      "sha256": "4c431816d0f4e4f52639325727f46718ca789d4a0a17ced84afd2d7e5d73ace8"
     },
     {
       "path": "host/c110_capture_trampolines.py",
@@ -246,6 +251,11 @@
       "path": "host/compiler_dependencies.py",
       "bytes": 2916,
       "sha256": "a4ca6bb232d90abd07578cdbec8f21f618e4a93d2a2ec98024c6e920cc5e297d"
+    },
+    {
+      "path": "host/core_sources.py",
+      "bytes": 3056,
+      "sha256": "a4f7280ac1fedba55c29e9242ab727ae51d4e86394c0b13f071e4e43b2a0b166"
     },
     {
       "path": "host/debug_terminal.py",
@@ -458,6 +468,11 @@
       "sha256": "dbd3162f1d2057a7978525d5d3a477ffeb61a2754ba602b63c102f93eb1edfab"
     },
     {
+      "path": "host/verify_architecture_boundaries.py",
+      "bytes": 42111,
+      "sha256": "da439b229cf0e2c8632665096018ed0e1cec0cee82ca1ecbc2bceadb664928d8"
+    },
+    {
       "path": "host/verify_build_identity.py",
       "bytes": 3978,
       "sha256": "458fe46c8f2c6d61df1f5d5623b8728a722c45a810b1367c6b58e0eeddf33edc"
@@ -466,6 +481,11 @@
       "path": "host/verify_dist.py",
       "bytes": 6438,
       "sha256": "e1cc74ee1faaddd6d1cb03c615c657d4636c8ae7f3d9a968775a99f25f6b0166"
+    },
+    {
+      "path": "host/verify_frozen_loader.py",
+      "bytes": 18867,
+      "sha256": "e87fb98005ff256f3a29cc333deb100fa23486817e6eb4b623fbb64e0f248996"
     },
     {
       "path": "host/verify_native_namespace.py",
@@ -2309,8 +2329,8 @@
     },
     {
       "path": "tests/_native_runner.py",
-      "bytes": 5433,
-      "sha256": "d05b578364fa99e280f5598ad3454106b9823992f9883127e6f66c767399ac37"
+      "bytes": 16616,
+      "sha256": "2bc17aac277a4c5e71c905c718f2be402752724f85e1b47ee6c76dddd54ad8bf"
     },
     {
       "path": "tests/card_payload_fixture.c",
@@ -2361,6 +2381,11 @@
       "path": "tests/startup_journal_fixture.c",
       "bytes": 16940,
       "sha256": "5837ac73c9b333265ae99bd08746e809ac87a71b5dffb88727aba589b646590b"
+    },
+    {
+      "path": "tests/test_architecture_boundaries.py",
+      "bytes": 12704,
+      "sha256": "d19563ec8dc4d7a413c4d6d3f0f616cfa75fbc4347b0f91d43a10f142cbcd939"
     },
     {
       "path": "tests/test_batch_a_mmu_nor_nvm.py",
@@ -2451,6 +2476,11 @@
       "path": "tests/test_native_package.py",
       "bytes": 6989,
       "sha256": "4d5f61604f3c4cfdb13078d9721c8bab03f0f7fb546180b441a87579f996eff1"
+    },
+    {
+      "path": "tests/test_native_runner_portable.py",
+      "bytes": 6909,
+      "sha256": "ae463f97425e3ccb19d766bb45e799961c4f3b08add9ef32720ea5d9b6399e81"
     },
     {
       "path": "tests/test_nor.py",
