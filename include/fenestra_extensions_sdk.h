@@ -5,7 +5,10 @@
 static inline FxResult fx_sdk_provider_find(FxSdkClient *c, const FxServiceModule *a, uint64_t binding,
                                             const char *name, uint32_t minimum, uint32_t maximum,
                                             uint64_t features) {
-    FxProviderLookup p = {.minimum = minimum, .maximum = maximum, .features = features};
+    FxProviderLookup p = FX_ZERO_INIT;
+    p.minimum = minimum;
+    p.maximum = maximum;
+    p.features = features;
     uint32_t n = 0u;
     if (!name)
         return FX_ARGUMENT;
@@ -23,7 +26,9 @@ static inline FxResult fx_sdk_provider_call(FxSdkClient *c, const FxServiceModul
     struct {
         FxProviderRequest request;
         uint8_t data[FX_SERVICE_BYTES - sizeof(FxProviderRequest)];
-    } p = {.request = {provider, operation}};
+    } p = FX_ZERO_INIT;
+    p.request.token = provider;
+    p.request.operation = operation;
     if (bytes > sizeof(p.data) || (bytes && !data))
         return FX_ARGUMENT;
     for (uint32_t i = 0u; i < bytes; ++i)
@@ -35,7 +40,10 @@ static inline FxResult fx_sdk_stream_register(FxSdkClient *c, const FxServiceMod
                                               FxStream *stream, const char *name) {
     if (!stream || !name)
         return FX_ARGUMENT;
-    FxStreamRegistration p = {.address = (uintptr_t)stream, .epoch = stream->epoch, .bytes = stream->bytes};
+    FxStreamRegistration p = FX_ZERO_INIT;
+    p.address = (uintptr_t)stream;
+    p.epoch = stream->epoch;
+    p.bytes = stream->bytes;
     uint32_t n = 0u;
     while (n < sizeof(p.name) && name[n]) {
         p.name[n] = name[n];
@@ -47,7 +55,8 @@ static inline FxResult fx_sdk_stream_register(FxSdkClient *c, const FxServiceMod
 }
 static inline FxResult fx_sdk_log_write(FxSdkClient *c, const FxServiceModule *a, uint64_t binding,
                                         uint32_t level, const char *text) {
-    FxLogWrite p = {.level = level};
+    FxLogWrite p = FX_ZERO_INIT;
+    p.level = level;
     if (!text)
         return FX_ARGUMENT;
     while (p.bytes < FX_LOG_TEXT && text[p.bytes]) {

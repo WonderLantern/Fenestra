@@ -12,12 +12,13 @@ static inline FxResult fx_sdk_list_item(FxSdkClient *c, const FxServiceModule *a
                                         const FxUiListItem *item, const char *label, int selected) {
     if (!item || !item->id || !parent || !label)
         return FX_ARGUMENT;
-    FxUiControl row = {.abi = 1u,
-                       .bytes = sizeof(row),
-                       .id = item->id,
-                       .parent = parent,
-                       .kind = FX_UI_ACTION,
-                       .flags = FX_UI_VISIBLE | FX_UI_ENABLED};
+    FxUiControl row = FX_ZERO_INIT;
+    row.abi = 1u;
+    row.bytes = sizeof(row);
+    row.id = item->id;
+    row.parent = parent;
+    row.kind = FX_UI_ACTION;
+    row.flags = FX_UI_VISIBLE | FX_UI_ENABLED;
     uint32_t n = 0u;
     while (n + 1u < sizeof(row.label) && label[n]) {
         row.label[n] = label[n];

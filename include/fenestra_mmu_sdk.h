@@ -34,8 +34,10 @@ static inline FxResult fx_mmu_context_prepare(FxNativeMmuContext *out,
     if((physical_root|physical_pool)&4095u)return FX_ARGUMENT;
     if(physical_root>limit-4096u || physical_pool>limit-bytes)return FX_BOUNDS;
     if(physical_root<physical_pool+bytes && physical_pool<physical_root+4096u)return FX_ARGUMENT;
-    *out=(FxNativeMmuContext){.root=(uintptr_t)layout->root,.pool=(uintptr_t)layout->pool,
-        .pages=layout->pages,.physical_root=physical_root,.physical_pool=physical_pool};
+    FxNativeMmuContext ctx=FX_ZERO_INIT;
+    ctx.root=(uintptr_t)layout->root;ctx.pool=(uintptr_t)layout->pool;
+    ctx.pages=layout->pages;ctx.physical_root=physical_root;ctx.physical_pool=physical_pool;
+    *out=ctx;
     return FX_OK;
 }
 
@@ -43,9 +45,9 @@ static inline FxResult fx_mmu_context_prepare(FxNativeMmuContext *out,
  * dereferenced by EL0. Finish this request before opening native users. */
 static inline FxResult fx_sdk_mmu_context_write(FxSdkClient *c,const FxServiceModule *a,
     uint64_t memory,uint64_t buffer,const FxNativeMmuContext *context) {
-    struct {FxMemoryRequest request;FxNativeMmuContext context;} payload={
-        .request={.handle=buffer,.bytes=sizeof(FxNativeMmuContext)}};
+    struct {FxMemoryRequest request;FxNativeMmuContext context;} payload=FX_ZERO_INIT;
     if(!context)return FX_ARGUMENT;
+    payload.request.handle=buffer;payload.request.bytes=sizeof(FxNativeMmuContext);
     payload.context=*context;
     return fx_sdk_platform(c,a,FX_BIND_CALL,memory,FX_MEMORY_WRITE,0u,&payload,sizeof(payload));
 }

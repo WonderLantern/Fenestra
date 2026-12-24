@@ -13,9 +13,9 @@ _Static_assert(sizeof(FxMutexConfig)==8u,"native mutex configuration ABI");
  * so that buffer can be reclaimed after the native call returns. */
 static inline FxResult fx_sdk_mutex_config(FxSdkClient *c,const FxServiceModule *a,
     uint64_t memory,uint64_t buffer,const FxMutexConfig *config) {
-    struct {FxMemoryRequest request;FxMutexConfig config;} payload={
-        .request={.handle=buffer,.bytes=sizeof(FxMutexConfig)}};
+    struct {FxMemoryRequest request;FxMutexConfig config;} payload=FX_ZERO_INIT;
     if(!config)return FX_ARGUMENT;
+    payload.request.handle=buffer;payload.request.bytes=sizeof(FxMutexConfig);
     payload.config=*config;
     return fx_sdk_platform(c,a,FX_BIND_CALL,memory,FX_MEMORY_WRITE,0u,&payload,
         (uint32_t)(sizeof(FxMemoryRequest)+sizeof(FxMutexConfig)));
