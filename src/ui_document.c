@@ -6,6 +6,7 @@ typedef struct {
     _Atomic uint32_t lock;
     _Atomic uint32_t revoked;
     uint64_t sequence;
+    uint32_t next_version;
     uint32_t slot_capacity;
     DocumentSlot *slots;
     DocumentSlot inline_slots[FX_UI_CONTROLS];
@@ -193,8 +194,8 @@ static FxResult call(Documents *s,uint64_t publisher,const FxServiceRequest *q,F
     } else if(op==FX_DOCUMENT_COMMIT) {
         if(p->received!=p->staging->bytes)result=FX_STATE;
         else if(!utf8(p->staging->text,p->received))result=FX_INTEGRITY;
-        else if(p->version==UINT32_MAX)result=FX_BUDGET;
-        else {retired=p->current;p->current=p->staging;p->staging=0;p->current->version=++p->version;retain(p->current);p->token=p->publisher=0;a->value[0]=p->version;}
+        else if(s->next_version==UINT32_MAX)result=FX_BUDGET;
+        else {retired=p->current;p->current=p->staging;p->staging=0;p->version=++s->next_version;p->current->version=p->version;retain(p->current);p->token=p->publisher=0;a->value[0]=p->version;}
     } else if(op==FX_DOCUMENT_ABORT){
         retired=p->staging;p->staging=0;p->token=p->publisher=0;
         if(!p->current)p->control=0u;
