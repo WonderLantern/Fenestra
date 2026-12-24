@@ -665,6 +665,304 @@ int main(void) {
         out = _run_host_c(self, ['src/services.c', 'src/module.c', 'src/sha256.c', 'src/memory.c'], code)
         self.assertIn('WAVE3A_LOADORD_OK', out)
 
+    def test_wave3b_r15_03_r351_r15_04_r336_safe_format(self) -> None:
+        """Wave 3B (R15-03/R351, R15-04, R336): snapshot error propagation, O(path) dir stack, trailing-sep roots."""
+        code = r'''
+#include "fenestra_safe_format.h"
+#include "fenestra_memory.h"
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void *sf_alloc(uint32_t n, uint32_t f) { (void)f; return malloc(n ? n : 1u); }
+static void sf_free(void *p) { free(p); }
+
+/* --- Part 1: R15-03 / R351 root attr snapshot error propagation --- */
+enum { FD_FEN = 1, FD_ROOT = 2, FD_CLIP = 3, FD_DCIM = 4 };
+static uint32_t g1_mode = 0u, g1_openmask = 0u, g1_pos[8];
+static uint32_t g1_clip = 1u, g1_live = 1u, g1_deleted = 0u, g1_del_with_fcb = 0u, g1_setattr_calls = 0u;
+
+static uint32_t p1_open(const char *p, int32_t *fd) {
+    int f = !strcmp(p, "A:\\FENESTRA") ? FD_FEN :
+            !strcmp(p, "A:\\") ? FD_ROOT :
+            !strcmp(p, "A:\\CLIPDATA") ? FD_CLIP :
+            !strcmp(p, "A:\\DCIM") ? FD_DCIM : 0;
+    if (!f) return FX_SAFE_FORMAT_MISSING;
+    if (f == FD_ROOT) {
+        if (g1_mode == 3u) return 9u;
+        if (g1_mode == 5u) return FX_SAFE_FORMAT_MISSING;
+    }
+    if (f == FD_CLIP && !g1_clip) return FX_SAFE_FORMAT_MISSING;
+    if (g1_openmask & (1u << f)) return FX_SAFE_FORMAT_ERROR;
+    g1_openmask |= (1u << f);
+    g1_pos[f] = 0u;
+    *fd = f;
+    return 0u;
+}
+static uint32_t p1_next(int32_t fd, void *raw) {
+    memset(raw, 0, 0x220u);
+    if (fd == FD_ROOT && g1_mode == 4u) return 11u;
+    if (g1_pos[fd]++) return FX_SAFE_FORMAT_DIR_END;
+    if (fd == FD_ROOT) {
+        memcpy(raw, "CLIPDATA", 9u);
+        ((uint8_t *)raw)[0x20e] = 0x10u;
+        return 0u;
+    }
+    if (fd == FD_CLIP && g1_live) {
+        memcpy(raw, "VID.MOV", 8u);
+        return 0u;
+    }
+    return FX_SAFE_FORMAT_DIR_END;
+}
+static uint32_t p1_close(int32_t fd) {
+    if (!(g1_openmask & (1u << fd))) return FX_SAFE_FORMAT_ERROR;
+    if (fd == FD_ROOT && (g1_mode == 1u || g1_mode == 2u)) {
+        if (g1_mode == 1u) g1_openmask &= ~(1u << fd);
+        return 7u;
+    }
+    g1_openmask &= ~(1u << fd);
+    return 0u;
+}
+static uint32_t p1_unlink(const char *p) {
+    if (strcmp(p, "A:\\CLIPDATA\\VID.MOV") != 0 || !g1_clip || !g1_live) return FX_SAFE_FORMAT_ERROR;
+    if (g1_openmask) ++g1_del_with_fcb;
+    g1_live = 0u;
+    ++g1_deleted;
+    return 0u;
+}
+static uint32_t p1_rmdir(const char *p) {
+    if (strcmp(p, "A:\\CLIPDATA") != 0 || !g1_clip || g1_live) return FX_SAFE_FORMAT_ERROR;
+    if (g1_openmask) ++g1_del_with_fcb;
+    g1_clip = 0u;
+    return 0u;
+}
+static uint32_t p1_mkdir(const char *p) { (void)p; return FX_SAFE_FORMAT_ERROR; }
+static uint32_t p1_setattr(const char *p, uint32_t a) { (void)p; (void)a; ++g1_setattr_calls; return 0u; }
+
+/* --- Part 2: R15-04 deep legal 32-level tree whose prefix sum exceeds old 16 KiB dir_pool --- */
+static char g2_dirs[32][1024];
+static char g2_segs[32][256];
+static int g2_dir_alive[32];
+static char g2_leaf_path[1024];
+static int g2_leaf_alive = 1;
+static uint32_t g2_unlinked = 0u, g2_rmdirs = 0u;
+static int g2_fd_idx = -2;
+static uint32_t g2_fd_step = 0u;
+
+static void p2_build_tree(void) {
+    strcpy(g2_dirs[0], "A:\\DCIM");
+    g2_dir_alive[0] = 1;
+    for (int d = 1; d < 32; ++d) {
+        if (d <= 2) {
+            /* 200-char ASCII LFN segment so prefix sum across 32 levels > 21 KiB (> 16 KiB old dir_pool) while max path < 1000 B. */
+            memset(g2_segs[d], (d == 1) ? 'A' : 'B', 200u);
+            g2_segs[d][200] = '\0';
+        } else {
+            snprintf(g2_segs[d], sizeof(g2_segs[d]), "DEEP_LEVEL_%02d_SEG", d);
+        }
+        size_t plen = strlen(g2_dirs[d - 1]);
+        size_t slen = strlen(g2_segs[d]);
+        memcpy(g2_dirs[d], g2_dirs[d - 1], plen);
+        g2_dirs[d][plen] = '\\';
+        memcpy(g2_dirs[d] + plen + 1u, g2_segs[d], slen + 1u);
+        g2_dir_alive[d] = 1;
+    }
+    size_t dlen = strlen(g2_dirs[31]);
+    memcpy(g2_leaf_path, g2_dirs[31], dlen);
+    memcpy(g2_leaf_path + dlen, "\\IMG.NEF", 9u);
+    g2_leaf_alive = 1;
+    g2_unlinked = 0u;
+    g2_rmdirs = 0u;
+    g2_fd_idx = -2;
+    g2_fd_step = 0u;
+}
+static uint32_t p2_open(const char *p, int32_t *fd) {
+    if (g2_fd_idx != -2) return FX_SAFE_FORMAT_ERROR;
+    if (strcmp(p, "A:\\FENESTRA") == 0) { g2_fd_idx = -1; g2_fd_step = 0u; *fd = 1; return 0u; }
+    for (int d = 0; d < 32; ++d) {
+        if (g2_dir_alive[d] && strcmp(p, g2_dirs[d]) == 0) {
+            g2_fd_idx = d;
+            g2_fd_step = 0u;
+            *fd = 10 + d;
+            return 0u;
+        }
+    }
+    return FX_SAFE_FORMAT_MISSING;
+}
+static uint32_t p2_next(int32_t fd, void *raw) {
+    (void)fd;
+    uint8_t *b = (uint8_t *)raw;
+    memset(b, 0, 0x220u);
+    if (g2_fd_idx < 0 || g2_fd_step++ > 0u) return FX_SAFE_FORMAT_DIR_END;
+    if (g2_fd_idx < 31) {
+        if (!g2_dir_alive[g2_fd_idx + 1]) return FX_SAFE_FORMAT_DIR_END;
+        const char *seg = g2_segs[g2_fd_idx + 1];
+        size_t slen = strlen(seg);
+        if (slen <= 12u) {
+            memcpy(b, seg, slen + 1u);
+        } else {
+            for (size_t i = 0u; i < slen; ++i) b[14u + i * 2u] = (uint8_t)seg[i];
+        }
+        b[0x20e] = 0x10u;
+        return 0u;
+    }
+    if (g2_leaf_alive) {
+        memcpy(b, "IMG.NEF", 8u);
+        b[0x20e] = 0x20u;
+        return 0u;
+    }
+    return FX_SAFE_FORMAT_DIR_END;
+}
+static uint32_t p2_close(int32_t fd) { (void)fd; if (g2_fd_idx == -2) return FX_SAFE_FORMAT_ERROR; g2_fd_idx = -2; return 0u; }
+static uint32_t p2_unlink(const char *p) {
+    if (!g2_leaf_alive || strcmp(p, g2_leaf_path) != 0) return FX_SAFE_FORMAT_ERROR;
+    g2_leaf_alive = 0;
+    ++g2_unlinked;
+    return 0u;
+}
+static uint32_t p2_rmdir(const char *p) {
+    for (int d = 1; d < 32; ++d) {
+        if (g2_dir_alive[d] && strcmp(p, g2_dirs[d]) == 0) {
+            if (d < 31 && g2_dir_alive[d + 1]) return FX_SAFE_FORMAT_ERROR;
+            if (d == 31 && g2_leaf_alive) return FX_SAFE_FORMAT_ERROR;
+            g2_dir_alive[d] = 0;
+            ++g2_rmdirs;
+            return 0u;
+        }
+    }
+    return FX_SAFE_FORMAT_ERROR;
+}
+static uint32_t p2_mkdir(const char *p) { (void)p; return FX_SAFE_FORMAT_ERROR; }
+
+/* --- Part 3: R336 trailing separator on media_dirs roots --- */
+static uint32_t g3_active = 0u, g3_cursor = 0u, g3_dcim_live = 1u, g3_clip_live = 1u, g3_clip_dir = 1u;
+static uint32_t g3_dcim_deleted = 0u, g3_clip_deleted = 0u, g3_clip_rmdirs = 0u;
+
+static uint32_t p3_open(const char *p, int32_t *fd) {
+    if (g3_active) return FX_SAFE_FORMAT_ERROR;
+    if (!strcmp(p, "A:\\FENESTRA")) { g3_active = 1u; *fd = 1; return 0u; }
+    if (!strcmp(p, "A:\\DCIM") || !strcmp(p, "A:\\DCIM\\") || !strcmp(p, "A:/DCIM") || !strcmp(p, "A:/DCIM/") || !strcmp(p, "A:\\DCIM\\\\")) {
+        g3_active = 2u; g3_cursor = 0u; *fd = 2; return 0u;
+    }
+    if (!strcmp(p, "A:\\CLIPDATA") || !strcmp(p, "A:\\CLIPDATA\\") || !strcmp(p, "A:/CLIPDATA") || !strcmp(p, "A:/CLIPDATA/")) {
+        if (!g3_clip_dir) return FX_SAFE_FORMAT_MISSING;
+        g3_active = 3u; g3_cursor = 0u; *fd = 3; return 0u;
+    }
+    if (!strcmp(p, "A:\\") || !strcmp(p, "A:/")) return FX_SAFE_FORMAT_MISSING;
+    return FX_SAFE_FORMAT_ERROR;
+}
+static uint32_t p3_next(int32_t fd, void *raw) {
+    memset(raw, 0, 0x220u);
+    if (g3_cursor++) return FX_SAFE_FORMAT_DIR_END;
+    if (fd == 2 && g3_dcim_live) { memcpy(raw, "IMG.NEF", 8u); return 0u; }
+    if (fd == 3 && g3_clip_live) { memcpy(raw, "CLP.MOV", 8u); return 0u; }
+    return FX_SAFE_FORMAT_DIR_END;
+}
+static uint32_t p3_close(int32_t fd) { if ((uint32_t)fd != g3_active) return FX_SAFE_FORMAT_ERROR; g3_active = 0u; return 0u; }
+static uint32_t p3_unlink(const char *p) {
+    if (g3_active) return FX_SAFE_FORMAT_ERROR;
+    if (g3_dcim_live && (!strcmp(p, "A:\\DCIM\\IMG.NEF") || !strcmp(p, "A:/DCIM\\IMG.NEF"))) {
+        g3_dcim_live = 0u; ++g3_dcim_deleted; return 0u;
+    }
+    if (g3_clip_live && (!strcmp(p, "A:\\CLIPDATA\\CLP.MOV") || !strcmp(p, "A:/CLIPDATA\\CLP.MOV"))) {
+        g3_clip_live = 0u; ++g3_clip_deleted; return 0u;
+    }
+    return FX_SAFE_FORMAT_ERROR;
+}
+static uint32_t p3_rmdir(const char *p) {
+    if (g3_active || g3_clip_live || !g3_clip_dir) return FX_SAFE_FORMAT_ERROR;
+    if (!strcmp(p, "A:\\CLIPDATA") || !strcmp(p, "A:/CLIPDATA")) {
+        g3_clip_dir = 0u; ++g3_clip_rmdirs; return 0u;
+    }
+    return FX_SAFE_FORMAT_ERROR;
+}
+static uint32_t p3_mkdir(const char *p) { (void)p; return FX_SAFE_FORMAT_ERROR; }
+
+int main(void) {
+    /* Part 1 (R15-03 / R351) */
+    {
+        const char *roots[2] = {"A:\\CLIPDATA", "A:\\DCIM"};
+        FxSafeFormatIO io = {NULL, sf_alloc, sf_free, p1_open, p1_next, p1_close,
+                             p1_unlink, p1_rmdir, p1_mkdir, p1_setattr, roots, 2u, 'A'};
+        for (uint32_t mode = 0u; mode <= 5u; ++mode) {
+            g1_mode = mode;
+            g1_openmask = 0u;
+            g1_clip = 1u; g1_live = 1u; g1_deleted = 0u; g1_del_with_fcb = 0u; g1_setattr_calls = 0u;
+            uint32_t st = 99u;
+            if (fx_safe_format_handle(&io, "A:", &st) != 1) return 10;
+            if (mode == 0u || mode == 5u) {
+                if (st != 0u || g1_deleted != 1u || g1_clip != 0u || g1_openmask != 0u) return 11 + (int)mode;
+                if (mode == 5u && g1_setattr_calls != 0u) return 17;
+            } else {
+                uint32_t exp_st = (mode == 1u || mode == 2u) ? 7u : (mode == 3u) ? 9u : 11u;
+                if (st != exp_st || g1_deleted != 0u || g1_clip != 1u || g1_live != 1u || g1_del_with_fcb != 0u) {
+                    fprintf(stderr, "R15-03/R351 REPRO: mode=%u st=%u deleted=%u clip=%u live=%u del_fcb=%u\n",
+                            mode, st, g1_deleted, g1_clip, g1_live, g1_del_with_fcb);
+                    return 20 + (int)mode;
+                }
+                if (mode != 2u && g1_openmask != 0u) return 29;
+            }
+        }
+    }
+
+    /* Part 2 (R15-04): 32-level deep legal tree (> 21 KiB prefix sum, < 1024 B max path) */
+    {
+        p2_build_tree();
+        const char *roots[1] = {"A:\\DCIM"};
+        FxSafeFormatIO io = {NULL, sf_alloc, sf_free, p2_open, p2_next, p2_close,
+                             p2_unlink, p2_rmdir, p2_mkdir, NULL, roots, 1u, 'A'};
+        uint32_t st = 99u;
+        if (fx_safe_format_handle(&io, "A:", &st) != 1) return 30;
+        if (st != 0u || g2_unlinked != 1u || g2_rmdirs != 31u || g2_leaf_alive || !g2_dir_alive[0]) {
+            fprintf(stderr, "R15-04 REPRO: 32-level deep tree failed st=%u unlinked=%u rmdirs=%u\n",
+                    st, g2_unlinked, g2_rmdirs);
+            return 31;
+        }
+        if (g2_fd_idx != -2) return 32;
+    }
+
+    /* Part 3 (R336): trailing separators on media_dirs roots */
+    {
+        const char *tr_roots[2] = {"A:\\DCIM\\", "A:/CLIPDATA/"};
+        if (!fx_safe_format_path_allowed("A:\\DCIM", tr_roots, 2u)) {
+            fprintf(stderr, "R336 REPRO: exact root denied when media_dirs has trailing slash\n");
+            return 40;
+        }
+        if (!fx_safe_format_path_allowed("A:\\DCIM\\IMG.NEF", tr_roots, 2u)) {
+            fprintf(stderr, "R336 REPRO: descendant denied when media_dirs has trailing slash\n");
+            return 41;
+        }
+        if (!fx_safe_format_path_allowed("A:/CLIPDATA/CLP.MOV", tr_roots, 2u)) return 42;
+        if (fx_safe_format_path_allowed("A:\\DCIM2\\IMG.NEF", tr_roots, 2u)) return 43;
+        if (fx_safe_format_path_allowed("A:\\FENESTRA\\BOOT.BIN", tr_roots, 2u)) return 44;
+        if (fx_safe_format_path_allowed("A:\\DCIM\\..\\FENESTRA\\BOOT.BIN", tr_roots, 2u)) return 45;
+
+        const char *dcim_variants[5] = {"A:\\DCIM", "A:/DCIM", "A:\\DCIM\\", "A:/DCIM/", "A:\\DCIM\\\\"};
+        const char *clip_variants[5] = {"A:\\CLIPDATA", "A:/CLIPDATA", "A:\\CLIPDATA\\", "A:/CLIPDATA/", "A:/CLIPDATA/"};
+        for (uint32_t m = 0u; m < 5u; ++m) {
+            const char *roots[2] = {dcim_variants[m], clip_variants[m]};
+            FxSafeFormatIO io = {NULL, sf_alloc, sf_free, p3_open, p3_next, p3_close,
+                                 p3_unlink, p3_rmdir, p3_mkdir, NULL, roots, 2u, 'A'};
+            g3_active = 0u; g3_dcim_live = 1u; g3_clip_live = 1u; g3_clip_dir = 1u;
+            g3_dcim_deleted = 0u; g3_clip_deleted = 0u; g3_clip_rmdirs = 0u;
+            uint32_t st = 99u;
+            if (fx_safe_format_handle(&io, "A:", &st) != 1 || st != 0u || g3_active != 0u ||
+                g3_dcim_deleted != 1u || g3_clip_deleted != 1u || g3_clip_rmdirs != 1u) {
+                fprintf(stderr, "R336 REPRO: mode=%u st=%u dcim_del=%u clip_del=%u clip_rm=%u\n",
+                        m, st, g3_dcim_deleted, g3_clip_deleted, g3_clip_rmdirs);
+                return 50 + (int)m;
+            }
+        }
+    }
+
+    puts("WAVE3B_SAFE_FORMAT_OK");
+    return 0;
+}
+'''
+        out = _run_host_c(self, ['src/card_safe_format.c', 'src/memory.c'], code)
+        self.assertIn('WAVE3B_SAFE_FORMAT_OK', out)
+
 
 if __name__ == '__main__':
     unittest.main()
