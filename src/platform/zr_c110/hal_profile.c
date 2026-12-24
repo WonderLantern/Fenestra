@@ -9,11 +9,7 @@
 #endif
 
 extern const FxPortFeatureHooks fx_zr_feature_hooks;
-extern uint64_t fx_c110_system_original(void *, uint32_t);
-extern uint64_t fx_c110_navigate_original(uint32_t);
-extern const FxNativePtpDescriptor *fx_c110_ptp_original_lookup(uint32_t);
-extern void fx_c110_ptp_original_session(uint32_t);
-extern uint32_t fx_c110_ptp_original_operations(uint8_t *, uint32_t, const uint8_t *);
+FX_PORT_DECLARE_TRAMPOLINES(c110);
 
 static void *zr_current_page(void) {
     return FX_PORT_FN(FX_PORT_GUI_CURRENT_PAGE, void *(*)(void))();
@@ -153,15 +149,7 @@ static const FxPortHal zr_hal = {
                       FX_ZR_GUI_DRAW_REFRESH, FX_ZR_GUI_LIST_ADD, FX_ZR_GUI_FIND_ROW,
                       FX_PORT_GUI_TITLE_CHILD_ID, 0u},
     },
-    .comm = {
-        .ptp_capabilities = FX_PTP_CAPABILITIES,
-        .ptp_identity = &zr_ptp_identity,
-        .system_original = fx_c110_system_original,
-        .navigate_original = fx_c110_navigate_original,
-        .ptp_original_lookup = fx_c110_ptp_original_lookup,
-        .ptp_original_session = fx_c110_ptp_original_session,
-        .ptp_original_operations = fx_c110_ptp_original_operations,
-    },
+    .comm = FX_PORT_COMM_BUNDLE(c110, FX_PTP_CAPABILITIES, &zr_ptp_identity),
     .features = &fx_zr_feature_hooks,
 };
 
