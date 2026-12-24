@@ -778,7 +778,7 @@ int main(void) {
 #include <stdint.h>
 #include <string.h>
 #include "fenestra_startup_service.h"
-#include "fenestra_c110_startup.h"
+#include "fenestra_startup_files.h"
 
 static uint8_t g_files[3][128];
 static uint32_t g_sizes[3];
@@ -854,25 +854,25 @@ int main(void) {
     assert(!fx_startup_service_cleanup_open(&g_svc, 15u));
     assert(fx_startup_service_shutting_down(&g_svc));
 
-    /* Race C + wraparound on FxC110Startup: stale worker writes done_epoch=4 after cancel moved 7->8 -> never fools ep=15! */
-    FxC110Startup zs;
+    /* Race C + wraparound on unified FxStartupService (Z9/Z6III/ZR): stale worker writes done_epoch=4 after cancel moved 7->8 -> never fools ep=15! */
+    FxStartupService zs;
     memset(&zs, 0, sizeof(zs));
-    uint32_t zep1 = fx_c110_startup_begin_shutdown(&zs);
-    assert(zep1 == 7u && fx_c110_startup_shutting_down(&zs) && fx_c110_startup_cleanup_open(&zs, zep1));
-    assert(fx_c110_startup_cancel_shutdown(&zs) == 0); /* not completed yet */
-    assert(!fx_c110_startup_shutting_down(&zs) && !fx_c110_startup_cleanup_open(&zs, zep1));
+    uint32_t zep1 = fx_startup_service_begin_shutdown(&zs);
+    assert(zep1 == 7u && fx_startup_service_shutting_down(&zs) && fx_startup_service_cleanup_open(&zs, zep1));
+    assert(fx_startup_service_cancel_shutdown(&zs) == 0); /* not completed yet */
+    assert(!fx_startup_service_shutting_down(&zs) && !fx_startup_service_cleanup_open(&zs, zep1));
     atomic_store_explicit(&zs.shutdown_done_epoch, 4u, memory_order_release);
-    uint32_t zep3 = fx_c110_startup_begin_shutdown(&zs);
+    uint32_t zep3 = fx_startup_service_begin_shutdown(&zs);
     assert(zep3 == 15u);
-    assert(!fx_c110_startup_shutdown_completed(&zs, zep3));
-    fx_c110_startup_end_cleanup(&zs, zep1);
-    assert(fx_c110_startup_cleanup_open(&zs, zep3));
+    assert(!fx_startup_service_shutdown_completed(&zs, zep3));
+    fx_startup_service_end_cleanup(&zs, zep1);
+    assert(fx_startup_service_cleanup_open(&zs, zep3));
     atomic_store_explicit(&zs.shutdown_done_epoch, 12u, memory_order_release);
-    assert(fx_c110_startup_shutdown_completed(&zs, zep3));
-    assert(fx_c110_startup_cancel_shutdown(&zs) == 1);
+    assert(fx_startup_service_shutdown_completed(&zs, zep3));
+    assert(fx_startup_service_cancel_shutdown(&zs) == 1);
     /* Wraparound from UINT32_MAX (0xFFFFFFFC|3) must skip legacy 0u and land on 4u! */
     atomic_store_explicit(&zs.shutdown_epoch, UINT32_C(0xFFFFFFFF), memory_order_release);
-    assert(fx_c110_startup_cancel_shutdown(&zs) == 0);
+    assert(fx_startup_service_cancel_shutdown(&zs) == 0);
     assert(atomic_load_explicit(&zs.shutdown_epoch, memory_order_acquire) == 4u);
     /* Single-word authority check on real startup_files.c: only shutdown_epoch controls gating. */
     FxStartupFiles sf; memset(&sf, 0, sizeof(sf));

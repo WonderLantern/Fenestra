@@ -367,7 +367,7 @@ def main():
              "-Wconversion","-Wshadow","-ffreestanding","-fno-builtin","-mgeneral-regs-only",
              "-mstrict-align","-fno-stack-protector","-fno-unwind-tables",
              "-fno-asynchronous-unwind-tables","-ffunction-sections","-fdata-sections",
-             "-DFX_FREESTANDING=1","-DFX_PLATFORM_PROFILE=1","-DFX_ZR_TARGET_GEN_HEADER=1","-DFX_NATIVE_SCENE=1","-DFX_NATIVE_TASKS=1","-DFX_NATIVE_UI_INPUT=1","-I","include","-I","src/platform/common","-I",str(out),"-I",str(out/'bindings')]
+             "-DFX_FREESTANDING=1","-DFX_PLATFORM_PROFILE=1","-DFX_ZR_TARGET_GEN_HEADER=1","-DFX_NATIVE_SCENE=1","-DFX_NATIVE_TASKS=1","-DFX_NATIVE_UI_INPUT=1","-I","include","-I","src/platform/common","-I","src/platform/zr_c110","-I",str(out),"-I",str(out/'bindings')]
         if args.card_port_inputs:flags += ['-fpie','-fvisibility=hidden','-DFX_CARD_NOR_REDIRECT=1','-DFX_CARD_PORT_INPUTS=1']
         if args.native_file_test_backend:flags += ['-DFX_NATIVE_FILE_TEST_BACKEND=1','-I','emulation']
         if args.qemu_test:flags += ['-DFX_C110_QEMU_TEST=1']
@@ -376,7 +376,7 @@ def main():
         if args.event_trace:flags += ['-DFX_C110_EVENT_TRACE=1']
         if fault_case:flags += ['-DFX_C110_FAULT_TEST=1']
         if args.fault_on_shooting:flags += ['-DFX_C110_FAULT_ON_SHOOTING=1']
-        if source.endswith('.S'):flags=[clang,"--target=aarch64-none-elf","-DFX_ZR_TARGET_GEN_HEADER=1","-I","include","-I",str(out)]
+        if source.endswith('.S'):flags=[clang,"--target=aarch64-none-elf","-DFX_ZR_TARGET_GEN_HEADER=1","-I","include","-I","src/platform/common","-I","src/platform/zr_c110","-I",str(out)]
         dep=obj.with_suffix('.d')
         command=[*flags,'-MMD','-MF',str(dep),'-MT','fx_core',"-c",src_arg,"-o",str(obj)]
         run(command);compilations[src_arg]=command
