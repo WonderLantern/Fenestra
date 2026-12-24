@@ -477,6 +477,194 @@ int main(void) {
         out = _run_host_c(self, ['src/nvm_virtual.c', 'src/memory.c'], code)
         self.assertIn('WAVE2B_NVM_OK', out)
 
+    def test_wave3a_r15_02_r16_02_r16_03_loadord_errors_and_nlogn_sort(self) -> None:
+        """Wave 3A (R15-02/R16-02/R346, R16-03): propagate LOADORD errors/oversize and O(n log n) single-pass sort."""
+        code = r'''
+#include "fenestra_services.h"
+#include "fenestra_memory.h"
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+static uint32_t g_mode = 0u, g_cursor = 0u, g_reads = 0u, g_ord_len = 16u;
+static uint8_t g_cfg[16386];
+static uint8_t g_fw[32];
+static const char *g_names[4] = {"alpha.wlm", "beta.wlm", "zeta.wlm", "LOADORD.TXT"};
+
+static FxResult d_open(void *p) { (void)p; g_cursor = 0u; return FX_OK; }
+static FxResult d_close(void *p) { (void)p; return FX_OK; }
+static FxResult d_next(void *p, FxModuleDirectoryEntry *e) {
+    (void)p;
+    if (g_cursor >= 4u) return FX_EMPTY;
+    uint32_t i = g_cursor++;
+    memset(e, 0, sizeof(*e));
+    memcpy(e->name, g_names[i], strlen(g_names[i]));
+    e->bytes = (i == 3u) ? g_ord_len : 1024u;
+    return FX_OK;
+}
+static FxResult d_read(void *p, const char *file, uint8_t *out, uint32_t n, uint32_t *actual) {
+    (void)p;
+    if (strcmp(file, "LOADORD.TXT") != 0) return FX_ARGUMENT;
+    ++g_reads;
+    if (g_mode == 1u) return FX_IO;
+    if (g_mode == 2u) return FX_CLOSE;
+    uint32_t take = (g_mode == 3u) ? 5u : (n < g_ord_len ? n : g_ord_len);
+    memcpy(out, g_cfg, take);
+    *actual = take;
+    return FX_OK;
+}
+static void *m_alloc(void *p, uint32_t n) { (void)p; return malloc(n ? n : 1u); }
+static void m_free(void *p, void *q) { (void)p; free(q); }
+
+int main(void) {
+    FxModuleDirectory io = {NULL, d_open, d_next, d_close, d_read};
+    FxIndexMemory mem = {NULL, m_alloc, m_free};
+    FxAllocationObserver no_obs = {NULL, NULL};
+    uint8_t scratch[16385];
+
+    /* Part 1 (R15-02/R16-02/R346): healthy, IO error, CLOSE error, short read, oversize > 16 KiB */
+    memset(g_cfg, '#', sizeof(g_cfg));
+    memcpy(g_cfg, "zeta\nbeta\nalpha\n", 16u);
+    for (uint32_t mode = 0u; mode <= 4u; ++mode) {
+        g_mode = mode;
+        g_ord_len = (mode == 4u) ? 16385u : 16u;
+        g_reads = 0u;
+        FxModuleInventory inv;
+        memset(&inv, 0, sizeof(inv));
+        FxResult rc = fx_modules_discover_accounted_ex(
+            &io, g_fw, 0u, scratch, (uint32_t)sizeof(scratch),
+            &inv, mem, no_obs, no_obs, FX_DISCOVER_ENUMERATE_ONLY);
+        if (mode == 0u) {
+            if (rc != FX_OK || inv.count != 3u || g_reads != 1u) return 10;
+            if (strcmp(inv.entries[0].id, "zeta") != 0 ||
+                strcmp(inv.entries[1].id, "beta") != 0 ||
+                strcmp(inv.entries[2].id, "alpha") != 0) return 11;
+        } else {
+            FxResult exp_rc = (mode == 1u) ? FX_IO : (mode == 2u) ? FX_CLOSE : (mode == 3u) ? FX_INTEGRITY : FX_BOUNDS;
+            if (rc != exp_rc || inv.count != 0u) {
+                fprintf(stderr, "R15-02 REPRO: mode=%u got rc=%d count=%u (expected rc=%d count=0)\n",
+                        mode, (int)rc, inv.count, (int)exp_rc);
+                fx_modules_destroy(&inv);
+                return 12 + (int)mode;
+            }
+            if (mode == 4u && g_reads != 0u) return 19;
+        }
+        fx_modules_destroy(&inv);
+    }
+
+    /* Small caller scratch (256 B) with valid 1024 B LOADORD.TXT must still apply order via memory.allocate. */
+    {
+        g_mode = 0u;
+        g_ord_len = 1024u;
+        g_reads = 0u;
+        memset(g_cfg, ' ', 1024u);
+        memcpy(g_cfg, "zeta\nbeta\nalpha\n", 16u);
+        uint8_t tiny_scratch[256];
+        FxModuleInventory inv;
+        memset(&inv, 0, sizeof(inv));
+        FxResult rc = fx_modules_discover_accounted_ex(
+            &io, g_fw, 0u, tiny_scratch, (uint32_t)sizeof(tiny_scratch),
+            &inv, mem, no_obs, no_obs, FX_DISCOVER_ENUMERATE_ONLY);
+        if (rc != FX_OK || inv.count != 3u || g_reads != 1u) return 20;
+        if (strcmp(inv.entries[0].id, "zeta") != 0 ||
+            strcmp(inv.entries[1].id, "beta") != 0 ||
+            strcmp(inv.entries[2].id, "alpha") != 0) return 21;
+        fx_modules_destroy(&inv);
+    }
+
+    /* Empty 0-byte LOADORD.TXT returns FX_OK with deterministic alphabetical order. */
+    {
+        g_mode = 0u;
+        g_ord_len = 0u;
+        g_reads = 0u;
+        FxModuleInventory inv;
+        memset(&inv, 0, sizeof(inv));
+        FxResult rc = fx_modules_discover_accounted_ex(
+            &io, g_fw, 0u, scratch, (uint32_t)sizeof(scratch),
+            &inv, mem, no_obs, no_obs, FX_DISCOVER_ENUMERATE_ONLY);
+        if (rc != FX_OK || inv.count != 3u || g_reads != 0u) return 22;
+        if (strcmp(inv.entries[0].id, "alpha") != 0 ||
+            strcmp(inv.entries[1].id, "beta") != 0 ||
+            strcmp(inv.entries[2].id, "zeta") != 0) return 23;
+        fx_modules_destroy(&inv);
+    }
+
+    /* Part 2 (R16-03): 512 reversed modules + duplicates + .wlm suffix + unranked tail in O(n log n). */
+    {
+        FxModuleInventory inv;
+        memset(&inv, 0, sizeof(inv));
+        if (fx_module_index_init(&inv.index, mem, (uint32_t)sizeof(FxDiscoveredModule), FX_MODULE_INDEX_BUDGET) != FX_OK)
+            return 30;
+        const uint32_t N = 512u;
+        const uint32_t RANKED = 400u;
+        for (uint32_t i = 0u; i < N; ++i) {
+            char name[FX_MODULE_ID_BYTES];
+            memset(name, 0, sizeof(name));
+            snprintf(name, sizeof(name), "mod_%03u", i);
+            uint32_t slot = 0u;
+            if (fx_module_index_add(&inv.index, name, &slot) != FX_OK) return 31;
+            FxDiscoveredModule *rec = &((FxDiscoveredModule *)inv.index.records)[slot];
+            memset(rec, 0, sizeof(*rec));
+            memcpy(rec->id, name, FX_MODULE_ID_BYTES);
+            rec->enabled = 1u;
+        }
+        inv.entries = (FxDiscoveredModule *)inv.index.records;
+        inv.count = inv.index.count;
+
+        /* Build ~12 KiB LOADORD.TXT listing mod_399..mod_000 in reverse, with duplicate lines and .WLM suffix. */
+        uint8_t ord[16384];
+        uint32_t pos = 0u;
+        const char *hdr = "# priority list\r\n";
+        memcpy(ord + pos, hdr, strlen(hdr));
+        pos += (uint32_t)strlen(hdr);
+        for (uint32_t k = 0u; k < RANKED; ++k) {
+            uint32_t idn = RANKED - 1u - k;
+            int w = snprintf((char *)ord + pos, sizeof(ord) - pos,
+                             (k % 3u == 0u) ? "  MOD_%03u.WLM  \r\n" : "mod_%03u\n", idn);
+            if (w <= 0 || pos + (uint32_t)w >= sizeof(ord)) return 32;
+            pos += (uint32_t)w;
+        }
+        /* Append duplicate of mod_399 at the end -> MUST keep first-seen rank 1 (index 0)! */
+        int dw = snprintf((char *)ord + pos, sizeof(ord) - pos, "mod_399\nnonexistent_mod\n");
+        if (dw <= 0 || pos + (uint32_t)dw >= sizeof(ord)) return 33;
+        pos += (uint32_t)dw;
+
+        clock_t t0 = clock();
+        fx_modules_apply_load_order(&inv, ord, pos);
+        clock_t t1 = clock();
+        double ms = (double)(t1 - t0) * 1000.0 / (double)CLOCKS_PER_SEC;
+        if (ms > 100.0) {
+            fprintf(stderr, "R16-03 PERF REPRO: 512-module sort took %.1f ms (> 100 ms)\n", ms);
+            fx_modules_destroy(&inv);
+            return 34;
+        }
+        /* First 400 must be mod_399..mod_000; remaining 112 must be alphabetical mod_400..mod_511. */
+        for (uint32_t i = 0u; i < RANKED; ++i) {
+            char exp[32];
+            snprintf(exp, sizeof(exp), "mod_%03u", RANKED - 1u - i);
+            if (strcmp(inv.entries[i].id, exp) != 0) return 35;
+            uint32_t found_slot = UINT32_MAX;
+            if (fx_module_index_find(&inv.index, exp, &found_slot) != FX_OK || found_slot != i) return 36;
+        }
+        for (uint32_t i = RANKED; i < N; ++i) {
+            char exp[32];
+            snprintf(exp, sizeof(exp), "mod_%03u", i);
+            if (strcmp(inv.entries[i].id, exp) != 0) return 37;
+            uint32_t found_slot = UINT32_MAX;
+            if (fx_module_index_find(&inv.index, exp, &found_slot) != FX_OK || found_slot != i) return 38;
+        }
+        fx_modules_destroy(&inv);
+    }
+
+    puts("WAVE3A_LOADORD_OK");
+    return 0;
+}
+'''
+        out = _run_host_c(self, ['src/services.c', 'src/module.c', 'src/sha256.c', 'src/memory.c'], code)
+        self.assertIn('WAVE3A_LOADORD_OK', out)
+
 
 if __name__ == '__main__':
     unittest.main()

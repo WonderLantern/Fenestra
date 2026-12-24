@@ -125,28 +125,122 @@ static uint32_t loadord_rank(const char id[FX_MODULE_ID_BYTES],const uint8_t *da
     }
     return UINT32_MAX;
 }
-static int id_less(const char a[FX_MODULE_ID_BYTES],const char b[FX_MODULE_ID_BYTES]) {
+static int id_cmp(const char a[FX_MODULE_ID_BYTES],const char b[FX_MODULE_ID_BYTES]) {
     for(uint32_t i=0u;i<FX_MODULE_ID_BYTES;++i) {
         uint8_t ca=(uint8_t)a[i],cb=(uint8_t)b[i];
-        if(ca!=cb)return ca<cb;
+        if(ca!=cb)return ca<cb?-1:1;
         if(!ca)return 0;
     }
     return 0;
 }
+static void sift_down_id(FxDiscoveredModule *entries,uint32_t root,uint32_t end) {
+    for(;;) {
+        if(end<=1u || root>(end-2u)/2u)break;
+        uint32_t child=root*2u+1u;
+        if(child+1u<end && id_cmp(entries[child].id,entries[child+1u].id)<0)++child;
+        if(id_cmp(entries[root].id,entries[child].id)>=0)break;
+        FxDiscoveredModule tmp=entries[root];entries[root]=entries[child];entries[child]=tmp;
+        root=child;
+    }
+}
+static int ranked_less(const FxDiscoveredModule *entries,const uint32_t *ranks,uint32_t a,uint32_t b) {
+    if(ranks[a]!=ranks[b])return ranks[a]<ranks[b];
+    return id_cmp(entries[a].id,entries[b].id)<0;
+}
+static void sift_down_ranked(FxDiscoveredModule *entries,uint32_t *ranks,uint32_t root,uint32_t end) {
+    for(;;) {
+        if(end<=1u || root>(end-2u)/2u)break;
+        uint32_t child=root*2u+1u;
+        if(child+1u<end && ranked_less(entries,ranks,child,child+1u))++child;
+        if(!ranked_less(entries,ranks,root,child))break;
+        FxDiscoveredModule tmp=entries[root];entries[root]=entries[child];entries[child]=tmp;
+        uint32_t rtmp=ranks[root];ranks[root]=ranks[child];ranks[child]=rtmp;
+        root=child;
+    }
+}
+static uint32_t bsearch_id(const FxDiscoveredModule *entries,uint32_t count,const char tok[FX_MODULE_ID_BYTES]) {
+    uint32_t lo=0u,hi=count;
+    while(lo<hi) {
+        uint32_t mid=lo+(hi-lo)/2u;
+        int cmp=id_cmp(entries[mid].id,tok);
+        if(cmp==0)return mid;
+        if(cmp<0)lo=mid+1u;
+        else hi=mid;
+    }
+    return UINT32_MAX;
+}
 void fx_modules_apply_load_order(FxModuleInventory *inv,const uint8_t *loadord_data,uint32_t loadord_bytes) {
     if(!inv || !inv->entries || inv->count<2u)return;
-    for(uint32_t i=1u;i<inv->count;++i) {
-        FxDiscoveredModule key=inv->entries[i];
-        uint32_t key_rank=loadord_rank(key.id,loadord_data,loadord_bytes);
-        uint32_t j=i;
-        while(j>0u) {
-            uint32_t prev_rank=loadord_rank(inv->entries[j-1u].id,loadord_data,loadord_bytes);
-            if(prev_rank<key_rank)break;
-            if(prev_rank==key_rank && !id_less(key.id,inv->entries[j-1u].id))break;
-            inv->entries[j]=inv->entries[j-1u];
-            --j;
+    uint32_t n=inv->count;
+    /* Step 1: O(n log n) in-place heapsort by module id for binary search and
+     * deterministic alphabetical ordering when LOADORD.TXT is absent or empty. */
+    for(uint32_t i=n/2u;i>0u;--i)sift_down_id(inv->entries,i-1u,n);
+    for(uint32_t end=n-1u;end>0u;--end) {
+        FxDiscoveredModule tmp=inv->entries[0];
+        inv->entries[0]=inv->entries[end];
+        inv->entries[end]=tmp;
+        sift_down_id(inv->entries,0u,end);
+    }
+    if(loadord_data && loadord_bytes) {
+        /* Reuse index.buckets (2*capacity uint32_t, rebuilt by rehash below) as
+         * zero-allocation rank scratch; fall back to a small stack buffer when
+         * callers invoke fx_modules_apply_load_order() on a standalone array. */
+        uint32_t stack_ranks[1024];
+        uint32_t *ranks=NULL;
+        if(inv->index.buckets && inv->index.capacity>=n)ranks=inv->index.buckets;
+        else if(n<=1024u)ranks=stack_ranks;
+        if(ranks) {
+            for(uint32_t i=0u;i<n;++i)ranks[i]=UINT32_MAX;
+            uint32_t pos=0u,ordinal=0u;
+            while(pos<loadord_bytes) {
+                uint32_t start=pos;
+                while(pos<loadord_bytes && loadord_data[pos]!='\n' && loadord_data[pos]!='\r')++pos;
+                uint32_t end=pos;
+                while(pos<loadord_bytes && (loadord_data[pos]=='\n' || loadord_data[pos]=='\r'))++pos;
+                while(start<end && (loadord_data[start]==' ' || loadord_data[start]=='\t'))++start;
+                while(end>start && (loadord_data[end-1u]==' ' || loadord_data[end-1u]=='\t'))--end;
+                if(start==end || loadord_data[start]=='#')continue;
+                /* Optional trailing .wlm suffix is stripped for convenience. */
+                if(end-start>4u && (loadord_data[end-4u]=='.') &&
+                   (loadord_data[end-3u]=='w' || loadord_data[end-3u]=='W') &&
+                   (loadord_data[end-2u]=='l' || loadord_data[end-2u]=='L') &&
+                   (loadord_data[end-1u]=='m' || loadord_data[end-1u]=='M'))
+                    end-=4u;
+                uint32_t len=end-start;
+                if(!len || len>=FX_MODULE_ID_BYTES)continue;
+                char tok[FX_MODULE_ID_BYTES]={0};
+                for(uint32_t i=0u;i<len;++i) {
+                    uint8_t c=loadord_data[start+i];
+                    tok[i]=(char)(c>='A' && c<='Z'?c+32u:c);
+                }
+                if(!fx_service_name(tok,FX_MODULE_ID_BYTES,0))continue;
+                ++ordinal;
+                uint32_t idx=bsearch_id(inv->entries,n,tok);
+                if(idx!=UINT32_MAX && ranks[idx]==UINT32_MAX)ranks[idx]=ordinal;
+            }
+            for(uint32_t i=n/2u;i>0u;--i)sift_down_ranked(inv->entries,ranks,i-1u,n);
+            for(uint32_t end=n-1u;end>0u;--end) {
+                FxDiscoveredModule tmp=inv->entries[0];
+                inv->entries[0]=inv->entries[end];
+                inv->entries[end]=tmp;
+                uint32_t rtmp=ranks[0];ranks[0]=ranks[end];ranks[end]=rtmp;
+                sift_down_ranked(inv->entries,ranks,0u,end);
+            }
+        } else {
+            for(uint32_t i=1u;i<n;++i) {
+                FxDiscoveredModule key=inv->entries[i];
+                uint32_t key_rank=loadord_rank(key.id,loadord_data,loadord_bytes);
+                uint32_t j=i;
+                while(j>0u) {
+                    uint32_t prev_rank=loadord_rank(inv->entries[j-1u].id,loadord_data,loadord_bytes);
+                    if(prev_rank<key_rank)break;
+                    if(prev_rank==key_rank && id_cmp(key.id,inv->entries[j-1u].id)>=0)break;
+                    inv->entries[j]=inv->entries[j-1u];
+                    --j;
+                }
+                inv->entries[j]=key;
+            }
         }
-        inv->entries[j]=key;
     }
     fx_module_index_rehash(&inv->index);
 }
@@ -187,10 +281,12 @@ FxResult fx_modules_discover_accounted_ex(const FxModuleDirectory *io,const uint
         if(result!=FX_OK)break;
         if(item.attributes&0x18u || !item.name[0] || (item.name[0]=='.' && item.name[1]=='_'))continue;
         uint32_t n=0;while(n<FX_MODULE_FILE_BYTES && item.name[n])++n;
-        if(n==11u && !loadord_file[0]) {
+        if(n==11u) {
             char lowered[12]={0};
             for(uint32_t ci=0u;ci<11u;++ci)lowered[ci]=(char)(item.name[ci]>='A' && item.name[ci]<='Z'?item.name[ci]+32:item.name[ci]);
-            if(memcmp(lowered,"loadord.txt",11u)==0 && item.bytes>0u && item.bytes<=16384u) {
+            if(memcmp(lowered,"loadord.txt",11u)==0) {
+                if(loadord_file[0]){result=FX_INTEGRITY;break;}
+                if(item.bytes>16384u){result=FX_BOUNDS;break;}
                 memcpy(loadord_file,item.name,11u);
                 loadord_size=(uint32_t)item.bytes;
                 continue;
@@ -269,14 +365,30 @@ FxResult fx_modules_discover_accounted_ex(const FxModuleDirectory *io,const uint
             found.count=kept;
             found.entries=records;
             uint32_t ord_bytes=0u;
+            uint8_t *ord_alloc=NULL;
             const uint8_t *ord_ptr=NULL;
-            if(kept>1u && loadord_file[0] && loadord_size<=capacity) {
+            if(kept>1u && loadord_file[0] && loadord_size>0u) {
+                uint8_t *ord_buf=scratch;
+                if(loadord_size>capacity) {
+                    if(!memory.allocate || !memory.release){fx_modules_destroy(&found);return FX_BOUNDS;}
+                    ord_alloc=memory.allocate(memory.context,loadord_size);
+                    if(!ord_alloc){fx_modules_destroy(&found);return FX_BUDGET;}
+                    fx_allocation_observe(packages,loadord_size,FX_ALLOC_REQUESTED);
+                    ord_buf=ord_alloc;
+                }
                 uint32_t actual=0u;
-                FxResult lr=io->read(io->context,loadord_file,scratch,loadord_size,&actual);
-                if(lr==FX_OK && actual>0u && actual<=loadord_size){ord_ptr=scratch;ord_bytes=actual;}
+                FxResult lr=io->read(io->context,loadord_file,ord_buf,loadord_size,&actual);
+                if(lr!=FX_OK || actual!=loadord_size) {
+                    if(ord_alloc){memory.release(memory.context,ord_alloc);fx_allocation_observe(packages,loadord_size,FX_ALLOC_FREE_PENDING);}
+                    fx_modules_destroy(&found);
+                    return lr!=FX_OK?lr:FX_INTEGRITY;
+                }
+                ord_ptr=ord_buf;
+                ord_bytes=actual;
             }
             if(kept>1u)fx_modules_apply_load_order(&found,ord_ptr,ord_bytes);
             else fx_module_index_rehash(&found.index);
+            if(ord_alloc){memory.release(memory.context,ord_alloc);fx_allocation_observe(packages,loadord_size,FX_ALLOC_FREE_PENDING);}
         }
     }
     *out=found;return FX_OK;
