@@ -1,0 +1,422 @@
+{
+  "schema_version": 1,
+  "complexity_limits": {
+    "core_sloc": 600,
+    "port_sloc": 500,
+    "linux_sloc": 500,
+    "max_fn_lines": 100,
+    "max_fn_cc": 40,
+    "max_ifdefs": 15,
+    "max_fan_out": 20,
+    "port_overlap_pct": 10.0,
+    "make_port_source_target_lines": 80
+  },
+  "layer2_pure_files": [
+    "src/audio.c",
+    "src/binding_store.c",
+    "src/capacity.c",
+    "src/capture_profile.c",
+    "src/card.c",
+    "src/card_payload.c",
+    "src/card_safe_format.c",
+    "src/debug.c",
+    "src/file_card.c",
+    "src/frame_broker.c",
+    "src/hud.c",
+    "src/machine.c",
+    "src/memory.c",
+    "src/module.c",
+    "src/module_bus.c",
+    "src/module_load_buffer.c",
+    "src/module_manager.c",
+    "src/nor.c",
+    "src/nor_cpu.c",
+    "src/nvm_guard.c",
+    "src/observation.c",
+    "src/overlay.c",
+    "src/overlay_bulk.c",
+    "src/overlay_file.c",
+    "src/overlay_ranges.c",
+    "src/overlay_service.c",
+    "src/ptp.c",
+    "src/ptp_device_info.c",
+    "src/records.c",
+    "src/runtime.c",
+    "src/scene.c",
+    "src/services.c",
+    "src/settings.c",
+    "src/sha256.c",
+    "src/slot_pool.c",
+    "src/startup.c",
+    "src/startup_files.c",
+    "src/startup_service.c",
+    "src/stream.c",
+    "src/tasks.c",
+    "src/text.c",
+    "src/text_fit.c",
+    "src/text_page.c",
+    "src/transfers.c",
+    "src/ui_document.c",
+    "src/video_configuration.c",
+    "src/worker_wait.c"
+  ],
+  "allowed_core_loader_includes": [
+    "src/core_port.c -> src/card_boot_native.h"
+  ],
+  "grandfathered_camera_headers": [
+    "include/fenestra_c110_capture.h",
+    "include/fenestra_c110_capture_hooks.h",
+    "include/fenestra_c110_capture_menu.h",
+    "include/fenestra_c110_capture_quick.h",
+    "include/fenestra_c110_demo.h",
+    "include/fenestra_c110_display.h",
+    "include/fenestra_c110_observation.h",
+    "include/fenestra_c110_rtos.h",
+    "include/fenestra_c110_scene.h",
+    "include/fenestra_c110_services.h",
+    "include/fenestra_c110_startup.h",
+    "include/fenestra_c110_usb.h"
+  ],
+  "frozen_loader_c_sha256": {
+    "src/card_boot_entry.c": "9922b7edfd3ed5d71cbe65c79c3b5e0e93396c6cad1e87d0ba1f7cbb1a5ebdb4",
+    "src/card_boot_native.c": "2a3de326ff08bcc02f1f13884390a129f89966061029efae890e39854410c893",
+    "src/card_payload.c": "2885cff7e348045b979dcc2a4225edd7c247fb796d753ace8a1edb4afc0cf9d4",
+    "src/memory.c": "2c515934a9858b4b3fd229918427bc10e78f0efea771be445c809550e9b07005"
+  },
+  "frozen_loader_closure_headers": [
+    "include/fenestra.h",
+    "include/fenestra_accounting.h",
+    "include/fenestra_allocation_observer.h",
+    "include/fenestra_api.h",
+    "include/fenestra_binding_store.h",
+    "include/fenestra_capacity.h",
+    "include/fenestra_card_payload.h",
+    "include/fenestra_file_observer.h",
+    "include/fenestra_memory.h",
+    "include/fenestra_mmu_context.h",
+    "include/fenestra_module.h",
+    "include/fenestra_module_index.h",
+    "include/fenestra_native_call.h",
+    "include/fenestra_platform.h",
+    "include/fenestra_services.h",
+    "include/fenestra_text.h",
+    "include/fenestra_translation.h",
+    "include/fenestra_version.h",
+    "src/card_boot_native.h",
+    "src/native_translation_impl.h"
+  ],
+  "frozen_loader_closure_sha256": {
+    "include/fenestra.h": "f0fe9cc4d3784313e21dfc4224b226aa7bf8736d2104c8bff3663dca2563e22c",
+    "include/fenestra_accounting.h": "58c0fa88f5a44af8b1095acfeae229cfde11cdf70ef94034d6a8cba491a04669",
+    "include/fenestra_allocation_observer.h": "f2c29b5ecf654820e3495bbfefdc54ad86c5e18b59be5e76432cb23fb95b0812",
+    "include/fenestra_api.h": "1f596e167cd446ecec20e4571814db7806e9448d60d07a647e72ae615c1fc0a7",
+    "include/fenestra_binding_store.h": "3e3c6671cb890ac89eded6b34dfb5df402cfbbab5436f817839844f96eb28667",
+    "include/fenestra_capacity.h": "7e1dd1e090ebf5c00961293ff3b24486e0e7d0bc2ba870311687d4261b992fe1",
+    "include/fenestra_card_payload.h": "355d1d41fd256e40717443d263135ab9bc88f81c518306a24fc4c6f6fc7e4bc6",
+    "include/fenestra_file_observer.h": "656c048148258806254e0b89149e6e62d90047c89ebce23234d3533898110ba4",
+    "include/fenestra_memory.h": "88d25accb11aa9830da59fb55d2a5e9e2052aee570bdb445ee213d61dcb23910",
+    "include/fenestra_mmu_context.h": "25e31442353418fa5a37317682455b0620c5e9be0f6cf54c2f9d4b8aaedfe4fe",
+    "include/fenestra_module.h": "a2064aaee666b86b5a4262705346fea233d22926c76e9b616039b7f4123de6c8",
+    "include/fenestra_module_index.h": "2e6ce6a88aa7f757176b5f462c356baed9dfbeb02bedcefbc18c4bf57e980c5e",
+    "include/fenestra_native_call.h": "fba42eb1f9c34fda891bb99e934afc5264ddc1682c5ca2dca750697fc48fa4ef",
+    "include/fenestra_platform.h": "9dbf8ebabd32a40bba5236afe730d161c56da1a88514a910c8e3371ca05cfa87",
+    "include/fenestra_services.h": "4d41b8841495411ffcd28bf85e01ef21f1e30b73429803514d0f8b6df05a561c",
+    "include/fenestra_text.h": "16276c64d7d813025cdc9dbe6c1d100a085aa58426c4778e72daa7f865550151",
+    "include/fenestra_translation.h": "2e185da44eabfb118f3e9c367f4ab9b517d8b328a328fea6aaa59679d31a0bd4",
+    "include/fenestra_version.h": "bf89a593980e896b0022d484c946d9e74e9d8f156e977ac492ec1579c65fe6ef",
+    "src/card_boot_native.h": "8bc427dfb6a8cf487e311272f11e1aa69966735998f36438a2312ee31e7f1387",
+    "src/native_translation_impl.h": "ff8e2c3cfd1cdf5ec77de495731ebc986d17ad9c8b653ff3ca9737bbc9ed3346"
+  },
+  "grandfathered_c_inc_merges": [
+    "src/native_resources.c -> src/native_events.inc",
+    "src/native_resources.c -> src/native_files.inc",
+    "src/native_resources.c -> src/native_irq.inc",
+    "src/native_resources.c -> src/native_mapping.inc",
+    "src/platform.c -> src/ui_controls.inc"
+  ],
+  "grandfathered_complexity": {
+    "linux/fenestra_agent.c": {
+      "max_fn_lines": 128,
+      "max_fn_cc": 123
+    },
+    "linux/fenestra_file_overlay.c": {
+      "max_fn_lines": 163,
+      "max_fn_cc": 84
+    },
+    "src/audio.c": {
+      "max_fn_lines": 166,
+      "max_fn_cc": 82
+    },
+    "src/capacity.c": {
+      "max_fn_cc": 44
+    },
+    "src/capture_profile.c": {
+      "max_fn_cc": 53
+    },
+    "src/card_boot_native.c": {
+      "ifdefs": 16
+    },
+    "src/card_port_install.c": {
+      "max_fn_lines": 236,
+      "max_fn_cc": 71
+    },
+    "src/card_safe_format.c": {
+      "max_fn_lines": 158,
+      "max_fn_cc": 81
+    },
+    "src/core_port.c": {
+      "fan_out": 57,
+      "max_fn_cc": 51
+    },
+    "src/extensions.c": {
+      "sloc": 837,
+      "max_fn_lines": 109,
+      "max_fn_cc": 50
+    },
+    "src/frame_broker.c": {
+      "max_fn_lines": 147
+    },
+    "src/hooks.c": {
+      "max_fn_lines": 127,
+      "max_fn_cc": 83
+    },
+    "src/hud.c": {
+      "sloc": 612,
+      "max_fn_lines": 130,
+      "max_fn_cc": 84
+    },
+    "src/machine.c": {
+      "max_fn_cc": 42
+    },
+    "src/module.c": {
+      "max_fn_lines": 167,
+      "max_fn_cc": 96
+    },
+    "src/module_bus.c": {
+      "max_fn_lines": 110,
+      "max_fn_cc": 74
+    },
+    "src/module_manager.c": {
+      "max_fn_cc": 47
+    },
+    "src/native_display.c": {
+      "sloc": 962,
+      "max_fn_lines": 115,
+      "max_fn_cc": 48
+    },
+    "src/native_hook_pages.c": {
+      "max_fn_lines": 130,
+      "max_fn_cc": 75
+    },
+    "src/native_linux.c": {
+      "max_fn_lines": 203,
+      "max_fn_cc": 103
+    },
+    "src/native_mmu_engine.c": {
+      "max_fn_lines": 108
+    },
+    "src/native_resources.c": {
+      "max_fn_cc": 81
+    },
+    "src/native_rtos.c": {
+      "max_fn_lines": 131,
+      "max_fn_cc": 69
+    },
+    "src/native_rtos_monitor.c": {
+      "max_fn_cc": 45
+    },
+    "src/native_scene.c": {
+      "max_fn_lines": 127,
+      "max_fn_cc": 85
+    },
+    "src/native_ui.c": {
+      "sloc": 841,
+      "max_fn_lines": 132,
+      "max_fn_cc": 81
+    },
+    "src/nor_cpu.c": {
+      "max_fn_cc": 46
+    },
+    "src/nor_redirect.c": {
+      "sloc": 2376,
+      "max_fn_lines": 386,
+      "max_fn_cc": 187
+    },
+    "src/nvm_virtual.c": {
+      "sloc": 634,
+      "max_fn_lines": 118,
+      "max_fn_cc": 52
+    },
+    "src/observation.c": {
+      "max_fn_cc": 77
+    },
+    "src/overlay_file.c": {
+      "max_fn_cc": 57
+    },
+    "src/overlay_service.c": {
+      "max_fn_cc": 42
+    },
+    "src/platform.c": {
+      "sloc": 1489,
+      "max_fn_lines": 158,
+      "max_fn_cc": 95
+    },
+    "src/platform/z63_c201/menu.c": {
+      "sloc": 1759,
+      "ifdefs": 23,
+      "fan_out": 41,
+      "max_fn_lines": 154,
+      "max_fn_cc": 62
+    },
+    "src/platform/z63_c201/module_worker.c": {
+      "max_fn_lines": 167,
+      "max_fn_cc": 86
+    },
+    "src/platform/z9_c532/menu.c": {
+      "sloc": 1751,
+      "ifdefs": 23,
+      "fan_out": 41,
+      "max_fn_lines": 154,
+      "max_fn_cc": 62
+    },
+    "src/platform/z9_c532/module_worker.c": {
+      "max_fn_lines": 167,
+      "max_fn_cc": 86
+    },
+    "src/platform/zr_c110/capture_menu.c": {
+      "max_fn_lines": 132,
+      "max_fn_cc": 82
+    },
+    "src/platform/zr_c110/demo_worker.c": {
+      "sloc": 1583,
+      "ifdefs": 52,
+      "fan_out": 33,
+      "max_fn_lines": 397,
+      "max_fn_cc": 216
+    },
+    "src/platform/zr_c110/event_trace.c": {
+      "max_fn_cc": 69
+    },
+    "src/platform/zr_c110/event_trace_native.c": {
+      "max_fn_lines": 163,
+      "max_fn_cc": 119
+    },
+    "src/platform/zr_c110/frame_debug.c": {
+      "max_fn_cc": 43
+    },
+    "src/platform/zr_c110/menu.c": {
+      "sloc": 1663,
+      "ifdefs": 91,
+      "fan_out": 39,
+      "max_fn_lines": 228,
+      "max_fn_cc": 103
+    },
+    "src/platform/zr_c110/sensor_trace.c": {
+      "max_fn_cc": 63
+    },
+    "src/platform/zr_c110/services.c": {
+      "ifdefs": 16,
+      "max_fn_lines": 113,
+      "max_fn_cc": 52
+    },
+    "src/platform/zr_c110/startup.c": {
+      "max_fn_lines": 127,
+      "max_fn_cc": 72
+    },
+    "src/resident.c": {
+      "max_fn_lines": 133,
+      "max_fn_cc": 66
+    },
+    "src/resident_native.c": {
+      "max_fn_lines": 149,
+      "max_fn_cc": 68
+    },
+    "src/scene.c": {
+      "max_fn_cc": 72
+    },
+    "src/services.c": {
+      "max_fn_lines": 118,
+      "max_fn_cc": 75
+    },
+    "src/startup_service.c": {
+      "max_fn_cc": 44
+    },
+    "src/tasks.c": {
+      "max_fn_cc": 45
+    },
+    "src/text_page.c": {
+      "max_fn_cc": 48
+    },
+    "src/ui_document.c": {
+      "max_fn_cc": 90
+    }
+  },
+  "grandfathered_port_overlaps": {
+    "z63_c201__z9_c532": 91.62,
+    "z63_c201__zr_c110": 15.71,
+    "z9_c532__zr_c110": 15.66
+  },
+  "grandfathered_target_dict_files": [
+    "emulation/c110_menu_image.py",
+    "emulation/native_font_sites.py",
+    "emulation/native_ui_dispatch_sites.py",
+    "host/build_c110_menu.py",
+    "host/build_z9_core.py",
+    "host/displaced.py",
+    "host/inspect_c110_display_abi.py",
+    "host/inspect_c110_file_abi.py",
+    "host/inspect_card_format.py",
+    "host/inspect_nor_access.py",
+    "host/inspect_nor_cpu.py",
+    "host/inspect_nor_resource.py",
+    "host/inspect_nvm_guard.py",
+    "host/platform_profiles.py",
+    "host/verify_architecture_boundaries.py"
+  ],
+  "grandfathered_core_source_list_files": [
+    "host/build_c110_menu.py",
+    "host/build_card_fenestra.py",
+    "host/build_z63_core.py",
+    "host/build_z9_core.py",
+    "host/platform_profiles.py",
+    "host/verify_architecture_boundaries.py"
+  ],
+  "core_abi_lock": {
+    "abi": 2,
+    "import_count": 14,
+    "descriptor_word_count": 145,
+    "descriptor_tokens_sha256": "829410e67cfc1b43ebdd4da8aa7b237d75bcf0dbc6288c048ee6ed73801ceb4e"
+  },
+  "enforce_fxi_filter": false,
+  "grandfathered_port_raw_addrs": {
+    "src/platform/z63_c201/menu.c": 62,
+    "src/platform/z63_c201/module_session.c": 2,
+    "src/platform/z63_c201/ptp.c": 7,
+    "src/platform/z63_c201/rtos.c": 16,
+    "src/platform/z63_c201/usb_debug.c": 9,
+    "src/platform/z9_c532/menu.c": 62,
+    "src/platform/z9_c532/module_session.c": 2,
+    "src/platform/z9_c532/ptp.c": 7,
+    "src/platform/z9_c532/rtos.c": 16,
+    "src/platform/z9_c532/usb_debug.c": 11,
+    "src/platform/zr_c110/capture_hooks.c": 7,
+    "src/platform/zr_c110/capture_menu.c": 20,
+    "src/platform/zr_c110/capture_quick.c": 22,
+    "src/platform/zr_c110/demo_worker.c": 1,
+    "src/platform/zr_c110/event_trace_native.c": 26,
+    "src/platform/zr_c110/frame_debug.c": 1,
+    "src/platform/zr_c110/observation.c": 1,
+    "src/platform/zr_c110/sensor_trace.c": 1,
+    "src/platform/zr_c110/sensor_trace_native.c": 1
+  },
+  "make_port_source_max_lines": 441,
+  "grandfathered_host_codegen_funcs": {
+    "host/build_card_fenestra.py::build_core": 64,
+    "host/build_card_fenestra.py::build_port_iat_source": 35,
+    "host/build_card_fenestra.py::make_port_source": 441,
+    "host/build_card_fenestra.py::original_flow_pie": 32,
+    "host/c110_capture_trampolines.py::emit": 49,
+    "host/c110_event_sites.py::emit": 63,
+    "host/platform_profiles.py::generate": 215
+  }
+}

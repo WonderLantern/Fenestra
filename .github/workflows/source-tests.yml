@@ -17,6 +17,8 @@ jobs:
       - name: Verify source inventory
         if: runner.os == 'Linux'
         run: python -B verify_source.py
+      - name: Verify architecture boundaries (Tier 0)
+        run: python -B host/verify_architecture_boundaries.py --baseline host/architecture_baseline.json
       - name: Install Linux cross/LLVM/sanitizer toolchains
         if: runner.os == 'Linux'
         run: |
@@ -28,6 +30,9 @@ jobs:
           test -f "$TSAN_LIB"
           clang --version
           ld.lld --version
+      - name: Verify Frozen Card Loader invariants (Tier 0)
+        if: runner.os == 'Linux'
+        run: python -B host/verify_frozen_loader.py --baseline host/architecture_baseline.json --work-dir build/loader-verify
       - name: Run test suite
         env:
           FENESTRA_REQUIRE_SANITIZERS: ${{ runner.os == 'Linux' && '1' || '0' }}
