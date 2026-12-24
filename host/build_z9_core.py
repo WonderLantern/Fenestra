@@ -62,10 +62,14 @@ def build(firmware,output,*,target=None,card_port_inputs=False,overwrite=False,t
         'src/platform/common/port_address_space.c','src/platform/common/port_exec_context.c','src/platform/common/port_task.c',
         'src/platform/common/port_card.c','src/platform/common/port_module_stage.c','src/platform/common/port_services.c',
         'src/platform/common/port_module_session.c','src/platform/common/port_module_worker.c',
+        'src/platform/common/port_state.c','src/platform/common/port_ptp_shell.c',
+        'src/platform/common/port_loader.c','src/platform/common/port_lifecycle.c',
+        'src/platform/common/port_about_ui.c','src/platform/common/port_module_ui.c',
+        'src/platform/common/port_menu_ui.c',
         *('src/platform/z9_c532/'+s for s in (
-        'display_profile.c','menu.c',
+        'display_profile.c','hal_profile.c',
         'startup_trampoline.S','ui_dispatch_profile.c',
-        'startup_files.c','ptp.c','ptp_trampoline.S','rtos.c','rtos_printf.S','usb_debug.c'))]
+        'ptp_trampoline.S','rtos.c','rtos_printf.S'))]
     identity_inputs=sorted(set([canon(p) for p in displaced_inputs]+generated_headers+['host/displaced.py']+names+['host/build_z9_core.py','host/core_sources.py','host/platform_profiles.py',
         'host/compiler_dependencies.py','host/inspect_nor_layout.py','host/inspect_nor_access.py','host/inspect_nor_resource.py','host/inspect_nor_cpu.py','src/native_rtos_printf.inc','src/native_translation_impl.h','emulation/z9_core.ld','emulation/native_ui_dispatch_sites.py','emulation/native_font_sites.py']+
         [p.relative_to(ROOT).as_posix() for p in (ROOT/'include').rglob('*.h')]+
