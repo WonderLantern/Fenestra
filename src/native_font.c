@@ -62,8 +62,9 @@ void fx_native_font_enter(FxNativeFont *s, const FxNativeFontProfile *p,
     if (!want_fallback) {
         if (level < 64u) s->active_mask &= ~(UINT64_C(1) << level);
         if (s->saved_valid && s->active) {
-            s->error = ((uint32_t (*)(uintptr_t, uintptr_t, uint32_t))p->select_font)(s->engine, s->saved, 3u);
-            s->active = 0u;
+            uint32_t rc = ((uint32_t (*)(uintptr_t, uintptr_t, uint32_t))p->select_font)(s->engine, s->saved, 3u);
+            s->error = rc;
+            if (rc == 0u) s->active = 0u;
         }
         return;
     }
@@ -106,10 +107,16 @@ void fx_native_font_leave(FxNativeFont *s, const FxNativeFontProfile *p) {
         if (s->depth < 64u) s->active_mask &= ~(UINT64_C(1) << s->depth);
         if (s->depth == 0u) {
             if (s->saved_valid) {
-                if (s->active)
-                    s->error = ((uint32_t (*)(uintptr_t, uintptr_t, uint32_t))p->select_font)(s->engine, s->saved, 3u);
-                s->active = 0u;
-                s->saved_valid = 0u;
+                if (s->active) {
+                    uint32_t rc = ((uint32_t (*)(uintptr_t, uintptr_t, uint32_t))p->select_font)(s->engine, s->saved, 3u);
+                    s->error = rc;
+                    if (rc == 0u) {
+                        s->active = 0u;
+                        s->saved_valid = 0u;
+                    }
+                } else {
+                    s->saved_valid = 0u;
+                }
             }
         } else if (s->saved_valid) {
             uint32_t parent_want = (s->depth <= 64u) ? (uint32_t)((s->active_mask >> (s->depth - 1u)) & 1u) : 0u;
@@ -118,8 +125,9 @@ void fx_native_font_leave(FxNativeFont *s, const FxNativeFontProfile *p) {
                 s->error = result;
                 s->active = result == 0u;
             } else if (!parent_want && s->active) {
-                s->error = ((uint32_t (*)(uintptr_t, uintptr_t, uint32_t))p->select_font)(s->engine, s->saved, 3u);
-                s->active = 0u;
+                uint32_t rc = ((uint32_t (*)(uintptr_t, uintptr_t, uint32_t))p->select_font)(s->engine, s->saved, 3u);
+                s->error = rc;
+                if (rc == 0u) s->active = 0u;
             }
         }
     }
@@ -142,7 +150,8 @@ uint32_t fx_native_font_line_metrics(FxNativeFont *s, const FxNativeFontProfile 
     uint32_t (*set)(uintptr_t,uint32_t,const int32_t *)=(void *)p->set_layout;
     if(set(layout,1u,expanded))return result;
     int32_t natural[2]={0,0};uint32_t retry=measure(engine,layout,natural);
-    (void)set(layout,1u,saved);
+    uint32_t restore_rc=set(layout,1u,saved);
+    if(restore_rc){s->error=restore_rc;return restore_rc;}
     if(!retry && natural[1]>saved[1]) {dimensions[0]=natural[0];dimensions[1]=natural[1];}
     return result;
 }

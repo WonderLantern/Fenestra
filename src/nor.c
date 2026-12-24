@@ -45,6 +45,8 @@ FxResult fx_nor_window_read(void *context,uint64_t offset,void *destination,
         FxResult result=window->access.words(window->access.context,g->mapped+(at&~UINT64_C(3)),
             g->physical+(at&~UINT64_C(3)),words,count);
         if(result!=FX_OK) {
+            /* Never swallow FX_CLOSE (uncertain NOR unlock) into partial FX_OK (R21-02). */
+            if(result==FX_CLOSE) { *actual=0u; return FX_CLOSE; }
             /* Preserve exact single-chunk partial contract: report error with actual=0 if first chunk failed. */
             if(*actual) return FX_OK;
             return result;

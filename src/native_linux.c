@@ -189,12 +189,13 @@ static uint32_t receive(uint32_t opcode,const uint8_t *payload) {
      * frees its packet. Claim before forwarding so an immediate allocator
      * reuse cannot retire the next generation's charge. No metadata allocation
      * or native wait takes place on the receiver path. */
-    if(s && (opcode&0xffffu)==fx_native_linux_profile.release_opcode) {
+    uint32_t op16=opcode&0xffffu;
+    if(s && op16==fx_native_linux_profile.release_opcode) {
         uint32_t offset=fx_ptp_get32(payload);
         if((offset || fx_native_linux_profile.release_zero_offset) && offset<=POOL_BYTES-64u)
             released=fx_transfers_claim(&s->transfers,(uintptr_t)(POOL+offset));
     }
-    if(s && opcode==1u && (atomic_load_explicit(&s->command_running,memory_order_acquire)&1u)) {
+    if(s && op16==1u && (atomic_load_explicit(&s->command_running,memory_order_acquire)&1u)) {
         uint32_t offset=fx_ptp_get32(payload);
         if(offset<=POOL_BYTES-96u && take(s)) {
             const uint8_t *text=(const uint8_t *)(uintptr_t)(POOL+offset);
@@ -207,7 +208,7 @@ static uint32_t receive(uint32_t opcode,const uint8_t *payload) {
             give(s);
         } else atomic_fetch_add_explicit(&s->dropped,1u,memory_order_relaxed);
     }
-    if(s && opcode==2u) {
+    if(s && op16==2u) {
         atomic_fetch_add_explicit(&s->command_completions,1u,memory_order_relaxed);
         atomic_fetch_and_explicit(&s->command_running,~1u,memory_order_release);
     }

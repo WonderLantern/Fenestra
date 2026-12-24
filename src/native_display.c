@@ -567,14 +567,26 @@ static void invalidate(void *object,uint32_t depth,uint32_t *budget) {
 /* Native pages share menu surfaces. The category icons belong to an ancestor
  * page, outside the current Fenestra page's object lists. C1.10's own redraw
  * walks the parent at+8 from oldest to newest (403e8828..403e8888). */
-static FxResult restore_pages(void *page) {
-    void *pages[8];uint32_t count=0u,budget=1024u;
-    while(page && count<8u && native_ram(page,96u)) {
+static FxResult restore_pages_ex(void *page,int clear_target) {
+    void *pages[64];uint32_t count=0u,budget=1024u;
+    while(page && count<64u && native_ram(page,96u)) {
         for(uint32_t i=0u;i<count;++i) if(pages[i]==page) return FX_INTEGRITY;
-        pages[count++]=page;
-        page=*(void **)((uint8_t *)page+8u);
+        pages[count++]=page;page=*(void **)((uint8_t *)page+8u);
     }
-    if(page) return FX_INTEGRITY; /* Reject a malformed/truncated parent chain. */
+    if(page) return FX_INTEGRITY; /* Reject cyclic, out-of-RAM, or >64-deep parent chain. */
+    if(clear_target && count) {
+        const FxNativePage *top=(const FxNativePage *)pages[0];
+        FN(gui_bind_target,void (*)(void *))((void *)top->surface);
+        uint32_t size=FN(gui_target_dimensions,uint32_t (*)(void *))((void *)top->surface);
+        uint32_t width=size&65535u,height=size>>16;
+        if(!width || !height || width>FX_SCENE_EXTENT || height>FX_SCENE_EXTENT)return FX_BOUNDS;
+        /* Nikon rows do not paint their spacing or the area vacated by a keyboard.
+         * Clear the native menu target, then restore stock chrome and widget trees.
+         * The original graphics service owns target selection, clipping and paint. */
+        const uint16_t rect[4]={0u,0u,(uint16_t)width,(uint16_t)height};
+        const struct {uint32_t type,reserved;uint64_t color;} brush={2u,0u,255u};
+        FN(native_constant_paint_rectangle,void (*)(const uint16_t *,const uint32_t *,const void *,void *))(rect,&size,&brush,0);
+    }
     while(count) {
         page=pages[--count];
         for(uint32_t offset=24u;offset<=32u;offset+=8u) {
@@ -584,10 +596,8 @@ static FxResult restore_pages(void *page) {
             if(!*(uintptr_t *)((uint8_t *)surface+0x48u) && !*(uintptr_t *)((uint8_t *)surface+0xb0u)) {
                 /* The stock menu root owns children without a draw callback.
                  * The general object dispatcher deliberately skips that root. */
-                if(fx_native_display_profile.gui_bind_target)
-                    FN(gui_bind_target,void (*)(void *))(surface);
-                if(fx_native_display_profile.gui_draw_body)
-                    (void)FN(gui_draw_body,uint32_t (*)(void *,void *))(surface,0);
+                if(fx_native_display_profile.gui_bind_target) FN(gui_bind_target,void (*)(void *))(surface);
+                if(fx_native_display_profile.gui_draw_body) (void)FN(gui_draw_body,uint32_t (*)(void *,void *))(surface,0);
             } else if(fx_native_display_profile.native_object_dispatch) {
                 (void)FN(native_object_dispatch,uint32_t (*)(void *,void *,void *))(surface,0,0);
             }
@@ -599,18 +609,7 @@ FxResult fx_native_menu_restore(const FxNativePage *page) {
     if(!page || !native_ram(page,sizeof(*page)))return FX_ARGUMENT;
     if(fx_native_page_modal(page))return fx_native_backdrop_restore(page);
     if(!native_ram((void *)page->surface,0x118u))return FX_STATE;
-    FN(gui_bind_target,void (*)(void *))((void *)page->surface);
-    uint32_t size=FN(gui_target_dimensions,uint32_t (*)(void *))((void *)page->surface);
-    uint32_t width=size&65535u,height=size>>16;
-    if(!width || !height || width>FX_SCENE_EXTENT || height>FX_SCENE_EXTENT)return FX_BOUNDS;
-    /* Nikon rows do not paint their spacing or the area vacated by a keyboard.
-     * Clear the native menu target, then restore stock chrome and widget trees.
-     * The original graphics service owns target selection, clipping and paint. */
-    const uint16_t rect[4]={0u,0u,(uint16_t)width,(uint16_t)height};
-    const struct {uint32_t type,reserved;uint64_t color;} brush={2u,0u,255u};
-    FN(native_constant_paint_rectangle,void (*)(const uint16_t *,const uint32_t *,const void *,void *))
-        (rect,&size,&brush,0);
-    return restore_pages((void *)(uintptr_t)page);
+    return restore_pages_ex((void *)(uintptr_t)page,1);
 }
 static void describe(FxNativeDisplay *d,void *object,uint32_t depth) {
     if(d->original_object_count>=FX_NATIVE_DISPLAY_MAX_OBJECTS || depth>8u || !native_ram(object,0xc0u)) return;
@@ -896,7 +895,7 @@ void fx_native_display_detach(FxNativeDisplay *d) {
         uint32_t obj_id=d->object_id?d->object_id:0x7fe0u;
         if(fx_native_display_profile.gui_object_remove)
             (void)FN(gui_object_remove,uint32_t (*)(void *,void *))(d->surface,d->object);
-        if(d->gate && fx_native_display_profile.native_menu_find_row_by_id &&
+        if(fx_native_display_profile.native_menu_find_row_by_id &&
            FN(native_menu_find_row_by_id,void *(*)(uint32_t,void *))(obj_id,d->surface)==d->object) {
             unlock();return; /* Keep attached/pinned/global_surface/cache intact until removal is observed. */
         }
@@ -929,7 +928,7 @@ void fx_native_display_detach(FxNativeDisplay *d) {
         }
         if(fx_native_display_profile.native_current_page) {
             void *page=FN(native_current_page,void *(*)(void))();
-            restore_pages(page);
+            restore_pages_ex(page,0);
         }
         ++d->restores;
     }
@@ -1003,7 +1002,7 @@ static FxResult reorder_global_locked(FxNativeDisplay *const *layers,uint32_t co
                 finalize_global_surface_locked(last_failed,r);
                 if(fx_native_display_profile.native_current_page) {
                     void *page=FN(native_current_page,void *(*)(void))();
-                    restore_pages(page);
+                    restore_pages_ex(page,0);
                 }
                 if(need_submit_out &&
                    fx_native_display_profile.native_menu_compositor_submit &&
