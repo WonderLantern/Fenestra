@@ -965,7 +965,7 @@ class WslSanitizerTests(unittest.TestCase):
 
     def test_h09_tsan_asan_and_mutants(self) -> None:
         base_txt = (ROOT / 'src/nor_redirect.c').read_text(encoding='utf-8')
-        srcs = [ROOT / 'src/nor_redirect.c', ROOT / 'src/nor.c',
+        srcs = [ROOT / 'src/nor_redirect.c', ROOT / 'src/nor_redirect_spans.c', ROOT / 'src/nor_redirect_dma.c', ROOT / 'src/nor.c',
                 ROOT / 'src/overlay_ranges.c', ROOT / 'src/sha256.c', ROOT / 'src/memory.c']
         old_enter = '    if (!enter(r)) return 0;\n    int unlinked = 0;'
         self.assertIn(old_enter, base_txt)

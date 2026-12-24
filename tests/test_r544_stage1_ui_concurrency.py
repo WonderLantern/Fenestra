@@ -2416,6 +2416,8 @@ class R544Stage1UiConcurrencyTests(unittest.TestCase):
                 [
                     *CORE_PLATFORM_SRCS,
                     'src/nor_redirect.c',
+                    'src/nor_redirect_spans.c',
+                    'src/nor_redirect_dma.c',
                     'src/nor.c',
                     'src/overlay_ranges.c',
                     'src/native_linux.c',

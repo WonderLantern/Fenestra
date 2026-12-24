@@ -19,7 +19,7 @@ class NorRedirectTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=ROOT / 'build', prefix='nor-redirect-') as tmp:
             output = Path(tmp) / 'fixture.exe'
             command = [compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
-                       '-I', 'include', 'src/nor_redirect.c', 'src/nor_cpu.c', 'src/nor.c', 'src/overlay_ranges.c',
+                       '-I', 'include', 'src/nor_redirect.c', 'src/nor_redirect_spans.c', 'src/nor_redirect_dma.c', 'src/nor_cpu.c', 'src/nor.c', 'src/overlay_ranges.c',
                        'src/sha256.c', 'src/memory.c', 'tests/nor_redirect_fixture.c', '-o', str(output)]
             built = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=60)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
@@ -129,7 +129,7 @@ class NorRedirectTests(unittest.TestCase):
                        '-I', 'include', 'src/platform.c', 'src/platform_bindings.c', 'src/platform_ui_events.c',
                        'src/platform_ui_snapshot.c', 'src/platform_ui_store.c', 'src/extensions.c', 'src/extensions_providers.c', 'src/extensions_streams.c', 'src/stream.c', 'src/audio.c',
                        'src/native_call.c', 'src/module.c', 'src/binding_store.c',
-                       'src/slot_pool.c', 'src/capacity.c', 'src/services.c', 'src/nor_redirect.c', 'src/nor_cpu.c',
+                       'src/slot_pool.c', 'src/capacity.c', 'src/services.c', 'src/nor_redirect.c', 'src/nor_redirect_spans.c', 'src/nor_redirect_dma.c', 'src/nor_cpu.c',
                        'src/nor.c', 'src/overlay_ranges.c',
                        'src/sha256.c', 'src/memory.c', 'tests/nor_auto_wlm_fixture.c', '-o', str(output)]
             built = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=60)

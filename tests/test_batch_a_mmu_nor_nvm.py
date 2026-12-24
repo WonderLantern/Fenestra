@@ -926,7 +926,7 @@ class BatchAMmuNorNvmTests(unittest.TestCase):
     def test_nor_v2_in_place_ddr_live_data_batch_dynamic_res_and_nonlinear_dma(self) -> None:
         out = _compile_and_run_c(
             self,
-            ['src/nor_redirect.c', 'src/nor.c', 'src/overlay_ranges.c',
+            ['src/nor_redirect.c', 'src/nor_redirect_spans.c', 'src/nor_redirect_dma.c', 'src/nor.c', 'src/overlay_ranges.c',
              'src/sha256.c', 'src/memory.c'],
             NOR_V2_C,
         )
@@ -1160,7 +1160,7 @@ int main(void) {
         )
         out = _compile_and_run_c(
             self,
-            ['src/nor_redirect.c', 'src/nor.c', 'src/overlay_ranges.c',
+            ['src/nor_redirect.c', 'src/nor_redirect_spans.c', 'src/nor_redirect_dma.c', 'src/nor.c', 'src/overlay_ranges.c',
              'src/sha256.c', 'src/memory.c'],
             c_code,
         )
