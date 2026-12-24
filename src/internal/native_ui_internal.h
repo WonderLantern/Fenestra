@@ -5,7 +5,7 @@
 #include "fenestra_native_ui_editor.h"
 #include "fenestra_native_ui_reader.h"
 #include "fenestra_native_ui_callbacks.h"
-#include "internal/platform_internal.h"
+#include "platform_internal.h"
 
 /* Core-internal native UI helpers (prefixed fxi_ so Core PIE export extraction
  * excludes them and core_abi_sha256 remains unchanged). */

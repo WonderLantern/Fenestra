@@ -1384,8 +1384,8 @@
     },
     {
       "path": "src/internal/native_display_internal.h",
-      "bytes": 1512,
-      "sha256": "658529501278e4f0a380d6ee6521383443e55bd583e35fbed1e22fd41119f7d0"
+      "bytes": 1515,
+      "sha256": "9017b08c96834cb55eea22a104d445e9a7ddc61dfb61042cb152fb852df1111f"
     },
     {
       "path": "src/internal/native_resources_internal.h",
@@ -1394,8 +1394,8 @@
     },
     {
       "path": "src/internal/native_ui_internal.h",
-      "bytes": 1251,
-      "sha256": "cc9999fcbeecfb40ffb73174666432dff8d323505b713fc603f8ae0b58ddd213"
+      "bytes": 1242,
+      "sha256": "8e669e5023cc13a2b655f5e0fb02631ec419105a4a0a51f9dad9672443253084"
     },
     {
       "path": "src/internal/nor_redirect_internal.h",
