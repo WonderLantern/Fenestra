@@ -72,10 +72,11 @@ def build(firmware, output, *, card_port_inputs=False, overwrite=False, timeout=
     cc, ld, objcopy, nm = tools
     names = [
         *EMBEDDED_CORE_SOURCES,
+        'src/platform/common/private_call.S', 'src/platform/common/user_call.S',
         *('src/platform/z63_c201/' + s for s in (
             'display_profile.c', 'menu.c', 'services.c', 'task.c', 'card.c', 'module_stage.c',
             'address_space.c', 'exec_context.c', 'module_session.c', 'module_worker.c',
-            'private_call.S', 'user_call.S', 'startup_trampoline.S', 'ui_dispatch_profile.c',
+            'startup_trampoline.S', 'ui_dispatch_profile.c',
             'startup_files.c', 'ptp.c', 'ptp_trampoline.S', 'rtos.c', 'rtos_printf.S', 'usb_debug.c',
         )),
     ]
