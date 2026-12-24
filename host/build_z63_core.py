@@ -73,9 +73,10 @@ def build(firmware, output, *, card_port_inputs=False, overwrite=False, timeout=
     names = [
         *EMBEDDED_CORE_SOURCES,
         'src/platform/common/private_call.S', 'src/platform/common/user_call.S',
+        'src/platform/common/port_address_space.c', 'src/platform/common/port_exec_context.c', 'src/platform/common/port_task.c',
         *('src/platform/z63_c201/' + s for s in (
-            'display_profile.c', 'menu.c', 'services.c', 'task.c', 'card.c', 'module_stage.c',
-            'address_space.c', 'exec_context.c', 'module_session.c', 'module_worker.c',
+            'display_profile.c', 'menu.c', 'services.c', 'card.c', 'module_stage.c',
+            'module_session.c', 'module_worker.c',
             'startup_trampoline.S', 'ui_dispatch_profile.c',
             'startup_files.c', 'ptp.c', 'ptp_trampoline.S', 'rtos.c', 'rtos_printf.S', 'usb_debug.c',
         )),
@@ -87,6 +88,7 @@ def build(firmware, output, *, card_port_inputs=False, overwrite=False, timeout=
             'host/inspect_nor_cpu.py', 'src/native_rtos_printf.inc', 'src/native_translation_impl.h',
             'emulation/z63_core.ld', 'emulation/native_ui_dispatch_sites.py', 'emulation/native_font_sites.py',
         ] + [p.relative_to(ROOT).as_posix() for p in (ROOT / 'include').rglob('*.h')]
+        + [p.relative_to(ROOT).as_posix() for p in (ROOT / 'src/platform/common').glob('*.h')]
         + [p.relative_to(ROOT).as_posix() for p in (ROOT / 'src/platform/z63_c201').glob('*.h')]
     ))
     debug_configuration = {}
@@ -129,7 +131,7 @@ def build(firmware, output, *, card_port_inputs=False, overwrite=False, timeout=
             '-mstrict-align', '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
             '-ffunction-sections', '-fdata-sections', '-DFX_FREESTANDING=1', '-DFX_PLATFORM_PROFILE=1',
             '-DFX_NATIVE_SCENE=1', '-DFX_NATIVE_TASKS=1', '-DFX_NATIVE_UI_INPUT=1',
-            '-I', 'include', '-I', str(out / 'bindings'), '-I', str(out),
+            '-I', 'include', '-I', 'src/platform/common', '-I', str(out / 'bindings'), '-I', str(out),
         ]
         if name.endswith('.S'):
             flags = ['--target=aarch64-none-elf', '-I', 'include', '-I', str(out)]
@@ -222,6 +224,7 @@ def build(firmware, output, *, card_port_inputs=False, overwrite=False, timeout=
         'emulation/z63_core.ld', 'host/build_z63_core.py', 'host/platform_profiles.py',
         'emulation/native_ui_dispatch_sites.py', 'emulation/native_font_sites.py',
         *[p.relative_to(ROOT).as_posix() for p in (ROOT / 'include').glob('*.h')],
+        *[p.relative_to(ROOT).as_posix() for p in (ROOT / 'src/platform/common').glob('*.h')],
         *[p.relative_to(ROOT).as_posix() for p in (ROOT / 'src/platform/z63_c201').glob('*.h')],
     ]
     result = dict(
