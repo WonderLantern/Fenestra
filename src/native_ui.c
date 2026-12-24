@@ -61,50 +61,44 @@ static void copy_cstr(char dst[FX_UI_TEXT_V2], const char *src, size_t max_src) 
 }
 static FxResult fetch_control_strings(FxNativeUi *u, const FxUiControl *c,
                                       char label_out[FX_UI_TEXT_V2], char value_out[FX_UI_TEXT_V2]) {
-    char label_buf[FX_UI_TEXT_V2], text_buf[FX_UI_TEXT_V2], opt_buf[FX_UI_TEXT_V2];
-    const char *label = c->label;
-    const char *text_str = c->text;
-    size_t label_cap = sizeof(c->label), text_cap = sizeof(c->text);
     if (c->id && u->owner) {
-        FxResult lr = fx_ui_get_label_text(u->owner, c->id, label_buf, text_buf);
+        FxResult lr = fx_ui_get_label_text(u->owner, c->id, label_out, value_out);
         if (lr == FX_BUSY) return FX_BUSY;
-        if (lr == FX_OK) {
-            label = label_buf;
-            text_str = text_buf;
-            label_cap = sizeof(label_buf);
-            text_cap = sizeof(text_buf);
+        if (lr != FX_OK) {
+            copy_cstr(label_out, c->label, sizeof(c->label));
+            copy_cstr(value_out, c->text, sizeof(c->text));
         }
+    } else {
+        copy_cstr(label_out, c->label, sizeof(c->label));
+        copy_cstr(value_out, c->text, sizeof(c->text));
     }
-    const char *value = text_str;
-    size_t value_cap = text_cap;
-    if (c->kind == FX_UI_DIALOG && !*value) { value = label; value_cap = label_cap; }
-    if (c->kind == FX_UI_SWITCH) { value = c->value ? "On" : "Off"; value_cap = 4u; }
+    if (c->kind == FX_UI_DIALOG && !value_out[0]) memcpy(value_out, label_out, FX_UI_TEXT_V2);
+    if (c->kind == FX_UI_SWITCH) copy_cstr(value_out, c->value ? "On" : "Off", 4u);
     if (c->kind == FX_UI_CHOICE) {
         if (c->id && u->owner) {
-            FxResult or_ = fx_ui_get_option_text(u->owner, c->id, c->value, opt_buf);
+            FxResult or_ = fx_ui_get_option_text(u->owner, c->id, c->value, value_out);
             if (or_ == FX_BUSY) return FX_BUSY;
-            if (or_ == FX_OK) {
-                value = opt_buf;
-                value_cap = sizeof(opt_buf);
-            } else {
-                value = c->value < FX_UI_OPTIONS ? c->options[c->value] : "";
-                value_cap = 32u;
-            }
+            if (or_ != FX_OK) copy_cstr(value_out, c->value < FX_UI_OPTIONS ? c->options[c->value] : "", 32u);
         } else {
-            value = c->value < FX_UI_OPTIONS ? c->options[c->value] : "";
-            value_cap = 32u;
+            copy_cstr(value_out, c->value < FX_UI_OPTIONS ? c->options[c->value] : "", 32u);
         }
     }
-    copy_cstr(label_out, label, label_cap);
-    copy_cstr(value_out, value, value_cap);
     return FX_OK;
 }
 static void apply_control_strings(FxNativeUi *u, uint32_t i,
-                                  const char label[FX_UI_TEXT_V2], const char value[FX_UI_TEXT_V2]) {
-    utf16(u->labels[i], label);
-    utf16(u->values[i], value);
-    memcpy(u->row_labels[i], u->labels[i], sizeof(u->labels[i]));
-    memcpy(u->row_values[i], u->values[i], sizeof(u->values[i]));
+                                  const char label[FX_UI_TEXT_V2], const char value[FX_UI_TEXT_V2],
+                                  int *label_changed, int *value_changed) {
+    uint16_t next[FX_UI_TEXT_V2];
+    memset(next, 0, sizeof(next));
+    utf16(next, label);
+    if (label_changed) *label_changed = memcmp(next, u->labels[i], sizeof(next)) != 0;
+    memcpy(u->labels[i], next, sizeof(next));
+    memcpy(u->row_labels[i], next, sizeof(next));
+    memset(next, 0, sizeof(next));
+    utf16(next, value);
+    if (value_changed) *value_changed = memcmp(next, u->values[i], sizeof(next)) != 0;
+    memcpy(u->values[i], next, sizeof(next));
+    memcpy(u->row_values[i], next, sizeof(next));
 }
 static FxResult copied_layout(FxNativeUi *u,FxUiControl *out,uint32_t *count,uint32_t *revision,uint32_t *versions,uint8_t *order) {
     return u->source && u->source->snapshot?u->source->snapshot(u,out,count,revision,versions,order):
@@ -128,12 +122,12 @@ static FxResult snapshot(FxNativeUi *u) {
     r=copied_layout(u,u->pending,&count,&revision,u->pending_control_revisions,u->pending_order);
     if (r != FX_OK)
         return r;
-    char staged_labels[FX_UI_CONTROLS][FX_UI_TEXT_V2];
-    char staged_values[FX_UI_CONTROLS][FX_UI_TEXT_V2];
+    char label_buf[FX_UI_TEXT_V2], value_buf[FX_UI_TEXT_V2];
     for (uint32_t i = 0u; i < count; ++i) {
-        r = fetch_control_strings(u, &u->pending[i], staged_labels[i], staged_values[i]);
+        r = fetch_control_strings(u, &u->pending[i], label_buf, value_buf);
         if (r != FX_OK)
             return r;
+        apply_control_strings(u, i, label_buf, value_buf, 0, 0);
     }
     memcpy(u->controls,u->pending,count*sizeof(*u->controls));
     memcpy(u->control_revisions,u->pending_control_revisions,count*sizeof(*u->control_revisions));
@@ -143,7 +137,6 @@ static FxResult snapshot(FxNativeUi *u) {
     for (uint32_t i = 0u; i < u->count; ++i) {
         const FxUiControl *c = &u->controls[i];
         if((c->flags&(FX_UI_ROOT|FX_UI_RETIRED))==FX_UI_ROOT)u->root_control=c->id;
-        apply_control_strings(u, i, staged_labels[i], staged_values[i]);
     }
     return FX_OK;
 }
@@ -189,27 +182,28 @@ FxResult fx_native_ui_picker_snapshot(FxNativeUi *u,FxNativePickerView *out) {
 static FxResult picker_labels(FxNativeUi *u,const FxUiControl *c,uint32_t *changed_out) {
     uint32_t changed=0u,count=picker_count(c);
     if(count>FX_UI_MAX_OPTIONS)count=FX_UI_MAX_OPTIONS;
-    char staged[FX_UI_MAX_OPTIONS][FX_UI_TEXT_V2];
+    char text_buf[FX_UI_TEXT_V2];
+    uint16_t next[FX_UI_TEXT_V2];
     for(uint32_t i=0u;i<FX_UI_MAX_OPTIONS;++i) {
-        const char *value="";
-        size_t value_cap=1u;
         if(i<count) {
             if(c->kind==FX_UI_CHOICE) {
+                FxResult or_=FX_EMPTY;
                 if(c->id && u->owner) {
-                    FxResult or_=fx_ui_get_option_text(u->owner,c->id,i,staged[i]);
-                    if(or_==FX_BUSY)return FX_BUSY;
-                    if(or_==FX_OK)continue;
+                    or_=fx_ui_get_option_text(u->owner,c->id,i,text_buf);
+                    if(or_==FX_BUSY) {
+                        if(changed_out)*changed_out=changed;
+                        return FX_BUSY;
+                    }
                 }
-                value=i<FX_UI_OPTIONS?c->options[i]:"";
-                value_cap=32u;
-            } else if(c->kind==FX_UI_SWITCH) { value=i?"On":"Off"; value_cap=4u; }
-            else if(c->kind==FX_UI_DOCUMENT) { value=i?"Next":"Previous"; value_cap=9u; }
-            else { value=i?"Cancel":"OK"; value_cap=7u; }
+                if(or_!=FX_OK)copy_cstr(text_buf,i<FX_UI_OPTIONS?c->options[i]:"",32u);
+            } else if(c->kind==FX_UI_SWITCH)copy_cstr(text_buf,i?"On":"Off",4u);
+            else if(c->kind==FX_UI_DOCUMENT)copy_cstr(text_buf,i?"Next":"Previous",9u);
+            else copy_cstr(text_buf,i?"Cancel":"OK",7u);
+        } else {
+            text_buf[0]='\0';
         }
-        copy_cstr(staged[i],value,value_cap);
-    }
-    for(uint32_t i=0u;i<FX_UI_MAX_OPTIONS;++i) {
-        uint16_t next[FX_UI_TEXT_V2]={0};utf16(next,staged[i]);
+        memset(next,0,sizeof(next));
+        utf16(next,text_buf);
         if(memcmp(next,u->option_text[i],sizeof(next))) {
             if(i<FX_UI_OPTIONS)changed|=1u<<(FX_UI_CONTROLS+i);
             else changed|=FX_NATIVE_UI_STRUCTURE;
@@ -768,29 +762,24 @@ uint32_t fx_native_ui_value(FxNativeUi *u, uint32_t row, int *enabled) {
     return u->text_base + FX_NATIVE_UI_ROW_VALUES + i;
 }
 static FxResult apply_pending_controls(FxNativeUi *u,uint32_t count,uint32_t picker,uint32_t *changed_rows) {
-    char staged_labels[FX_UI_CONTROLS][FX_UI_TEXT_V2];
-    char staged_values[FX_UI_CONTROLS][FX_UI_TEXT_V2];
+    char label_buf[FX_UI_TEXT_V2], value_buf[FX_UI_TEXT_V2];
     uint32_t need_mask=0u;
     for(uint32_t i=0u;i<count;++i) {
         const FxUiControl *next=&u->pending[i];
         int rev_changed = (i>=u->count) || (u->control_revisions[i] != u->pending_control_revisions[i]);
         if(!rev_changed && !memcmp(&u->controls[i],next,sizeof(*next)))continue;
-        FxResult r=fetch_control_strings(u,next,staged_labels[i],staged_values[i]);
+        FxResult r=fetch_control_strings(u,next,label_buf,value_buf);
         if(r!=FX_OK)return r;
+        int label_changed=0, value_changed=0;
+        apply_control_strings(u,i,label_buf,value_buf,&label_changed,&value_changed);
+        if(i<u->count && label_changed)u->title_pending=1u;
+        if(picker && i==u->editing && next->kind==FX_UI_DIALOG && value_changed)u->title_pending=1u;
         need_mask|=1u<<i;
     }
     for(uint32_t i=0u;i<count;++i) {
-        const FxUiControl *next=&u->pending[i];
         u->control_revisions[i]=u->pending_control_revisions[i];
         if(!(need_mask&(1u<<i)))continue;
-        uint16_t old_label[FX_UI_TEXT_V2],old_value[FX_UI_TEXT_V2];
-        memcpy(old_label,u->labels[i],sizeof(old_label));
-        memcpy(old_value,u->values[i],sizeof(old_value));
-        u->controls[i]=*next;
-        apply_control_strings(u,i,staged_labels[i],staged_values[i]);
-        if(i<u->count && memcmp(old_label,u->labels[i],sizeof(old_label)))u->title_pending=1u;
-        if(picker && i==u->editing && next->kind==FX_UI_DIALOG &&
-           memcmp(old_value,u->values[i],sizeof(old_value)))u->title_pending=1u;
+        u->controls[i]=u->pending[i];
         *changed_rows|=1u<<i;
     }
     return FX_OK;
@@ -848,6 +837,7 @@ FxResult fx_native_ui_refresh_values(FxNativeUi *u,uint32_t *changed_rows) {
     if(picker) {
         uint32_t picker_changed=0u;
         r=picker_labels(u,&u->pending[u->editing],&picker_changed);
+        u->picker_rows_pending|=picker_changed;
         if(r!=FX_OK){fx_native_ui_routes_abort(u,programs);u->picker_staged=0u;return r;}
         option_mask|=picker_changed;
     }
