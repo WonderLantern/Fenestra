@@ -1,0 +1,615 @@
+{
+  "schema": "fenestra.target-profile/v1",
+  "target": "z9-c532",
+  "order": 30,
+  "default": false,
+  "family": "z9",
+  "model": "Nikon Z9",
+  "version": "C 5.32",
+  "bytes": 81823629,
+  "nor_layout_offset": "0x4db9d80",
+  "sha256": "6380ded18395ce11cb327c766721274c85127d2cf1a1e887ee60e3d156810bdd",
+  "module_identity": "6380ded18395ce11cb327c766721274c85127d2cf1a1e887ee60e3d156810bdd",
+  "functions": {
+    "rtos.memory.allocate": "0x40d30458",
+    "rtos.task.create": "0x40185064",
+    "rtos.task.resume": "0x401855e0",
+    "rtos.task.delay": "0x40187b00",
+    "camera.card.open": "0x402dc960",
+    "camera.card.read": "0x402dcb30",
+    "camera.card.close": "0x402dc9c0",
+    "camera.card.seek64": "0x402dcd50",
+    "camera.menu.page.get": "0x403d6618",
+    "camera.menu.text.get": "0x4032e57c",
+    "camera.ui.editor.init": "0x4060ae34",
+    "camera.ui.editor.read": "0x4060cf30",
+    "camera.ui.editor.insert-byte": "0x4060e4d0",
+    "camera.ui.editor.delete-byte": "0x4060d094",
+    "camera.ui.editor.hit": "0x4060e674",
+    "camera.ui.text.measure": "0x4031e87c",
+    "camera.ui.text.align": "0x403ecbc4",
+    "camera.ui.bounds.get": "0x4031e758",
+    "camera.ui.bounds.set": "0x4031e6f4",
+    "camera.card.directory.open": "0x402dd0d4",
+    "camera.card.directory.next": "0x402dd184",
+    "camera.card.directory.close": "0x402dd1d4",
+    "camera.card.rename": "0x402dce64",
+    "camera.card.write": "0x402dcbf4",
+    "rtos.memory.release": "0x40d30498",
+    "rtos.mmu.map": "0x4016eb68",
+    "rtos.mmu.unmap": "0x4016eba0",
+    "rtos.mmu.protect": "0x4016eb0c",
+    "rtos.mmu.context.map": "0x40172b88",
+    "rtos.mmu.context.unmap": "0x40172380",
+    "rtos.mmu.context.protect": "0x401731c0",
+    "rtos.mmu.context.walk": "0x40172608",
+    "rtos.mmu.context.translate": "0x40173098",
+    "rtos.mmu.context.attributes": "0x40173104",
+    "rtos.mmu.translate": "0x4016eea4",
+    "rtos.mmu.attributes": "0x4016f0f4",
+    "rtos.mmu.mapped": "0x4016f0bc",
+    "rtos.mmu.invalidate": "0x4016f178",
+    "rtos.mmu.invalidate-all": "0x4016f1d0",
+    "rtos.irq.register": "0x4016c8f4",
+    "rtos.irq.register-affinity": "0x4016c918",
+    "rtos.irq.unregister": "0x4016c938",
+    "rtos.irq.disable": "0x4016c9c4",
+    "rtos.irq.enable": "0x4016c9e4",
+    "rtos.irq.status": "0x4016ca04",
+    "rtos.irq.priority-levels": "0x4016ca78",
+    "rtos.irq.limit": "0x4016caa8",
+    "rtos.irq.priority.get": "0x4016cac0",
+    "rtos.irq.priority.set": "0x4016cb24",
+    "rtos.irq.trigger.get": "0x4016cb48",
+    "rtos.irq.trigger.set": "0x4016cb9c",
+    "rtos.irq.pending.set": "0x4016cc2c",
+    "rtos.irq.pending.clear": "0x4016cbe8",
+    "rtos.irq.pending.is-set": "0x4016cc70",
+    "rtos.irq.affinity.set": "0x4016cd78",
+    "rtos.irq.affinity.get": "0x4016cdc4",
+    "rtos.mutex.create": "0x4017f8dc",
+    "rtos.mutex.delete": "0x4017fad0",
+    "rtos.mutex.lock": "0x4017fd24",
+    "rtos.mutex.try-lock": "0x40180004",
+    "rtos.mutex.lock-timeout": "0x401801f8",
+    "rtos.mutex.unlock": "0x4018058c",
+    "rtos.spinlock.init": "0x40173b9c",
+    "rtos.spinlock.try-lock": "0x40173c60",
+    "rtos.spinlock.unlock": "0x40173d04",
+    "rtos.semaphore.create": "0x40180e50",
+    "rtos.semaphore.delete": "0x4018102c",
+    "rtos.semaphore.signal": "0x401811e8",
+    "rtos.semaphore.signal-irq": "0x401813e4",
+    "rtos.semaphore.wait": "0x401815cc",
+    "rtos.semaphore.poll": "0x40181760",
+    "rtos.semaphore.wait-timeout": "0x40181880",
+    "rtos.context.is-irq": "0x40183490",
+    "rtos.event.create": "0x4017b254",
+    "rtos.event.delete": "0x4017b420",
+    "rtos.event.set": "0x4017b5dc",
+    "rtos.event.set-irq": "0x4017b79c",
+    "rtos.event.clear-keep": "0x4017b95c",
+    "rtos.event.clear-keep-irq": "0x4017ba74",
+    "rtos.event.wait": "0x4017c040",
+    "camera.sensor.resource.set": "0x4115cbf4",
+    "camera.sensor.power": "0x40f5f1bc",
+    "camera.sensor.cold-init": "0x41166c78",
+    "camera.sensor.spi.write": "0x4117cd20",
+    "camera.sensor.spi.read": "0x4117cebc"
+  },
+  "tables": {
+    "camera.ui.editor.template": [
+      "0xa0290c7f0",
+      96
+    ],
+    "rtos.irq.controller": [
+      "0xa04e05820",
+      9016
+    ],
+    "rtos.mmu.context": [
+      "0xa04e0cd00",
+      88
+    ],
+    "camera.menu.page-roots": [
+      "0xa032d5de8",
+      56
+    ],
+    "camera.locale.font-root": [
+      "0xa02f4ab30",
+      8
+    ],
+    "camera.sensor.table-pointer": [
+      "0xa04c22980",
+      8
+    ]
+  },
+  "native_pages": {
+    "first": 79632912,
+    "stop": "0x6b8",
+    "kinds": {
+      "2": 1396,
+      "0": 3,
+      "3": 143,
+      "5": 177
+    }
+  },
+  "port": {
+    "HEAP_ALLOCATE": "0x40d30458",
+    "HEAP_RELEASE": "0x40d30498",
+    "TASK_CREATE": "0x40185064",
+    "TASK_RESUME": "0x401855e0",
+    "TASK_DELAY": "0x40187b00",
+    "CARD_OPEN": "0x402dc960",
+    "CARD_READ": "0x402dcb30",
+    "CARD_WRITE": "0x402dcbf4",
+    "CARD_CLOSE": "0x402dc9c0",
+    "CARD_UNLINK": "0x402dceb4",
+    "CARD_DIR_OPEN": "0x402dd0d4",
+    "CARD_DIR_NEXT": "0x402dd184",
+    "CARD_DIR_CLOSE": "0x402dd1d4",
+    "EVT_CREATE_2ND": 0,
+    "EVT_INIT_2ND": 5,
+    "EVT_SHUTDOWN": 7,
+    "EVT_SHUTDOWN_CANCEL": 8,
+    "EVT_ALL_APP_READY": 17,
+    "EVT_APP_READY_SYNC": 18,
+    "EVT_APP_READY": 19,
+    "EVT_CARD_MOUNT": 24,
+    "SETUP_PAGE_ID": 638,
+    "SETUP_DESCRIPTOR": "0xa028d1a10",
+    "SETUP_HEADER": "0x4317e310",
+    "SETUP_ROWS": "0x4317e420",
+    "SETUP_EVENTS": "0x4317ebe0",
+    "SETUP_STOCK_ROW_COUNT": 45,
+    "SETUP_TEMPLATE_ROW_INDEX": 42,
+    "SETUP_FIRST_TEXT_ID": 651,
+    "SETUP_TEMPLATE_TEXT_ID": 906,
+    "STOCK_TEXT_COUNT": 3204,
+    "STOCK_LANGUAGE_COUNT": 29,
+    "PAGE_ROOTS": "0xa032d5de8",
+    "TEXT_COUNT_ADDR": "0xa02822824",
+    "LOCALE_INDEX_ADDR": 0,
+    "TEXT_POOL_ROOT": "0xa02f4ab28",
+    "FONT_MAP_ROOT": "0xa02f4ab30",
+    "TEXT_OFFSETS_ROOT": "0xa02f4ab38",
+    "TEXT_ATTR_ROOT": "0xa02f4ab40",
+    "MENU_NAV_TABLE": "0x43014bb8",
+    "MENU_STAY_SELECTOR": 1720,
+    "MENU_BACK_SELECTOR": 1721,
+    "MENU_BACK_CALLBACK": 0,
+    "MENU_NAVIGATE_GROUP": "0x403adbac",
+    "GUI_MUTEX": "0xa032dcb98",
+    "GUI_LOCK_FN": "0x40d30004",
+    "GUI_UNLOCK_FN": "0x40d2ffb0",
+    "GUI_CURRENT_PAGE": "0x403d6d38",
+    "GUI_FIND_ROW": "0x40325fac",
+    "GUI_ROW_CHILD": "0x4031fa5c",
+    "GUI_MARK_DIRTY": "0x403ec980",
+    "GUI_COMPOSITOR_SUBMIT": "0x403eb0dc",
+    "GUI_COMPOSITOR_CTX": "0x403eb078",
+    "GUI_VALUE_CHILD_ID": 19436,
+    "GUI_ARROW_CHILD_ID": 19437,
+    "GUI_TITLE_CHILD_ID": 19441,
+    "GUI_ROW_STRIDE": 320,
+    "GUI_VALUE_STRIDE": 280,
+    "FONT_LOCK_FN": "0x402e4364",
+    "FONT_UNLOCK_FN": "0x402e4378",
+    "FONT_ENGINE_PTR": "0xa02eac0e8",
+    "FONT_SELECT_FN": "0x40884508",
+    "FONT_PREPARE_FN": "0x40883a38",
+    "FONT_FALLBACK_DATA": "0x42271338",
+    "FONT_FALLBACK_BYTES": "0x29b0d",
+    "FONT_MEASURE_FN": "0x4088f2a0",
+    "FONT_SET_LAYOUT_FN": "0x4088ea2c",
+    "PTP_VERSION_CODE": 532,
+    "USB_HELPER_0": "0x4127d6f0",
+    "USB_HELPER_1": "0x4127d7b0",
+    "USB_HELPER_2": "0x4127d188",
+    "USB_HELPER_3": "0x4127c780"
+  },
+  "zplugin": {
+    "vendor": "Nikon",
+    "model": "Z9",
+    "firmware": 327712,
+    "region": "nor-eg",
+    "region_id": 1,
+    "base": "0x160000",
+    "unit_bytes": "0x20000",
+    "name": "z9-fenestra-c532.zplugin",
+    "loader_name": "z9-fenestra-c532-loader.zplugin"
+  },
+  "ptp_identity": [
+    [
+      "Z 9",
+      "Z9"
+    ],
+    [
+      "5.32",
+      "V5.32"
+    ]
+  ],
+  "card_boot_hooks": [
+    "0x408bb228",
+    "0x408c0674",
+    "0x408c0614"
+  ],
+  "card_capacity": {
+    "chain": [
+      [
+        "0x402dc99c",
+        "0x408b94f8"
+      ],
+      [
+        "0x408b9538",
+        "0x408bb1f8"
+      ],
+      [
+        "0x408bb248",
+        "0x408bcd54"
+      ]
+    ],
+    "loop": "0x408bcda4",
+    "error": "0x408bb270"
+  },
+  "capture_provider": null,
+  "build": {
+    "builder": "build_port_core.py",
+    "candidate_file": "z9-core.main",
+    "candidate_sha_key": "candidate_sha256",
+    "elf_file": "core.elf",
+    "bin_file": "core.bin",
+    "debug_identity_header": "z9_debug_identity.h",
+    "debug_identity_symbol": "fx_z9_debug_build",
+    "supports_native_capture": false,
+    "supports_trace_hooks": false,
+    "capture_trampolines_module": null,
+    "card_port_attach": "fx_z9_card_port_attach",
+    "record_identity": 591154,
+    "verify_mode": "standard-core",
+    "core_hooks": {
+      "base": {
+        "0x403d6618": "fx_z9_menu_page",
+        "0x4032e57c": "fx_z9_menu_text",
+        "0x40d65a98": "fx_z9_system_dispatch",
+        "0x403afa44": "fx_z9_menu_navigate"
+      },
+      "ptp": {
+        "0x407e2e0c": [
+          "fx_z9_ptp_lookup",
+          "fx_z9_ptp_original_lookup"
+        ],
+        "0x407e1834": [
+          "fx_z9_ptp_session",
+          "fx_z9_ptp_original_session"
+        ],
+        "0x4035705c": [
+          "fx_z9_ptp_operations",
+          "fx_z9_ptp_original_operations"
+        ]
+      },
+      "rtos": [
+        "0x40c05714",
+        "fx_z9_rtos_printf",
+        "fx_z9_rtos_original_printf"
+      ]
+    },
+    "native_namespace": {
+      "root": "0xa032d5de8",
+      "navigate": "0x403afa44",
+      "apply": "0x403adbac",
+      "prefix": "fx_z9",
+      "image": "z9-core.main",
+      "code": "core.bin"
+    }
+  },
+  "abi_evidence": [
+    "docs/porting.md",
+    "host/verify_platform_build.py",
+    "host/verify_native_namespace.py"
+  ],
+  "builder_spec": {
+    "mode": "standard-core",
+    "legacy_builder": "build_z9_core.py",
+    "platform_dir": "src/platform/z9_c532",
+    "platform_sources": [
+      "display_profile.c",
+      "hal_profile.c",
+      "startup_trampoline.S",
+      "ui_dispatch_profile.c",
+      "ptp_trampoline.S",
+      "rtos.c",
+      "rtos_printf.S"
+    ],
+    "linker_script": "emulation/z9_core.ld",
+    "symbol_prefix": "fx_z9",
+    "debug_identity_arrays": [
+      "fx_z9_debug_build",
+      "fx_z9_debug_application",
+      "fx_z9_debug_module"
+    ],
+    "sysc_event_table": {
+      "address": "0x433ad2f0",
+      "stride": 88,
+      "error_label": "C532 system event differs",
+      "events": [
+        [
+          0,
+          "eSyscCommandId_Create2nd"
+        ],
+        [
+          5,
+          "eSyscCommandId_Initialize2nd"
+        ],
+        [
+          7,
+          "eSyscCommandId_BSShutdown"
+        ],
+        [
+          8,
+          "eSyscCommandId_BSShutdownCancel"
+        ],
+        [
+          17,
+          "eSyscCommandId_AllAppReadySyncHook"
+        ],
+        [
+          18,
+          "eSyscCommandId_AppFirstStartCompleteSyncHook"
+        ],
+        [
+          19,
+          "eSyscCommandId_AppFirstStartComplete"
+        ],
+        [
+          24,
+          "eSyscCommandId_CardMountComplete"
+        ]
+      ]
+    }
+  },
+  "ui_condition_abi": [
+    "0x405022e8",
+    168,
+    "8731d7c78c916f02977eaaf3f9327f3f1484df5f58adc81465938dccc4f7a3c8"
+  ],
+  "displaced_sites": {
+    "fx_z9_system_original": "0x40d65a98",
+    "fx_z9_navigate_original": "0x403afa44",
+    "fx_z9_ptp_original_lookup": "0x407e2e0c",
+    "fx_z9_ptp_original_session": "0x407e1834",
+    "fx_z9_ptp_original_operations": "0x4035705c",
+    "fx_z9_rtos_original_printf": "0x40c05714"
+  },
+  "card_format": {
+    "format_site": "0x402dd304",
+    "format_before": "f60f1df8",
+    "format_sig": "f60f1df8f55301a9f37b02a9148582d2",
+    "format_mbr_site": "0x402e19ac",
+    "format_mbr_before": "ff8302d1",
+    "format_mbr_sig": "ff8302d1fc6f04a9fa6705a9f85f06a9",
+    "drive_resolve": "0x408c041c",
+    "mkdir": "0x402dd044",
+    "mkdir_before": "f40f1ef8f37b01a9148582d2545da0f2",
+    "rmdir": "0x402dd08c",
+    "rmdir_before": "f40f1ef8f37b01a9148582d2545da0f2",
+    "setattr": "0x402dcff4",
+    "setattr_before": "f553bea9f37b01a9158582d2555da0f2",
+    "media_dirs": [
+      "DCIM",
+      "MISC"
+    ]
+  },
+  "nvm_guard": {
+    "block_table": "0x433ba1c8",
+    "block_table_count": 123,
+    "write_schema_site": "0x40d7173c",
+    "write_schema_before": "ff8302d1",
+    "write_schema_sig": "ff8302d1f63b00f9f55308a9f37b09a9",
+    "read_schema_site": "0x40d71654",
+    "read_schema_before": "ff4302d1",
+    "read_schema_sig": "ff4302d1f63300f9f55307a9f37b08a9",
+    "write_block_site": "0x40d71268",
+    "write_block_before": "ff4302d1",
+    "write_block_sig": "ff4302d1f63300f9f55307a9f37b08a9",
+    "read_block_site": "0x40d71418",
+    "read_block_before": "f80f1cf8",
+    "read_block_sig": "f80f1cf8f75b01a9f55302a9f37b03a9",
+    "erase_block_site": "0x40d71810",
+    "erase_block_before": "ff0301d1",
+    "erase_block_sig": "ff0301d1f41300f9f37b03a9f303002a",
+    "block_ids": [
+      "0x7",
+      "0xd",
+      "0xe",
+      "0xf",
+      "0x10",
+      "0x11",
+      "0x4b",
+      "0x4f",
+      "0x53"
+    ]
+  },
+  "nor_access": {
+    "mutex": "0xa02f3faf8",
+    "create_call": "0x40ca8218",
+    "store": [
+      "0x40ca821c",
+      "0x40ca8224",
+      "0x40ca8228",
+      "0x40ca822c"
+    ],
+    "requests": [
+      "0x40ca8374",
+      "0x40ca84ec",
+      "0x40ca85d0",
+      "0x40ca86cc",
+      "0x40ca87b4"
+    ],
+    "unlock": "0x4018058c"
+  },
+  "nor_cpu": {
+    "mmu_unmap": "0x40172380",
+    "mmu_map": "0x40172b88",
+    "mmu_protect": "0x401731c0",
+    "mmu_translate": "0x40173098",
+    "mmu_attributes": "0x40173104",
+    "mmu_invalidate": "0x4016f1d0",
+    "spin_init": "0x40173b9c",
+    "spin_try": "0x40173c60",
+    "spin_unlock": "0x40173d04",
+    "mutex": "0xa02f3faf8",
+    "callback": "0xa02f3faf0",
+    "event": "0xa02f3fae4",
+    "mutex_lock": "0x4017fd24",
+    "mutex_try_lock": "0x40180004",
+    "mutex_unlock": "0x4018058c",
+    "event_wait": "0x4017bb8c",
+    "event_set": "0x4017b5dc",
+    "event_set_irq": "0x4017b79c",
+    "event_clear": "0x4017b95c",
+    "event_clear_irq": "0x4017ba74",
+    "is_irq": "0x40183490",
+    "post": "0x40ca8470",
+    "clear": "0x40ca84b0",
+    "callback_wrapper": "0x40ca87b4",
+    "worker": "0x40ca8850",
+    "worker_callback_branch": "0x40ca8b4c",
+    "worker_cache_fn": "0x40d2f990",
+    "irq_disable": "0x40c09fdc",
+    "irq_enable": "0x40c0a008",
+    "peer_park_end": "0x40ca8d34",
+    "alloc": "0x40d30458",
+    "free": "0x40d30498",
+    "thunk_cache_1": "0x40c015c0",
+    "thunk_cache_2": "0x40c015d8",
+    "extra_protected": [
+      [
+        "0x40c011fc",
+        "0x40c01220"
+      ],
+      [
+        "0x40d314e8",
+        "0x40d31660"
+      ],
+      [
+        "0x4118b754",
+        "0x4118b7b0"
+      ]
+    ]
+  },
+  "nor_resource": {
+    "getter": "0x40d700e0",
+    "getter2": "0x40d700f4",
+    "getter2_check": "0x40d739e4",
+    "getter2_rom": "0x40d718d4",
+    "inner": "0x40d718ac",
+    "descriptor": "0x40d76084",
+    "describe": "0x40d70060",
+    "describe_inner": "0x40d7117c",
+    "group": "0x40d76068",
+    "bank_select": "0x40d74a94",
+    "limit": 95,
+    "table": "0xa029256b8",
+    "copy": "0x40caad00",
+    "copy_submit": "0x40cab09c",
+    "copy_xlate": "0x40cabb40",
+    "copy_wait": "0x40caac6c",
+    "copy_event_wait": "0x40d2fd54",
+    "latched": [
+      [
+        "0x5f",
+        "0x40f5c910",
+        "0x40f5c918",
+        true,
+        "0x4115cbf4",
+        "0x4116c430",
+        "0xa04c22980"
+      ],
+      [
+        "0x55",
+        "0x40f5c91c",
+        "0x40f5c924",
+        true,
+        "0x4116a4b4",
+        "0x4117bbe4",
+        "0xa04c23258"
+      ],
+      [
+        "0xb",
+        "0x40f5c928",
+        "0x40f5c930",
+        true,
+        "0x4116a4b8",
+        "0x4117bbfc",
+        "0xa04c23248"
+      ],
+      [
+        "0x5d",
+        "0x40f5c934",
+        "0x40f5c93c",
+        true,
+        "0x4116a4b0",
+        "0x4117bbcc",
+        "0xa04c23250"
+      ]
+    ]
+  },
+  "font_sites": {
+    "sha256": "6380ded18395ce11cb327c766721274c85127d2cf1a1e887ee60e3d156810bdd",
+    "prefix": "fx_z9_font_",
+    "lock": "0x402e4364",
+    "unlock": "0x402e4378",
+    "line_probe": "0x402ed94c",
+    "measure": "0x4088f2a0",
+    "set_layout": "0x4088ea2c",
+    "enter": [
+      "0x402ecc3c",
+      "0x402ecf88",
+      "0x402ed0a0",
+      "0x402edf50",
+      "0x402ee098",
+      "0x402ee1f4",
+      "0x402ee3ac",
+      "0x402ee5f8",
+      "0x402ee6b4"
+    ]
+  },
+  "ui_dispatch_sites": {
+    "sha256": "6380ded18395ce11cb327c766721274c85127d2cf1a1e887ee60e3d156810bdd",
+    "poll": "0x403d2158",
+    "wait": "0x403d22d4",
+    "event_wait": "0x403d69f4",
+    "event_group": "0x403d6908",
+    "current_task": "0x401865d8",
+    "event_set": "0x403d69d4",
+    "event_set_native": "0x40d2fcdc",
+    "wake_reference": "0x403d7c50",
+    "wake_mask": "0x200000",
+    "loops": [
+      [
+        "0x403f97ec",
+        "0x403f9844"
+      ],
+      [
+        "0x403fc768",
+        "0x403fc7b4"
+      ],
+      [
+        "0x40500970",
+        "0x405009b4"
+      ],
+      [
+        "0x406120e0",
+        "0x406121a4"
+      ],
+      [
+        "0x406143cc",
+        "0x40614428"
+      ]
+    ],
+    "argument_setups": {
+      "0x403fc7b4": "0x403fc794",
+      "0x405009b4": "0x40500998"
+    }
+  }
+}

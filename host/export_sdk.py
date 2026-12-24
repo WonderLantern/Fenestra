@@ -9,13 +9,14 @@ from file_io import replace_dir_atomic, rmtree_force, validate_output_dir
 from platform_profiles import FENESTRA_RELEASE, FENESTRA_VERSION
 
 ROOT=Path(__file__).resolve().parents[1]
-# Z9/Z6III target definitions live in host/platform_profiles.py (already exported);
-# targets/nikon-zr.json is retained for legacy host/target_c110.py callers.
+# Declarative target profiles live in targets/*.json and are loaded by
+# host/profile_registry.py; targets/nikon-zr.json is retained for legacy
+# host/target_c110.py callers.
 FILES=('LICENSE','EXCEPTIONS.md','NOTICE','docs/compatibility.md',
        'src/memory.c','src/stream.c','src/audio.c','src/frame_broker.c','src/hud.c',
        'src/sha256.c','src/overlay_ranges.c','src/capture_profile.c','src/records.c','src/video_configuration.c',
        'host/build_sdk_module.py','host/file_io.py','host/module_manifest.py','host/pack_module.py','host/nor_file.py','host/module_header.py','host/symbolize_module.py',
-       'host/target_c110.py','host/platform_profiles.py','targets/nikon-zr.json')
+       'host/target_c110.py','host/profile_registry.py','host/platform_profiles.py','targets/nikon-zr.json')
 
 # Explicit public SDK header allowlist (P1-13): excludes all camera-private
 # fenestra_c110_*.h, internal Core/Port/Loader/startup/PTP/display/UI headers.
@@ -87,7 +88,8 @@ PUBLIC_SDK_HEADERS=(
 
 def export(output,*,overwrite=False):
     output=validate_output_dir(output,root=ROOT,overwrite=overwrite)
-    names=set(FILES) | set(PUBLIC_SDK_HEADERS)
+    target_files=tuple(sorted(p.relative_to(ROOT).as_posix() for p in (ROOT/'targets').glob('*.json')))
+    names=set(FILES) | set(target_files) | set(PUBLIC_SDK_HEADERS)
     contents={name:(ROOT/name).read_bytes() for name in sorted(names)}
     contents['build_module.py']=b'import sys\nfrom pathlib import Path\nsys.path.insert(0,str(Path(__file__).resolve().parent/"host"))\nfrom build_sdk_module import main\nif __name__=="__main__":main()\n'
     contents['README.md']=(

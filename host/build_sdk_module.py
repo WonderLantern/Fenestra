@@ -13,6 +13,7 @@ from pack_module import pack
 from nor_file import parse_nor, validate_nor_relpath
 from target_c110 import PACKAGE_SHA256, require_module_target
 from platform_profiles import PORTABLE_MODULE_IDENTITY, PROFILES
+from profile_registry import default_target
 from module_header import BUDGET_MAX, BUDGET_MIN, PERIOD_MAX, PERIOD_MIN, PORTABLE_IDENTITY, validate_package
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,7 +89,7 @@ def main(argv=None):
                    help=f'advisory worker poll period hint in ms ({PERIOD_MIN}..{PERIOD_MAX})')
     p.add_argument('--budget-ms', type=int, default=None,
                    help=f'advisory worker tick budget hint in ms ({BUDGET_MIN}..{BUDGET_MAX})')
-    p.add_argument('--target', choices=tuple(PROFILES), default='zr-c110')
+    p.add_argument('--target', choices=tuple(PROFILES), default=default_target())
     p.add_argument('--portable', action='store_true',
                    help='build a cross-target portable EL0 service-ABI .wlm (forbids --native and FX_SDK_NATIVE; allows multi-target FNOR v2 --nor)')
     p.add_argument('--feature-id', help='logical cross-body feature ID for <id>.manifest.json (ROAD-01 / ROAD-04)')
@@ -254,7 +255,7 @@ def main(argv=None):
             }
             preflight = preflight_targets[next(iter(preflight_targets))]
         else:
-            if args.target == 'zr-c110':
+            if PROFILES[args.target].get('require_legacy_c110_pin'):
                 require_module_target(data)
             elif data[24:56] != bytes.fromhex(identity):
                 raise ValueError('module target identity differs')
@@ -264,7 +265,7 @@ def main(argv=None):
         (stage / row['file']).write_bytes(data)
         sources = [source, *support, *simd_support, *libraries, *sorted(dependencies),
                    ROOT / 'host/build_sdk_module.py', ROOT / 'host/file_io.py', ROOT / 'host/pack_module.py', ROOT / 'host/nor_file.py',
-                   ROOT / 'host/target_c110.py', ROOT / 'host/module_header.py', ROOT / 'host/platform_profiles.py', ROOT / 'src/memory.c']
+                   ROOT / 'host/target_c110.py', ROOT / 'host/module_header.py', ROOT / 'host/profile_registry.py', ROOT / 'host/platform_profiles.py', ROOT / 'src/memory.c']
         source_map = {}
         path_keys = {}
         for f in sources:
