@@ -14,7 +14,7 @@ CORE_SHARED_SOURCES = tuple('src/' + name for name in '''
     native_ui_dispatch.c native_ui_editor.c native_ui_pager.c native_ui_reader.c
     native_ui_routes.c native_ui_values.c native_vg_call.S native_visibility.c nvm_virtual.c nvm_virtual_codec.c observation.c overlay.c
     overlay_bulk.c overlay_file.c overlay_ranges.c overlay_service.c nor.c native_nor.c
-    nor_redirect.c nor_redirect_spans.c nor_redirect_dma.c native_nor_redirect.c nor_cpu.c native_nor_cpu.c
+    nor_redirect.c nor_redirect_spans.c nor_redirect_dma.c nor_redirect_shadow.c nor_redirect_file.c native_nor_redirect.c nor_cpu.c native_nor_cpu.c
     platform.c platform_bindings.c platform_ui_events.c platform_ui_snapshot.c platform_ui_store.c ptp.c
     ptp_device_info.c records.c resident.c resident_native.c runtime.c scene.c services.c sha256.c slot_pool.c
     startup.c startup_files.c startup_service.c stream.c tasks.c text_fit.c text_page.c text_regions.c

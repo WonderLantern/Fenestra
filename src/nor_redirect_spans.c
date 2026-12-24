@@ -278,3 +278,51 @@ void fxi_nor_mark_block_split(FxNorRedirectRegistry *r, uint64_t code_begin, uin
         if (idx < 256u) r->split_blocks[idx >> 6u] |= (UINT64_C(1) << (idx & 63u));
     }
 }
+
+void fxi_nor_reader_enter(FxNorRedirectRegistry *r) {
+    atomic_fetch_add_explicit(&r->active_copiers, 1u, memory_order_seq_cst);
+}
+
+void fxi_nor_reader_leave(FxNorRedirectRegistry *r) {
+    atomic_fetch_sub_explicit(&r->active_copiers, 1u, memory_order_seq_cst);
+}
+
+FxResult fx_nor_redirect_describe_overlay(FxNorRedirectRegistry *r, FxNorRedirectOverlayInfo *out) {
+    if (!r || !out) return FX_ARGUMENT;
+    uint32_t live = 0u, ddr = 0u, shadows = 0u;
+    fxi_nor_reader_enter(r);
+    for (FxNorGlobalSpan *sp = atomic_load_explicit(&r->global_spans, memory_order_seq_cst);
+         sp; sp = atomic_load_explicit(&sp->next, memory_order_seq_cst)) {
+        if (atomic_load_explicit(&sp->enabled, memory_order_seq_cst) != FXI_SPAN_LIVE) continue;
+        ++live;
+        if (atomic_load_explicit(&sp->ddr_meta, memory_order_seq_cst)) ++ddr;
+    }
+    fxi_nor_reader_leave(r);
+    for (uint32_t b = 0u; b < FX_NOR_SHADOW_BUCKETS; ++b) {
+        for (FxNorShadowPage *sp = atomic_load_explicit(&r->shadow_head[b], memory_order_acquire);
+             sp; sp = sp->next) {
+            if (atomic_load_explicit(&sp->mapped, memory_order_acquire) == FXI_PAGE_SHADOW)
+                ++shadows;
+        }
+    }
+    *out = (FxNorRedirectOverlayInfo){
+        .abi = 1u, .bytes = (uint32_t)sizeof(*out), .live_spans = live, .ddr_spans = ddr,
+        .shadow_pages = shadows,
+        .resource_overrides = atomic_load_explicit(&r->override_count, memory_order_acquire),
+        .revision = atomic_load_explicit(&r->revision, memory_order_acquire),
+        .used_bytes = atomic_load_explicit(&r->used, memory_order_acquire),
+        .budget_bytes = FX_NOR_REDIRECT_BUDGET,
+    };
+    return FX_OK;
+}
+
+uintptr_t fx_nor_redirect_resolve(const FxNorRedirectRegistry *r, uint32_t resource, uintptr_t original) {
+    if (!r || !original || !atomic_load_explicit(&r->override_count, memory_order_relaxed))
+        return original;
+    FxNorResourceTable *tbl = atomic_load_explicit(&r->res_table, memory_order_acquire);
+    if (!tbl || resource >= tbl->capacity) return original;
+    FxNorResourceOverride *ov = atomic_load_explicit(&tbl->slots[resource], memory_order_acquire);
+    if (ov && (original == ov->original_rom || (ov->original_cache && original == ov->original_cache)))
+        return (uintptr_t)ov->data;
+    return original;
+}

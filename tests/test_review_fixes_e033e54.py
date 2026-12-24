@@ -510,12 +510,13 @@ int main(void) {
     return 0;
 }
 '''
-        _run_c(self, ['src/nor_redirect.c', 'src/nor_redirect_spans.c', 'src/nor_redirect_dma.c', 'src/nor.c', 'src/overlay_ranges.c', 'src/sha256.c', 'src/memory.c'], code)
+        _run_c(self, ['src/nor_redirect.c', 'src/nor_redirect_spans.c', 'src/nor_redirect_dma.c', 'src/nor_redirect_shadow.c', 'src/nor_redirect_file.c', 'src/nor.c', 'src/overlay_ranges.c', 'src/sha256.c', 'src/memory.c'], code)
         nor_txt = (ROOT / 'src/nor_redirect.c').read_text(encoding='utf-8')
+        nor_file = (ROOT / 'src/nor_redirect_file.c').read_text(encoding='utf-8')
         self.assertIn('.release = (void (*)(void *))free_fn', nor_txt)
         self.assertIn('if (!discard(s)) return FX_BUSY;', nor_txt)
         self.assertIn('return discard(s) ? FX_OK : FX_BUSY;', nor_txt)
-        self.assertIn('if (!all_freed) return FX_BUSY;', nor_txt)
+        self.assertIn('if (!all_freed) return FX_BUSY;', nor_file)
 
     def test_h05_partial_evict_rnull_ownership_submit_once_and_zorder_rollback(self) -> None:
         code = r'''

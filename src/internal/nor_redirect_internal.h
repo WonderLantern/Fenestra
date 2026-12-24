@@ -160,4 +160,42 @@ void fxi_nor_dma_adjust_beat_alignment(uint32_t local_desc[18], uint64_t d_addr,
 uint32_t fxi_nor_dma_copy_submit(FxNorRedirectRegistry *r, const FxNorCopySubmitPort *p,
     uint32_t channel, uint64_t dst, uint64_t src, uint32_t bytes, void *desc,
     FxNorDmaCacheOp dc_civac, FxNorDmaCacheOp dc_cvac);
+
+/* Shadow page, DDR snapshot, deferred retire & MMU transaction engine (src/nor_redirect_shadow.c). */
+void fxi_nor_yield(void);
+void fxi_nor_dc_cvac_range(uintptr_t addr, uint32_t bytes);
+void fxi_nor_dc_civac_range(uintptr_t addr, uint32_t bytes);
+void fxi_nor_reader_enter(FxNorRedirectRegistry *r);
+void fxi_nor_reader_leave(FxNorRedirectRegistry *r);
+void fxi_nor_retire_push(FxNorRedirectRegistry *r, FxNorRetired *node);
+void fxi_nor_retire_drain_if_quiesced(FxNorRedirectRegistry *r);
+FxResult fxi_nor_read_live_data_va(FxNorRedirectRegistry *r, const FxNorRedirectPort *port,
+                                   uint64_t va, void *dst, uint32_t bytes);
+FxResult fxi_nor_read_unmodified_va(FxNorRedirectRegistry *r, const FxNorRedirectPort *port,
+                                    uint64_t va, void *dst, uint32_t bytes);
+FxResult fxi_nor_read_unmodified_va_retry(FxNorRedirectRegistry *r, const FxNorRedirectPort *port,
+                                          uint64_t va, void *dst, uint32_t bytes, uint32_t kind);
+FxResult fxi_nor_shadow_ensure(FxNorRedirectRegistry *r, FxNorCpuPort *cpu,
+    void *(*alloc_fn)(uint32_t, uint32_t), void (*free_fn)(void *),
+    uint64_t page_va, FxNorShadowPage **out);
+FxResult fxi_nor_ddr_snapshot_span(FxNorRedirectRegistry *r, FxNorCpuPort *cpu,
+    void *(*alloc_fn)(uint32_t, uint32_t), void (*free_fn)(void *),
+    const FxNorGlobalSpan *sp, FxNorDdrMeta **meta_out, int *is_ddr_out);
+FxResult fxi_nor_clean_buffer_all(FxResult (*cache_fn)(void *, uint64_t, uint32_t, uint32_t),
+                                  void *cache_ctx, const void *ptr, uint32_t bytes);
+FxResult fxi_nor_batch_tx_body(void *ctx);
+
+/* External FNOR v1/v2 loader & .wlm auto-apply lifecycle (src/nor_redirect_file.c). */
+FxResult fxi_nor_auto_apply_module(FxNorRedirectRegistry *registry, const FxNorRedirectPort *port,
+                                   FxPlatformOwner *owner, uint64_t *cookie);
+FxResult fxi_nor_auto_restore_module(FxNorRedirectRegistry *registry, const FxNorRedirectPort *port,
+                                     FxPlatformOwner *owner, uint64_t *cookie);
+
+/* Batch orchestrator & span lifecycle helpers (src/nor_redirect.c). */
+uintptr_t fxi_nor_find_function(FxPlatformOwner *o, const char *name);
+FxResult fxi_nor_global_apply_batch(FxNorRedirectRegistry *r, const FxNorRedirectPort *port,
+    void *(*alloc_fn)(uint32_t, uint32_t), void (*free_fn)(void *),
+    FxResult (*cache_fn)(void *, uint64_t, uint32_t, uint32_t), void *cache_ctx,
+    FxNorGlobalSpan *const *spans, uint32_t span_count, int is_commit);
+int fxi_nor_unlink_and_free_span(FxNorRedirectRegistry *r, void (*free_fn)(void *), FxNorGlobalSpan *sp);
 #endif

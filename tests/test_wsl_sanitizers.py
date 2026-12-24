@@ -965,24 +965,28 @@ class WslSanitizerTests(unittest.TestCase):
 
     def test_h09_tsan_asan_and_mutants(self) -> None:
         base_txt = (ROOT / 'src/nor_redirect.c').read_text(encoding='utf-8')
-        srcs = [ROOT / 'src/nor_redirect.c', ROOT / 'src/nor_redirect_spans.c', ROOT / 'src/nor_redirect_dma.c', ROOT / 'src/nor.c',
+        shadow_txt = (ROOT / 'src/nor_redirect_shadow.c').read_text(encoding='utf-8')
+        file_txt = (ROOT / 'src/nor_redirect_file.c').read_text(encoding='utf-8')
+        srcs = [ROOT / 'src/nor_redirect.c', ROOT / 'src/nor_redirect_spans.c',
+                ROOT / 'src/nor_redirect_dma.c', ROOT / 'src/nor_redirect_shadow.c',
+                ROOT / 'src/nor_redirect_file.c', ROOT / 'src/nor.c',
                 ROOT / 'src/overlay_ranges.c', ROOT / 'src/sha256.c', ROOT / 'src/memory.c']
         old_enter = '    if (!enter(r)) return 0;\n    int unlinked = 0;'
         self.assertIn(old_enter, base_txt)
-        inj = '    static _Atomic int fx_unlink_busy_once = 0;\n    if (sp->owner && sp->owner->module_segment_count && atomic_load(&sp->enabled) == SPAN_OFF && !atomic_exchange(&fx_unlink_busy_once, 1)) return 0;\n' + old_enter
+        inj = '    static _Atomic int fx_unlink_busy_once = 0;\n    if (sp->owner && sp->owner->module_segment_count && atomic_load(&sp->enabled) == FXI_SPAN_OFF && !atomic_exchange(&fx_unlink_busy_once, 1)) return 0;\n' + old_enter
         with tempfile.TemporaryDirectory(prefix='fenestra-t1-h09-', dir=TMP_ROOT) as tmp:
             folder = Path(tmp)
-            # 1. Run UNMODIFIED src/nor_redirect.c for concurrent reader + dual-allocator TSan/ASan!
+            # 1. Run UNMODIFIED src/nor_redirect*.c for concurrent reader + dual-allocator TSan/ASan!
             for san in ('tsan', 'asan'):
                 r = _compile_run_wsl(folder, f'h09_{san}', srcs, H09_HARNESS, san)
                 self.assertEqual(r.returncode, 0, f'H09 {san} failed:\n{r.stdout}\n{r.stderr}')
                 self.assertIn('H09_OK', r.stdout)
-            # Mutant 1 on UNMODIFIED nor_redirect.c (no FX_TEST_AUTO_RESTORE!) -> MUST trigger ThreadSanitizer!
-            mut1 = folder / 'nor_redirect_mut1.c'
+            # Mutant 1 on UNMODIFIED nor_redirect_shadow.c (no FX_TEST_AUTO_RESTORE!) -> MUST trigger ThreadSanitizer!
+            mut1 = folder / 'nor_redirect_shadow_mut1.c'
             old1 = 'if (atomic_load_explicit(&r->active_copiers, memory_order_seq_cst) != 0u) return;'
-            self.assertIn(old1, base_txt)
-            mut1.write_text(base_txt.replace(old1, '/* mutant: ignore active_copiers */', 1), encoding='utf-8', newline='\n')
-            rm1 = _compile_run_wsl(folder, 'h09_mut1', [mut1, *srcs[1:]], H09_HARNESS, 'tsan')
+            self.assertIn(old1, shadow_txt)
+            mut1.write_text(shadow_txt.replace(old1, '/* mutant: ignore active_copiers */', 1), encoding='utf-8', newline='\n')
+            rm1 = _compile_run_wsl(folder, 'h09_mut1', [srcs[0], srcs[1], srcs[2], mut1, *srcs[4:]], H09_HARNESS, 'tsan')
             self.assertNotEqual(rm1.returncode, 0, 'H09 mutant1 unexpectedly passed under TSan!')
             self.assertIn('ThreadSanitizer', rm1.stderr)
             # 2. Separate AUTO_RESTORE FX_BUSY retry check + Mutant 2 (MEDIUM-1)!
@@ -991,12 +995,11 @@ class WslSanitizerTests(unittest.TestCase):
             ra = _compile_run_wsl(folder, 'h09_auto', [nr_busy, *srcs[1:]], H09_HARNESS, 'asan', ['-DFX_TEST_AUTO_RESTORE=1'])
             self.assertEqual(ra.returncode, 0, f'H09 AUTO_RESTORE failed:\n{ra.stdout}\n{ra.stderr}')
             self.assertIn('H09_OK', ra.stdout)
-            txt = nr_busy.read_text(encoding='utf-8')
-            mut2 = folder / 'nor_redirect_mut2.c'
+            mut2 = folder / 'nor_redirect_file_mut2.c'
             old2 = 'if (!all_freed) return FX_BUSY;\n        bundle->restored = 1u;'
-            self.assertIn(old2, txt)
-            mut2.write_text(txt.replace(old2, 'bundle->restored = 1u;\n        if (!all_freed) return FX_BUSY;', 1), encoding='utf-8', newline='\n')
-            rm2 = _compile_run_wsl(folder, 'h09_mut2', [mut2, *srcs[1:]], H09_HARNESS, 'asan', ['-DFX_TEST_AUTO_RESTORE=1'])
+            self.assertIn(old2, file_txt)
+            mut2.write_text(file_txt.replace(old2, 'bundle->restored = 1u;\n        if (!all_freed) return FX_BUSY;', 1), encoding='utf-8', newline='\n')
+            rm2 = _compile_run_wsl(folder, 'h09_mut2', [nr_busy, srcs[1], srcs[2], srcs[3], mut2, *srcs[5:]], H09_HARNESS, 'asan', ['-DFX_TEST_AUTO_RESTORE=1'])
             self.assertNotEqual(rm2.returncode, 0, 'H09 mutant2 (auto_restore leak) unexpectedly passed!')
             self.assertIn('Assertion', rm2.stderr)
             self.assertIn('g_reg.global_spans == NULL', rm2.stderr)

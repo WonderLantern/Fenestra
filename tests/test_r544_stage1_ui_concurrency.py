@@ -2418,6 +2418,8 @@ class R544Stage1UiConcurrencyTests(unittest.TestCase):
                     'src/nor_redirect.c',
                     'src/nor_redirect_spans.c',
                     'src/nor_redirect_dma.c',
+                    'src/nor_redirect_shadow.c',
+                    'src/nor_redirect_file.c',
                     'src/nor.c',
                     'src/overlay_ranges.c',
                     'src/native_linux.c',
