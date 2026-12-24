@@ -95,9 +95,8 @@ void fx_modules_destroy(FxModuleInventory *inventory) {
     if(!inventory)return;
     fx_module_index_destroy(&inventory->index);memset(inventory,0,sizeof(*inventory));
 }
-static uint32_t loadord_rank(const char id[FX_MODULE_ID_BYTES],const uint8_t *data,uint32_t bytes) {
-    if(!data || !bytes)return UINT32_MAX;
-    uint32_t pos=0u,ordinal=0u;
+static int next_loadord_token(const uint8_t *data,uint32_t bytes,uint32_t *pos_io,char tok[FX_MODULE_ID_BYTES]) {
+    uint32_t pos=*pos_io;
     while(pos<bytes) {
         uint32_t start=pos;
         while(pos<bytes && data[pos]!='\n' && data[pos]!='\r')++pos;
@@ -106,20 +105,26 @@ static uint32_t loadord_rank(const char id[FX_MODULE_ID_BYTES],const uint8_t *da
         while(start<end && (data[start]==' ' || data[start]=='\t'))++start;
         while(end>start && (data[end-1u]==' ' || data[end-1u]=='\t'))--end;
         if(start==end || data[start]=='#')continue;
-        /* Optional trailing .wlm suffix is stripped for convenience. */
-        if(end-start>4u && (data[end-4u]=='.') &&
-           (data[end-3u]=='w' || data[end-3u]=='W') &&
-           (data[end-2u]=='l' || data[end-2u]=='L') &&
-           (data[end-1u]=='m' || data[end-1u]=='M'))
+        if(end-start>4u && data[end-4u]=='.' && (data[end-3u]|32u)=='w' && (data[end-2u]|32u)=='l' && (data[end-1u]|32u)=='m')
             end-=4u;
         uint32_t len=end-start;
         if(!len || len>=FX_MODULE_ID_BYTES)continue;
-        char tok[FX_MODULE_ID_BYTES]={0};
+        memset(tok,0,FX_MODULE_ID_BYTES);
         for(uint32_t i=0u;i<len;++i) {
             uint8_t c=data[start+i];
             tok[i]=(char)(c>='A' && c<='Z'?c+32u:c);
         }
         if(!fx_service_name(tok,FX_MODULE_ID_BYTES,0))continue;
+        *pos_io=pos;
+        return 1;
+    }
+    *pos_io=pos;
+    return 0;
+}
+static uint32_t loadord_rank(const char id[FX_MODULE_ID_BYTES],const uint8_t *data,uint32_t bytes) {
+    if(!data || !bytes)return UINT32_MAX;
+    uint32_t pos=0u,ordinal=0u;char tok[FX_MODULE_ID_BYTES];
+    while(next_loadord_token(data,bytes,&pos,tok)) {
         ++ordinal;
         if(memcmp(tok,id,FX_MODULE_ID_BYTES)==0)return ordinal;
     }
@@ -191,29 +196,8 @@ void fx_modules_apply_load_order(FxModuleInventory *inv,const uint8_t *loadord_d
         else if(n<=64u)ranks=stack_ranks;
         if(ranks) {
             for(uint32_t i=0u;i<n;++i)ranks[i]=UINT32_MAX;
-            uint32_t pos=0u,ordinal=0u;
-            while(pos<loadord_bytes) {
-                uint32_t start=pos;
-                while(pos<loadord_bytes && loadord_data[pos]!='\n' && loadord_data[pos]!='\r')++pos;
-                uint32_t end=pos;
-                while(pos<loadord_bytes && (loadord_data[pos]=='\n' || loadord_data[pos]=='\r'))++pos;
-                while(start<end && (loadord_data[start]==' ' || loadord_data[start]=='\t'))++start;
-                while(end>start && (loadord_data[end-1u]==' ' || loadord_data[end-1u]=='\t'))--end;
-                if(start==end || loadord_data[start]=='#')continue;
-                /* Optional trailing .wlm suffix is stripped for convenience. */
-                if(end-start>4u && (loadord_data[end-4u]=='.') &&
-                   (loadord_data[end-3u]=='w' || loadord_data[end-3u]=='W') &&
-                   (loadord_data[end-2u]=='l' || loadord_data[end-2u]=='L') &&
-                   (loadord_data[end-1u]=='m' || loadord_data[end-1u]=='M'))
-                    end-=4u;
-                uint32_t len=end-start;
-                if(!len || len>=FX_MODULE_ID_BYTES)continue;
-                char tok[FX_MODULE_ID_BYTES]={0};
-                for(uint32_t i=0u;i<len;++i) {
-                    uint8_t c=loadord_data[start+i];
-                    tok[i]=(char)(c>='A' && c<='Z'?c+32u:c);
-                }
-                if(!fx_service_name(tok,FX_MODULE_ID_BYTES,0))continue;
+            uint32_t pos=0u,ordinal=0u;char tok[FX_MODULE_ID_BYTES];
+            while(next_loadord_token(loadord_data,loadord_bytes,&pos,tok)) {
                 ++ordinal;
                 uint32_t idx=bsearch_id(inv->entries,n,tok);
                 if(idx!=UINT32_MAX && ranks[idx]==UINT32_MAX)ranks[idx]=ordinal;
@@ -421,6 +405,19 @@ FxResult fx_service_event(FxServiceOwner *s,uint32_t event,uint32_t value) {
             if(s->events[at][1]!=value){s->events[at][1]=value;if(s->wake_callback)s->wake_callback(s->wake_context);}
             return FX_OK;
         }
+    }
+    /* STOP is a high-priority shutdown notice (R15-05): coalesce duplicates and
+     * prepend at head, displacing the newest non-STOP entry when full. */
+    if(event==FX_EVENT_STOP) {
+        for(uint32_t i=0;i<s->events_count;++i) {
+            uint32_t at=(s->events_head+i)%FX_SERVICE_EVENTS;
+            if(s->events[at][0]==FX_EVENT_STOP){s->events[at][1]=value;if(s->wake_callback)s->wake_callback(s->wake_context);return FX_OK;}
+        }
+        if(s->events_count==FX_SERVICE_EVENTS)--s->events_count;
+        s->events_head=(s->events_head+FX_SERVICE_EVENTS-1u)%FX_SERVICE_EVENTS;
+        s->events[s->events_head][0]=FX_EVENT_STOP;s->events[s->events_head][1]=value;++s->events_count;
+        if(s->wake_callback)s->wake_callback(s->wake_context);
+        return FX_OK;
     }
     if(s->events_count==FX_SERVICE_EVENTS)return FX_BUSY;
     uint32_t at=(s->events_head+s->events_count)%FX_SERVICE_EVENTS;
