@@ -403,6 +403,17 @@ void fx_module_manager_tick(FxModuleManager *m) {
     release(m);
 }
 void fx_module_manager_shutdown(FxModuleManager *m){if(m){atomic_store(&m->shutdown,1u);if(acquire(m))release(m);}}
+void fx_module_manager_resume(FxModuleManager *m) {
+    if(!m)return;
+    atomic_store(&m->shutdown,0u);
+    if(acquire(m)) {
+        if(!atomic_load(&m->shutdown)) {
+            ready_locked(m);
+            publish(m);
+        }
+        release(m);
+    }
+}
 
 FxResult fx_module_manager_page(FxModuleManager *m,uint32_t page) {
     if(!m || atomic_load(&m->shutdown))return FX_STATE;
