@@ -109,7 +109,4 @@ typedef struct {
     uint64_t frame_bytes, buffer_bytes, raw_bytes_per_second;
 } FxVideoPlan;
 
-/* Eligibility/budget calculation only; no sensor, codec, DMA or register I/O. */
-FxResult fx_video_plan(const FxVideoCaps *, const FxVideoRequest *, FxVideoPlan *);
-
 #endif

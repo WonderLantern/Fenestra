@@ -239,7 +239,9 @@ static inline int fx_owner_latch_fault(FxPlatformOwner *owner, FxResult error) {
     }
 }
 static inline FxAllocationObserver fx_platform_account_observer(FxPlatformOwner *owner,const char *name) {
-    return owner && owner->account_observer?owner->account_observer(owner,name):(FxAllocationObserver){0};
+    if(owner && owner->account_observer)return owner->account_observer(owner,name);
+    FxAllocationObserver empty={0,0};
+    return empty;
 }
 /* Notification producers publish their queue/data before this coalescing
  * wake. A wake never executes module code on the producer's task/IRQ. */

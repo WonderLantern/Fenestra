@@ -5,6 +5,13 @@
 #include "fenestra_capacity.h"
 #include "fenestra_resources.h"
 #include "fenestra_module_bus.h"
+#ifndef FX_ZERO_INIT
+#ifdef __cplusplus
+#define FX_ZERO_INIT {}
+#else
+#define FX_ZERO_INIT {0}
+#endif
+#endif
 /* Persist this in module-owned data. Submit at most one copied request then
  * return from the entry; take its reply on a later invocation. No busy wait,
  * synchronous SVC, native pointer callback or core memory sharing is needed. */
@@ -17,7 +24,7 @@ static inline FxResult fx_sdk_submit(FxSdkClient *c,const FxServiceModule *api,u
     FxServiceRequest *q=&api->exchange->request;
     q->sequence=++c->sequence;q->generation=api->generation;q->operation=operation;q->bytes=bytes;
     for(uint32_t i=0;i<4u;++i)q->arg[i]=args?args[i]:0u;
-    const uint8_t *p=data;for(uint32_t i=0;i<bytes;++i)q->data[i]=p[i];
+    const uint8_t *p=(const uint8_t *)data;for(uint32_t i=0;i<bytes;++i)q->data[i]=p[i];
     for(uint32_t i=bytes;i<FX_SERVICE_BYTES;++i)q->data[i]=0;
     c->pending=q->sequence;return FX_OK;
 }
@@ -48,7 +55,7 @@ static inline FxResult fx_sdk_wait(FxSdkClient *c,const FxServiceModule *a,uint6
  * A wake is advisory, not an exclusive reservation of native capacity. */
 static inline FxResult fx_sdk_capacity(FxSdkClient *c,const FxServiceModule *a,uint64_t binding,
     uint32_t operation,const char *name,uint64_t observed) {
-    FxCapacityRequest r={.observed=observed};if(!name)return FX_ARGUMENT;
+    FxCapacityRequest r=FX_ZERO_INIT;r.observed=observed;if(!name)return FX_ARGUMENT;
     uint32_t n=0u;while(n<sizeof(r.name) && name[n])++n;if(!n || n==sizeof(r.name))return FX_ARGUMENT;
     for(uint32_t i=0u;i<n;++i)r.name[i]=name[i];
     return fx_sdk_platform(c,a,FX_BIND_CALL,binding,operation,0u,&r,sizeof(r));
@@ -65,11 +72,11 @@ static inline FxResult fx_sdk_call_frame(FxSdkClient *c,const FxServiceModule *a
     return fx_sdk_platform(c,a,FX_BIND_CALL,binding,0u,0u,frame,sizeof(*frame));
 }
 static inline FxResult fx_sdk_memory_allocate(FxSdkClient *c,const FxServiceModule *a,uint64_t binding,uint32_t bytes,uint32_t export_address) {
-    FxMemoryRequest r={.bytes=bytes};
+    FxMemoryRequest r=FX_ZERO_INIT;r.bytes=bytes;
     return fx_sdk_platform(c,a,FX_BIND_CALL,binding,export_address?FX_MEMORY_ALLOCATE:FX_MEMORY_COPY_ALLOCATE,0u,&r,sizeof(r));
 }
 static inline FxResult fx_sdk_memory_release(FxSdkClient *c,const FxServiceModule *a,uint64_t binding,uint64_t buffer,uint32_t native_quiesced) {
-    FxMemoryRequest r={.handle=buffer};
+    FxMemoryRequest r=FX_ZERO_INIT;r.handle=buffer;
     return fx_sdk_platform(c,a,FX_BIND_CALL,binding,native_quiesced?FX_MEMORY_RECLAIM:FX_MEMORY_RELEASE,0u,&r,sizeof(r));
 }
 static inline FxResult fx_sdk_memory_module(FxSdkClient *c,const FxServiceModule *a,uint64_t binding,
