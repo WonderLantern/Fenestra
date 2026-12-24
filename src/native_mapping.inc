@@ -422,6 +422,7 @@ static FxResult mapping_call(FxPlatformOwner *o,Resources *s,const FxServiceRequ
         memcpy(&r,q->data,sizeof(r));
     }
     if(r.reserved || op<FX_MAPPING_MAP || op>FX_MAPPING_RECLAIM)return FX_ARGUMENT;
+    if(op==FX_MAPPING_TRANSLATE && root==FX_MAPPING_ROOT_ALL)return FX_ARGUMENT;
     if(op==FX_MAPPING_TRANSLATE && !root && !writer_lock)return mapping_query_address(o,0,&r,a);
     uint32_t zero=0;FxNativeMappingRegistry *registry=fx_native_mappings();if(!registry)return FX_STATE;
     /* Heap growth must precede both native writer exclusion and the global

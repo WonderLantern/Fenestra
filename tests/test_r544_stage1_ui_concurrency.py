@@ -1274,6 +1274,333 @@ int main(void) {
 """
 
 
+COMMIT5_MAPPING_PTP_HUD_HARNESS = r"""
+#include "fenestra_resources.h"
+#include "fenestra_mapping.h"
+#include "fenestra_mmu_context.h"
+#include "fenestra_native_mmu.h"
+#include "fenestra_ptp.h"
+#include "fenestra_hud.h"
+#include "fenestra_extensions.h"
+#include "fenestra_hooks.h"
+#include "fenestra_machine.h"
+#include "fenestra_module_bus.h"
+#include "fenestra_worker_wait.h"
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) { (void)o; return NULL; }
+void fx_native_module_fault(FxPlatformOwner *o, FxResult r) { (void)o; (void)r; }
+FxHookRegistry *fx_native_hooks(void) { return NULL; }
+FxResult fx_hook_resource(void *c, uint32_t op, const FxNamedBinding *b, FxPlatformOwner *o,
+                          uint64_t t, uint64_t *ck, const FxServiceRequest *q, FxServiceReply *a) {
+    (void)c; (void)op; (void)b; (void)o; (void)t; (void)ck; (void)q; (void)a; return FX_CAPABILITY;
+}
+FxResult fx_machine_resource(void *c, uint32_t op, const FxNamedBinding *b, FxPlatformOwner *o,
+                             uint64_t t, uint64_t *ck, const FxServiceRequest *q, FxServiceReply *a) {
+    (void)c; (void)op; (void)b; (void)o; (void)t; (void)ck; (void)q; (void)a; return FX_CAPABILITY;
+}
+FxResult fx_schedule_resource(uint32_t op, FxPlatformOwner *o, uint64_t *ck,
+                              const FxServiceRequest *q, FxServiceReply *a) {
+    (void)op; (void)o; (void)ck; (void)q; (void)a; return FX_CAPABILITY;
+}
+FxModuleBus *fx_native_module_bus(void) { return NULL; }
+FxResult fx_native_mmu_geometry(FxNativeMmuGeometry *out) {
+    out->va_limit = UINT64_C(0x8000000000);
+    out->pa_limit = UINT64_C(0x10000000000);
+    return FX_OK;
+}
+FxResult fx_native_mmu_collect_roots_locked(const FxNativeMmuContext *src,
+                                            uint64_t out[FX_NOR_CPU_MAX_ROOTS], uint32_t *count) {
+    out[0] = src->root; *count = 1u;
+    for (uint32_t i = 0u; i < src->private_roots && i < 3u; ++i)
+        if (src->roots[i]) out[(*count)++] = src->roots[i];
+    return FX_OK;
+}
+static FxNativeMappingRegistry g_map_reg;
+FxNativeMappingRegistry *fx_native_mappings(void) { return &g_map_reg; }
+void fx_native_irq_detach(uint64_t t) { (void)t; }
+
+static void *alloc_list[64];
+static uint32_t alloc_n = 0u;
+static void *host_alloc(uint32_t bytes, uint32_t flags) {
+    (void)flags;
+    void *p = calloc(1u, (size_t)bytes);
+    if (p && alloc_n < 64u) alloc_list[alloc_n++] = p;
+    return p;
+}
+static void host_free(void *p) {
+    for (uint32_t i = 0u; i < alloc_n; ++i) if (alloc_list[i] == p) { alloc_list[i] = NULL; break; }
+    free(p);
+}
+static void host_free_all(void) {
+    for (uint32_t i = 0u; i < alloc_n; ++i) { free(alloc_list[i]); alloc_list[i] = NULL; }
+    alloc_n = 0u;
+}
+
+static uint32_t g_spin_calls = 0u;
+static int32_t stub_try_lock(void *lk) { (void)lk; ++g_spin_calls; return 0; }
+static int32_t stub_unlock(void *lk) { (void)lk; return 0; }
+static int32_t stub_ctx_map(void *ctx, uint64_t va, uint64_t pa, uint64_t sz, uint64_t fl) {
+    (void)ctx; (void)va; (void)pa; (void)sz; (void)fl; return 0;
+}
+static int32_t stub_ctx_unmap(void *ctx, uint64_t va, uint64_t sz) { (void)ctx; (void)va; (void)sz; return 0; }
+static int32_t stub_ctx_protect(void *ctx, uint64_t va, uint64_t sz, uint64_t fl) { (void)ctx; (void)va; (void)sz; (void)fl; return 0; }
+static int32_t stub_ctx_translate(void *ctx, uint64_t va, uint64_t *pa) {
+    const FxNativeMmuContext *c = ctx;
+    if (c->root == 0x20000u) { *pa = 0x88000000u + (va & 0xfffu); return 0; }
+    return -1;
+}
+static int32_t stub_ctx_attrs(void *ctx, uint64_t va, uint32_t *attr, int32_t unused) {
+    (void)ctx; (void)va; (void)unused; *attr = 0u; return 0;
+}
+static void stub_inv_all(void) {}
+
+static int test_r98_mapping_root_all_translate(void) {
+    memset(&g_map_reg, 0, sizeof(g_map_reg));
+    FxNativeMmuContext mmu = {0};
+    mmu.root = 0x10000u;
+    mmu.private_roots = 1u;
+    mmu.roots[0] = 0x20000u;
+
+    FxNamedBinding bindings[11] = {
+        {.name = "rtos.memory.allocate",       .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uint64_t)(uintptr_t)host_alloc},
+        {.name = "rtos.memory.release",        .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uint64_t)(uintptr_t)host_free},
+        {.name = "rtos.mmu.context",           .kind = FX_BIND_TABLE,    .abi = FX_CALL_BYTES, .version = 1u, .bytes = sizeof(mmu), .address = (uint64_t)(uintptr_t)&mmu},
+        {.name = "rtos.mmu.context.map",       .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uint64_t)(uintptr_t)stub_ctx_map},
+        {.name = "rtos.mmu.context.unmap",     .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uint64_t)(uintptr_t)stub_ctx_unmap},
+        {.name = "rtos.mmu.context.protect",   .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uint64_t)(uintptr_t)stub_ctx_protect},
+        {.name = "rtos.mmu.context.translate", .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uint64_t)(uintptr_t)stub_ctx_translate},
+        {.name = "rtos.mmu.context.attributes",.kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uint64_t)(uintptr_t)stub_ctx_attrs},
+        {.name = "rtos.mmu.invalidate-all",    .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uint64_t)(uintptr_t)stub_inv_all},
+        {.name = "rtos.spinlock.try-lock",     .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uint64_t)(uintptr_t)stub_try_lock},
+        {.name = "rtos.spinlock.unlock",       .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uint64_t)(uintptr_t)stub_unlock},
+    };
+    FxPlatform platform = {
+        .abi = FX_PLATFORM_ABI, .count = 11u, .model = "test", .firmware = "1.0",
+        .bindings = bindings,
+    };
+    FxPlatformOwner owner = {0};
+    assert(fx_platform_init(&owner, &platform, 1u, 1u, UINT32_MAX) == FX_OK);
+
+    FxNamedBinding map_b = {.name = "rtos.mappings"};
+    uint64_t cookie = 0u;
+    assert(fx_native_resource(NULL, FX_RESOURCE_ATTACH, &map_b, &owner, 1u, &cookie, NULL, NULL) == FX_OK);
+
+    /* 1. FX_MAPPING_TRANSLATE_ROOT with FX_MAPPING_ROOT_ALL MUST return FX_ARGUMENT! */
+    FxMappingRootRequest rreq = {.root = FX_MAPPING_ROOT_ALL, .mapping = {.address = 0x50000000u, .bytes = 0u}};
+    FxServiceRequest q = {0};
+    FxServiceReply a = {0};
+    q.arg[2] = FX_MAPPING_TRANSLATE_ROOT;
+    q.bytes = sizeof(rreq);
+    memcpy(q.data, &rreq, sizeof(rreq));
+    FxResult r1 = fx_native_resource(NULL, FX_RESOURCE_CALL, &map_b, &owner, 1u, &cookie, &q, &a);
+    if (r1 != FX_ARGUMENT) {
+        fprintf(stderr, "FAIL R98 TRANSLATE_ROOT(ROOT_ALL) returned rc=%u instead of FX_ARGUMENT!\n", (unsigned)r1);
+        return 10;
+    }
+
+    /* 2. FX_MAPPING_TRANSLATE_LOCKED with FX_MAPPING_ROOT_ALL MUST return FX_ARGUMENT without touching lock! */
+    uint64_t dummy_lock = 0u;
+    g_spin_calls = 0u;
+    FxMappingLockedRequest lreq = {
+        .root = FX_MAPPING_ROOT_ALL, .writer_lock = (uint64_t)(uintptr_t)&dummy_lock,
+        .mapping = {.address = 0x50000000u, .bytes = 0u},
+    };
+    memset(&q, 0, sizeof(q));
+    memset(&a, 0, sizeof(a));
+    q.arg[2] = FX_MAPPING_TRANSLATE_LOCKED;
+    q.bytes = sizeof(lreq);
+    memcpy(q.data, &lreq, sizeof(lreq));
+    FxResult r2 = fx_native_resource(NULL, FX_RESOURCE_CALL, &map_b, &owner, 1u, &cookie, &q, &a);
+    if (r2 != FX_ARGUMENT || g_spin_calls != 0u) {
+        fprintf(stderr, "FAIL R98 TRANSLATE_LOCKED(ROOT_ALL) rc=%u spin_calls=%u!\n", (unsigned)r2, g_spin_calls);
+        return 11;
+    }
+
+    /* 3. Control: FX_MAPPING_TRANSLATE_ROOT on root 0 STILL works and returns PA from private root 0! */
+    rreq.root = 0u;
+    memset(&q, 0, sizeof(q));
+    memset(&a, 0, sizeof(a));
+    q.arg[2] = FX_MAPPING_TRANSLATE_ROOT;
+    q.bytes = sizeof(rreq);
+    memcpy(q.data, &rreq, sizeof(rreq));
+    assert(fx_native_resource(NULL, FX_RESOURCE_CALL, &map_b, &owner, 1u, &cookie, &q, &a) == FX_OK);
+    assert(a.value[0] == 0x88000000u);
+
+    assert(fx_native_resource(NULL, FX_RESOURCE_DETACH, &map_b, &owner, 1u, &cookie, NULL, NULL) == FX_OK);
+    assert(fx_binding_store_destroy(&owner.bindings) == FX_OK);
+    host_free_all();
+    return 0;
+}
+
+static uint32_t echo_backend(void *ctx, uint16_t op, const uint8_t *in, uint32_t in_bytes,
+                             uint8_t *out, uint32_t *out_bytes) {
+    (void)ctx; (void)op;
+    memcpy(out, in, in_bytes);
+    *out_bytes = in_bytes;
+    return FX_PTP_OK;
+}
+
+static int test_r64_ptp_attach_done(void) {
+    FxPtp p;
+    fx_ptp_init(&p);
+    fx_ptp_enable(&p, 1);
+
+    uint8_t hello[64];
+    assert(fx_ptp_hello(&p, hello) == FX_PTP_OK);
+    uint64_t session = fx_ptp_get64(hello + 8u);
+
+    /* Build valid FXP2 echo request */
+    uint8_t frame[FX_PTP_HEADER + 16u];
+    memset(frame, 0, sizeof(frame));
+    memcpy(frame, "FXP2", 4u);
+    frame[4] = FX_PTP_VERSION;
+    frame[6] = FX_PTP_ECHO;
+    fx_ptp_put64(frame + 8u, session);
+    fx_ptp_put32(frame + 16u, 1u); /* request_id */
+    fx_ptp_put32(frame + 20u, 16u); /* payload len */
+    memcpy(frame + FX_PTP_HEADER, "DEAD-BEEF-PAYLOAD", 16u);
+    fx_ptp_put32(frame + 28u, fx_ptp_crc(frame, sizeof(frame)));
+
+    assert(fx_ptp_submit(&p, frame, sizeof(frame)) == FX_PTP_OK);
+    assert(fx_ptp_poll(&p, echo_backend, NULL) == FX_PTP_OK);
+    assert(p.job == FX_PTP_DONE);
+
+    /* Attempting fx_ptp_attach_buffers while job == FX_PTP_DONE MUST return FX_PTP_BUSY! */
+    static uint8_t b_req[FX_PTP_HEADER + 2048u];
+    static uint8_t b_res[FX_PTP_HEADER + 2048u];
+    static uint8_t b_cmp[FX_PTP_HEADER + 2048u];
+    uint32_t ar = fx_ptp_attach_buffers(&p, b_req, b_res, b_cmp, 2048u);
+    if (ar != FX_PTP_BUSY) {
+        fprintf(stderr, "FAIL R64 fx_ptp_attach_buffers in FX_PTP_DONE returned %u instead of FX_PTP_BUSY!\n", ar);
+        return 20;
+    }
+
+    /* Unreleased response MUST still fetch intact (NOT zeros)! */
+    uint8_t fetched[FX_PTP_HEADER + 64u];
+    uint32_t got = 0u;
+    assert(fx_ptp_fetch(&p, session, 1u, 0u, fetched, sizeof(fetched), &got) == FX_PTP_OK);
+    assert(got == FX_PTP_HEADER + 16u);
+    if (memcmp(fetched + FX_PTP_HEADER, "DEAD-BEEF-PAYLOAD", 16u) != 0) {
+        fprintf(stderr, "FAIL R64 fetched response was zeroed/corrupted!\n");
+        return 21;
+    }
+
+    /* After releasing the job, fx_ptp_attach_buffers MUST succeed! */
+    uint8_t ctrl[FX_PTP_CONTROL_BYTES];
+    assert(fx_ptp_control(&p, session, 1u, FX_PTP_JOB_RELEASE, ctrl) == FX_PTP_OK);
+    assert(fx_ptp_attach_buffers(&p, b_req, b_res, b_cmp, 2048u) == FX_PTP_OK);
+    return 0;
+}
+
+static FxResult hud_ev(FxHudDocument *doc, uint32_t kind, uint16_t x, uint16_t y, FxHudAction *act) {
+    FxHudInput in = {.kind = kind, .x = x, .y = y, .delta = 1};
+    return fx_hud_handle_input(doc, &in, act);
+}
+
+static int test_r325_hud_union_occlusion(void) {
+    FxHudDocument doc;
+    FxHudAction act;
+
+    /* 1. Two horizontal halves on layers 2 and 3 fully covering button [10,10,20,20] on layer 1 */
+    assert(fx_hud_init(&doc, 80u, 80u) == FX_OK);
+    FxHudWidget btn = {.id = 1u, .kind = FX_HUD_BUTTON, .layer = 1u, .x = 10u, .y = 10u, .w = 20u, .h = 20u,
+                       .flags = FX_HUD_FLAG_VISIBLE | FX_HUD_FLAG_ENABLED | FX_HUD_FLAG_FOCUSABLE, .label = "OK"};
+    assert(fx_hud_upsert(&doc, &btn) == FX_OK);
+    FxHudWidget o1 = {.id = 2u, .kind = FX_HUD_RECT, .layer = 2u, .x = 10u, .y = 10u, .w = 10u, .h = 20u,
+                      .flags = FX_HUD_FLAG_VISIBLE | FX_HUD_FLAG_FILLED};
+    FxHudWidget o2 = {.id = 3u, .kind = FX_HUD_RECT, .layer = 3u, .x = 20u, .y = 10u, .w = 10u, .h = 20u,
+                      .flags = FX_HUD_FLAG_VISIBLE | FX_HUD_FLAG_FILLED};
+    assert(fx_hud_upsert(&doc, &o1) == FX_OK);
+    assert(fx_hud_upsert(&doc, &o2) == FX_OK);
+    for (uint16_t y = 10u; y < 30u; ++y)
+        for (uint16_t x = 10u; x < 30u; ++x)
+            assert(hud_ev(&doc, FX_HUD_INPUT_TOUCH_DOWN, x, y, &act) == FX_OK && act.widget_id == 0u);
+    if (fx_hud_set_focus(&doc, 1u) != FX_STATE) {
+        fprintf(stderr, "FAIL R325 horizontal split occluders still allowed set_focus!\n");
+        return 30;
+    }
+    assert(hud_ev(&doc, FX_HUD_INPUT_KEY_NEXT, 0u, 0u, &act) == FX_OK && act.widget_id == 0u);
+
+    /* 2. Two vertical halves on SAME layer (layer 1, higher widget indices) */
+    assert(fx_hud_init(&doc, 80u, 80u) == FX_OK);
+    assert(fx_hud_upsert(&doc, &btn) == FX_OK);
+    FxHudWidget v1 = {.id = 2u, .kind = FX_HUD_RECT, .layer = 1u, .x = 10u, .y = 10u, .w = 20u, .h = 9u,
+                      .flags = FX_HUD_FLAG_VISIBLE | FX_HUD_FLAG_FILLED};
+    FxHudWidget v2 = {.id = 3u, .kind = FX_HUD_RECT, .layer = 1u, .x = 10u, .y = 19u, .w = 20u, .h = 11u,
+                      .flags = FX_HUD_FLAG_VISIBLE | FX_HUD_FLAG_FILLED};
+    assert(fx_hud_upsert(&doc, &v1) == FX_OK);
+    assert(fx_hud_upsert(&doc, &v2) == FX_OK);
+    if (fx_hud_set_focus(&doc, 1u) != FX_STATE) {
+        fprintf(stderr, "FAIL R325 same-layer vertical split still allowed set_focus!\n");
+        return 31;
+    }
+
+    /* 3. Four overlapping strips leaving a 1x1 pixel pinhole at (15,15) -> MUST remain focusable! */
+    assert(fx_hud_init(&doc, 80u, 80u) == FX_OK);
+    assert(fx_hud_upsert(&doc, &btn) == FX_OK);
+    FxHudWidget top   = {.id = 2u, .kind = FX_HUD_RECT, .layer = 2u, .x = 10u, .y = 10u, .w = 20u, .h = 5u,  .flags = FX_HUD_FLAG_VISIBLE | FX_HUD_FLAG_FILLED};
+    FxHudWidget bot   = {.id = 3u, .kind = FX_HUD_RECT, .layer = 2u, .x = 10u, .y = 16u, .w = 20u, .h = 14u, .flags = FX_HUD_FLAG_VISIBLE | FX_HUD_FLAG_FILLED};
+    FxHudWidget left  = {.id = 4u, .kind = FX_HUD_RECT, .layer = 2u, .x = 10u, .y = 15u, .w = 5u,  .h = 1u,  .flags = FX_HUD_FLAG_VISIBLE | FX_HUD_FLAG_FILLED};
+    FxHudWidget right = {.id = 5u, .kind = FX_HUD_RECT, .layer = 2u, .x = 16u, .y = 15u, .w = 14u, .h = 1u,  .flags = FX_HUD_FLAG_VISIBLE | FX_HUD_FLAG_FILLED};
+    assert(fx_hud_upsert(&doc, &top) == FX_OK);
+    assert(fx_hud_upsert(&doc, &bot) == FX_OK);
+    assert(fx_hud_upsert(&doc, &left) == FX_OK);
+    assert(fx_hud_upsert(&doc, &right) == FX_OK);
+    assert(hud_ev(&doc, FX_HUD_INPUT_TOUCH_DOWN, 15u, 15u, &act) == FX_OK && act.widget_id == 1u);
+    assert(fx_hud_set_focus(&doc, 1u) == FX_OK);
+    assert(hud_ev(&doc, FX_HUD_INPUT_KEY_ACTIVATE, 0u, 0u, &act) == FX_OK && act.kind == FX_HUD_ACTION_ACTIVATE && act.widget_id == 1u);
+
+    /* Plug the 1x1 pinhole at (15,15) -> focused_id MUST immediately reconcile to 0 and set_focus -> FX_STATE! */
+    FxHudWidget plug = {.id = 6u, .kind = FX_HUD_RECT, .layer = 2u, .x = 15u, .y = 15u, .w = 1u, .h = 1u, .flags = FX_HUD_FLAG_VISIBLE | FX_HUD_FLAG_FILLED};
+    assert(fx_hud_upsert(&doc, &plug) == FX_OK);
+    if (doc.focused_id != 0u || fx_hud_set_focus(&doc, 1u) != FX_STATE) {
+        fprintf(stderr, "FAIL R325 plugging 1x1 pinhole did not drop focus!\n");
+        return 32;
+    }
+
+    /* 4. Unfilled rect over half does NOT occlude */
+    assert(fx_hud_init(&doc, 80u, 80u) == FX_OK);
+    assert(fx_hud_upsert(&doc, &btn) == FX_OK);
+    o2.flags = FX_HUD_FLAG_VISIBLE; /* NOT filled -> transparent! */
+    assert(fx_hud_upsert(&doc, &o1) == FX_OK);
+    assert(fx_hud_upsert(&doc, &o2) == FX_OK);
+    assert(fx_hud_set_focus(&doc, 1u) == FX_OK);
+
+    /* 5. Clipped button at viewport corner [70,70,30,30] covered on visible [70,70,10,10] by 2 halves */
+    assert(fx_hud_init(&doc, 80u, 80u) == FX_OK);
+    FxHudWidget edge = {.id = 1u, .kind = FX_HUD_BUTTON, .layer = 1u, .x = 70u, .y = 70u, .w = 30u, .h = 30u,
+                        .flags = FX_HUD_FLAG_VISIBLE | FX_HUD_FLAG_ENABLED | FX_HUD_FLAG_FOCUSABLE, .label = "E"};
+    assert(fx_hud_upsert(&doc, &edge) == FX_OK);
+    FxHudWidget e1 = {.id = 2u, .kind = FX_HUD_RECT, .layer = 2u, .x = 70u, .y = 70u, .w = 5u, .h = 10u, .flags = FX_HUD_FLAG_VISIBLE | FX_HUD_FLAG_FILLED};
+    FxHudWidget e2 = {.id = 3u, .kind = FX_HUD_RECT, .layer = 2u, .x = 75u, .y = 70u, .w = 5u, .h = 10u, .flags = FX_HUD_FLAG_VISIBLE | FX_HUD_FLAG_FILLED};
+    assert(fx_hud_upsert(&doc, &e1) == FX_OK);
+    assert(fx_hud_upsert(&doc, &e2) == FX_OK);
+    if (fx_hud_set_focus(&doc, 1u) != FX_STATE) {
+        fprintf(stderr, "FAIL R325 viewport-clipped button union occlusion failed!\n");
+        return 33;
+    }
+
+    return 0;
+}
+
+int main(void) {
+    int rc = test_r98_mapping_root_all_translate();
+    if (rc != 0) return rc;
+    rc = test_r64_ptp_attach_done();
+    if (rc != 0) return rc;
+    rc = test_r325_hud_union_occlusion();
+    if (rc != 0) return rc;
+    printf("PASS R98+R64+R325 mapping ROOT_ALL, PTP DONE reattach, HUD union occlusion\n");
+    return 0;
+}
+"""
+
+
 class R544Stage1UiConcurrencyTests(unittest.TestCase):
     def test_commit1_ui_document_monotonic_version_anti_aba(self) -> None:
         """Wave 4A (R17-02/R369): owner-monotonic UI document version prevents cross-slot ABA splicing."""
@@ -1345,6 +1672,23 @@ class R544Stage1UiConcurrencyTests(unittest.TestCase):
                     f'Wave 6B-1 ({san}) failed (rc={res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}',
                 )
                 self.assertIn('PASS R17-04+R26-01', res.stdout)
+
+    def test_commit5_mapping_ptp_and_hud_occlusion(self) -> None:
+        """Wave 6B-2 + Wave 7C (R98 + R64 + R325): mapping ROOT_ALL, PTP DONE guard, HUD union occlusion."""
+        ensure_tsan_ready(self)
+        with tempfile.TemporaryDirectory(prefix='r544-c5-', dir=TMP_ROOT) as tmp:
+            res = _compile_and_run_sanitizer(
+                Path(tmp),
+                'c5_map_ptp_hud',
+                [*CORE_PLATFORM_SRCS, 'src/native_resources.c', 'src/ptp.c', 'src/hud.c'],
+                COMMIT5_MAPPING_PTP_HUD_HARNESS,
+                sanitizer='asan',
+            )
+            self.assertEqual(
+                res.returncode, 0,
+                f'Wave 6B-2/7C failed (rc={res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}',
+            )
+            self.assertIn('PASS R98+R64+R325', res.stdout)
 
 
 if __name__ == '__main__':

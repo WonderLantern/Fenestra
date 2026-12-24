@@ -49,7 +49,8 @@ uint32_t fx_ptp_attach_buffers(FxPtp *p,uint8_t *request_buf,uint8_t *response_b
        ranges_overlap(response_buf,completion_buf,fl))
         return FX_PTP_ARGUMENT;
     if(!lock(p)) return FX_PTP_BUSY;
-    if(p->job==FX_PTP_QUEUED || p->job==FX_PTP_RUNNING || atomic_load_explicit(&p->completed,memory_order_acquire)) {
+    if(p->job==FX_PTP_QUEUED || p->job==FX_PTP_RUNNING || p->job==FX_PTP_DONE ||
+       atomic_load_explicit(&p->completed,memory_order_acquire)) {
         unlock(p);return FX_PTP_BUSY;
     }
     p->ext_request=request_buf;p->ext_response=response_buf;p->ext_completion=completion_buf;

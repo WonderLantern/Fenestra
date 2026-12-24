@@ -37,12 +37,22 @@ static int widget_clipped_rect(const FxHudDocument *doc, const FxHudWidget *w,
     return 1;
 }
 
+typedef struct {
+    uint32_t x0, y0, x1, y1;
+} HudRect;
+
 static int widget_fully_occluded(const FxHudDocument *doc, uint32_t idx) {
     const FxHudWidget *w = &doc->widgets[idx];
     uint32_t x0, y0, x1, y1;
     if (!widget_clipped_rect(doc, w, &x0, &y0, &x1, &y1))
         return 1;
-    for (uint32_t j = 0u; j < doc->count; ++j) {
+    HudRect rects[FX_HUD_MAX_WIDGETS];
+    uint32_t ys[2u * FX_HUD_MAX_WIDGETS + 2u];
+    uint32_t m = 0u, ny = 0u;
+    ys[ny++] = y0;
+    ys[ny++] = y1;
+    uint32_t count = doc->count < FX_HUD_MAX_WIDGETS ? doc->count : FX_HUD_MAX_WIDGETS;
+    for (uint32_t j = 0u; j < count; ++j) {
         if (j == idx)
             continue;
         const FxHudWidget *o = &doc->widgets[j];
@@ -53,10 +63,61 @@ static int widget_fully_occluded(const FxHudDocument *doc, uint32_t idx) {
         uint32_t ox0, oy0, ox1, oy1;
         if (!widget_clipped_rect(doc, o, &ox0, &oy0, &ox1, &oy1))
             continue;
-        if (ox0 <= x0 && oy0 <= y0 && ox1 >= x1 && oy1 >= y1)
+        if (ox1 <= x0 || ox0 >= x1 || oy1 <= y0 || oy0 >= y1)
+            continue;
+        if (ox0 < x0) ox0 = x0;
+        if (oy0 < y0) oy0 = y0;
+        if (ox1 > x1) ox1 = x1;
+        if (oy1 > y1) oy1 = y1;
+        if (ox0 == x0 && oy0 == y0 && ox1 == x1 && oy1 == y1)
             return 1;
+        rects[m++] = (HudRect){ox0, oy0, ox1, oy1};
+        ys[ny++] = oy0;
+        ys[ny++] = oy1;
     }
-    return 0;
+    if (!m)
+        return 0;
+    for (uint32_t i = 1u; i < m; ++i) {
+        HudRect key = rects[i];
+        uint32_t k = i;
+        while (k > 0u && rects[k - 1u].x0 > key.x0) {
+            rects[k] = rects[k - 1u];
+            --k;
+        }
+        rects[k] = key;
+    }
+    for (uint32_t i = 1u; i < ny; ++i) {
+        uint32_t key = ys[i];
+        uint32_t k = i;
+        while (k > 0u && ys[k - 1u] > key) {
+            ys[k] = ys[k - 1u];
+            --k;
+        }
+        ys[k] = key;
+    }
+    uint32_t uniq = 0u;
+    for (uint32_t i = 0u; i < ny; ++i) {
+        if (!uniq || ys[i] != ys[uniq - 1u])
+            ys[uniq++] = ys[i];
+    }
+    for (uint32_t s = 0u; s + 1u < uniq; ++s) {
+        uint32_t ya = ys[s], yb = ys[s + 1u];
+        uint32_t covered = x0;
+        for (uint32_t k = 0u; k < m; ++k) {
+            if (rects[k].y0 <= ya && rects[k].y1 >= yb) {
+                if (rects[k].x0 > covered)
+                    return 0;
+                if (rects[k].x1 > covered) {
+                    covered = rects[k].x1;
+                    if (covered >= x1)
+                        break;
+                }
+            }
+        }
+        if (covered < x1)
+            return 0;
+    }
+    return 1;
 }
 
 static int widget_focusable(const FxHudDocument *doc, uint32_t idx) {
