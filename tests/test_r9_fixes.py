@@ -282,17 +282,11 @@ int main(void) {
             self.assertIn('fx_native_scene_needs_poll(ro)', txt, rel)
             self.assertIn('fx_native_scene_needs_poll(&s->services[i]->platform)', txt, rel)
             self.assertNotIn('fx_native_scene_poll(&s->services[i]->platform)', txt, rel)
-        zr_txt = (ROOT / 'src/platform/zr_c110/demo_worker.c').read_text(encoding='utf-8')
-        self.assertNotIn('park(d,loop_ticket,UINT32_MAX)', zr_txt)
-        self.assertIn('demo_any_scene_needs_poll(d)', zr_txt)
-        self.assertIn('!demo_any_scene_needs_poll(d)', zr_txt)
-        self.assertIn('d->invocation_deadline=d->stop_grace_deadline;', zr_txt)
         self.assertIn('_Atomic uint32_t retired;', (ROOT / 'include/fenestra_native_scene.h').read_text(encoding='utf-8'))
 
     def test_high3_three_port_attach_text_lock_order_tsan_and_mutant(self) -> None:
         ensure_tsan_ready(self)
         ports = [
-            ('zr', 'src/platform/zr_c110/menu.c', 'uint64_t expected=FX_PORT_SETUP_DESCRIPTOR;', 'return 1;'),
             ('common', 'src/platform/common/port_menu_ui.c', 'uintptr_t expected_desc = FX_PORT_SETUP_DESCRIPTOR;', 'fx_port_ensure_loader_started(s);'),
         ]
         with tempfile.TemporaryDirectory(dir=default_tmp_root(), prefix='r9-h3-') as td:
@@ -347,7 +341,7 @@ int main(void) {
                         content = content.replace('FX_PORT_SETUP_DESCRIPTOR', '0x1111u')
                         content = content.replace('FX_PORT_SETUP_TEMPLATE_TEXT_ID', '0u')
                         content = content.replace('FX_PORT_SETUP_FIRST_TEXT_ID', '0u')
-                        content = content.replace('FX_PORT_TEXT_BASE', '10u').replace('FX_PORT_TEXT_COUNT', '4u').replace('FX_PORT_LANGUAGES', '2u')
+                        content = content.replace('FX_PORT_TEXT_BASE', '10u').replace('fx_port_text_count()', '4u').replace('FX_PORT_TEXT_COUNT', '4u').replace('FX_PORT_LANGUAGES', '2u')
                         content = content.replace('STOCK_TEXT_COUNT', '10u').replace('STOCK_LANGUAGE_COUNT', '2u').replace('CUSTOM_TEXT_COUNT', '4u')
                         content = content.replace('TEXT_COUNT', '4u').replace('LANGUAGES', '2u').replace('TEXT', '10u')
                         content = content.replace('font_map', 'g_font_arr').replace('attribute_roots', 'g_attr_arr')
@@ -919,73 +913,6 @@ int main(void) {{
 
     def test_zr_demo_shutdown_grace_and_safe_format_sfn(self) -> None:
         ensure_gcc_ready(self)
-        zr_txt = (ROOT / 'src/platform/zr_c110/demo_worker.c').read_text(encoding='utf-8')
-        s_idx = zr_txt.find('            if(d->user_context[34] && fx_c110_demo_phase(d)!=PANICKED && !d->stop_grace_expired) {')
-        self.assertGreater(s_idx, 0)
-        e_idx = zr_txt.find('            display_restore(d);', s_idx)
-        self.assertGreater(e_idx, s_idx)
-        grace_blk = zr_txt[s_idx:e_idx]
-        p_idx = zr_txt.find('    if(d->user_context[34]) {\n        uint64_t op_now=now();')
-        self.assertGreater(p_idx, 0)
-        pe_idx = zr_txt.find('    int returned=-1;', p_idx)
-        self.assertGreater(pe_idx, p_idx)
-        op_blk = zr_txt[p_idx:pe_idx]
-        zr_harness = f"""
-#include "fenestra.h"
-#include <assert.h>
-#include <stdint.h>
-enum {{ ACTIVE=2, PANICKED=5 }};
-typedef struct {{ uint32_t phase; }} FakeRt;
-typedef struct {{ FakeRt runtime; }} FakeLoader;
-typedef struct {{ FakeLoader loader; }} FakeExt;
-typedef struct {{
-    uint64_t user_context[40], invocation_deadline, stop_grace_deadline;
-    uint32_t stop_grace_expired, stop_notified, operation, phase;
-    FakeExt extension;
-    int faulted; FxResult fault_err;
-}} FxC110Demo;
-static uint64_t g_now = 1000u;
-static int g_op_mode = 0;
-static uint64_t now(void) {{ return g_now; }}
-static uint32_t fx_c110_demo_phase(const FxC110Demo *d) {{ return d->phase; }}
-static void fail(FxC110Demo *d, FxResult r) {{ d->faulted = 1; d->fault_err = r; d->phase = PANICKED; }}
-static int private_operation(FxC110Demo *d) {{
-{op_blk}
-    if (g_op_mode == 1) {{ d->extension.loader.runtime.phase = FX_PANIC; return FX_TIMEOUT; }}
-    return FX_OK;
-}}
-static FxResult private_checked(FxC110Demo *d, int (*fn)(FxC110Demo *)) {{
-    if (g_op_mode == 2) g_now += 250u;
-    if (g_op_mode == 3) g_now = UINT64_MAX;
-    return (FxResult)fn(d);
-}}
-static void step(FxC110Demo *d) {{
-    FxResult r = FX_OK; (void)r;
-{grace_blk}
-}}
-int main(void) {{
-    FxC110Demo d = {{0}};
-    d.phase = ACTIVE; d.user_context[34] = 1u; g_op_mode = 2; g_now = 1000u;
-    step(&d);
-    assert(!d.faulted && d.phase == ACTIVE && d.stop_grace_expired == 1u && d.stop_notified == 2u);
-
-    FxC110Demo d2 = {{0}};
-    d2.phase = ACTIVE; d2.user_context[34] = 1u; g_op_mode = 3; g_now = 1000u;
-    step(&d2);
-    assert(d2.faulted && d2.fault_err == FX_CAPABILITY);
-
-    FxC110Demo d3 = {{0}};
-    d3.phase = ACTIVE; d3.user_context[34] = 1u; g_op_mode = 1; g_now = 1000u;
-    step(&d3);
-    assert(d3.faulted && d3.fault_err == FX_TIMEOUT);
-
-    FxC110Demo d4 = {{0}};
-    d4.phase = ACTIVE; d4.user_context[34] = 1u; g_op_mode = 0; g_now = UINT64_MAX - 100u;
-    step(&d4);
-    assert(d4.faulted && d4.fault_err == FX_CAPABILITY);
-    return 0;
-}}
-"""
         sf_path = to_runner_path(ROOT / 'src/card_safe_format.c')
         sf_harness = f"""
 #include "{sf_path}"
@@ -1009,9 +936,6 @@ int main(void) {{
 """
         with tempfile.TemporaryDirectory(dir=default_tmp_root(), prefix='r12-zr-sf-') as td:
             folder = Path(td)
-            zp = folder / 'zr_grace.c'
-            zp.write_text(zr_harness, encoding='ascii')
-            _build_and_run(self, folder, 'zr_grace', [zp])
             sp = folder / 'sf_sfn.c'
             sp.write_text(sf_harness, encoding='ascii')
             _build_and_run(self, folder, 'sf_sfn', [sp, ROOT / 'src/memory.c'])

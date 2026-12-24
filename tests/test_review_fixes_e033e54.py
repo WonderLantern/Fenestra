@@ -914,10 +914,8 @@ int main(void) {
         self.assertIn('fx_startup_service_begin_shutdown(startup)', life_txt)
         self.assertIn('fx_startup_service_cancel_shutdown(startup)', life_txt)
         self.assertIn('.shutdown_epoch = &startup->shutdown_epoch', state_txt)
-        zr_st = (ROOT / 'src/platform/zr_c110/startup.c').read_text(encoding='utf-8')
-        self.assertIn('if(cw_ok && nvm_polled && nvm_rc==FX_OK && s->journal.phase==FX_STARTUP_RUNNING)', zr_st)
-        self.assertIn('fx_startup_files_set_clean_epoch(&s->io,ep);', zr_st)
-        self.assertIn('.shutdown_epoch=&s->shutdown_epoch', (ROOT / 'src/platform/zr_c110/startup_files.c').read_text(encoding='utf-8'))
+        ptp_sh = (ROOT / 'src/platform/common/port_ptp_shell.c').read_text(encoding='utf-8')
+        self.assertIn('fx_port_startup_file_profile', ptp_sh)
 
     def test_m01_observation_step_and_read_oob_hardening(self) -> None:
         code = r'''

@@ -430,7 +430,7 @@ int main(void) {
             self.assertIn('R214_HOST_OK', run.stdout)
 
     def test_r214_zr_services_native_strlen_unicorn_after_dirty_log(self) -> None:
-        """Wave 1B (R214 ZR AArch64): real src/services.c + zr_c110/services.c LOG->NATIVE strlen & direct dirty tail."""
+        """Wave 1B (R214 AArch64): real src/services.c + port_services.c LOG->PLATFORM dispatch zero-tails req.data."""
         if not (_find_tool('clang') and _find_tool('ld.lld') and _find_tool('llvm-objcopy') and _find_tool('llvm-nm')):
             self.skipTest('AArch64 clang/lld toolchain required')
         try:
@@ -441,29 +441,37 @@ int main(void) {
 
         r214_driver_c = r'''
 #include "fenestra_services.h"
-#include "fenestra_c110_services.h"
-#include "fenestra_c110_display.h"
+#include "port_common.h"
 #include "fenestra_memory.h"
 #include <stdint.h>
 
-static FxC110Services g_zr;
+static FxPortServices g_svc;
 static FxServiceOwner g_owner;
 
-FxC110View fx_c110_current_view(void) { FxC110View v = {0}; return v; }
-FxCapacityRegistry *fx_native_capacity_registry(void) { return 0; }
-FxFileObserver fx_capacity_file_observer(FxCapacityRegistry *r) { (void)r; FxFileObserver o = {0}; return o; }
-void fx_c110_services_init_minimal(void) { memset(&g_zr, 0, sizeof(g_zr)); }
+void fx_native_ui_refresh_owner(FxPlatformOwner *p) { (void)p; }
+FxResult fx_platform_stop(FxPlatformOwner *p, uint32_t panic) { (void)p; (void)panic; return FX_OK; }
+FxResult fx_platform_dispatch(FxPlatformOwner *p, const FxServiceRequest *q, FxServiceReply *a) {
+    (void)p;
+    if (q->operation != FX_S_PLATFORM) return FX_CAPABILITY;
+    /* Verify src/services.c zeroed the tail past q->bytes even after dirty LOG call! */
+    for (uint32_t i = q->bytes; i < FX_SERVICE_BYTES; ++i)
+        if (q->data[i] != 0u) return FX_INTEGRITY;
+    uint32_t len = 0u;
+    while (len < FX_SERVICE_BYTES && q->data[len]) ++len;
+    a->value[0] = len;
+    return FX_OK;
+}
 
 uint32_t run_r214_suite(void) {
-    fx_c110_services_init_minimal();
+    memset(&g_svc, 0, sizeof(g_svc));
     memset(&g_owner, 0, sizeof(g_owner));
     FxServiceBackend backend;
     memset(&backend, 0, sizeof(backend));
-    backend.context = &g_zr;
-    backend.call = fx_c110_service_call;
-    fx_service_init(&g_owner, 1u, 1u, FX_SDK_QUERY | FX_SDK_NATIVE, backend);
+    backend.context = &g_svc;
+    backend.call = fx_port_service_call;
+    fx_service_init(&g_owner, 1u, 1u, FX_SDK_QUERY | FX_SDK_BINDING, backend);
 
-    /* 1) LOG with 64 'X' bytes poisons fx_service_dispatch stack slot for q.data[13]. */
+    /* 1) LOG with 64 'X' bytes poisons fx_service_dispatch stack slot for q.data[13..63]. */
     FxServiceRequest req;
     FxServiceReply rep;
     memset(&req, 0, sizeof(req));
@@ -475,33 +483,17 @@ uint32_t run_r214_suite(void) {
     memset(req.data, 'X', 64u);
     if (fx_service_dispatch(&g_owner, &req, &rep) != FX_OK) return 2u;
 
-    /* 2) Valid NATIVE strlen with bytes=13 ("original name" + caller NUL at [13]) MUST return FX_OK & value=13. */
+    /* 2) Subsequent PLATFORM call with bytes=13 ("original name") MUST observe zeroed tail. */
     memset(&req, 0, sizeof(req));
     memset(&rep, 0, sizeof(rep));
     req.sequence = 2u;
     req.generation = 1u;
-    req.operation = FX_S_NATIVE;
-    req.arg[0] = 1u;
+    req.operation = FX_S_PLATFORM;
     req.bytes = 13u;
     memcpy(req.data, "original name", 13u);
-    req.data[13] = 0u;
+    memset(req.data + 13u, 'Z', 16u);
     FxResult r = fx_service_dispatch(&g_owner, &req, &rep);
     if (r != FX_OK || rep.value[0] != 13u) return 10u + (uint32_t)r;
-
-    /* 3) Direct backend call with dirty byte at q.data[q.bytes] must NOT read past active span -> FX_OK, len=13. */
-    memset(&req, 0, sizeof(req));
-    memset(&rep, 0, sizeof(rep));
-    req.operation = FX_S_NATIVE;
-    req.arg[0] = 1u;
-    req.bytes = 13u;
-    memcpy(req.data, "original name", 13u);
-    req.data[13] = 'Z';
-    r = fx_c110_service_call(&g_zr, &req, &rep);
-    if (r != FX_OK || rep.value[0] != 13u) return 40u;
-
-    /* 4) Boundary: bytes == FX_SERVICE_BYTES must still return FX_ARGUMENT. */
-    req.bytes = FX_SERVICE_BYTES;
-    if (fx_c110_service_call(&g_zr, &req, &rep) != FX_ARGUMENT) return 50u;
     return 0u;
 }
 '''
@@ -512,7 +504,7 @@ uint32_t run_r214_suite(void) {
             sources = [
                 drv,
                 ROOT / 'src/services.c',
-                ROOT / 'src/platform/zr_c110/services.c',
+                ROOT / 'src/platform/common/port_services.c',
                 ROOT / 'src/module.c',
                 ROOT / 'src/sha256.c',
                 ROOT / 'src/memory.c',
@@ -528,7 +520,7 @@ uint32_t run_r214_suite(void) {
                         '-fno-stack-protector', '-fno-asynchronous-unwind-tables',
                         '-ffunction-sections', '-fdata-sections', '-DFX_FREESTANDING=1',
                         '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
-                        '-I', str(ROOT / 'src/platform/zr_c110'),
+                        '-I', str(ROOT / 'src/platform/common'),
                         '-c', str(src), '-o', str(obj),
                     ],
                     cwd=ROOT, capture_output=True, text=True, timeout=60,
@@ -564,19 +556,6 @@ uint32_t run_r214_suite(void) {
             uc = uc_mod.Uc(uc_mod.UC_ARCH_ARM64, uc_mod.UC_MODE_ARM)
             uc.mem_map(code_base, map_size)
             uc.mem_write(code_base, image)
-            # Map FX_ZR_STRLEN (0x41486740) with RET + hook implementing real NUL-terminated strlen
-            uc.mem_map(0x41486000, 0x1000)
-            uc.mem_write(0x41486740, struct.pack('<I', 0xd65f03c0))
-            strlen_calls = [0]
-
-            def on_strlen(emu, address, size, user_data):
-                strlen_calls[0] += 1
-                ptr = emu.reg_read(uc_arm64.UC_ARM64_REG_X0)
-                buf = emu.mem_read(ptr, 2048)
-                nul = buf.find(0)
-                emu.reg_write(uc_arm64.UC_ARM64_REG_X0, nul if nul >= 0 else 2048)
-
-            uc.hook_add(uc_mod.UC_HOOK_CODE, on_strlen, begin=0x41486740, end=0x41486740)
             stack_base = 0x60000000
             stop = 0x50000000
             uc.mem_map(stack_base, 0x40000)
@@ -585,8 +564,7 @@ uint32_t run_r214_suite(void) {
             uc.reg_write(uc_arm64.UC_ARM64_REG_X30, stop)
             uc.emu_start(syms['run_r214_suite'], stop, count=5_000_000)
             rc = int(uc.reg_read(uc_arm64.UC_ARM64_REG_X0))
-            self.assertEqual(rc, 0, f'R214 ZR AArch64 Unicorn test failed with code {rc} (strlen_calls={strlen_calls[0]})')
-            self.assertEqual(strlen_calls[0], 2)
+            self.assertEqual(rc, 0, f'R214 AArch64 Unicorn test failed with code {rc}')
 
 
 if __name__ == '__main__':

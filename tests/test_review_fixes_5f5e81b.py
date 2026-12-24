@@ -53,7 +53,7 @@ class ReviewFixes5f5e81bTests(unittest.TestCase):
         self.assertNotIn('0x403b2748', z63_hal)
         self.assertIn('0x403c32c8', z63_hal)
         # M-08: text_ensure() emits dmb ish BEFORE publishing FONT_MAP_ROOT/TEXT_ATTR_ROOT.
-        for label, rel in (('zr_c110', 'src/platform/zr_c110/menu.c'), ('common', 'src/platform/common/port_menu_ui.c')):
+        for label, rel in (('common', 'src/platform/common/port_menu_ui.c'),):
             txt = (ROOT / rel).read_text(encoding='utf-8')
             m = re.search(r'(?:static )?int (?:fx_port_)?text_ensure\((?:FxPort)?State \*s,\s*uint32_t required\)\s*\{.*?\n\}', txt, re.S)
             self.assertIsNotNone(m, label)

@@ -157,7 +157,6 @@ int main(void) {
 
     def test_b7_three_port_text_ensure_tsan_and_mutant(self) -> None:
         ports = [
-            ('zr', 'src/platform/zr_c110/menu.c'),
             ('common', 'src/platform/common/port_menu_ui.c'),
         ]
         with tempfile.TemporaryDirectory(prefix='fx-m4-b7-', dir=TMP_ROOT) as td:

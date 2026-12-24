@@ -417,14 +417,11 @@ int main(void) {
     def test_unified_dirent_decode_all_ports_and_shim(self) -> None:
         ensure_gcc_ready(self)
         nm_txt = (ROOT / 'src/native_modules.c').read_text(encoding='utf-8')
-        zr_txt = (ROOT / 'src/platform/zr_c110/services.c').read_text(encoding='utf-8')
         common_txt = (ROOT / 'src/platform/common/port_loader.c').read_text(encoding='utf-8')
-        for label, txt in (('native_modules.c', nm_txt), ('zr services.c', zr_txt), ('common port_loader.c', common_txt)):
+        for label, txt in (('native_modules.c', nm_txt), ('common port_loader.c', common_txt)):
             self.assertIn('fx_port_decode_module_dirent_name(data', txt, label)
             self.assertNotIn('ch > 127u', txt, label)
             self.assertNotIn('ch>127u', txt, label)
-        fn_m = re.search(r'static int file_name\(const FxC110Services \*s,const uint8_t \*data,char file\[FX_MODULE_FILE_BYTES\]\)\s*\{.*?\n\}', zr_txt, re.S)
-        self.assertIsNotNone(fn_m)
         harness = f"""
 #include "fenestra_port_card_shim.h"
 #include "fenestra_services.h"
@@ -432,8 +429,6 @@ int main(void) {
 #include <assert.h>
 #include <stdint.h>
 #include <string.h>
-typedef struct {{ char id[FX_MODULE_ID_BYTES]; }} FxC110Services;
-{fn_m.group(0)}
 static void set_lfn(uint8_t raw[0x220], const uint16_t *s) {{
     memset(raw, 0, 0x220);
     for (size_t i = 0u; s[i]; ++i) {{ raw[14u + 2u * i] = (uint8_t)(s[i] & 0xffu); raw[15u + 2u * i] = (uint8_t)(s[i] >> 8u); }}
@@ -507,17 +502,6 @@ int main(void) {{
     assert(memcmp(raw, saved_sfn, sizeof(saved_sfn)) == 0 && raw[14] == 0 && raw[15] == 0);
     fx_port_decode_module_dirent_name(raw, out, sizeof(out));
     assert(out[0] == 0);
-
-    /* Legacy 32B file_name(): rejects empty suffix "<30-char-id>-", accepts "<29-char-id>-x" */
-    FxC110Services svc = {{0}};
-    uint8_t wire[32] = {{0}};
-    memset(svc.id, 'a', 30u);
-    memset(wire, 'a', 30u); wire[30] = '-';
-    assert(file_name(&svc, wire, out) == 0);
-    memset(&svc, 0, sizeof(svc)); memset(wire, 0, sizeof(wire));
-    memset(svc.id, 'a', 29u);
-    memset(wire, 'a', 29u); wire[29] = '-'; wire[30] = 'x';
-    assert(file_name(&svc, wire, out) == 1 && out[30] == 'x' && out[31] == 0);
     return 0;
 }}
 """

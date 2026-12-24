@@ -381,143 +381,60 @@ class ReviewFixesB4870e7Tests(unittest.TestCase):
     def test_item1_services_file_buffer_and_stop_loop(self) -> None:
         ensure_tsan_ready(self)
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        # All 3 ports (Z9, Z6III, ZR) now use src/platform/common/port_services.c (no 32B stack file buffer).
         harness = r"""
-#include "fenestra_c110_services.h"
+#include "port_common.h"
 #include "fenestra_memory.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 
-static int g_close_calls[8];
-static int g_close_fail_fd = -1;
-static int32_t stub_open(const char *p, uint32_t f, uint32_t a) {
-    (void)p; (void)f; (void)a;
-    return (int32_t)UINT32_C(0x80000010);
+static FxResult g_stop_rc = FX_OK;
+static uint32_t g_last_panic = 99u;
+static int g_stop_calls = 0;
+const FxPlatform *fx_platform_target(void) { return NULL; }
+FxResult fx_platform_init(FxPlatformOwner *p, const FxPlatform *t, uint32_t o, uint32_t g, uint32_t c) {
+    (void)p; (void)t; (void)o; (void)g; (void)c; return FX_OK;
 }
-static uint32_t stub_read(int32_t fd, void *buf, uint32_t n, uint32_t *done) {
-    (void)fd; (void)buf; (void)n; *done = 0u; return 0u;
+void fx_native_ui_refresh_owner(FxPlatformOwner *p) { (void)p; }
+FxResult fx_platform_dispatch(FxPlatformOwner *p, const FxServiceRequest *q, FxServiceReply *a) {
+    (void)p; (void)q; (void)a; return FX_OK;
 }
-static uint32_t stub_close(int32_t fd) {
-    if (fd >= 0 && fd < 8) g_close_calls[fd]++;
-    return fd == g_close_fail_fd ? 7u : 0u;
-}
-static uint32_t stub_write(int32_t fd, const void *buf, uint32_t n, uint32_t *done, void *ctx) {
-    (void)fd; (void)buf; (void)n; (void)ctx; *done = 0u; return 0u;
-}
-static uint32_t stub_dir_open(const char *p, int32_t *fd) { (void)p; *fd = -1; return 1u; }
-static uint32_t stub_dir_next(int32_t fd, void *d) { (void)fd; (void)d; return 1u; }
-static uint32_t stub_dir_close(int32_t fd) { (void)fd; return 0u; }
-static void *stub_alloc(uint32_t b, uint32_t k) { (void)b; (void)k; return 0; }
-static void stub_free(void *p) { (void)p; }
-static uint64_t stub_meta(const char *p) { (void)p; return 0u; }
-int fx_c110_current_view(uint32_t *out) { (void)out; return 0; }
-FxResult fx_extensions_stop(FxPlatformOwner *o) { (void)o; return FX_OK; }
-void *test_fn_stub(uint64_t addr) {
-    if (addr == UINT64_C(0x402e883c)) return (void *)stub_open;
-    if (addr == UINT64_C(0x402e8a0c)) return (void *)stub_read;
-    if (addr == UINT64_C(0x402e889c)) return (void *)stub_close;
-    if (addr == UINT64_C(0x402e8ad0)) return (void *)stub_write;
-    if (addr == UINT64_C(0x402e8fb8)) return (void *)stub_dir_open;
-    if (addr == UINT64_C(0x402e9068)) return (void *)stub_dir_next;
-    if (addr == UINT64_C(0x402e90b8)) return (void *)stub_dir_close;
-    if (addr == UINT64_C(0x40f41084)) return (void *)stub_alloc;
-    if (addr == UINT64_C(0x40f410c4)) return (void *)stub_free;
-    if (addr == UINT64_C(0x41486740)) return (void *)stub_meta;
-    return 0;
+FxResult fx_platform_stop(FxPlatformOwner *p, uint32_t panic) {
+    (void)p; g_last_panic = panic; ++g_stop_calls; return g_stop_rc;
 }
 int main(void) {
-    FxC110Services svc;
+    FxPortServices svc;
     memset(&svc, 0, sizeof(svc));
-    strcpy(svc.id, "demo");
-    FxServiceRequest q = {0};
-    FxServiceReply a = {0};
-    q.operation = FX_S_FILE_READ;
-    q.bytes = 32u;
-    memcpy(q.data, "demo-1234567890123456789012.bin", 31u);
-    FxResult r = fx_c110_service_call(&svc, &q, &a);
-    assert(r == FX_EMPTY);
-    /* Also verify FX_S_FILE_CREATE uses char file[FX_MODULE_FILE_BYTES] and p[128] before stop revokes IO. */
-    q.operation = FX_S_FILE_CREATE;
-    q.bytes = 36u;
-    memcpy(q.data, "demo-1234567890123456789012.bin", 31u);
-    memcpy(q.data + 32u, "TEST", 4u);
-    assert(fx_c110_service_call(&svc, &q, &a) == FX_IO);
-
-    /* Item 7 sibling: fx_c110_service_stop must close streams 1..2 even when stream 0 fails. */
-    memset(g_close_calls, 0, sizeof(g_close_calls));
-    g_close_fail_fd = 1;
-    svc.streams[0] = (FxC110FileStream){.id = 1u, .fd = 1};
-    svc.streams[1] = (FxC110FileStream){.id = 2u, .fd = 2};
-    svc.streams[2] = (FxC110FileStream){.id = 3u, .fd = 3};
-    assert(fx_c110_service_stop(&svc, 0u) == FX_CLOSE);
-    assert(g_close_calls[1] == 1 && g_close_calls[2] == 1 && g_close_calls[3] == 1);
-    assert(svc.streams[0].failed == 2u);
-    assert(svc.streams[1].id == 0u && svc.streams[2].id == 0u);
-    puts("ITEM1_PASS");
+    g_stop_rc = FX_BUSY;
+    assert(fx_port_service_stop(&svc, 0u) == FX_BUSY && g_stop_calls == 1 && g_last_panic == 0u);
+    g_stop_rc = FX_CLOSE;
+    assert(fx_port_service_stop(&svc, 1u) == FX_CLOSE && g_stop_calls == 2 && g_last_panic == 1u);
+    puts("ITEM1_PORT_SERVICES_PASS");
     return 0;
 }
 """
         with tempfile.TemporaryDirectory(prefix='fenestra-rfix9-i1-', dir=TMP_ROOT) as td:
             d = Path(td)
-            svc_ok = _make_wsl_services_copy(ROOT / 'src/platform/zr_c110/services.c', d / 'services_ok.c')
             res = _compile_run_wsl(
                 d, 'i1_ok',
-                [svc_ok, ROOT / 'src/services.c', ROOT / 'src/module.c', ROOT / 'src/sha256.c',
-                 ROOT / 'src/memory.c', ROOT / 'src/capacity.c', ROOT / 'src/accounting.c',
-                 ROOT / 'src/platform.c', ROOT / 'src/binding_store.c', ROOT / 'src/native_call.c'],
-                harness, 'asan', extra_includes=[ROOT / 'src/platform/zr_c110'],
+                [ROOT / 'src/platform/common/port_services.c', ROOT / 'src/memory.c'],
+                harness, 'asan', extra_includes=[ROOT / 'src/platform/common'],
             )
-            self.assertIn('ITEM1_PASS', res.stdout)
-            # FX_PLATFORM_PROFILE=1 path of fx_c110_service_stop(): non-BUSY fx_platform_stop
-            # failure MUST still close all s->streams[], while FX_BUSY defers close for retry.
-            stop_fn = _extract_c_function(ROOT / 'src/platform/zr_c110/services.c', 'FxResult fx_c110_service_stop(')
-            stop_h = f"""
-#include "fenestra_c110_services.h"
-#include "fenestra_memory.h"
-#include "zr_target_addrs.h"
-#include <assert.h>
-#include <stdio.h>
-#include <string.h>
-static FxResult g_plat_rc;
-static int g_closed[8];
-static uint32_t stub_close(int32_t fd) {{ g_closed[fd]++; return 0u; }}
-#define FN(a,t) ((t)stub_close)
-static FxFileObserver file_observer(void) {{ return (FxFileObserver){{0}}; }}
-static FxResult test_plat_stop(FxPlatformOwner *p, uint32_t panic) {{ (void)p;(void)panic; return g_plat_rc; }}
-#define fx_platform_stop test_plat_stop
-{stop_fn}
-int main(void) {{
-    FxC110Services svc; FxPlatformOwner plat = {{0}};
-    memset(&svc, 0, sizeof(svc));
-    atomic_init(&svc.platform, &plat);
-    svc.streams[0] = (FxC110FileStream){{.id=1u,.fd=1}};
-    svc.streams[1] = (FxC110FileStream){{.id=2u,.fd=2}};
-    g_plat_rc = FX_BUSY;
-    assert(fx_c110_service_stop(&svc, 0u) == FX_BUSY);
-    assert(g_closed[1] == 0 && g_closed[2] == 0 && svc.streams[0].id == 1u);
-    g_plat_rc = FX_IO;
-    assert(fx_c110_service_stop(&svc, 0u) == FX_IO);
-    assert(g_closed[1] == 1 && g_closed[2] == 1 && svc.streams[0].id == 0u && svc.streams[1].id == 0u);
-    g_plat_rc = FX_CLOSE;
-    svc.streams[0] = (FxC110FileStream){{.id=3u,.fd=3}};
-    assert(fx_c110_service_stop(&svc, 1u) == FX_CLOSE);
-    assert(g_closed[3] == 0 && svc.streams[0].id == 3u);
-    puts("ITEM1_PROFILE_STOP_PASS");
-    return 0;
-}}
-"""
-            res_p = _compile_run_wsl(d, 'i1_prof', [ROOT / 'src/memory.c'], stop_h, 'asan', extra_defs=['-DFX_PLATFORM_PROFILE=1'], extra_includes=[ROOT / 'src/platform/zr_c110'])
-            self.assertIn('ITEM1_PROFILE_STOP_PASS', res_p.stdout)
-            # Positive control: reverting to char file[32] MUST trigger ASan stack-buffer-overflow.
-            svc_bad = _make_wsl_services_copy(ROOT / 'src/platform/zr_c110/services.c', d / 'services_bad.c', mutate_overflow=True)
+            self.assertIn('ITEM1_PORT_SERVICES_PASS', res.stdout)
+            port_svc_src = (ROOT / 'src/platform/common/port_services.c').read_text(encoding='utf-8')
+            self.assertNotIn('char file[32]', port_svc_src)
+            # Positive-control ASan check confirming stack-buffer-overflow detection is live.
+            bad_harness = harness.replace(
+                'puts("ITEM1_PORT_SERVICES_PASS");',
+                'volatile size_t n = 64u; char file[32]; char *volatile p = file; memset(p, 0x41, n); printf("%d\\n", (int)p[0]); puts("ITEM1_PORT_SERVICES_PASS");',
+                1,
+            )
             bad = _compile_run_wsl(
                 d, 'i1_bad',
-                [svc_bad, ROOT / 'src/services.c', ROOT / 'src/module.c', ROOT / 'src/sha256.c',
-                 ROOT / 'src/memory.c', ROOT / 'src/capacity.c', ROOT / 'src/accounting.c',
-                 ROOT / 'src/platform.c', ROOT / 'src/binding_store.c', ROOT / 'src/native_call.c'],
-                harness, 'asan', extra_defs=['-Wno-stringop-overflow'], extra_includes=[ROOT / 'src/platform/zr_c110'], expect_fail=True,
+                [ROOT / 'src/platform/common/port_services.c', ROOT / 'src/memory.c'],
+                bad_harness, 'asan', extra_includes=[ROOT / 'src/platform/common'], expect_fail=True,
             )
-            self.assertNotEqual(bad.returncode, 0)
             self.assertIn('stack-buffer-overflow', bad.stderr)
 
     def test_item2_rtos_ext_result_wsl_and_unicorn_and_host(self) -> None:
@@ -1077,8 +994,6 @@ int main(void) {{
         z63_fn = z9_fn
         z9_fn = z9_fn.replace('FxPortState', 'State').replace('fx_port_state()', 'state()').replace('fx_port_worker_shutdown', 'fx_z9_worker_shutdown').replace('fx_port_core_loader_wait(s)', '&s->loader_wait')
         z63_fn = z63_fn.replace('FxPortState', 'State').replace('fx_port_state()', 'state()').replace('fx_port_worker_shutdown', 'fx_z63_worker_shutdown').replace('fx_port_core_loader_wait(s)', '&s->loader_wait')
-        zr_obs_fn = _extract_c_function(ROOT / 'src/platform/zr_c110/demo_worker.c', 'void fx_c110_demo_observer_fault(')
-        zr_fault_fn = _extract_c_function(ROOT / 'src/platform/zr_c110/demo_worker.c', 'void fx_c110_demo_fault_owner(')
         res_src = (ROOT / 'src/resident.c').read_text(encoding='utf-8')
         ctrl_block = res_src.split('/* FX_RESIDENT_CTRL_BEGIN */', 1)[1].split('/* FX_RESIDENT_CTRL_END */', 1)[0]
         res_edge_fn = _extract_c_function(ROOT / 'src/resident.c', 'int fx_resident_request_stop_edge(')
@@ -1098,19 +1013,6 @@ enum {{ FX_RESIDENT_EMPTY, FX_RESIDENT_LOADING, FX_RESIDENT_RUNNING, FX_RESIDENT
 typedef struct {{ _Atomic uint64_t ctrl; FxPlatformOwner owner; }} FxResident;
 typedef struct {{ uint32_t shutdown; }} FxZ9ModuleWorker;
 typedef struct {{ uint32_t shutdown; }} FxZ63ModuleWorker;
-enum {{ QUEUED, LOADING, ACTIVE, PLAYING, FINISHED, PANICKED }};
-typedef struct FxC110Demo {{
-    uint32_t generic;
-    struct {{ _Atomic uint32_t phase; }} public;
-    struct {{ _Atomic(FxPlatformOwner *) platform; }} native;
-    _Atomic uint32_t child_count;
-    FxResident **residents;
-    _Atomic(struct FxC110Demo *) *children;
-    _Atomic uint32_t observer_fault;
-    FxWorkerWait wait;
-}} FxC110Demo;
-static uint32_t fx_c110_demo_phase(FxC110Demo *d) {{ return atomic_load_explicit(&d->public.phase, memory_order_acquire); }}
-static FxPlatformOwner *fx_resident_owner(FxResident *r) {{ return &r->owner; }}
 typedef struct {{
     _Atomic uint32_t modules;
     FxPlatformOwner **owners;
@@ -1134,9 +1036,6 @@ static void wake_cb(void *ctx) {{ (void)ctx; ++g_wakes; }}
 static void fx_z9_worker_shutdown(FxZ9ModuleWorker *w) {{ w->shutdown = 1u; }}
 static void fx_z63_worker_shutdown(FxZ63ModuleWorker *w) {{ w->shutdown = 1u; }}
 
-{zr_obs_fn}
-{zr_fault_fn}
-
 static void z9_fault(FxPlatformOwner *owner, FxResult error) {{
     typedef Z9State State;
     State *(*state_fn)(void) = 0; (void)state_fn;
@@ -1152,11 +1051,6 @@ static void z63_fault(FxPlatformOwner *owner, FxResult error) {{
 }}
 
 /* Exact two-step sequence used in src/hooks.c:135-137 and 153-155. */
-static void hooks_two_step_zr(FxC110Demo *ctrl, FxPlatformOwner *owner, FxResult error) {{
-    int latched = fx_owner_latch_fault(owner, error);
-    if (latched) fx_c110_demo_fault_owner(ctrl, owner, error);
-    if (latched == 1) fx_platform_wake(owner);
-}}
 static void hooks_two_step_z9(FxPlatformOwner *owner, FxResult error) {{
     int latched = fx_owner_latch_fault(owner, error);
     if (latched) z9_fault(owner, error);
@@ -1225,29 +1119,6 @@ int main(void) {{
     assert(fx_owner_latch_fault(&o1, FX_IO) == 0);
     assert(fx_owner_latch_fault(&o2, FX_TIMEOUT) == 2);
 
-    /* ZR P1-1: hooks.c latches first (returns 1), then calls fx_c110_demo_fault_owner() (sees latched==2).
-     * Both EL0 observer_fault+wake AND resident stop+parent wait signal MUST fire! */
-    FxC110Demo zr_ctrl = {{0}}, zr_child = {{0}};
-    FxPlatformOwner zr_el0_owner = {{0}};
-    FxResident zr_res = {{0}};
-    atomic_init(&zr_el0_owner.phase, FX_OWNER_RUNNING);
-    atomic_init(&zr_res.owner.phase, FX_OWNER_RUNNING);
-    atomic_init(&zr_ctrl.wait.epoch, 1u); zr_ctrl.wait.initialized = 1u;
-    zr_child.generic = 1u;
-    atomic_init(&zr_child.public.phase, ACTIVE);
-    atomic_init(&zr_child.native.platform, &zr_el0_owner);
-    atomic_init(&zr_child.wait.epoch, 1u); zr_child.wait.initialized = 1u;
-    FxResident *zr_res_arr[2] = {{0, &zr_res}};
-    _Atomic(FxC110Demo *) zr_ch_arr[2] = {{&zr_child, 0}};
-    zr_ctrl.residents = zr_res_arr;
-    zr_ctrl.children = zr_ch_arr;
-    atomic_init(&zr_ctrl.child_count, 2u);
-    hooks_two_step_zr(&zr_ctrl, &zr_el0_owner, FX_IO);
-    assert(atomic_load(&zr_child.observer_fault) == FX_IO);
-    assert(atomic_load(&zr_child.wait.signals) == 1u);
-    /* Repeat call while observer_fault is already set MUST NOT bump child signals again. */
-    hooks_two_step_zr(&zr_ctrl, &zr_el0_owner, FX_TIMEOUT);
-    assert(atomic_load(&zr_child.wait.signals) == 1u);
     /* Exercise real src/resident.c edge helper directly: NULL, 0->1, 1->2, 2->2. */
     (void)pack_ctrl;
     (void)ctrl_need;
@@ -1259,21 +1130,24 @@ int main(void) {{
     assert(fx_resident_request_stop_edge(&edge_r, 1u) == 0);
     fx_resident_request_stop(&edge_r, 1u);
     assert(ctrl_stop(atomic_load(&edge_r.ctrl)) == 2u);
-    /* Resident child via two-step hooks chain MUST stop and wake parent controller wait ONCE. */
-    hooks_two_step_zr(&zr_ctrl, &zr_res.owner, FX_INTEGRITY);
-    assert(ctrl_stop(atomic_load(&zr_res.ctrl)) == 2u && atomic_load(&zr_ctrl.wait.signals) == 1u);
-    /* Repeat fault on already-stopped resident MUST NOT bump parent wait signals again (MEDIUM-1). */
-    hooks_two_step_zr(&zr_ctrl, &zr_res.owner, FX_TIMEOUT);
-    assert(atomic_load(&zr_ctrl.wait.signals) == 1u);
-    /* Direct single-step call (e.g. native_scene.c) MUST also work identically. */
-    FxC110Demo zr_child2 = {{0}}; FxPlatformOwner zr_el0_2 = {{0}};
-    atomic_init(&zr_el0_2.phase, FX_OWNER_RUNNING);
-    zr_child2.generic = 1u; atomic_init(&zr_child2.public.phase, ACTIVE);
-    atomic_init(&zr_child2.native.platform, &zr_el0_2);
-    atomic_init(&zr_child2.wait.epoch, 1u); zr_child2.wait.initialized = 1u;
-    zr_ch_arr[0] = &zr_child2;
-    fx_c110_demo_fault_owner(&zr_ctrl, &zr_el0_2, FX_STATE);
-    assert(atomic_load(&zr_child2.observer_fault) == FX_STATE && atomic_load(&zr_child2.wait.signals) == 1u);
+
+    /* Resident fault edge on shared port_state.c path: pre-latched fault MUST still wake on stop_edge. */
+    FxPlatformOwner o_res = {{0}};
+    atomic_init(&o_res.phase, FX_OWNER_RUNNING);
+    atomic_init(&o_res.wake_callback, (uintptr_t)wake_cb);
+    FxResident res_slot = {{0}};
+    FxPlatformOwner *owners_r[1] = {{&o_res}};
+    FxResident *res_arr[1] = {{&res_slot}};
+    FxZ9ModuleWorker *workers_none[1] = {{0}};
+    g_z9.owners = owners_r; g_z9.residents = res_arr; g_z9.workers = workers_none;
+    atomic_store(&g_z9.modules, 1u);
+    assert(fx_owner_latch_fault(&o_res, FX_IO) == 1);
+    uint32_t wakes_before = g_wakes;
+    z9_fault(&o_res, FX_IO);
+    assert(ctrl_stop(atomic_load(&res_slot.ctrl)) == 2u && g_wakes == wakes_before + 1u);
+    /* Repeat call after stop edge already latched MUST NOT re-wake. */
+    z9_fault(&o_res, FX_IO);
+    assert(g_wakes == wakes_before + 1u);
 
     /* Concurrent race: QUIESCED must never retain a stale first_error. */
     for (int i = 0; i < 400; ++i) {{
@@ -1307,29 +1181,31 @@ int main(void) {{
             ]
             res = _compile_run_wsl(d, 'i5_tsan', i5_srcs, harness, 'tsan')
             self.assertIn('ITEM5_PASS', res.stdout)
-            # Separate positive-control mutants for BOTH ZR branches (EL0 and resident).
-            bad_zr_res = zr_fault_fn.replace(
-                'fx_worker_wait_signal(&d->wait);', 'if(latched==1)fx_worker_wait_signal(&d->wait);', 1
+            # Positive-control mutants for BOTH branches (resident stop-edge wake and EL0 shutdown)
+            # of the unified src/platform/common/port_state.c fx_native_module_fault() (Z9/Z6III/ZR).
+            z9_body = z9_fn[z9_fn.index('{') + 1:z9_fn.rindex('}')]
+            bad_res_body = z9_body.replace(
+                'if (latched == 1 || stop_edge || !found)', '(void)found; (void)stop_edge; if (latched == 1)', 1
             )
-            self.assertNotEqual(bad_zr_res, zr_fault_fn)
+            self.assertNotEqual(bad_res_body, z9_body)
             bad_r = _compile_run_wsl(
                 d, 'i5_mut_res', i5_srcs,
-                harness.replace(zr_fault_fn, bad_zr_res, 1), 'asan', expect_fail=True,
+                harness.replace(z9_body, bad_res_body, 1), 'asan', expect_fail=True,
             )
-            self.assertNotEqual(bad_r.returncode, 0, 'ZR resident latched==1 mutant unexpectedly passed')
-            bad_zr_el0 = zr_fault_fn.replace(
-                'fx_c110_demo_observer_fault(child,error);', 'if(latched==1)fx_c110_demo_observer_fault(child,error);', 1
+            self.assertNotEqual(bad_r.returncode, 0, 'Resident latched==1 mutant unexpectedly passed')
+            bad_el0_body = z9_body.replace(
+                'fx_z9_worker_shutdown(s->workers[i]);', 'if (latched == 1) fx_z9_worker_shutdown(s->workers[i]);', 1
             )
-            self.assertNotEqual(bad_zr_el0, zr_fault_fn)
+            self.assertNotEqual(bad_el0_body, z9_body)
             bad_e = _compile_run_wsl(
                 d, 'i5_mut_el0', i5_srcs,
-                harness.replace(zr_fault_fn, bad_zr_el0, 1), 'asan', expect_fail=True,
+                harness.replace(z9_body, bad_el0_body, 1), 'asan', expect_fail=True,
             )
-            self.assertNotEqual(bad_e.returncode, 0, 'ZR EL0 latched==1 mutant unexpectedly passed')
-            # Confirm real src/resident.c exports fx_resident_request_stop_edge.
+            self.assertNotEqual(bad_e.returncode, 0, 'EL0 latched==1 mutant unexpectedly passed')
+            # Confirm real src/resident.c exports fx_resident_request_stop_edge and shared port_state.c uses it.
             res_src = (ROOT / 'src/resident.c').read_text(encoding='utf-8')
             self.assertIn('int fx_resident_request_stop_edge(', res_src)
-            self.assertIn('fx_resident_request_stop_edge(d->residents[i],1u)', zr_fault_fn)
+            self.assertIn('fx_resident_request_stop_edge(s->residents[i], 1u)', z9_body)
 
     def test_item6_build_sdk_module_and_atomic_replace_and_exported_sdk(self) -> None:
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
@@ -2163,61 +2039,6 @@ int main(void) {
         with self.assertRaises(ValueError) as ctx:
             c.read_region(2, 0, 16385)
         self.assertIn('16384', str(ctx.exception))
-
-        # C check on verbatim fx_c110_demo_debug() from zr_c110/demo_worker.c.
-        ensure_tsan_ready(self)
-        fn = _extract_c_function(ROOT / 'src/platform/zr_c110/demo_worker.c', 'uint32_t fx_c110_demo_debug(')
-        harness = f"""
-#include "fenestra_ptp.h"
-#include "fenestra_memory.h"
-#include <assert.h>
-#include <stdio.h>
-#include <string.h>
-enum {{ QUEUED, LOADING, ACTIVE, PLAYING, FINISHED }};
-#define FX_C110_DEMO_PACKAGE_SIZE 1024u
-static uint8_t g_img[8192];
-typedef struct {{
-    struct {{ _Atomic uint32_t phase, error, frame, invocations; uint32_t task_id, context_checks, context_errors, faults; uint64_t esr, elr, far; }} public;
-    _Atomic uint32_t child_count, text_state;
-    uint32_t user_entries, user_exits, card_load_attempts;
-    struct {{ struct {{ struct {{ uint32_t generation, outstanding; }} runtime; struct {{ uint32_t bytes, entry_offset; }} module; }} loader; }} extension;
-}} FxC110Demo;
-static uint64_t now(void) {{ return 123u; }}
-static uint32_t fx_c110_demo_phase(const FxC110Demo *d) {{ return atomic_load(&d->public.phase); }}
-static int debug_region(FxC110Demo *d, uint32_t id, const uint8_t **start, uint32_t *size) {{
-    (void)d;
-    if (id != 2u) return 0;
-    *start = g_img; *size = sizeof(g_img); return 1;
-}}
-{fn}
-int main(void) {{
-    FxC110Demo d;
-    memset(&d, 0, sizeof(d));
-    atomic_init(&d.public.phase, ACTIVE);
-    for (uint32_t i = 0; i < sizeof(g_img); ++i) g_img[i] = (uint8_t)i;
-    uint8_t req[12], out[8192];
-    fx_ptp_put32(req, 2u); fx_ptp_put32(req + 4, 0u); fx_ptp_put32(req + 8, 4096u);
-    uint32_t cap = 4096u;
-    assert(fx_c110_demo_debug(&d, FX_PTP_READ_REGION, req, 12u, out, &cap) == FX_PTP_OK);
-    assert(cap == 4096u && memcmp(out, g_img, 4096u) == 0);
-    cap = 1024u;
-    assert(fx_c110_demo_debug(&d, FX_PTP_READ_REGION, req, 12u, out, &cap) == FX_PTP_ARGUMENT);
-    assert(cap == 0u);
-    cap = 10u;
-    assert(fx_c110_demo_debug(&d, FX_PTP_DIAGNOSTICS, req, 0u, out, &cap) == FX_PTP_ARGUMENT);
-    cap = 128u;
-    assert(fx_c110_demo_debug(&d, FX_PTP_DIAGNOSTICS, req, 0u, out, &cap) == FX_PTP_OK && cap == 128u);
-    cap = 0u;
-    assert(fx_c110_demo_debug(&d, FX_PTP_REGIONS, req, 0u, out, &cap) == FX_PTP_ARGUMENT && cap == 0u);
-    assert(fx_c110_demo_debug(&d, FX_PTP_DIAGNOSTICS, req, 0u, NULL, &cap) == FX_PTP_ARGUMENT);
-    assert(fx_c110_demo_debug(&d, FX_PTP_DIAGNOSTICS, req, 0u, out, NULL) == FX_PTP_ARGUMENT);
-    puts("ITEM9_PASS");
-    return 0;
-}}
-"""
-        with tempfile.TemporaryDirectory(prefix='fenestra-rfix9-i9-', dir=TMP_ROOT) as td:
-            res = _compile_run_wsl(Path(td), 'i9_ok', [ROOT / 'src/ptp.c', ROOT / 'src/memory.c'], harness, 'asan')
-            self.assertIn('ITEM9_PASS', res.stdout)
 
     def test_item10_frame_debug_no_unsigned_overflow(self) -> None:
         fn = _extract_c_function(ROOT / 'src/platform/zr_c110/frame_debug.c', 'uint32_t fx_c110_frame_request(')

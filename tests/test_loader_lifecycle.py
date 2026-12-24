@@ -275,7 +275,7 @@ class LoaderLifecycleTests(unittest.TestCase):
             subprocess.run([str(binary)], cwd=ROOT, check=True, timeout=15)
 
     def test_zr_startup_shutdown_cancel_lifecycle_aarch64(self):
-        """Real src/platform/zr_c110/startup.c in Unicorn: publish guard, no post-shutdown spin, cancel, 2nd shutdown."""
+        """Real src/platform/common/port_lifecycle.c + src/startup_service.c in Unicorn (Z9/Z6III/ZR): shutdown, cancel+resume (R96-97), 2nd shutdown, wait_boot_ready (R95)."""
         clang, lld, nm, objcopy, uc_mod, uc_arm64 = _require_aarch64_unicorn(self)
         build_dir = ROOT / 'build'
         build_dir.mkdir(exist_ok=True)
@@ -284,145 +284,110 @@ class LoaderLifecycleTests(unittest.TestCase):
             port_h = folder / 'platform_port_profile.h'
             port_h.write_text(
                 '#include <stdint.h>\n'
-                '#define FX_TARGET_RECORD_IDENTITY 110u\n'
-                '#define FX_PORT_TASK_CREATE UINT64_C(0x50001000)\n'
-                '#define FX_PORT_TASK_RESUME UINT64_C(0x50001010)\n'
-                '#define FX_PORT_TASK_DELAY UINT64_C(0x50001020)\n'
-                '#define FX_PORT_EVT_CREATE_2ND 1u\n'
-                '#define FX_PORT_EVT_INIT_2ND 6u\n'
-                '#define FX_PORT_EVT_SHUTDOWN 8u\n'
-                '#define FX_PORT_EVT_SHUTDOWN_CANCEL 9u\n'
-                '#define FX_PORT_EVT_ALL_APP_READY 18u\n'
-                '#define FX_PORT_EVT_APP_READY_SYNC 19u\n'
-                '#define FX_PORT_EVT_APP_READY 20u\n'
-                '#define FX_PORT_EVT_CARD_MOUNT 25u\n',
+                '#define FX_TARGET_MODEL "Nikon ZR"\n#define FX_TARGET_VERSION "C 1.10"\n'
+                '#define FX_TARGET_RECORD_IDENTITY 110u\n#define FX_PORT_PTP_VERSION_CODE 110u\n'
+                '#define FX_PORT_DDR_MIN UINT64_C(0x40000000)\n#define FX_PORT_DDR_MAX UINT64_C(0x70000000)\n'
+                '#define FX_PORT_SETUP_PAGE_ID 708u\n#define FX_PORT_SETUP_STOCK_ROW_COUNT 53u\n'
+                '#define FX_PORT_SETUP_TEMPLATE_ROW_INDEX 50u\n#define FX_PORT_STOCK_TEXT_COUNT 3479u\n'
+                '#define FX_PORT_STOCK_LANGUAGE_COUNT 30u\n'
+                '#define FX_PORT_EVT_CREATE_2ND 1u\n#define FX_PORT_EVT_INIT_2ND 6u\n'
+                '#define FX_PORT_EVT_SHUTDOWN 8u\n#define FX_PORT_EVT_SHUTDOWN_CANCEL 9u\n'
+                '#define FX_PORT_EVT_ALL_APP_READY 18u\n#define FX_PORT_EVT_APP_READY_SYNC 19u\n'
+                '#define FX_PORT_EVT_APP_READY 20u\n#define FX_PORT_EVT_CARD_MOUNT 25u\n',
                 encoding='ascii',
             )
             driver_c = folder / 'driver.c'
             driver_c.write_text(
-                '#include "fenestra_c110_startup.h"\n'
-                '#include "fenestra_nvm_guard.h"\n'
-                '#include "fenestra_ptp.h"\n'
-                '#include "fenestra_c110_rtos.h"\n'
+                '#include "port_state.h"\n'
                 '#include "fenestra_memory.h"\n'
-                'static uint32_t g_refresh, g_nvm_forced, g_nvm_unforced, g_mounted, g_stop_calls, g_clean_calls, g_clean_ep_set, g_clean_ep_cleared;\n'
-                'static int g_nvm_rc;\n'
-                'static uint32_t g_sys_events[8], g_sys_before[8], g_sys_n;\n'
-                'static FxC110Startup g_s;\n'
-                'static void fake_refresh(void *ctx) { (void)ctx; ++g_refresh; }\n'
-                'static uint32_t fake_core_phase(void *ctx) { (void)ctx; return 2u; }\n'
-                'static int fake_stop(void *ctx) { (void)ctx; ++g_stop_calls; return 1; }\n'
-                'static FxResult fake_activate(void *ctx, uint32_t act) { (void)ctx; (void)act; return FX_OK; }\n'
-                'void fx_c110_startup_files(FxC110Startup *s) { (void)s; }\n'
-                'void fx_c110_menu_try_attach(void) {}\n'
-                'void fx_c110_menu_system_event(uint32_t ev, int before) {\n'
-                '    if (g_sys_n < 8u) { g_sys_events[g_sys_n] = ev; g_sys_before[g_sys_n] = (uint32_t)before; ++g_sys_n; }\n'
-                '}\n'
-                'int fx_c110_menu_nvm_poll(int force) {\n'
-                '    if (force) ++g_nvm_forced; else ++g_nvm_unforced;\n'
-                '    return g_nvm_rc;\n'
-                '}\n'
-                'void fx_c110_ptp_poll(struct FxC110Demo *d) { (void)d; }\n'
-                'int fx_c110_ptp_quiesced(void) { return 1; }\n'
-                'struct FxC110Demo *fx_c110_menu_demo(void) { return 0; }\n'
-                'FxPtp *fx_c110_menu_ptp(void) { return 0; }\n'
-                'int fx_c110_menu_ptp_active(void) { return 0; }\n'
+                'static FxPortState g_s;\n'
+                'static FxNativeModules g_mgmt;\n'
+                'static uint32_t g_notify_sd, g_cancel_sd, g_wait_boot, g_resume_calls, g_refresh_calls, g_install_calls;\n'
+                'static int g_aborted;\n'
+                'static uint64_t fake_sys_orig(void *m, uint32_t s) { (void)m; (void)s; return 0x42u; }\n'
+                'static const FxPortHal g_hal = { .comm = { .system_original = fake_sys_orig } };\n'
+                'const FxPortHal *fx_port_hal(void) { return &g_hal; }\n'
+                'FxPortState *fx_port_state(void) { return &g_s; }\n'
+                'FxPortState *fx_port_ensure_early_state(void) { return &g_s; }\n'
+                'FxStartupService *fx_port_core_startup(FxPortState *s) { return &s->core.startup; }\n'
+                'FxPtp *fx_port_core_ptp(FxPortState *s) { return &s->core.ptp; }\n'
+                'FxWorkerWait *fx_port_core_loader_wait(FxPortState *s) { return &s->core.loader_wait; }\n'
+                'FxSharedAccounts *fx_port_core_accounts(FxPortState *s) { return &s->core.accounting; }\n'
+                'FxRetainedAccount fx_shared_loader_account(FxSharedAccounts *a) { (void)a; return (FxRetainedAccount){0}; }\n'
+                'void *fx_port_allocate(uint32_t b) { (void)b; return 0; }\n'
+                'int fx_port_menu_ptp_active(void) { return 0; }\n'
+                'void fx_port_ptp_poll(void) {}\n'
+                'void fx_port_refresh_core(FxPortState *s) { (void)s; ++g_refresh_calls; }\n'
+                'void fx_port_try_install_menu(void) { ++g_install_calls; }\n'
+                'FxResult fx_port_task_start(FxPortTaskScope *t, void (*fn)(void *), void *c, void *st, uint32_t sz) { (void)t;(void)fn;(void)c;(void)st;(void)sz; return FX_OK; }\n'
+                'FxResult fx_port_task_delay_ticks(uint32_t t) { (void)t; return FX_OK; }\n'
+                'int fx_resident_step(FxResident *r, uint64_t n, uint32_t p, int s, void (*pl)(FxPlatformOwner *, uint64_t), void (*sp)(FxPlatformOwner *), void (*ft)(FxPlatformOwner *, FxResult)) { (void)r;(void)n;(void)p;(void)s;(void)pl;(void)sp;(void)ft; return 0; }\n'
+                'void fx_platform_pulse(FxPlatformOwner *o, uint64_t t) { (void)o;(void)t; }\n'
+                'void fx_native_scene_poll(FxPlatformOwner *o) { (void)o; }\n'
+                'void fx_native_module_fault(FxPlatformOwner *o, FxResult e) { (void)o;(void)e; }\n'
+                'void fx_port_worker_shutdown(FxPortModuleWorker *w) { (void)w; }\n'
+                'uint32_t fx_port_worker_phase(const FxPortModuleWorker *w) { (void)w; return 0u; }\n'
+                'uint32_t fx_port_worker_error(const FxPortModuleWorker *w) { (void)w; return 0u; }\n'
+                'uint64_t fx_worker_wait_ticket(const FxWorkerWait *w) { (void)w; return 0u; }\n'
+                'FxResult fx_worker_wait_step(FxWorkerWait *w, uint64_t t, uint32_t d, uint32_t *e) { (void)w;(void)t;(void)d; if(e)*e=1u; return FX_OK; }\n'
+                'void fx_module_manager_resume(FxModuleManager *m) { (void)m; ++g_resume_calls; }\n'
                 'int fx_port_nvm_guard_active(void) { return 0; }\n'
-                'int fx_card_port_boot_aborted(void) { return 1; }\n'
-                'int fx_card_port_card_mounted(void) { return (int)g_mounted; }\n'
+                'int fx_card_port_boot_aborted(void) { return g_aborted; }\n'
+                'int fx_card_port_card_mounted(void) { return 1; }\n'
+                'void fx_card_port_wait_boot(void) { ++g_wait_boot; }\n'
+                'void fx_card_port_notify_shutdown(void) { ++g_notify_sd; }\n'
+                'void fx_card_port_cancel_shutdown(void) { ++g_cancel_sd; }\n'
+                'int fx_card_port_nvm_poll(uint64_t n, int f) { (void)n;(void)f; return FX_OK; }\n'
+                'int fx_card_port_nvm_clear(void) { return FX_OK; }\n'
                 'uint32_t fx_card_port_nvm_status(int c) { (void)c; return 0u; }\n'
-                'void fx_card_port_wait_boot(void) {}\n'
-                'void fx_card_port_notify_shutdown(void) {}\n'
-                'void fx_card_port_cancel_shutdown(void) {}\n'
-                'uint64_t fx_c110_system_original(void *e, uint32_t s) { (void)e; (void)s; return 0x42u; }\n'
-                'void fx_startup_init_profile(FxStartup *j, int c, uint32_t id) {\n'
-                '    (void)c; j->phase = FX_STARTUP_READY; j->record_identity = id;\n'
-                '}\n'
-                'FxResult fx_startup_inspect(FxStartup *j, const FxStartupIO *io) { (void)j; (void)io; return FX_OK; }\n'
-                'FxResult fx_startup_arm(FxStartup *j, const FxStartupIO *io, uint64_t t) { (void)j; (void)io; (void)t; return FX_OK; }\n'
-                'FxResult fx_startup_configure(FxStartup *j, const FxStartupIO *io, uint32_t d) { (void)j; (void)io; (void)d; return FX_OK; }\n'
-                'FxResult fx_startup_reset(FxStartup *j, const FxStartupIO *io, uint32_t d) { (void)j; (void)io; (void)d; return FX_OK; }\n'
-                'FxResult fx_startup_clean_shutdown(FxStartup *j, const FxStartupIO *io, int c) { (void)io; (void)c; ++g_clean_calls; j->phase = FX_STARTUP_STOPPED; return FX_OK; }\n'
-                'void fx_startup_files_set_clean_epoch(const FxStartupIO *io, uint32_t ep) { (void)io; if (ep) g_clean_ep_set = ep; else g_clean_ep_cleared = 1u; }\n'
-                'void fx_startup_running(FxStartup *j) { j->phase = FX_STARTUP_RUNNING; }\n'
-                '#include "platform/zr_c110/startup.c"\n'
-                'void test_reset(void) {\n'
+                '#include "platform/common/port_lifecycle.c"\n'
+                'uint32_t run_lifecycle_checks(void) {\n'
                 '    memset(&g_s, 0, sizeof(g_s));\n'
-                '    g_s.context = &g_s;\n'
-                '    g_s.refresh = fake_refresh;\n'
-                '    g_s.core_phase = fake_core_phase;\n'
-                '    g_s.stop = fake_stop;\n'
-                '    g_s.activate = fake_activate;\n'
-                '    g_s.started = 1u; g_s.task = 7;\n'
-                '    g_s.journal.phase = FX_STARTUP_RUNNING;\n'
-                '    g_refresh = g_nvm_forced = g_nvm_unforced = g_stop_calls = g_clean_calls = g_clean_ep_set = g_clean_ep_cleared = g_sys_n = 0u;\n'
-                '    g_nvm_rc = 0;\n'
-                '    g_mounted = 1u;\n'
-                '}\n'
-                'uint32_t test_publish_guard(void) {\n'
-                '    test_reset();\n'
-                '    publish(&g_s);\n'
-                '    if (g_refresh != 1u) return 1u;\n'
-                '    (void)fx_c110_startup_begin_shutdown(&g_s);\n'
-                '    publish(&g_s);\n'
-                '    return g_refresh == 1u ? 0u : 2u;\n'
-                '}\n'
-                'void test_worker_entry(void) { worker(&g_s); }\n'
-                'uint32_t test_worker_prepare(uint32_t ep, uint32_t done_gen, uint32_t mounted, uint32_t nvm_rc) {\n'
-                '    test_reset();\n'
-                '    atomic_store(&g_s.shutdown_epoch, ep);\n'
-                '    atomic_store(&g_s.shutdown_done_epoch, done_gen);\n'
-                '    g_mounted = mounted;\n'
-                '    g_nvm_rc = (int)nvm_rc;\n'
-                '    return 0u;\n'
-                '}\n'
-                'uint32_t test_pack_counts(void) {\n'
-                '    return (g_refresh & 0x3fu) | ((g_clean_calls & 0x3u) << 6) |\n'
-                '           ((g_nvm_forced & 0xffu) << 8) |\n'
-                '           ((g_nvm_unforced & 0xffu) << 16) |\n'
-                '           ((fx_sd_gen(atomic_load(&g_s.shutdown_done_epoch)) & 0x3cu) << 22) |\n'
-                '           ((g_stop_calls & 0xfu) << 28);\n'
-                '}\n'
-                'uint32_t test_sysc_second_shutdown(void) {\n'
-                '    test_reset();\n'
-                '    atomic_store(&g_s.shutdown_epoch, 8u);\n'
-                '    atomic_store(&g_s.shutdown_done_epoch, 4u);\n'
-                '    fx_c110_startup_shutdown(&g_s);\n'
-                '    /* Sysc MUST NEVER run nvm_poll(1) directly; worker owns it exclusively. */\n'
-                '    if (g_nvm_forced != 0u || g_nvm_unforced != 0u) return 0xffffffffu;\n'
-                '    if (atomic_load(&g_s.shutdown_epoch) != 13u) return 0xfffffffeu;\n'
-                '    /* Even when worker never started, shutdown_epoch MUST close PTP/file gates (HIGH-3d). */\n'
-                '    test_reset(); g_s.started = 0u; g_s.task = 0;\n'
-                '    fx_c110_startup_shutdown(&g_s);\n'
-                '    if (atomic_load(&g_s.shutdown_epoch) != 5u) return 0xfffffffdu;\n'
-                '    return 0u;\n'
-                '}\n'
-                'uint32_t test_dispatch_cancel(void) {\n'
-                '    test_reset();\n'
+                '    atomic_store(&g_s.management, &g_mgmt);\n'
                 '    uint8_t msg[64] = {0};\n'
-                '    uint32_t ev = FX_PORT_EVT_SHUTDOWN_CANCEL;\n'
+                '    uint32_t ev = FX_PORT_EVT_SHUTDOWN;\n'
                 '    memcpy(msg + 32u, &ev, 4u);\n'
-                '    uint64_t r = fx_c110_system_dispatch(msg, 0u);\n'
-                '    if (r != 0x42u || g_sys_n != 1u || g_sys_events[0] != 9u || g_sys_before[0] != 0u) return 1u;\n'
+                '    if (fx_port_system_dispatch(msg, 0u) != 0x42u) return 1u;\n'
+                '    if (g_notify_sd != 1u || atomic_load(&g_s.core.startup.shutdown_epoch) != 5u) return 2u;\n'
+                '    /* R96-97: SHUTDOWN_CANCEL must cancel epoch AND resume Module Manager without GUI refresh. */\n'
+                '    ev = FX_PORT_EVT_SHUTDOWN_CANCEL;\n'
+                '    memcpy(msg + 32u, &ev, 4u);\n'
+                '    if (fx_port_system_dispatch(msg, 0u) != 0x42u) return 3u;\n'
+                '    if (g_cancel_sd != 1u || g_resume_calls != 1u || g_refresh_calls != 0u) return 4u;\n'
+                '    if (atomic_load(&g_s.core.startup.shutdown_epoch) != 8u) return 5u;\n'
+                '    /* 2nd SHUTDOWN advances epoch cleanly. */\n'
+                '    ev = FX_PORT_EVT_SHUTDOWN;\n'
+                '    memcpy(msg + 32u, &ev, 4u);\n'
+                '    if (fx_port_system_dispatch(msg, 0u) != 0x42u) return 6u;\n'
+                '    if (atomic_load(&g_s.core.startup.shutdown_epoch) != 13u) return 7u;\n'
+                '    /* R95: wait_boot_ready() returns FX_INTERRUPTED even when boot_settled == 1 if shutting_down! */\n'
+                '    atomic_store(&g_s.boot_settled, 1u);\n'
+                '    if (wait_boot_ready() != FX_INTERRUPTED) return 8u;\n'
+                '    /* Clear shutdown; boot_aborted==1 also returns FX_INTERRUPTED even with boot_settled==1. */\n'
+                '    atomic_store(&g_s.core.startup.shutdown_epoch, 0u);\n'
+                '    g_aborted = 1;\n'
+                '    if (wait_boot_ready() != FX_INTERRUPTED) return 9u;\n'
+                '    g_aborted = 0;\n'
+                '    if (wait_boot_ready() != FX_OK) return 10u;\n'
                 '    return 0u;\n'
-                '}\n'
-                'uint32_t test_ep_offset(void) { return (uint32_t)offsetof(FxC110Startup, shutdown_epoch); }\n'
-                'uint32_t test_last_error(void) { return (uint32_t)g_s.journal.error; }\n'
-                'uint32_t test_clean_ep_check(void) { return (g_clean_ep_set == 7u && g_clean_ep_cleared == 1u) ? 1u : 0u; }\n',
+                '}\n',
                 encoding='ascii',
             )
-            driver_obj = folder / 'driver.o'
-            mem_obj = folder / 'memory.o'
-            for src, out_obj in ((driver_c, driver_obj), (ROOT / 'src/memory.c', mem_obj)):
+            objs = []
+            for idx, src in enumerate((driver_c, ROOT / 'src/startup_service.c', ROOT / 'src/startup.c',
+                                       ROOT / 'src/sha256.c', ROOT / 'src/memory.c')):
+                out_obj = folder / f'o{idx}.o'
                 subprocess.run(
                     [clang, '--target=aarch64-none-elf', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
                      '-Wconversion', '-Wshadow', '-ffreestanding', '-fno-builtin', '-mgeneral-regs-only',
                      '-mstrict-align', '-fno-stack-protector', '-fno-asynchronous-unwind-tables',
                      '-ffunction-sections', '-fdata-sections', '-DFX_FREESTANDING=1', '-DFX_CARD_PORT_INPUTS=1',
                      '-I', str(folder), '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
+                     '-I', str(ROOT / 'src/platform/common'),
                      '-c', str(src), '-o', str(out_obj)],
                     cwd=ROOT, check=True, timeout=60,
                 )
+                objs.append(str(out_obj))
             ld_script = folder / 'link.ld'
             ld_script.write_text(
                 'SECTIONS {\n'
@@ -438,12 +403,7 @@ class LoaderLifecycleTests(unittest.TestCase):
             raw_bin = folder / 'startup.bin'
             subprocess.run(
                 [lld, '-m', 'aarch64elf', '-T', str(ld_script), '--gc-sections',
-                 '--undefined=test_publish_guard', '--undefined=test_worker_entry',
-                 '--undefined=test_worker_prepare', '--undefined=test_pack_counts',
-                 '--undefined=test_dispatch_cancel',
-                 '--undefined=test_sysc_second_shutdown', '--undefined=test_ep_offset',
-                 '--undefined=test_last_error', '--undefined=test_clean_ep_check',
-                 str(driver_obj), str(mem_obj), '-o', str(elf)],
+                 '--undefined=run_lifecycle_checks', *objs, '-o', str(elf)],
                 cwd=ROOT, check=True, timeout=60,
             )
             subprocess.run([objcopy, '-O', 'binary', str(elf), str(raw_bin)], cwd=ROOT, check=True, timeout=60)
@@ -452,100 +412,16 @@ class LoaderLifecycleTests(unittest.TestCase):
 
             code_base = 0x40000000
             stack_base = 0x60000000
-            stub_base = 0x50001000
-            stop = stub_base + 0x200
+            stop = 0x50001200
             uc = uc_mod.Uc(uc_mod.UC_ARCH_ARM64, uc_mod.UC_MODE_ARM)
             uc.mem_map(code_base, max(0x80000, (len(image) + 0xfff) & ~0xfff))
             uc.mem_write(code_base, image)
             uc.mem_map(stack_base, 0x20000)
-            uc.mem_map(stub_base, 0x2000)
-
-            delays = {'count': 0, 'limit': 1}
-
-            def hook_delay(u, pc, _size, _data):
-                if pc == 0x50001020:
-                    delays['count'] += 1
-                    if delays['count'] >= delays['limit']:
-                        u.emu_stop()
-                    else:
-                        u.reg_write(uc_arm64.UC_ARM64_REG_X0, 0)
-                        u.reg_write(uc_arm64.UC_ARM64_REG_PC, u.reg_read(uc_arm64.UC_ARM64_REG_X30))
-
-            h_delay = uc.hook_add(uc_mod.UC_HOOK_CODE, hook_delay, begin=0x50001020, end=0x50001024)
-
-            def call(name: str, *args: int, max_delays: int = 1) -> int:
-                delays['count'] = 0
-                delays['limit'] = max_delays
-                for idx, val in enumerate(args):
-                    uc.reg_write(getattr(uc_arm64, f'UC_ARM64_REG_X{idx}'), val)
-                uc.reg_write(uc_arm64.UC_ARM64_REG_SP, stack_base + 0x1e000)
-                uc.reg_write(uc_arm64.UC_ARM64_REG_X30, stop)
-                uc.emu_start(syms[name], stop, count=200000)
-                return int(uc.reg_read(uc_arm64.UC_ARM64_REG_X0))
-
-            def unpack(v: int) -> tuple[int, int, int, int, int, int]:
-                return (v & 0x3f, (v >> 6) & 0x3, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 22) & 0x3c, (v >> 28) & 0xf)
-
-            # 1. publish() skips refresh() when shutdown_epoch is active (7u)
-            self.assertEqual(call('test_publish_guard'), 0)
-            # 2. First shutdown iteration (ep=7u): stop() once, nvm_poll(1), clean_shutdown once, done_gen=4u, no refresh
-            call('test_worker_prepare', 7, 0, 1, 0)
-            call('test_worker_entry', max_delays=1)
-            self.assertEqual(unpack(call('test_pack_counts')), (0, 1, 1, 0, 4, 1))
-            self.assertEqual(call('test_clean_ep_check'), 1)
-            # 3. Post-shutdown without cancel (ep=7u, done_gen=4u): zero nvm_poll(1) or nvm_poll(0)
-            call('test_worker_prepare', 7, 4, 1, 0)
-            call('test_worker_entry', max_delays=3)
-            self.assertEqual(unpack(call('test_pack_counts')), (0, 0, 0, 0, 4, 0))
-            # 4. Cancelled shutdown with card mounted (ep=8u, done_gen=4u): non-forced nvm_poll(0) + deferred refresh
-            # (refresh count is 2: 1 from initial non-shutdown boot publish + 1 from ep_changed 0->8)
-            call('test_worker_prepare', 8, 4, 1, 0)
-            call('test_worker_entry', max_delays=2)
-            self.assertEqual(unpack(call('test_pack_counts')), (2, 0, 0, 2, 4, 0))
-            # 5. Cancelled shutdown with card unmounted (ep=8u, done_gen=4u): no nvm_poll
-            call('test_worker_prepare', 8, 4, 0, 0)
-            call('test_worker_entry', max_delays=2)
-            self.assertEqual(unpack(call('test_pack_counts')), (2, 0, 0, 0, 4, 0))
-            # 6. Sysc second shutdown (ep=8->15, waits 60 ticks, closes cleanup->13): NEVER calls nvm_poll on Sysc!
-            self.assertEqual(call('test_sysc_second_shutdown', max_delays=65), 0)
-            # 7. Real worker 2nd shutdown (ep=7 -> cancel 8 -> 2nd 15) inside one worker: stop() called only ONCE, done_gen=12
-            call_off_ep = call('test_ep_offset')
-            call('test_worker_prepare', 7, 0, 1, 0)
-            step_state = {'n': 0}
-
-            def hook_multi(u, pc, _size, _data):
-                if pc == 0x50001020:
-                    step_state['n'] += 1
-                    if step_state['n'] == 1:
-                        u.mem_write(syms['g_s'] + call_off_ep, (8).to_bytes(4, 'little'))
-                    elif step_state['n'] == 2:
-                        u.mem_write(syms['g_s'] + call_off_ep, (15).to_bytes(4, 'little'))
-                    else:
-                        u.emu_stop()
-                        return
-                    u.reg_write(uc_arm64.UC_ARM64_REG_X0, 0)
-                    u.reg_write(uc_arm64.UC_ARM64_REG_PC, u.reg_read(uc_arm64.UC_ARM64_REG_X30))
-
-            uc.hook_del(h_delay)
-            h2 = uc.hook_add(uc_mod.UC_HOOK_CODE, hook_multi, begin=0x50001020, end=0x50001024)
+            uc.mem_map(0x50001000, 0x2000)
             uc.reg_write(uc_arm64.UC_ARM64_REG_SP, stack_base + 0x1e000)
             uc.reg_write(uc_arm64.UC_ARM64_REG_X30, stop)
-            uc.emu_start(syms['test_worker_entry'], stop, count=200000)
-            uc.hook_del(h2)
-            h_delay = uc.hook_add(uc_mod.UC_HOOK_CODE, hook_delay, begin=0x50001020, end=0x50001024)
-            # stop_calls==1, clean_calls==1 (already STOPPED on 2nd), nvm_forced==2, nvm_unforced==1, done_gen==12!
-            self.assertEqual(unpack(call('test_pack_counts')), (1, 1, 2, 1, 12, 1))
-            # 8. nvm_poll(1) == FX_BUSY (5) exhausts 250 retries -> MUST NOT call clean_shutdown; error == FX_TIMEOUT (7)!
-            call('test_worker_prepare', 7, 0, 1, 5)
-            uc.reg_write(uc_arm64.UC_ARM64_REG_SP, stack_base + 0x1e000)
-            uc.reg_write(uc_arm64.UC_ARM64_REG_X30, stop)
-            delays['count'] = 0
-            delays['limit'] = 251
-            uc.emu_start(syms['test_worker_entry'], stop, count=2000000)
-            self.assertEqual(unpack(call('test_pack_counts')), (0, 0, 250, 0, 4, 1))
-            self.assertEqual(call('test_last_error'), 7)
-            # 9. system_dispatch routes FX_PORT_EVT_SHUTDOWN_CANCEL (9) with before=0
-            self.assertEqual(call('test_dispatch_cancel'), 0)
+            uc.emu_start(syms['run_lifecycle_checks'], stop, count=200000)
+            self.assertEqual(int(uc.reg_read(uc_arm64.UC_ARM64_REG_X0)), 0)
 
 
     def test_zr_z9_shutdown_events_and_alias_live_contract(self):

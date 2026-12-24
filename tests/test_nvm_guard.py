@@ -171,27 +171,22 @@ class NvmGuardTests(unittest.TestCase):
                     text = p.read_text(encoding='utf-8')
                     self.assertNotIn('FX_START_ACTIVATE', text, f'stale FX_START_ACTIVATE in {p}')
                     self.assertNotIn('FX_BOOT_ACTIVATE', text, f'stale FX_BOOT_ACTIVATE in {p}')
-        zr_worker = (ROOT / 'src/platform/zr_c110/demo_worker.c').read_text(encoding='utf-8')
-        zr_startup = (ROOT / 'src/platform/zr_c110/startup.c').read_text(encoding='utf-8')
         zr_cap_menu = (ROOT / 'src/platform/zr_c110/capture_menu.c').read_text(encoding='utf-8')
         zr_cap_quick = (ROOT / 'src/platform/zr_c110/capture_quick.c').read_text(encoding='utf-8')
+        zr_feat = (ROOT / 'src/platform/zr_c110/zr_features.c').read_text(encoding='utf-8')
         common_loader = (ROOT / 'src/platform/common/port_loader.c').read_text(encoding='utf-8')
+        common_life = (ROOT / 'src/platform/common/port_lifecycle.c').read_text(encoding='utf-8')
         common_state = (ROOT / 'src/platform/common/port_state.c').read_text(encoding='utf-8')
-        self.assertNotIn('fx_c110_ptp_poll(', zr_worker)
-        self.assertIn('fx_c110_ptp_poll(', zr_startup)
-        self.assertIn('fx_port_nvm_guard_latch()', zr_worker)
-        self.assertIn('if(nvm_rc!=FX_OK){single_open_close(&sc);fx_modules_destroy(catalog);return (FxResult)nvm_rc;}', zr_worker)
+        self.assertIn('fx_port_ptp_poll()', common_life)
         self.assertIn('fx_port_nvm_guard_latch()', common_loader)
         self.assertIn('if (nvm_rc != FX_OK)', common_loader)
         self.assertNotIn('fx_c110_menu_ptp_active', zr_cap_menu)
         self.assertNotIn('fx_c110_menu_ptp_active', zr_cap_quick)
         self.assertIn('fx_c110_menu_modules_active', zr_cap_menu)
         self.assertIn('fx_c110_menu_modules_active', zr_cap_quick)
+        self.assertIn('fx_c110_menu_modules_active', zr_feat)
         common_ptp_fn = common_state.split('int fx_port_menu_ptp_active(void) {', 1)[1].split('}', 1)[0]
         self.assertNotIn('s->activation', common_ptp_fn)
-        zr_menu = (ROOT / 'src/platform/zr_c110/menu.c').read_text(encoding='utf-8')
-        zr_ptp_fn = zr_menu.split('int fx_c110_menu_ptp_active(void) {', 1)[1].split('}', 1)[0]
-        self.assertNotIn('s->demo', zr_ptp_fn)
 
     def test_three_port_latch_fail_closed_and_zr_safe_mode_c_contract(self) -> None:
         """HIGH-4 / MEDIUM-5: compile the actual fx_port_nvm_guard_latch() bodies extracted
@@ -205,7 +200,6 @@ class NvmGuardTests(unittest.TestCase):
         if not cc:
             self.skipTest('host C compiler unavailable')
         ports = (
-            ('zr-c110', ROOT / 'src/platform/zr_c110/menu.c'),
             ('common', ROOT / 'src/platform/common/port_state.c'),
         )
         bodies = []
@@ -263,17 +257,13 @@ class NvmGuardTests(unittest.TestCase):
                            check=True, timeout=60)
             subprocess.run([str(exe)], check=True, timeout=15)
 
-        # Verify ZR worker latches NVM guard BEFORE ACTIVE, then launches children AFTER ACTIVE (HIGH-2).
-        zr_worker = (ROOT / 'src/platform/zr_c110/demo_worker.c').read_text(encoding='utf-8')
-        branch = zr_worker.split('    else {\n#ifndef FX_C110_FAULT_TEST\n', 1)[1].split('\n#else\n', 1)[0]
-        self.assertIn('r=prepare_and_latch_catalog(d,&catalog,&keep);', branch)
-        self.assertIn('if(r!=FX_OK) {', branch)
-        self.assertIn('fail(d,r);', branch)
-        self.assertIn('atomic_load_explicit(&d->stopping,memory_order_acquire)', branch)
-        self.assertLess(branch.index('r=prepare_and_latch_catalog(d,&catalog,&keep);'),
-                        branch.index('atomic_store_explicit(&d->public.phase,ACTIVE'))
-        self.assertLess(branch.index('atomic_store_explicit(&d->public.phase,ACTIVE'),
-                        branch.index('launch_children(d,&catalog,&keep);'))
+        # Verify shared loader latches NVM guard BEFORE launching resident/worker modules on all 3 ports.
+        common_loader = (ROOT / 'src/platform/common/port_loader.c').read_text(encoding='utf-8')
+        load_one = common_loader.split('static int load_one_entry(', 1)[1]
+        self.assertLess(load_one.index('int nvm_rc = fx_port_nvm_guard_latch();'),
+                        load_one.index('fx_resident_start('))
+        self.assertLess(load_one.index('int nvm_rc = fx_port_nvm_guard_latch();'),
+                        load_one.index('start_worker_module('))
 
 
 if __name__ == '__main__':

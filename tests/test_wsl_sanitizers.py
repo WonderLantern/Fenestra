@@ -887,7 +887,6 @@ int main(void) {
 def _extract_real_port_latches(fail_open_zr: bool = False) -> tuple[str, str]:
     import re
     ports = (
-        ('zr_c110', ROOT / 'src/platform/zr_c110/menu.c'),
         ('common', ROOT / 'src/platform/common/port_state.c'),
     )
     defs, calls = [], []
@@ -904,9 +903,9 @@ def _extract_real_port_latches(fail_open_zr: bool = False) -> tuple[str, str]:
         body = body.replace('state()', '(&g_state)')
         body = re.sub(r'__asm__ volatile\("dmb ish"\s*:::\s*"memory"\);', 'atomic_thread_fence(memory_order_release);', body)
         body = re.sub(r'(?:FX_PORT_)?FN\(FX_PORT_TASK_DELAY,\s*int32_t \(\*\)\(uint32_t\)\)\(1u\)', '0', body)
-        if fail_open_zr and label == 'zr_c110':
-            fail_closed = ('if(rc!=FX_OK) {\n'
-                           '                atomic_store_explicit(&s->nvm_guard_latched,0u,memory_order_release);\n'
+        if fail_open_zr and label == 'common':
+            fail_closed = ('if (rc != FX_OK) {\n'
+                           '                atomic_store_explicit(&s->nvm_guard_latched, 0u, memory_order_release);\n'
                            '                return rc;\n'
                            '            }')
             assert fail_closed in body

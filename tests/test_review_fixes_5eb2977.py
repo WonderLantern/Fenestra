@@ -154,15 +154,15 @@ class ReviewFixes5eb2977Tests(unittest.TestCase):
                     self.assertTrue(out_wlm.is_file())
 
     def test_source_contracts_uaf_cancel_and_ptp_caps(self) -> None:
-        zr_srv = (ROOT / 'src/platform/zr_c110/services.c').read_text(encoding='utf-8')
-        self.assertLess(zr_srv.index('fx_platform_bind_module('), zr_srv.index('fx_ui_dispatch_register('))
-        self.assertIn('if(p->nor_auto_cookie) (void)fx_platform_stop(p,0);', zr_srv)
-        zr_st = (ROOT / 'src/platform/zr_c110/startup.c').read_text(encoding='utf-8')
-        self.assertIn('if(!modules_stopped)', zr_st)
-        self.assertNotIn('if(ep_changed)modules_stopped=0;', zr_st)
+        common_wk = (ROOT / 'src/platform/common/port_module_worker.c').read_text(encoding='utf-8')
+        self.assertIn('fx_platform_bind_module(', common_wk)
         common_loader = (ROOT / 'src/platform/common/port_loader.c').read_text(encoding='utf-8')
+        self.assertIn('fx_ui_dispatch_register(', common_loader)
         self.assertIn('fx_observation_cancel(obs, FX_OBS_LOCAL_REVOKE)', common_loader)
         self.assertIn('fx_observation_quiesced(obs)', common_loader)
+        self.assertIn('hal->features->extra_quiesced', common_loader)
+        zr_feat = (ROOT / 'src/platform/zr_c110/zr_features.c').read_text(encoding='utf-8')
+        self.assertIn('fx_c110_observation_quiesced()', zr_feat)
         for port in ('z9_c532', 'z63_c201'):
             hal_src = (ROOT / f'src/platform/{port}/hal_profile.c').read_text(encoding='utf-8')
             caps_idx = hal_src.index('_PTP_CAPS')
@@ -180,8 +180,6 @@ class ReviewFixes5eb2977Tests(unittest.TestCase):
         self.assertIn('read_invalidate((uint8_t *)cur,step);', lin_src)
         self.assertIn('if(range_non_cacheable((uintptr_t)p,n))', lin_src)
         self.assertIn('if(!agent_quiesced(s))', lin_src)
-        zr_st = (ROOT / 'src/platform/zr_c110/startup.c').read_text(encoding='utf-8')
-        self.assertIn('fx_c110_ptp_quiesced()', zr_st)
 
     def test_rtos_no_pulse_vprintf_create_fail_and_bin_alloc(self) -> None:
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
@@ -562,8 +560,7 @@ int main(void) {
 
     def test_three_port_nvm_latch_serializes_concurrent_callers(self) -> None:
         import re
-        for label, rel in (('zr', 'src/platform/zr_c110/menu.c'),
-                           ('common', 'src/platform/common/port_state.c')):
+        for label, rel in (('common', 'src/platform/common/port_state.c'),):
             txt = (ROOT / rel).read_text(encoding='utf-8')
             m = re.search(r'int fx_port_nvm_guard_latch\(void\)\s*\{.*?\n\}', txt, re.S)
             self.assertIsNotNone(m, rel)
