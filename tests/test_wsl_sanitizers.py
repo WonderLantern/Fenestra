@@ -1029,7 +1029,7 @@ class WslSanitizerTests(unittest.TestCase):
             self.assertIn('Assertion', rm2.stderr)
 
     def test_h06_tsan_asan_and_mutant(self) -> None:
-        srcs = [ROOT / 'src/native_mmu_engine.c', ROOT / 'src/memory.c']
+        srcs = [ROOT / 'src/native_mmu_engine.c', ROOT / 'src/mmu_geometry.c', ROOT / 'src/memory.c']
         with tempfile.TemporaryDirectory(prefix='fenestra-t1-h06-', dir=TMP_ROOT) as tmp:
             folder = Path(tmp)
             for san in ('tsan', 'asan'):

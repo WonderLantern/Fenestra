@@ -431,7 +431,7 @@ def _build_and_run_qemu(mmu_engine_override: Path | None = None) -> subprocess.C
         )
         mmu_src = mmu_engine_override if mmu_engine_override else (ROOT / 'src/native_mmu_engine.c')
         objs = []
-        for idx, src in enumerate((start_s, kernel_c, mmu_src, ROOT / 'src/memory.c')):
+        for idx, src in enumerate((start_s, kernel_c, mmu_src, ROOT / 'src/mmu_geometry.c', ROOT / 'src/memory.c')):
             obj = folder / f'o{idx}.o'
             flags = [clang, '--target=aarch64-none-elf', '-mstrict-align', '-ffreestanding',
                      '-fno-builtin', '-mgeneral-regs-only', '-fno-stack-protector',

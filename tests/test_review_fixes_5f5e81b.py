@@ -260,7 +260,7 @@ int main(void) {
     return 0;
 }
 '''
-        _run_c(self, ['src/native_mmu_engine.c', 'src/memory.c'], code_mmu)
+        _run_c(self, ['src/native_mmu_engine.c', 'src/mmu_geometry.c', 'src/memory.c'], code_mmu)
 
         # H-07: LFN .off reverse translation up to 31 chars, rejects 32+.
         code_shim = r'''

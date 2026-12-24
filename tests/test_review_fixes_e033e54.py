@@ -1131,7 +1131,7 @@ int main(void) {
 }
 '''
         flags = None if os.name == 'nt' else ['-pthread']
-        _run_c(self, ['src/native_mmu_engine.c', 'src/memory.c'], code, extra_flags=flags)
+        _run_c(self, ['src/native_mmu_engine.c', 'src/mmu_geometry.c', 'src/memory.c'], code, extra_flags=flags)
 
 
 if __name__ == '__main__':

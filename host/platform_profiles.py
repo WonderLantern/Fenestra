@@ -72,7 +72,7 @@ def native_optimization(source):
         'src/overlay.c','src/overlay_bulk.c','src/overlay_file.c',
         'src/native_scene.c','src/native_display.c','src/native_display_restore.c','src/native_display_vg.c','src/native_font.c',
         'src/native_menu.c','src/native_ui_reader.c','src/native_editor.c',
-        'src/extensions.c','src/extensions_providers.c','src/extensions_streams.c','src/ptp.c','src/resident.c','src/native_mmu_engine.c',
+        'src/extensions.c','src/extensions_providers.c','src/extensions_streams.c','src/ptp.c','src/resident.c','src/mmu_geometry.c','src/native_mmu_engine.c',
         'src/nvm_virtual.c','src/nvm_virtual_codec.c','src/card_safe_format.c')
     return '-Oz' if source in cold else '-O2'
 

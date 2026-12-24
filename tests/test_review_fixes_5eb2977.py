@@ -552,7 +552,7 @@ int main(void) {
 """
         with tempfile.TemporaryDirectory(prefix='fenestra-5eb-misc-', dir=TMP_ROOT) as td:
             r = _compile_run(Path(td), 'misc5eb', [
-                ROOT / 'src/hud.c', ROOT / 'src/scene.c', ROOT / 'src/native_mmu_engine.c',
+                ROOT / 'src/hud.c', ROOT / 'src/scene.c', ROOT / 'src/native_mmu_engine.c', ROOT / 'src/mmu_geometry.c',
                 ROOT / 'src/native_linux.c', ROOT / 'src/ptp.c', ROOT / 'src/transfers.c',
                 ROOT / 'src/memory.c',
             ], harness)

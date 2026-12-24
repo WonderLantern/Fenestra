@@ -2,6 +2,7 @@
 #include "fenestra_nor_cpu_native.h"
 #include "fenestra_memory.h"
 #include "native_translation_impl.h"
+#include "internal/mmu_geometry.h"
 
 #if defined(__aarch64__)
 static inline void mmu_dsb_sy(void) { __asm__ volatile("dsb sy" ::: "memory"); }
@@ -44,31 +45,19 @@ static void mmu_flush_tlb(void (*invalidate)(void)) {
 FxResult fx_native_mmu_geometry_from_regs(uint64_t tcr, uint64_t mmfr0, uint64_t mair,
                                           FxNativeMmuGeometry *out) {
     if (!out) return FX_ARGUMENT;
-    memset(out, 0, sizeof(*out));
-    uint32_t t0sz = (uint32_t)(tcr & 63u);
-    /* Require 4 KiB granule (TG0 == 0), TTBR0 walk enabled (EPD0 == 0),
-     * and 3/4-level range supported by our table walker (T0SZ in 16..33). */
-    if (t0sz < 16u || t0sz > 33u || ((tcr >> 14u) & 3u) != 0u || (tcr & (UINT64_C(1) << 7u)))
-        return FX_CAPABILITY;
-    uint32_t va_bits = 64u - t0sz;
-    static const uint32_t pa_table[7] = {32u, 36u, 40u, 42u, 44u, 48u, 48u};
-    uint32_t parange = (uint32_t)(mmfr0 & 15u);
-    uint32_t pa_bits = parange < 7u ? pa_table[parange] : 48u;
-    uint32_t wbwa = 8u;
-    for (uint32_t i = 0u; i < 8u; ++i) {
-        if (((mair >> (i * 8u)) & 0xffu) == 0xffu) {
-            wbwa = i;
-            break;
-        }
+    FxiMmuGeometry g;
+    FxResult r = fxi_mmu_decode_geometry(tcr, mmfr0, mair, &g);
+    if (r != FX_OK) {
+        memset(out, 0, sizeof(*out));
+        return r;
     }
-    if (wbwa >= 8u) return FX_CAPABILITY;
-    out->t0sz = t0sz;
-    out->va_bits = va_bits;
-    out->pa_bits = pa_bits;
-    out->start_level = va_bits > 39u ? 0u : 1u;
-    out->wbwa_mair_idx = wbwa;
-    out->va_limit = va_bits >= 64u ? UINT64_MAX : (UINT64_C(1) << va_bits);
-    out->pa_limit = pa_bits >= 64u ? UINT64_MAX : (UINT64_C(1) << pa_bits);
+    out->t0sz = g.t0sz;
+    out->va_bits = g.va_bits;
+    out->pa_bits = g.pa_bits;
+    out->start_level = g.start_level;
+    out->wbwa_mair_idx = g.wbwa_mair_idx;
+    out->va_limit = g.va_limit;
+    out->pa_limit = g.pa_limit;
     return FX_OK;
 }
 
@@ -218,26 +207,8 @@ FxResult fx_native_mmu_collect_roots_locked(const FxNativeMmuContext *src,
                                             uint64_t out[FX_NOR_CPU_MAX_ROOTS],
                                             uint32_t *count) {
     if (!src || !out || !count) return FX_ARGUMENT;
-    *count = 0u;
-    uint64_t root0 = (uint64_t)src->root;
-    if (!root0 || (root0 & (FX_MMU_PAGE_BYTES - 1u))) return FX_STATE;
-    out[0] = root0;
-    uint32_t n = 1u;
-    if (src->private_roots) {
-        for (uint32_t i = 0u; i < 3u; ++i) {
-            uint64_t r = (uint64_t)src->roots[i];
-            if (!r || (r & (FX_MMU_PAGE_BYTES - 1u))) return FX_STATE;
-            int seen = 0;
-            for (uint32_t j = 0u; j < n; ++j)
-                if (out[j] == r) { seen = 1; break; }
-            if (!seen) {
-                if (n >= FX_NOR_CPU_MAX_ROOTS) return FX_BOUNDS;
-                out[n++] = r;
-            }
-        }
-    }
-    *count = n;
-    return FX_OK;
+    uint64_t priv[3] = {(uint64_t)src->roots[0], (uint64_t)src->roots[1], (uint64_t)src->roots[2]};
+    return fxi_mmu_dedup_roots((uint64_t)src->root, src->private_roots != 0u, priv, out, count);
 }
 
 static uint64_t *resolve_table_va(const FxNativeMmuContext *mmu, const FxNativeL3Pool *pool,
@@ -289,24 +260,15 @@ FxResult fx_native_mmu_walk_locked(const FxNativeMmuContext *mmu,
         uint32_t idx = (uint32_t)((va >> shift) & 511u);
         uint64_t *entry_ptr = table + idx;
         uint64_t entry = *entry_ptr;
-        uint32_t kind = (uint32_t)(entry & 3u);
-        if (kind == 0u || kind == 2u) return FX_EMPTY;
-        if (level == 3u) {
-            if (kind != 3u) return FX_EMPTY;
+        uint64_t leaf_pa = 0u;
+        FxResult lr = fxi_mmu_decode_leaf_pa(entry, level, va, &leaf_pa);
+        if (lr == FX_OK) {
             if (pte_ptr_out) *pte_ptr_out = entry_ptr;
-            if (pa_out) *pa_out = (entry & FX_MMU_PA_MASK) | (va & 4095u);
-            if (level_out) *level_out = 3u;
-            return FX_OK;
-        }
-        if (kind == 1u) {
-            if (level == 0u) return FX_INTEGRITY; /* L0 blocks are architecturally invalid for 4 KiB granule. */
-            uint64_t block_size = UINT64_C(1) << shift;
-            uint64_t block_mask = ~(block_size - 1u) & FX_MMU_PA_MASK;
-            if (pte_ptr_out) *pte_ptr_out = entry_ptr;
-            if (pa_out) *pa_out = (entry & block_mask) | (va & (block_size - 1u));
+            if (pa_out) *pa_out = leaf_pa;
             if (level_out) *level_out = level;
             return FX_OK;
         }
+        if (lr != FX_STATE) return lr;
         /* Valid table descriptor (kind == 3) at level 0/1/2. */
         table = resolve_table_va(mmu, pool, entry & FX_MMU_PA_MASK, pa_to_va, pa_ctx);
         if (!table) return FX_CAPABILITY;
@@ -365,16 +327,9 @@ FxResult fx_native_mmu_ensure_l3_locked(const FxNativeMmuContext *mmu,
         FxResult tr = fx_native_l3_pool_take_locked(pool, &child_va, &child_pa);
         if (tr != FX_OK) return tr;
 
-        uint64_t block_size = UINT64_C(1) << shift;
-        uint64_t child_step = UINT64_C(1) << (shift - 9u);
-        uint64_t block_base_pa = entry & ~(block_size - 1u) & FX_MMU_PA_MASK;
-        /* Clear ARMv8 Contiguous hint (bit 52) so individual 4 KiB L3 PTEs can be remapped safely. */
-        uint64_t attrs = entry & ~(FX_MMU_PA_MASK | UINT64_C(3) | (UINT64_C(1) << 52u));
-        uint64_t child_type = (level == 2u) ? UINT64_C(3) : UINT64_C(1);
-
         uint64_t *child_tbl = (uint64_t *)(uintptr_t)child_va;
-        for (uint32_t i = 0u; i < 512u; ++i)
-            child_tbl[i] = attrs | (block_base_pa + (uint64_t)i * child_step) | child_type;
+        tr = fxi_mmu_block_split_entries(entry, level, child_tbl);
+        if (tr != FX_OK) return tr;
         mmu_clean_range((uintptr_t)child_tbl, FX_MMU_PAGE_BYTES);
 
         /* ARMv8 Break-Before-Make: clear old block -> TLBI -> publish table descriptor -> TLBI. */
@@ -477,12 +432,7 @@ FxResult fx_native_mmu_patch_ddr_in_place(const FxNativeMmuContext *mmu,
                                                  1, pa_to_va, pa_ctx, invalidate, &pte);
     if (er != FX_OK) return er;
 
-    uint64_t rw_pte = (page_pa & FX_MMU_PA_MASK) |
-                      ((uint64_t)geo->wbwa_mair_idx << 2u) |
-                      (UINT64_C(3) << 8u) |  /* Inner Shareable */
-                      (UINT64_C(1) << 10u) | /* Access Flag */
-                      (UINT64_C(3) << 53u) | /* UXN | PXN */
-                      UINT64_C(3);
+    uint64_t rw_pte = fxi_mmu_make_rw_scratch_pte(page_pa, geo->wbwa_mair_idx);
     fx_native_mmu_write_pte_locked(pte, rw_pte);
     mmu_dsb_sy();
     mmu_flush_tlb(invalidate);
@@ -523,11 +473,7 @@ int32_t fx_native_mmu_protect_all_roots(FxNativeMmuContext *src,
     uint32_t count = 0u;
     FxResult cr = fx_native_mmu_collect_roots_locked(src, roots, &count);
     int32_t status = (cr == FX_OK) ? 0 : -1;
-    uint32_t wanted = attr & UINT32_C(0x9fffffff);
-    if (wanted & 0x20u) {
-        if (wanted & 4u) wanted &= ~0x20u;
-        else if (wanted & 8u) wanted &= ~8u;
-    }
+    uint32_t wanted = fxi_mmu_normalize_protect_attr(attr);
     for (uint32_t i = 0u; i < count && !status; ++i) {
         view.root = (uintptr_t)roots[i];
         view.private_roots = 0u;

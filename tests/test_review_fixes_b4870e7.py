@@ -1798,7 +1798,7 @@ int main(void) {
 }
 """
         srcs = [
-            ROOT / 'src/native_resources.c', ROOT / 'src/native_mmu_engine.c', ROOT / 'src/native_nor_cpu.c',
+            ROOT / 'src/native_resources.c', ROOT / 'src/native_mmu_engine.c', ROOT / 'src/mmu_geometry.c', ROOT / 'src/native_nor_cpu.c',
             ROOT / 'src/capacity.c', ROOT / 'src/worker_wait.c', ROOT / 'src/slot_pool.c',
             ROOT / 'src/hook_vm.c', ROOT / 'src/hooks.c', ROOT / 'src/module_bus.c', ROOT / 'src/machine.c',
             ROOT / 'src/platform.c', ROOT / 'src/platform_bindings.c', ROOT / 'src/platform_ui_events.c',
@@ -2021,7 +2021,7 @@ int main(void) {
             ROOT / 'src/module.c', ROOT / 'src/sha256.c', ROOT / 'src/memory.c', ROOT / 'src/stream.c',
         ]
         bus_srcs = [
-            *srcs, ROOT / 'src/native_resources.c', ROOT / 'src/native_mmu_engine.c',
+            *srcs, ROOT / 'src/native_resources.c', ROOT / 'src/native_mmu_engine.c', ROOT / 'src/mmu_geometry.c',
             ROOT / 'src/native_nor_cpu.c', ROOT / 'src/capacity.c', ROOT / 'src/worker_wait.c',
             ROOT / 'src/hook_vm.c', ROOT / 'src/hooks.c', ROOT / 'src/machine.c',
         ]

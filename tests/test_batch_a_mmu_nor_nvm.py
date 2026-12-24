@@ -918,7 +918,7 @@ class BatchAMmuNorNvmTests(unittest.TestCase):
     def test_unified_mmu_engine_geometry_bbm_ddr_patch_and_locked_roots(self) -> None:
         out = _compile_and_run_c(
             self,
-            ['src/native_mmu_engine.c', 'src/native_nor_cpu.c', 'src/memory.c'],
+            ['src/native_mmu_engine.c', 'src/mmu_geometry.c', 'src/native_nor_cpu.c', 'src/memory.c'],
             MMU_ENGINE_C,
         )
         self.assertIn('MMU_ENGINE_PASSED', out)
