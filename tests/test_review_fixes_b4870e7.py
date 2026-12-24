@@ -923,6 +923,8 @@ int main(void) {
                     '#define FX_PORT_DDR_MIN UINT64_C(1)\n'
                     '#define FX_PORT_DDR_MAX UINT64_MAX\n'
                     '#define FX_PORT_BOOT_DRIVE \'A\'\n'
+                    '#define FX_PORT_HEAP_ALLOCATE UINT64_C(0x40d30458)\n'
+                    '#define FX_PORT_HEAP_RELEASE UINT64_C(0x40d30498)\n'
                     f'#define FX_PORT_TARGET_IDENTITY {fw_id_init}\n',
                     encoding='ascii', newline='\n',
                 )
@@ -935,7 +937,7 @@ int main(void) {
                     encoding='ascii', newline='\n',
                 )
 
-                sess_text = (ROOT / f'src/platform/{folder}/module_session.c').read_text(encoding='utf-8')
+                sess_text = (ROOT / 'src/platform/common/port_module_session.c').read_text(encoding='utf-8')
                 sess_text = sess_text.replace('#include "../../native_translation_impl.h"', '#include "native_translation_impl.h"')
                 sess_text = sess_text.replace('#define FN(a,t) ((t)(uintptr_t)(a))', 'extern void *test_fn_stub(uint64_t);\n#define FN(a,t) ((t)test_fn_stub(a))')
                 sess_text = sess_text.replace(
@@ -943,8 +945,8 @@ int main(void) {
                     'count = 1000u; freq = 1000000u;',
                 )
                 sess_text = sess_text.replace(
-                    'static int worker_stack(const Fx' + ('Z9' if pref == 'z9' else 'Z63') + 'ModuleSession *s) {',
-                    'static int worker_stack(const Fx' + ('Z9' if pref == 'z9' else 'Z63') + 'ModuleSession *s) { (void)s; return 1; } static int _unused_ws(const Fx' + ('Z9' if pref == 'z9' else 'Z63') + 'ModuleSession *s) {',
+                    'static int worker_stack(const FxPortModuleSession *s) {',
+                    'static int worker_stack(const FxPortModuleSession *s) { (void)s; return 1; } static int _unused_ws(const FxPortModuleSession *s) {',
                 )
                 sess_text = sess_text.replace('__asm__ volatile("mov %0,sp":"=r"(sp));', 'sp = (uintptr_t)s->native_stack + 32768u;')
                 sess_c = d / f'{pref}_session.c'

@@ -272,7 +272,7 @@ int main(void) {
             )
             self.assertEqual(mut_run.returncode, 42, f'got rc={mut_run.returncode}\n{mut_run.stderr}')
 
-        for rel in ('src/platform/z9_c532/module_worker.c', 'src/platform/z63_c201/module_worker.c'):
+        for rel in ('src/platform/common/port_module_worker.c',):
             txt = (ROOT / rel).read_text(encoding='utf-8')
             self.assertNotIn('park(w,fx_worker_wait_ticket(&w->wait),UINT32_MAX)', txt, rel)
             self.assertIn('fx_native_scene_poll(owner);', txt, rel)
@@ -513,8 +513,7 @@ int main(void) {{
         with tempfile.TemporaryDirectory(dir=default_tmp_root(), prefix='r9-a2-') as td:
             folder = Path(td)
             for label, prefix, wrel, srel in (
-                ('z9', 'z9', 'src/platform/z9_c532/module_worker.c', 'src/platform/z9_c532/module_session.c'),
-                ('z63', 'z63', 'src/platform/z63_c201/module_worker.c', 'src/platform/z63_c201/module_session.c'),
+                ('port', 'port', 'src/platform/common/port_module_worker.c', 'src/platform/common/port_module_session.c'),
             ):
                 wtxt = (ROOT / wrel).read_text(encoding='utf-8')
                 stxt = (ROOT / srel).read_text(encoding='utf-8')
@@ -524,12 +523,17 @@ int main(void) {{
                 self.assertIsNotNone(inv_ex_m, srel)
                 self.assertIsNotNone(inv_g_m, srel)
                 self.assertIsNotNone(inv_n_m, srel)
-                start = '        if(atomic_load_explicit(&w->shutdown,memory_order_acquire)) {'
-                s_idx = wtxt.find(start)
-                self.assertGreater(s_idx, 0, wrel)
-                e_idx = wtxt.find('            r=fx_service_stop(&w->service);', s_idx)
-                self.assertGreater(e_idx, s_idx, wrel)
-                blk = wtxt[s_idx:e_idx]
+                grace_m = re.search(r'static int worker_stop_grace_step\(.*?\n\}', wtxt, re.S)
+                sd_m = re.search(r'static void worker_step_shutdown\(.*?\n\}', wtxt, re.S)
+                self.assertIsNotNone(grace_m, wrel)
+                self.assertIsNotNone(sd_m, wrel)
+                sd_body = sd_m.group(0)
+                cut = sd_body.find('    FxResult r=fx_service_stop(&w->service);')
+                self.assertGreater(cut, 0, wrel)
+                sd_head = sd_body[:cut] + '}\n'
+                sd_head = sd_head.replace('FxPlatformOwner *owner) {', 'void *owner) { (void)owner;', 1)
+                blk = grace_m.group(0) + '\n' + sd_head.replace('worker_step_shutdown', 'step_shutdown_impl')
+                blk = blk.replace('FxPortModuleWorker', 'Worker')
                 for mode in ('ok_wait_armed', 'ok_pending_expired', 'ok_grace_race', 'ok_path_a_grace_release', 'ok_clock_max_fault', 'ok_watchdog_panic_not_masked', 'mut_no_grace'):
                     b = blk
                     if mode == 'mut_no_grace':
@@ -623,13 +627,9 @@ static void fault_worker(Worker *w, FxResult r) {{ w->faulted = 1; w->fault_err 
 {inv_g_m.group(0)}
 #define FX_{prefix.upper()}_WORKER_ACTIVE FX_W_ACTIVE
 #define FX_{prefix.upper()}_WORKER_STOPPING FX_W_STOPPING
-static int step_shutdown(Worker *w) {{
-    FxResult r = FX_OK;
-    (void)r;
-    for (int iter = 0; iter < 1; ++iter) {{
 {b}
-        }}
-    }}
+static int step_shutdown(Worker *w) {{
+    step_shutdown_impl(w, NULL);
     return 0;
 }}
 int main(void) {{

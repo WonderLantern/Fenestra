@@ -63,11 +63,10 @@ class ReviewFixes5f5e81bTests(unittest.TestCase):
         asm = (ROOT / 'src/platform/common/private_call.S').read_text(encoding='utf-8')
         self.assertIn('msr ttbr0_el1,x8\n    isb\n    dsb ish\n    tlbi vmalle1', asm, 'common')
         self.assertIn('msr ttbr0_el1,x9\n    isb\n    dsb ish\n    mov x10,#0x1000000000000\n    tlbi aside1', asm, 'common')
-        # L-02: Z9/Z6III worker period upper bound uses FX_MODULE_PERIOD_MAX.
-        for port in ('z9_c532', 'z63_c201'):
-            wk = (ROOT / f'src/platform/{port}/module_worker.c').read_text(encoding='utf-8')
-            self.assertIn('entry->period_ms>FX_MODULE_PERIOD_MAX', wk, port)
-            self.assertNotIn('entry->period_ms>10000u', wk, port)
+        # L-02: Shared port_module_worker.c period upper bound uses FX_MODULE_PERIOD_MAX.
+        wk = (ROOT / 'src/platform/common/port_module_worker.c').read_text(encoding='utf-8')
+        self.assertIn('entry->period_ms>FX_MODULE_PERIOD_MAX', wk, 'common')
+        self.assertNotIn('entry->period_ms>10000u', wk, 'common')
 
     def test_c02_h02_nvm_virtual_nonblocking_and_races(self) -> None:
         code = r'''

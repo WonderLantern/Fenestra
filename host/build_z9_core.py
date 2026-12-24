@@ -61,9 +61,9 @@ def build(firmware,output,*,target=None,card_port_inputs=False,overwrite=False,t
         'src/platform/common/private_call.S','src/platform/common/user_call.S',
         'src/platform/common/port_address_space.c','src/platform/common/port_exec_context.c','src/platform/common/port_task.c',
         'src/platform/common/port_card.c','src/platform/common/port_module_stage.c','src/platform/common/port_services.c',
+        'src/platform/common/port_module_session.c','src/platform/common/port_module_worker.c',
         *('src/platform/z9_c532/'+s for s in (
         'display_profile.c','menu.c',
-        'module_session.c','module_worker.c',
         'startup_trampoline.S','ui_dispatch_profile.c',
         'startup_files.c','ptp.c','ptp_trampoline.S','rtos.c','rtos_printf.S','usb_debug.c'))]
     identity_inputs=sorted(set([canon(p) for p in displaced_inputs]+generated_headers+['host/displaced.py']+names+['host/build_z9_core.py','host/core_sources.py','host/platform_profiles.py',

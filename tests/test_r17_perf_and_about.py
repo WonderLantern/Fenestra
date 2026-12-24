@@ -701,8 +701,8 @@ int main(void) {
         import platform_profiles
 
         for port, prefix, prof_key, magic in (
-            ("z9_c532", "z9", "z9-c532", "0x465a3953u"),
-            ("z63_c201", "z63", "z63-c201", "0x465a3653u"),
+            ("z9_c532", "z9", "z9-c532", "0x46504d53u"),
+            ("z63_c201", "z63", "z63-c201", "0x46504d53u"),
         ):
             fw_id = bytes.fromhex(platform_profiles.PROFILES[prof_key]["module_identity"])
             fw_id_init = "{" + ",".join(str(b) for b in fw_id) + "}"
@@ -714,6 +714,8 @@ int main(void) {
                     "#define FX_PORT_DDR_MIN UINT64_C(0)\n"
                     "#define FX_PORT_DDR_MAX UINT64_C(0x7fffffffffff)\n"
                     "#define FX_PORT_BOOT_DRIVE 'A'\n"
+                    "#define FX_PORT_HEAP_ALLOCATE UINT64_C(0x40d30458)\n"
+                    "#define FX_PORT_HEAP_RELEASE UINT64_C(0x40d30498)\n"
                     f"#define FX_PORT_TARGET_IDENTITY {fw_id_init}\n",
                     encoding="ascii", newline="\n",
                 )
@@ -725,7 +727,7 @@ int main(void) {
                     "static inline uint64_t fx_translation_probe(uint64_t va, uint32_t kind) { (void)kind; return (va & ~UINT64_C(4095)) | (UINT64_C(0xff) << 56); }\n",
                     encoding="ascii", newline="\n",
                 )
-                sess_src = (ROOT / f"src/platform/{port}/module_session.c").read_text(encoding="utf-8")
+                sess_src = (ROOT / "src/platform/common/port_module_session.c").read_text(encoding="utf-8")
                 sess_src = sess_src.replace('#include "../../native_translation_impl.h"', '#include "native_translation_impl.h"')
                 sess_src = sess_src.replace(
                     '__asm__ volatile("mrs %0,cntpct_el0; mrs %1,cntfrq_el0":"=r"(count),"=r"(freq));',
@@ -758,8 +760,7 @@ FxResult fx_{prefix}_module_stage(Fx{prefix.capitalize()}ModuleStage *st, const 
     (void)st;(void)np;(void)lp;(void)b;(void)d;(void)caps;(void)pb;(void)pcap;(void)s;(void)scap;(void)img;(void)icap;(void)now;
     return FX_CAPABILITY;
 }}
-const uint8_t fx_z9_user_return[4] = {{0}};
-const uint8_t fx_z63_user_return[4] = {{0}};
+const uint8_t fx_port_user_return[4] = {{0}};
 FxResult fx_loader_activate_mapped(FxLoader *l, FxExecArena *a, uint64_t now) {{ (void)l;(void)a;(void)now; return FX_CAPABILITY; }}
 FxResult fx_loader_source_released(FxLoader *l) {{ (void)l; return FX_CAPABILITY; }}
 FxResult fx_execution_idle(FxRuntime *r, uint64_t now) {{ (void)r;(void)now; return FX_CAPABILITY; }}
