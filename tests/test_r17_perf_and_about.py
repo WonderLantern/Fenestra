@@ -386,8 +386,8 @@ int main(void) {{
             run = _run_c_harness(
                 f"addr_single_{port}",
                 harness,
-                [f"src/platform/{port}/address_space.c", "src/memory.c"],
-                extra_flags=["-I", str(ROOT / f"src/platform/{port}")],
+                ["src/platform/common/port_address_space.c", "src/memory.c"],
+                extra_flags=["-I", str(ROOT / "src/platform/common"), "-I", str(ROOT / f"src/platform/{port}")],
             )
             self.assertIn("ADDR_SINGLE_PASS_OK", run.stdout)
 
@@ -810,8 +810,8 @@ int main(void) {{
                 run = _run_c_harness(
                     f"session_zero_{port}",
                     harness,
-                    [f"src/platform/{port}/address_space.c", "src/exec.c", "src/module.c", "src/sha256.c", "src/memory.c"],
-                    extra_flags=[str(sess_file), "-I", str(inc_dir), "-I", str(ROOT / f"src/platform/{port}")],
+                    ["src/platform/common/port_address_space.c", "src/exec.c", "src/module.c", "src/sha256.c", "src/memory.c"],
+                    extra_flags=[str(sess_file), "-I", str(inc_dir), "-I", str(ROOT / "src/platform/common"), "-I", str(ROOT / f"src/platform/{port}")],
                 )
                 self.assertIn("SESSION_ZERO_OK", run.stdout)
 
