@@ -43,21 +43,32 @@ CORE_COMMON_SOURCES = tuple(
     if src not in CORE_CAPTURE_SOURCES and src not in CORE_CARD_ONLY_SOURCES
 )
 
-# Embedded Z9 / Z6III Core translation units (excluding camera-specific src/platform/<cam>/*).
+# Embedded Core translation units shared across all 3 camera builders (Z9, Z6III, ZR).
 EMBEDDED_CORE_SOURCES = (
     *CORE_COMMON_SOURCES,
     *CORE_CAPTURE_SOURCES,
     'src/platform_native.c',
 )
 
-# Embedded ZR base Core translation units (excluding camera-specific src/platform/zr_c110/*
-# and optional CORE_CAPTURE_SOURCES).
-ZR_EMBEDDED_BASE_SOURCES = (
-    *CORE_COMMON_SOURCES,
-    'src/platform_native.c',
-    'src/settings.c',
-    'src/debug.c',
-    'src/text.c',
+# Shared EXPEED-7 Port runtime shell translation units (Z9, Z6III, ZR).
+PORT_COMMON_SOURCES = (
+    'src/platform/common/private_call.S',
+    'src/platform/common/user_call.S',
+    'src/platform/common/port_address_space.c',
+    'src/platform/common/port_exec_context.c',
+    'src/platform/common/port_task.c',
+    'src/platform/common/port_card.c',
+    'src/platform/common/port_module_stage.c',
+    'src/platform/common/port_services.c',
+    'src/platform/common/port_module_session.c',
+    'src/platform/common/port_module_worker.c',
+    'src/platform/common/port_state.c',
+    'src/platform/common/port_ptp_shell.c',
+    'src/platform/common/port_loader.c',
+    'src/platform/common/port_lifecycle.c',
+    'src/platform/common/port_about_ui.c',
+    'src/platform/common/port_module_ui.c',
+    'src/platform/common/port_menu_ui.c',
 )
 
 # Performance-critical Core sources compiled at -O2 -fno-unroll-loops instead of -Oz.

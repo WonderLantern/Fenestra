@@ -12,11 +12,8 @@
 /* Default Nikon ZR C1.10 addresses for standalone host tests that compile
  * individual zr_c110 sources without build_c110_menu.py. */
 #ifndef __ASSEMBLER__
-#define FX_ZR_MODEL_STR "Nikon ZR"
-#define FX_ZR_VERSION_STR "C 1.10"
 #define FX_ZR_USB_VER_STR "C1.10"
 #endif
-#define FX_ZR_RECORD_ID 110
 
 /* Displaced trampoline continuation targets (original + 16) */
 #define FX_ZR_SYS_DISPATCH_CONT 0x40f760f4

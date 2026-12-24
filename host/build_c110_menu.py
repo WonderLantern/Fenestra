@@ -41,7 +41,7 @@ ZR_TARGET_HOOKS = {
 }
 ZR_ADDR_MAPS = {
     'zr-c110': dict(
-        MODEL_STR='Nikon ZR', VERSION_STR='C 1.10', USB_VER_STR='C1.10', RECORD_ID=110,
+        USB_VER_STR='C1.10',
         SYS_DISPATCH_CONT=0x40f760f4, NAVIGATE_CONT=0x403bba88,
         PTP_LOOKUP_CONT=0x40838bf0, PTP_SESSION_CONT=0x40837620,
         PTP_OPS_CONT=0x403638f4, RTOS_PRINTF_CONT=0x40e05720, VG_CREATE_PATH=0x40252f0c,
@@ -105,7 +105,7 @@ ZR_ADDR_MAPS = {
         ED_ACCEPT=736, ED_CANCEL=687, ED_BACK=824,
     ),
     'zr-c200': dict(
-        MODEL_STR='Nikon ZR', VERSION_STR='C 2.00', USB_VER_STR='C2.00', RECORD_ID=200,
+        USB_VER_STR='C2.00',
         SYS_DISPATCH_CONT=0x40f7780c, NAVIGATE_CONT=0x403bbd30,
         PTP_LOOKUP_CONT=0x4083a970, PTP_SESSION_CONT=0x408393a0,
         PTP_OPS_CONT=0x40363a78, RTOS_PRINTF_CONT=0x40e05720, VG_CREATE_PATH=0x40252f0c,
@@ -290,15 +290,12 @@ def main():
     clang,linker,objcopy,nm=(shutil.which(n) for n in ("clang","ld.lld","llvm-objcopy","llvm-nm"))
     if not all((clang,linker,objcopy,nm)):
         raise RuntimeError("LLVM compiler/linker/binutils required")
-    from core_sources import CORE_CAPTURE_SOURCES, ZR_EMBEDDED_BASE_SOURCES
-    sources=[*ZR_EMBEDDED_BASE_SOURCES,
-        'src/platform/common/private_call.S','src/platform/common/user_call.S',
+    from core_sources import EMBEDDED_CORE_SOURCES, PORT_COMMON_SOURCES
+    sources=[*EMBEDDED_CORE_SOURCES,*PORT_COMMON_SOURCES,
         *('src/platform/zr_c110/'+s for s in (
-        'services.c','startup.c','startup_files.c','startup_trampoline.S','menu.c',
-        'ptp.c','ptp_device_info.c','ptp_trampoline.S','usb_debug.c','rtos_debug.c',
-        'observation.c','rtos_shell.c','rtos_printf.S','demo_worker.c',
-        'display.c','scene.c','display_profile.c','vg_call.S','text.c',
-        'ui_dispatch_profile.c'))]
+        'hal_profile.c','zr_features.c','display_profile.c','ui_dispatch_profile.c',
+        'observation.c','rtos_debug.c','rtos_shell.c',
+        'startup_trampoline.S','ptp_trampoline.S','rtos_printf.S'))]
     if fault_case:sources.append('modules/card_test/menu.c')
     hooks=dict(target_hooks)
     ui_hooks=ui_sites(target);font_hooks=font_sites(target);hooks.update(ui_hooks);hooks.update(font_hooks)
@@ -326,7 +323,7 @@ def main():
         from c110_capture_trampolines import HOOKS as CAPTURE_HOOKS, RUNTIME_HOOKS, emit
         generated=out/'capture_trampolines.S'
         generated.write_text(emit(official,runtime=True))
-        sources += [*CORE_CAPTURE_SOURCES,'src/platform/zr_c110/capture_projection.c',
+        sources += ['src/platform/zr_c110/capture_projection.c',
                     'src/platform/zr_c110/capture_hooks.c','src/platform/zr_c110/capture_menu.c',
                     'src/platform/zr_c110/capture_quick.c',
                     canon(generated)]
@@ -338,7 +335,8 @@ def main():
     if args.native_file_test_backend:
         sources += ['emulation/pcie_nvme.c','emulation/c110_file_card.c','src/exfat.c']
     local_headers=[p.relative_to(ROOT).as_posix() for p in (ROOT/'src/platform/zr_c110').glob('*.h')]
-    identity_inputs=sorted(set([canon(p) for p in displaced_inputs]+['host/displaced.py']+sources+local_headers+generated_headers+host_inputs+['host/build_c110_menu.py']+
+    common_headers=[p.relative_to(ROOT).as_posix() for p in (ROOT/'src/platform/common').glob('*.h')]
+    identity_inputs=sorted(set([canon(p) for p in displaced_inputs]+['host/displaced.py']+sources+local_headers+common_headers+generated_headers+host_inputs+['host/build_c110_menu.py']+
         [p.relative_to(ROOT).as_posix() for p in (ROOT/'include').glob('*.h')]))
     debug_configuration={}
     def write_debug_identity(inputs):
@@ -369,7 +367,7 @@ def main():
              "-Wconversion","-Wshadow","-ffreestanding","-fno-builtin","-mgeneral-regs-only",
              "-mstrict-align","-fno-stack-protector","-fno-unwind-tables",
              "-fno-asynchronous-unwind-tables","-ffunction-sections","-fdata-sections",
-             "-DFX_FREESTANDING=1","-DFX_PLATFORM_PROFILE=1","-DFX_ZR_TARGET_GEN_HEADER=1","-DFX_NATIVE_SCENE=1","-DFX_NATIVE_TASKS=1","-DFX_NATIVE_UI_INPUT=1","-I","include","-I",str(out),"-I",str(out/'bindings')]
+             "-DFX_FREESTANDING=1","-DFX_PLATFORM_PROFILE=1","-DFX_ZR_TARGET_GEN_HEADER=1","-DFX_NATIVE_SCENE=1","-DFX_NATIVE_TASKS=1","-DFX_NATIVE_UI_INPUT=1","-I","include","-I","src/platform/common","-I",str(out),"-I",str(out/'bindings')]
         if args.card_port_inputs:flags += ['-fpie','-fvisibility=hidden','-DFX_CARD_NOR_REDIRECT=1','-DFX_CARD_PORT_INPUTS=1']
         if args.native_file_test_backend:flags += ['-DFX_NATIVE_FILE_TEST_BACKEND=1','-I','emulation']
         if args.qemu_test:flags += ['-DFX_C110_QEMU_TEST=1']
@@ -398,20 +396,12 @@ def main():
          "-T","emulation/c110_menu.ld","--gc-sections",
          "--undefined=fx_c110_menu_page",
          "--undefined=fx_c110_rtos_printf","--undefined=fx_native_rtos_metadata",
-         "--undefined=fx_c110_menu_layout","--undefined=fx_c110_system_dispatch",
-         "--undefined=fx_c110_startup_metadata","--undefined=fx_c110_ptp_owner_metadata",
+         "--undefined=fx_c110_system_dispatch",
+         "--undefined=fx_c110_startup_metadata",
          "--undefined=fx_c110_ptp_lookup","--undefined=fx_c110_ptp_session",
          "--undefined=fx_c110_ptp_metadata",
          "--undefined=fx_c110_observation_metadata",
-         "--undefined=fx_c110_demo_metadata",
-         "--undefined=fx_c110_debug_metadata",
-         "--undefined=fx_c110_demo_display_metadata",
-         "--undefined=fx_c110_demo_text_metadata",
-         "--undefined=fx_c110_storage_metadata",
-         "--undefined=fx_c110_isolation_metadata",
-         "--undefined=fx_c110_preemption_metadata","--undefined=fx_c110_simd_metadata","--undefined=fx_c110_services_metadata",
-         "--undefined=fx_c110_scene_metadata",
-         "--undefined=fx_c110_shooting_metadata",
+         "--undefined=fx_native_scene_metadata",
          *(['--undefined=fx_c110_sensor_trace_metadata','--undefined=fx_c110_sensor_trace_owner_metadata',
              '--undefined=fx_c110_sensor_trace_pre','--undefined=fx_c110_sensor_trace_post',
              '--defsym=fx_c110_sensor_trace_native_spi=0x40eafab4',
@@ -438,7 +428,7 @@ def main():
             '--defsym=fx_card_port_nvm_clear=0',
             '--defsym=fx_card_port_nvm_status=0'] if args.card_port_inputs else []),
          "--undefined=fx_c110_menu_text","--undefined=fx_c110_menu_metadata",
-         '--undefined=fx_native_modules_metadata','--undefined=fx_c110_menu_ui_metadata','--undefined=fx_c110_manager_ui_metadata',
+         '--undefined=fx_native_modules_metadata',
          '--undefined=fx_native_load_buffer_metadata','--undefined=fx_native_load_owner_metadata','--undefined=fx_worker_wait_metadata','--undefined=fx_native_font_index_metadata','--undefined=fx_native_ui_dispatch_metadata','--undefined=fx_native_ui_topology_metadata','--undefined=fx_native_ui_editor_metadata','--undefined=fx_native_ui_reader_metadata','--undefined=fx_ui_controls_metadata','--undefined=fx_native_ui_pager_metadata',f"@{obj_rsp}","-o",str(elf)])
     link=commands[-1]
     binary=out / "menu.bin"
@@ -494,13 +484,8 @@ def main():
               "original_bytes":len(original),"sha256":hashlib.sha256(patched).hexdigest(),
               "file":path.name,"code_address":hex(CODE),"code_bytes":len(extension),
               "changes":changes,"symbols":{k:hex(v) for k,v in symbols.items()},
-              "source_sha256":{p:hashlib.sha256(resolve_source_path(p,ROOT,out).read_bytes()).hexdigest() for p in sources+[
-                  'include/fenestra_c110_demo.h','include/fenestra_c110_display.h',
-                  'include/fenestra_interrupt.h','include/fenestra_fault_test.h','include/fenestra_file_card.h',
-                  'include/fenestra_startup.h','include/fenestra_c110_startup.h','include/fenestra_c110_usb.h',
-                  'include/fenestra_c110_rtos.h',
-                  'include/fenestra_text.h','include/fenestra_plugin_menu.h','include/fenestra_ptp.h']+
-                  [p.relative_to(ROOT).as_posix() for p in sorted((ROOT/'include').glob('*.h'))]+local_headers+generated_headers+host_inputs+compiled_inputs+complete_identity_inputs},
+              "source_sha256":{p:hashlib.sha256(resolve_source_path(p,ROOT,out).read_bytes()).hexdigest() for p in sources+
+                  [p.relative_to(ROOT).as_posix() for p in sorted((ROOT/'include').glob('*.h'))]+local_headers+common_headers+generated_headers+host_inputs+compiled_inputs+complete_identity_inputs},
               "compiler_dependencies":dependency_graph,
               "commands":commands,"original_boot_instructions_unchanged":patched[:0x1a58]==original[:0x1a58],
               "original_bytes_preserved_except_menu_interfaces":False,
@@ -525,10 +510,8 @@ def main():
                   "original_content":"all zero component alignment padding","physical_firmware_allocation_qualified":False},
               "qualification":{"native_entry":False,"activate":False,"card_module":False,"demo":False}}
     metadata_offset=symbols['fx_c110_menu_metadata']-CODE
-    manifest['menu_metadata']=list(struct.unpack_from('<8I',extension,metadata_offset))
+    manifest['menu_metadata']=list(struct.unpack_from('<14I',extension,metadata_offset))
     manifest['module_manager_layout']=list(struct.unpack_from('<22I',extension,symbols['fx_native_modules_metadata']-CODE))
-    manifest['native_ui_layout']=list(struct.unpack_from('<9I',extension,symbols['fx_c110_menu_ui_metadata']-CODE))
-    manifest['native_manager_ui_layout']=list(struct.unpack_from('<5I',extension,symbols['fx_c110_manager_ui_metadata']-CODE))
     manifest['module_load_buffer_layout']=list(struct.unpack_from('<15I',extension,symbols['fx_native_load_buffer_metadata']-CODE))
     manifest['module_load_owner_layout']=list(struct.unpack_from('<3I',extension,symbols['fx_native_load_owner_metadata']-CODE))
     manifest['worker_wait_layout']=list(struct.unpack_from('<14I',extension,symbols['fx_worker_wait_metadata']-CODE))
@@ -541,7 +524,7 @@ def main():
         manifest['capture_menu_metadata']=list(struct.unpack_from('<11I',extension,symbols['fx_c110_capture_menu_metadata']-CODE))
         manifest['capture_qualification']={'native_menu_selection':False,'live_recording':False,
             'physical_camera':False,'release_allowed':False}
-    manifest['ptp_metadata']=list(struct.unpack_from('<8I',extension,symbols['fx_c110_ptp_metadata']-CODE))
+    manifest['ptp_metadata']=list(struct.unpack_from('<7I',extension,symbols['fx_c110_ptp_metadata']-CODE))
     manifest['ptp_capabilities']={'transport':'original C1.10 vendor PTP',
         'implemented':['hello','asynchronous status','binary echo','retained-result fetch',
             'out-of-band job status/cancel/release (0x95e3)',
@@ -554,14 +537,7 @@ def main():
         'memory_read_write':'RTOS direct native addresses without region admission; Linux process_vm via agent',
         'physical_usb_verified':False,'device_info_advertisement':False,
         'local_enable_required':True,'disconnect_hook_runtime_verified':False}
-    manifest['demo_metadata']=list(struct.unpack_from('<7I',extension,symbols['fx_c110_demo_metadata']-CODE))
-    manifest['debug_metadata']=list(struct.unpack_from('<10I',extension,symbols['fx_c110_debug_metadata']-CODE))
-    manifest['display_metadata']=list(struct.unpack_from('<7I',extension,symbols['fx_c110_demo_display_metadata']-CODE))
-    manifest['scene_metadata']=list(struct.unpack_from('<18I',extension,symbols['fx_c110_scene_metadata']-CODE))
     manifest['demo_frame_limit']=args.demo_frames
-    manifest['isolation_metadata']=list(struct.unpack_from('<10I',extension,symbols['fx_c110_isolation_metadata']-CODE))
-    shooting_version=struct.unpack_from('<I',extension,symbols['fx_c110_shooting_metadata']-CODE+4)[0]
-    manifest['shooting_metadata']=list(struct.unpack_from('<5I' if shooting_version==3 else '<4I',extension,symbols['fx_c110_shooting_metadata']-CODE))
     manifest['fault_on_shooting']=args.fault_on_shooting
     manifest['module_execution']={'exception_level':0,'kernel_state_accessible':False,
         'exchange':'read-only services; copied and validated scenes','preemption_verified':False}
@@ -590,20 +566,13 @@ def main():
     manifest['demo_surface']='original foreground composition plane; background menu chrome preserved'
     manifest['display_abi']=display_abi
     manifest['file_abi']=file_abi
-    manifest['text_metadata']=list(struct.unpack_from('<5I',extension,symbols['fx_c110_demo_text_metadata']-CODE))
-    manifest['storage_metadata']=list(struct.unpack_from('<5I',extension,symbols['fx_c110_storage_metadata']-CODE))
     manifest['card_not_ready_policy']='no panic before descriptor acquisition; explicit local retry; no automatic mount or controller access'
     manifest['menu_row_count']=6 if fault_case else 5
-    manifest['ptp_owner_metadata']=list(struct.unpack_from('<4I',extension,symbols['fx_c110_ptp_owner_metadata']-CODE))
-    manifest['startup_metadata']=list(struct.unpack_from('<8I',extension,symbols['fx_c110_startup_metadata']-CODE))
+    manifest['startup_metadata']=list(struct.unpack_from('<10I',extension,symbols['fx_c110_startup_metadata']-CODE))
     tag=firmware_tag(profile['sha256'])
     manifest['startup_policy']={'default_auto':False,'flag':f'A:\\FENESTRA\\B_{tag}.FLG','config_slots':[f'S_{tag}.0',f'S_{tag}.1'],'abnormal_blocks_activation':False,'abnormal_suppresses_next_auto_only':True,'auto_activate_clears_abnormal':True,'normal_shutdown_requires_quiesced':True,
         'attach_after_original_event':20,'early_ready_or_mount_cannot_initialize':False,'menu_lookup_cannot_initialize':True}
-    manifest['module_simd_layout']=list(struct.unpack_from('<7I',extension,symbols['fx_c110_simd_metadata']-CODE))
-    manifest['preemption_metadata']=list(struct.unpack_from('<5I',extension,symbols['fx_c110_preemption_metadata']-CODE))
-    manifest['services_metadata']=list(struct.unpack_from('<12I',extension,symbols['fx_c110_services_metadata']-CODE))
     manifest['module_services']={'abi':1,'catalog':None,'discovery':'FENESTRA/*.wlm','additional_modules':4,'video_capture_transaction':bool(args.native_capture)}
-    manifest['menu_layout']=list(struct.unpack_from('<12I',extension,symbols['fx_c110_menu_layout']-CODE))
     manifest['menu_organization']={'revision':3,'setup_entries':['Fenestra','WonderLantern'],
         'fenestra':['Enable','Modules','USB Debug (Off/On)',*(['Failsafe test'] if fault_case else []),'Reset settings','Back'],
         'wonderlantern':['demo','Module demo','Write text','Back'] if fault_case else ['module contributions','Back'],
