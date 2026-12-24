@@ -44,7 +44,8 @@ def validate_unique_firmware_tags(profiles=None)->dict:
 def native_optimization(source):
     """Shared size policy for cold control/UI code; native hot paths stay O2."""
     cold=('src/platform.c','src/platform_bindings.c','src/platform_ui_events.c',
-        'src/platform_ui_snapshot.c','src/platform_ui_store.c','src/platform_native.c','src/binding_store.c','src/native_ui.c',
+        'src/platform_ui_snapshot.c','src/platform_ui_store.c','src/platform_native.c','src/binding_store.c',
+        'src/native_ui.c','src/native_ui_build.c','src/native_ui_values.c',
         'src/native_ui_routes.c','src/native_ui_pager.c','src/native_ui_editor.c','src/tasks.c',
         'src/native_resources.c','src/worker_wait.c','src/capacity.c','src/slot_pool.c',
         'src/module_manager.c','src/native_modules.c',

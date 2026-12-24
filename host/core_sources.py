@@ -10,9 +10,9 @@ CORE_SHARED_SOURCES = tuple('src/' + name for name in '''
     native_call_a64.S native_display.c native_display_restore.c native_display_vg.c native_editor.c native_font.c
     native_hook_pages.c native_linux.c native_menu.c native_mmu_engine.c native_modules.c
     native_ptp.c native_resources.c native_rtos.c native_rtos_monitor.c native_scene.c
-    native_tasks.c native_text.c native_title.c native_ui.c native_ui_callbacks.c
+    native_tasks.c native_text.c native_title.c native_ui.c native_ui_build.c native_ui_callbacks.c
     native_ui_dispatch.c native_ui_editor.c native_ui_pager.c native_ui_reader.c
-    native_ui_routes.c native_vg_call.S native_visibility.c nvm_virtual.c observation.c overlay.c
+    native_ui_routes.c native_ui_values.c native_vg_call.S native_visibility.c nvm_virtual.c observation.c overlay.c
     overlay_bulk.c overlay_file.c overlay_ranges.c overlay_service.c nor.c native_nor.c
     nor_redirect.c native_nor_redirect.c nor_cpu.c native_nor_cpu.c
     platform.c platform_bindings.c platform_ui_events.c platform_ui_snapshot.c platform_ui_store.c ptp.c

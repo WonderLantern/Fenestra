@@ -948,7 +948,7 @@ int main(void) {
             self,
             [
                 'src/platform.c', 'src/platform_bindings.c', 'src/platform_ui_events.c',
-                'src/platform_ui_snapshot.c', 'src/platform_ui_store.c', 'src/binding_store.c', 'src/native_ui.c', 'src/native_ui_pager.c',
+                'src/platform_ui_snapshot.c', 'src/platform_ui_store.c', 'src/binding_store.c', 'src/native_ui.c', 'src/native_ui_build.c', 'src/native_ui_values.c', 'src/native_ui_pager.c',
                 'src/ui_dispatch.c', 'src/native_ui_routes.c', 'src/native_ui_editor.c',
                 'src/native_ui_reader.c', 'src/native_editor.c', 'src/native_menu.c',
                 'src/text_page.c', 'src/text_regions.c', 'src/ui_document.c', 'src/capacity.c',

@@ -279,6 +279,8 @@ CORE_PLATFORM_SRCS = [
 NATIVE_UI_SRCS = [
     *CORE_PLATFORM_SRCS,
     'src/native_ui.c',
+    'src/native_ui_build.c',
+    'src/native_ui_values.c',
     'src/native_ui_editor.c',
     'src/native_ui_reader.c',
     'src/native_ui_routes.c',
