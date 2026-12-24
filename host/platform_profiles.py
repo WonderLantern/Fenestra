@@ -47,7 +47,8 @@ def native_optimization(source):
         'src/platform_ui_snapshot.c','src/platform_ui_store.c','src/platform_native.c','src/binding_store.c',
         'src/native_ui.c','src/native_ui_build.c','src/native_ui_values.c',
         'src/native_ui_routes.c','src/native_ui_pager.c','src/native_ui_editor.c','src/tasks.c',
-        'src/native_resources.c','src/worker_wait.c','src/capacity.c','src/slot_pool.c',
+        'src/native_resources.c','src/native_res_files.c','src/native_res_mapping.c',
+        'src/native_res_events.c','src/worker_wait.c','src/capacity.c','src/slot_pool.c',
         'src/module_manager.c','src/native_modules.c',
         'src/platform/common/port_card.c','src/platform/common/port_module_stage.c',
         'src/platform/common/port_services.c','src/platform/common/port_state.c',
@@ -780,11 +781,11 @@ def generate(target,firmware,output,overwrite=False):
     lines.insert(1,'extern int64_t fx_native_irq_mailbox(uintptr_t,uintptr_t);')
     lines.append('{"rtos.irq.mailbox",FX_BIND_FUNCTION,FX_CALL_U64_8,1,FX_BIND_ESCAPE,FX_SDK_NATIVE,0,(uintptr_t)fx_native_irq_mailbox,{0}},')
     records.append(dict(name='rtos.irq.mailbox',kind='function',abi='aapcs64-u64x8',version=1,native_builtin=True,
-                        origin='src/native_irq.inc:fx_native_irq_mailbox',original=None))
+                        origin='src/native_res_events.c:fx_native_irq_mailbox',original=None))
     lines.insert(1,'extern int64_t fx_native_event_signal(uintptr_t,uint32_t);')
     lines.append('{"rtos.event.signal",FX_BIND_FUNCTION,FX_CALL_U64_8,1,FX_BIND_ESCAPE,FX_SDK_NATIVE,0,(uintptr_t)fx_native_event_signal,{0}},')
     records.append(dict(name='rtos.event.signal',kind='function',abi='aapcs64-u64x8',version=1,native_builtin=True,
-                        origin='src/native_events.inc:fx_native_event_signal',original=None))
+                        origin='src/native_res_events.c:fx_native_event_signal',original=None))
     lines.append('{"core.context",FX_BIND_FUNCTION,FX_CALL_U64_8,1,FX_BIND_ESCAPE,FX_SDK_NATIVE,0,(uintptr_t)fx_native_context,{0}},')
     records.append(dict(name='core.context',kind='function',abi='aapcs64-u64x8',version=1,native_builtin=True,
                         origin='src/platform_native.c:fx_native_context',original=None))

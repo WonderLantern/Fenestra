@@ -704,7 +704,7 @@ def _m1_sources(root: Path, overrides: dict[str, Path] | None = None) -> list[Pa
         'src/module.c', 'src/extensions.c', 'src/extensions_providers.c', 'src/extensions_streams.c', 'src/stream.c',
         'src/module_bus.c', 'src/sha256.c', 'src/memory.c',
         'src/native_scene.c', 'src/scene.c', 'src/native_resources.c',
-        'src/native_res_files.c', 'src/native_res_mapping.c',
+        'src/native_res_files.c', 'src/native_res_mapping.c', 'src/native_res_events.c',
     ]
     ov = overrides or {}
     return [ov.get(r, root / r) for r in rels]

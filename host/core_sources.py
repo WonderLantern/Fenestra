@@ -9,7 +9,7 @@ CORE_SHARED_SOURCES = tuple('src/' + name for name in '''
     module_load_buffer.c module_manager.c native_apps.c native_call.c
     native_call_a64.S native_display.c native_display_restore.c native_display_vg.c native_editor.c native_font.c
     native_hook_pages.c native_linux.c native_menu.c mmu_geometry.c native_mmu_engine.c native_modules.c
-    native_ptp.c native_resources.c native_res_files.c native_res_mapping.c native_rtos.c native_rtos_monitor.c native_scene.c
+    native_ptp.c native_resources.c native_res_files.c native_res_mapping.c native_res_events.c native_rtos.c native_rtos_monitor.c native_scene.c
     native_tasks.c native_text.c native_title.c native_ui.c native_ui_build.c native_ui_callbacks.c
     native_ui_dispatch.c native_ui_editor.c native_ui_pager.c native_ui_reader.c
     native_ui_routes.c native_ui_values.c native_vg_call.S native_visibility.c nvm_virtual.c nvm_virtual_codec.c observation.c overlay.c

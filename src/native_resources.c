@@ -3,8 +3,6 @@
 #include "fenestra_hooks.h"
 #include "fenestra_machine.h"
 #include "fenestra_module_bus.h"
-#include "fenestra_events.h"
-#include "fenestra_irq.h"
 #include "fenestra_critical.h"
 #include "fenestra_worker_wait.h"
 typedef FxResBuffer Buffer;
@@ -136,8 +134,6 @@ static Resources *resources(FxPlatformOwner *o) {
     }
     o->native_resources=s;return s;
 }
-#include "native_events.inc"
-#include "native_irq.inc"
 static FxResult memory_call(FxPlatformOwner *o,Resources *s,const FxServiceRequest *q,FxServiceReply *a) {
     if(q->arg[2]==FX_MEMORY_QUERY) {
         if(q->bytes || q->arg[3])return FX_ARGUMENT;
@@ -356,13 +352,13 @@ FxResult fx_native_resource(void *context,uint32_t op,const FxNamedBinding *b,Fx
         if(events)for(uint32_t i=0u;i<s->event.issued;++i) {
             Event *e=fx_slot_pool_at(&s->event,i);if(!e)continue;
             if(e->escaped){e->released=1u;fx_capacity_retain(&e->claim);(void)retain_object(&s->event,e->token,s->events,0u);if(e->uncertain && err==FX_OK)err=FX_IO;continue;}
-            FxResult r=event_delete(o,s,e,0);if(r!=FX_OK && err==FX_OK)err=r;
+            FxResult r=fxi_res_event_delete(o,s,e,0);if(r!=FX_OK && err==FX_OK)err=r;
         }
         if(err!=FX_OK)return err;
         *cookie=0;return FX_OK;
     }
     if(op!=FX_RESOURCE_CALL || !q || !a || s->revoked)return FX_STATE;
-    return mappings?fxi_res_mapping_call(o,s,q,a):memory?memory_call(o,s,q,a):events?event_call(o,s,q,a):file_call(o,s,q,a);
+    return mappings?fxi_res_mapping_call(o,s,q,a):memory?memory_call(o,s,q,a):events?fxi_res_event_call(o,s,q,a):file_call(o,s,q,a);
 }
 void fx_platform_pulse(FxPlatformOwner *o,uint64_t time_ms) {
     if(o)fx_extensions_pulse(o,time_ms);
