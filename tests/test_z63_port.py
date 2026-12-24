@@ -65,7 +65,7 @@ class Z63PortContractTests(unittest.TestCase):
     def test_z63_port_sources_have_no_z9_or_async_ipc_leftovers(self) -> None:
         z6_dir = ROOT / 'src' / 'platform' / 'z63_c201'
         files = sorted(p for p in z6_dir.iterdir() if p.is_file())
-        self.assertEqual(len(files), 30)
+        self.assertEqual(len(files), 7)
         banned = (
             'FZ9W', 'FZ9S', 'z9_period_ms', 'z9_budget_ms', 'C 5.32', 'C5.32',
             '42ea8928', 'C201403f1588', '0x402e3674', '0x402e36d4', '0x402e3774',
@@ -75,11 +75,13 @@ class Z63PortContractTests(unittest.TestCase):
             text = p.read_text(encoding='utf-8')
             for token in banned:
                 self.assertNotIn(token, text, f'{token} found in {p.name}')
-        menu = (z6_dir / 'menu.c').read_text(encoding='utf-8')
-        self.assertIn('FxNativeEvent navigation[18];', menu)
-        self.assertIn('s->navigation[14] = orig_nav[55];', menu)
-        self.assertIn('0x4040a4b0u', menu)
-        self.assertIn('0x404087acu', menu)
+        hal = (z6_dir / 'hal_profile.c').read_text(encoding='utf-8')
+        state_h = (ROOT / 'src' / 'platform' / 'common' / 'port_state.h').read_text(encoding='utf-8')
+        self.assertIn('FxNativeEvent navigation[18];', state_h)
+        self.assertIn('.nav_compact_prefix = 14u', hal)
+        self.assertIn('.nav_compact_terminal_index = 55u', hal)
+        self.assertIn('0x4040a4b0u', hal)
+        self.assertIn('0x404087acu', hal)
 
     def test_inspectors_pass_and_reject_corrupted_z63_firmware(self) -> None:
         fw_path = _z63_fw_path()
