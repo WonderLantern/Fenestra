@@ -1,0 +1,75 @@
+#ifndef FENESTRA_CORE_RUNTIME_H
+#define FENESTRA_CORE_RUNTIME_H
+#include "fenestra_port_services.h"
+#include "fenestra_accounting_service.h"
+#include "fenestra_capacity.h"
+#include "fenestra_hooks.h"
+#include "fenestra_load_sequence.h"
+#include "fenestra_module_bus.h"
+#include "fenestra_native_apps.h"
+#include "fenestra_native_mapping.h"
+#include "fenestra_native_menu.h"
+#include "fenestra_native_modules.h"
+#include "fenestra_native_ui.h"
+#include "fenestra_native_ui_pager.h"
+#include "fenestra_platform_native.h"
+#include "fenestra_shared_accounts.h"
+#include "fenestra_startup_service.h"
+#include "fenestra_text_regions.h"
+#include "fenestra_worker_wait.h"
+
+/* Opaque Core-owned runtime container (Track C1/C4: Ports never embed or size
+ * Core-internal mutable state structs; Core allocates and owns FxCoreRuntime). */
+typedef struct FxCoreRuntime FxCoreRuntime;
+
+enum {
+    FX_CORE_TEXT_SLOT_STATE = 0u,
+    FX_CORE_TEXT_SLOT_IMAGE = 1u,
+    FX_CORE_TEXT_SLOT_CORE  = 2u,
+    FX_CORE_TEXT_SLOT_ABOUT = 3u,
+    FX_CORE_TEXT_SLOT_COUNT = 4u
+};
+
+/* Lifecycle & service binding. */
+FxResult fx_core_runtime_init(const FxPortServicesV3 *services);
+FxCoreRuntime *fx_core_runtime_ensure(const FxPortServicesV3 *services);
+void fx_core_runtime_bind(FxCoreRuntime *runtime, const FxPortServicesV3 *services);
+FxCoreRuntime *fx_core_runtime(void);
+const FxPortServicesV3 *fx_core_services(void);
+
+/* Core-owned subsystem accessors (NULL before runtime initialization). */
+FxNativeMenu *fx_core_menu(void);
+FxNativeMenu *fx_core_wonder(void);
+FxHookRegistry *fx_core_hooks(void);
+FxNorRedirectRegistry *fx_core_nor_redirect(void);
+FxNorCpuNativeState *fx_core_nor_cpu(void);
+FxSceneLayerRegistry *fx_core_scene_layers(void);
+FxNativeMappingRegistry *fx_core_mappings(void);
+FxNativeUiDispatch *fx_core_ui_dispatch(void);
+FxNativeUiSpace *fx_core_ui_space(void);
+FxNativeApps *fx_core_apps_storage(void);
+FxNativeApps *fx_core_apps_active(void);
+FxModuleBus *fx_core_module_bus(void);
+FxStartupService *fx_core_startup(void);
+FxStartupFiles *fx_core_startup_files(void);
+FxPtp *fx_core_ptp(void);
+FxRtos *fx_core_rtos(void);
+FxLinuxBridge *fx_core_linux(void);
+FxNativeFont *fx_core_font(void);
+FxTextRegions *fx_core_text_regions(void);
+FxTextRegion *fx_core_text_region_slot(uint32_t slot);
+FxSharedAccounts *fx_core_accounts(void);
+FxCapacityRegistry *fx_core_capacity(void);
+FxNativeCapacityDomains *fx_core_capacity_domains(void);
+FxNvmVirtualStore *fx_core_nvm_store(void);
+FxWorkerWait *fx_core_loader_wait(void);
+FxLoadTiming *fx_core_load_timing(void);
+
+/* Hardware DDR patcher dispatch (decoupled from FxHookRegistry in Track C2). */
+typedef FxResult (*FxCorePatchDdrFn)(void *context, uintptr_t address,
+                                     uint32_t expected_insn, uint32_t new_insn);
+int fx_core_has_patch_ddr(void);
+FxResult fx_core_patch_ddr(uintptr_t address, uint32_t expected_insn, uint32_t new_insn);
+void fx_core_set_patch_ddr(FxCorePatchDdrFn fn, void *context);
+
+#endif
