@@ -534,7 +534,7 @@ int main(void) {
     return 0;
 }
 '''
-        out = _run_host_c(self, ['src/nvm_virtual.c', 'src/memory.c'], code)
+        out = _run_host_c(self, ['src/nvm_virtual.c', 'src/nvm_virtual_codec.c', 'src/memory.c'], code)
         self.assertIn('WAVE2B_NVM_OK', out)
 
     def test_wave3a_r15_02_r16_02_r16_03_loadord_errors_and_nlogn_sort(self) -> None:

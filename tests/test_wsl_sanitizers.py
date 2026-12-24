@@ -1055,7 +1055,7 @@ class WslSanitizerTests(unittest.TestCase):
             self.assertIn('free_t <= total', rm.stderr)
 
     def test_nvm_tsan_asan_and_mutants(self) -> None:
-        srcs = [ROOT / 'src/nvm_virtual.c', ROOT / 'src/nvm_guard.c', ROOT / 'src/memory.c']
+        srcs = [ROOT / 'src/nvm_virtual.c', ROOT / 'src/nvm_virtual_codec.c', ROOT / 'src/nvm_guard.c', ROOT / 'src/memory.c']
         defs, calls = _extract_real_port_latches(fail_open_zr=False)
         harness = NVM_HARNESS.replace('/*__REAL_PORT_LATCHES__*/', defs).replace('/*__CALL_PORT_LATCHES__*/', calls)
         with tempfile.TemporaryDirectory(prefix='fenestra-t1-nvm-', dir=TMP_ROOT) as tmp:

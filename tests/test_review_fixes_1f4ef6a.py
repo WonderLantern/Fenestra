@@ -363,7 +363,7 @@ int main(void) {
     return 0;
 }
 '''
-        _run_c(self, ['src/nvm_virtual.c', 'src/memory.c'], code)
+        _run_c(self, ['src/nvm_virtual.c', 'src/nvm_virtual_codec.c', 'src/memory.c'], code)
 
     def test_h05_reorder_error_handling_and_no_double_insert(self) -> None:
         code = r'''

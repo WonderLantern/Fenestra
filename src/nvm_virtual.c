@@ -1,5 +1,6 @@
 #include "fenestra_nvm_virtual.h"
 #include "fenestra_memory.h"
+#include "internal/nvm_virtual_codec.h"
 
 #if defined(__aarch64__)
 static inline void nvm_yield(void) { __asm__ volatile("yield" ::: "memory"); }
@@ -15,13 +16,6 @@ static inline void nvm_dmb(void) {}
 #define FX_NVM_DROPPED_WRITE_BIT 8u
 #define FX_NVM_EPOCH_INC 16u
 #define FX_NVM_SLOT_UNCERTAIN_BIT 2u
-
-enum {
-    FX_NVM_LOAD_MISSING = 0,
-    FX_NVM_LOAD_VALID = 1,
-    FX_NVM_LOAD_CORRUPT = 2,
-    FX_NVM_LOAD_UNCERTAIN = 3,
-};
 
 static void lock_enter(FxNvmVirtualStore *s) {
     while (atomic_exchange_explicit(&s->lock, 1u, memory_order_acquire))
@@ -60,83 +54,6 @@ static void mark_dropped_write(FxNvmVirtualStore *s) {
     atomic_store_explicit(&s->cleared_state, 0u, memory_order_release);
     atomic_store_explicit(&s->card_healthy, 0u, memory_order_release);
     lock_leave(s);
-}
-
-static uint32_t crc32_update(uint32_t crc, const uint8_t *data, uint32_t len) {
-    for (uint32_t i = 0u; i < len; ++i) {
-        crc ^= data[i];
-        for (uint32_t b = 0u; b < 8u; ++b)
-            crc = (crc >> 1u) ^ (UINT32_C(0xedb88320) & (0u - (crc & 1u)));
-    }
-    return crc;
-}
-
-uint32_t fx_nvm_virtual_crc32(const FxNvmRecordHeader *hdr, const void *payload, uint32_t bytes) {
-    if (!hdr) return 0u;
-    uint32_t crc = UINT32_C(0xffffffff);
-    /* Hash header bytes [0..offsetof(crc32)) (all fields before crc32/reserved). */
-    crc = crc32_update(crc, (const uint8_t *)hdr, (uint32_t)offsetof(FxNvmRecordHeader, crc32));
-    if (payload && bytes)
-        crc = crc32_update(crc, (const uint8_t *)payload, bytes);
-    return ~crc;
-}
-
-static char hex_digit(uint32_t v) {
-    v &= 15u;
-    return (char)(v < 10u ? ('0' + v) : ('A' + (v - 10u)));
-}
-
-static int valid_tag6(const char tag6[7]) {
-    if (!tag6) return 0;
-    for (uint32_t i = 0u; i < 6u; ++i) {
-        char c = tag6[i];
-        int ok = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
-        if (!ok) return 0;
-    }
-    return tag6[6] == '\0';
-}
-
-static void build_dir_path(char drive, const char tag6[7], int with_tag, char out[64]) {
-    uint32_t pos = 0u;
-    out[pos++] = drive;
-    out[pos++] = ':';
-    static const char base[] = "\\FENESTRA\\NVM";
-    for (uint32_t i = 0u; base[i]; ++i) out[pos++] = base[i];
-    if (with_tag) {
-        out[pos++] = '\\';
-        for (uint32_t i = 0u; i < 6u; ++i) {
-            char c = tag6[i];
-            if (c >= 'a' && c <= 'f') c = (char)(c - 'a' + 'A');
-            out[pos++] = c;
-        }
-    }
-    out[pos] = '\0';
-}
-
-int fx_nvm_virtual_path(char drive, const char tag6[7], uint32_t block_id,
-                        uint32_t slot, char out[64]) {
-    if (!out || drive < 'A' || drive > 'Z' || !valid_tag6(tag6) ||
-        block_id == 0u || block_id > 0xffffu || slot > 1u)
-        return 0;
-    build_dir_path(drive, tag6, 1, out);
-    uint32_t pos = 0u;
-    while (out[pos]) ++pos;
-    out[pos++] = '\\';
-    out[pos++] = 'B';
-    out[pos++] = '_';
-    if (block_id <= 0xffu) {
-        out[pos++] = hex_digit(block_id >> 4u);
-        out[pos++] = hex_digit(block_id);
-    } else {
-        out[pos++] = hex_digit(block_id >> 12u);
-        out[pos++] = hex_digit(block_id >> 8u);
-        out[pos++] = hex_digit(block_id >> 4u);
-        out[pos++] = hex_digit(block_id);
-    }
-    out[pos++] = '.';
-    out[pos++] = (char)('0' + slot);
-    out[pos] = '\0';
-    return 1;
 }
 
 static int find_slot_locked(const FxNvmVirtualStore *s, uint32_t block_id) {
@@ -184,22 +101,8 @@ static int try_load_slot_file(const FxNvmVirtualIO *io, uint32_t block_id, uint3
     FxResult r = read_exact(io, fd, &hdr, (uint32_t)sizeof(hdr));
     uint8_t *buf = NULL;
     uint32_t alloc_sz = 0u;
-    if (r == FX_OK) {
-        int is_erased = (hdr.flags & FX_NVM_VIRTUAL_FLAG_ERASED) != 0u;
-        if (memcmp(hdr.magic, FX_NVM_VIRTUAL_MAGIC, 4u) != 0 ||
-            hdr.version != FX_NVM_VIRTUAL_VERSION ||
-            hdr.header_bytes != FX_NVM_VIRTUAL_HEADER_BYTES ||
-            (hdr.flags & ~FX_NVM_VIRTUAL_FLAG_ERASED) != 0u ||
-            hdr.reserved != 0u ||
-            hdr.generation == 0u ||
-            hdr.block_id != block_id ||
-            memcmp(hdr.target_sha256, io->target_sha256, 32u) != 0 ||
-            hdr.payload_bytes > FX_NVM_VIRTUAL_MAX_BLOCK_BYTES ||
-            (is_erased && hdr.payload_bytes != 0u) ||
-            (!is_erased && (!hdr.payload_bytes || (expected_bytes && hdr.payload_bytes != expected_bytes)))) {
-            r = FX_INTEGRITY;
-        }
-    }
+    if (r == FX_OK)
+        r = fxi_nvm_validate_header(&hdr, block_id, expected_bytes, io->target_sha256);
     if (r == FX_OK && hdr.payload_bytes) {
         alloc_sz = hdr.payload_bytes;
         buf = io->allocate(alloc_sz, 0u);
@@ -232,7 +135,7 @@ static int try_load_slot_file(const FxNvmVirtualIO *io, uint32_t block_id, uint3
 FxResult fx_nvm_virtual_activate(FxNvmVirtualStore *store, const FxNvmVirtualIO *io,
                                  const FxNvmReplaySpec *specs, uint32_t spec_count) {
     if (!store || !io || !io->allocate || !io->release || !io->open || !io->read ||
-        !io->write || !io->close || io->drive < 'A' || io->drive > 'Z' || !valid_tag6(io->tag6))
+        !io->write || !io->close || io->drive < 'A' || io->drive > 'Z' || !fxi_nvm_valid_tag6(io->tag6))
         return FX_ARGUMENT;
     if (spec_count > FX_NVM_VIRTUAL_MAX_BLOCKS) return FX_BOUNDS;
     uint32_t expected = 0u;
@@ -253,8 +156,8 @@ FxResult fx_nvm_virtual_activate(FxNvmVirtualStore *store, const FxNvmVirtualIO 
     int dir_ok = 1;
     if (io->mkdir) {
         char d1[64], d2[64];
-        build_dir_path(io->drive, io->tag6, 0, d1);
-        build_dir_path(io->drive, io->tag6, 1, d2);
+        fxi_nvm_build_dir_path(io->drive, io->tag6, 0, d1);
+        fxi_nvm_build_dir_path(io->drive, io->tag6, 1, d2);
         (void)io->mkdir(d1);
         uint32_t m2 = io->mkdir(d2);
         if (m2 != 0u) {
@@ -284,7 +187,8 @@ FxResult fx_nvm_virtual_activate(FxNvmVirtualStore *store, const FxNvmVirtualIO 
         uint32_t cap[2] = {0u, 0u};
         int st0 = try_load_slot_file(io, sp->block_id, sp->bytes, 0u, &h[0], &d[0], &cap[0]);
         int st1 = try_load_slot_file(io, sp->block_id, sp->bytes, 1u, &h[1], &d[1], &cap[1]);
-        if (st0 == FX_NVM_LOAD_UNCERTAIN || st1 == FX_NVM_LOAD_UNCERTAIN) {
+        int pick = fxi_nvm_pick_slot(st0, &h[0], st1, &h[1]);
+        if (pick == -2) {
             /* Transient I/O, close, or alloc uncertainty on either slot: never replay
              * a potentially stale sibling slot or allow subsequent flushes to overwrite
              * an intact newer on-card record until explicitly cleared (R17-01 / R343). */
@@ -306,12 +210,6 @@ FxResult fx_nvm_virtual_activate(FxNvmVirtualStore *store, const FxNvmVirtualIO 
             lock_leave(store);
             continue;
         }
-        int ok0 = (st0 == FX_NVM_LOAD_VALID);
-        int ok1 = (st1 == FX_NVM_LOAD_VALID);
-        int pick = -1;
-        if (ok0 && ok1) pick = (h[1].generation > h[0].generation) ? 1 : 0;
-        else if (ok0) pick = 0;
-        else if (ok1) pick = 1;
         if (pick < 0) continue;
         int other = pick ^ 1;
         if (d[other]) { io->release(d[other]); d[other] = NULL; }
@@ -581,17 +479,7 @@ static FxResult flush_one_slot(FxNvmVirtualStore *store, uint32_t index, uint64_
         return FX_ARGUMENT;
     }
     FxNvmRecordHeader hdr;
-    memset(&hdr, 0, sizeof(hdr));
-    memcpy(hdr.magic, FX_NVM_VIRTUAL_MAGIC, 4u);
-    hdr.version = FX_NVM_VIRTUAL_VERSION;
-    hdr.header_bytes = FX_NVM_VIRTUAL_HEADER_BYTES;
-    hdr.flags = erased ? FX_NVM_VIRTUAL_FLAG_ERASED : 0u;
-    memcpy(hdr.target_sha256, store->io.target_sha256, 32u);
-    hdr.generation = gen;
-    hdr.block_id = block_id;
-    hdr.payload_bytes = bytes;
-    hdr.crc32 = fx_nvm_virtual_crc32(&hdr, snap, bytes);
-    hdr.reserved = 0u;
+    fxi_nvm_encode_header(&hdr, block_id, gen, erased, store->io.target_sha256, snap, bytes);
 
     /* 0x301 = O_WRONLY | O_CREAT | O_TRUNC (verified Nikon PrFILE2 flags). */
     int32_t fd = store->io.open(path, 0x301u, 0u);

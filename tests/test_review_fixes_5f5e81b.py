@@ -202,7 +202,7 @@ int main(void) {
     return 0;
 }
 '''
-        _run_c(self, ['src/nvm_virtual.c', 'src/memory.c'], code)
+        _run_c(self, ['src/nvm_virtual.c', 'src/nvm_virtual_codec.c', 'src/memory.c'], code)
 
     def test_h04_init_array_rejected_for_el0(self) -> None:
         hdr = bytearray(160)

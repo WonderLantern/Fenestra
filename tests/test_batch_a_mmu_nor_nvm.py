@@ -935,7 +935,7 @@ class BatchAMmuNorNvmTests(unittest.TestCase):
     def test_virtual_nvm_ab_crc32_power_loss_and_clear(self) -> None:
         out = _compile_and_run_c(
             self,
-            ['src/nvm_virtual.c', 'src/memory.c'],
+            ['src/nvm_virtual.c', 'src/nvm_virtual_codec.c', 'src/memory.c'],
             NVM_VIRTUAL_C,
         )
         self.assertIn('NVM_VIRTUAL_PASSED', out)

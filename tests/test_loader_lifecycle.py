@@ -518,7 +518,7 @@ class LoaderLifecycleTests(unittest.TestCase):
             subprocess.run(
                 [compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
                  '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
-                 str(harness), str(ROOT / 'src/nvm_virtual.c'), str(ROOT / 'src/memory.c'),
+                 str(harness), str(ROOT / 'src/nvm_virtual.c'), str(ROOT / 'src/nvm_virtual_codec.c'), str(ROOT / 'src/memory.c'),
                  '-o', str(binary)],
                 cwd=ROOT, check=True, timeout=60,
             )
