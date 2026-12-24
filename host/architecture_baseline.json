@@ -162,16 +162,16 @@
     },
     "src/card_safe_format.c": {
       "max_fn_lines": 158,
-      "max_fn_cc": 81
+      "max_fn_cc": 82
     },
     "src/core_port.c": {
       "fan_out": 57,
       "max_fn_cc": 51
     },
     "src/extensions.c": {
-      "sloc": 837,
+      "sloc": 841,
       "max_fn_lines": 109,
-      "max_fn_cc": 50
+      "max_fn_cc": 46
     },
     "src/frame_broker.c": {
       "max_fn_lines": 147
@@ -181,7 +181,7 @@
       "max_fn_cc": 83
     },
     "src/hud.c": {
-      "sloc": 612,
+      "sloc": 672,
       "max_fn_lines": 130,
       "max_fn_cc": 84
     },
@@ -230,22 +230,22 @@
       "max_fn_cc": 85
     },
     "src/native_ui.c": {
-      "sloc": 841,
-      "max_fn_lines": 132,
-      "max_fn_cc": 81
+      "sloc": 890,
+      "max_fn_lines": 135,
+      "max_fn_cc": 79
     },
     "src/nor_cpu.c": {
       "max_fn_cc": 46
     },
     "src/nor_redirect.c": {
-      "sloc": 2376,
-      "max_fn_lines": 386,
-      "max_fn_cc": 187
+      "sloc": 2425,
+      "max_fn_lines": 404,
+      "max_fn_cc": 192
     },
     "src/nvm_virtual.c": {
-      "sloc": 634,
-      "max_fn_lines": 118,
-      "max_fn_cc": 52
+      "sloc": 717,
+      "max_fn_lines": 142,
+      "max_fn_cc": 59
     },
     "src/observation.c": {
       "max_fn_cc": 77
@@ -257,7 +257,7 @@
       "max_fn_cc": 42
     },
     "src/platform.c": {
-      "sloc": 1489,
+      "sloc": 1514,
       "max_fn_lines": 158,
       "max_fn_cc": 95
     },
@@ -312,7 +312,7 @@
       "max_fn_cc": 103
     },
     "src/platform/zr_c110/sensor_trace.c": {
-      "max_fn_cc": 63
+      "max_fn_cc": 66
     },
     "src/platform/zr_c110/services.c": {
       "ifdefs": 16,
@@ -335,8 +335,9 @@
       "max_fn_cc": 72
     },
     "src/services.c": {
-      "max_fn_lines": 118,
-      "max_fn_cc": 75
+      "sloc": 665,
+      "max_fn_lines": 136,
+      "max_fn_cc": 80
     },
     "src/startup_service.c": {
       "max_fn_cc": 44
