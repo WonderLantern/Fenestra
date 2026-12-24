@@ -5,77 +5,10 @@ Modules select an exact read-only consumer; there is no wildcard override.
 """
 import hashlib
 import struct
+from profile_registry import nor_resource_profiles
 
 BASE = 0x40160000
-PROFILES = {
-    'zr-c110': dict(getter=0x40f80fa4, getter2=0x40f80fb8, getter2_check=0x40f84d7c,
-                    getter2_rom=0x40f82cf8, inner=0x40f82cd0, descriptor=0x40f87680,
-                    describe=0x40f80f24, describe_inner=0x40f8207c,
-                    group=0x40f87664, bank_select=0x40f86214, limit=0x64, table=0xa029414a8,
-                    copy=0x40eb4694, copy_submit=0x40eb4a30, copy_xlate=0x40eb54d4,
-                    copy_wait=0x40eb4600, copy_event_wait=0x40f40980,
-                    latched=[
-                        (0x64, 0x41145810, 0x4114581c, True, 0x41355460, 0x413628a0, 0xa057b0340),
-                        (0x5a, 0x41145838, 0x41145840, True, 0x41361a1c, 0x4136f3e8, 0xa057b0eb0),
-                        (0x0c, 0x41145844, 0x4114584c, True, 0x41361a20, 0x4136f400, 0xa057b0ea0),
-                        (0x62, 0x41145850, 0x4114585c, False, 0x41361a18, 0x4136f3d0, 0xa057b0ea8),
-                    ]),
-    'zr-c200': dict(getter=0x40f826bc, getter2=0x40f826d0, getter2_check=0x40f86494,
-                    getter2_rom=0x40f84410, inner=0x40f843e8, descriptor=0x40f88d98,
-                    describe=0x40f8263c, describe_inner=0x40f83794,
-                    group=0x40f88d7c, bank_select=0x40f8792c, limit=0x64, table=0xa02942208,
-                    copy=0x40eb45dc, copy_submit=0x40eb4978, copy_xlate=0x40eb541c,
-                    copy_wait=0x40eb4548, copy_event_wait=0x40f40c58,
-                    latched=[
-                        (0x64, 0x411477e4, 0x411477f0, True, 0x41357f14, 0x41365390, 0xa058db040),
-                        (0x5a, 0x4114780c, 0x41147814, True, 0x4136450c, 0x41371f0c, 0xa058dbbb0),
-                        (0x0c, 0x41147818, 0x41147820, True, 0x41364510, 0x41371f24, 0xa058dbba0),
-                        (0x62, 0x41147824, 0x41147830, False, 0x41364508, 0x41371ef4, 0xa058dbba8),
-                    ]),
-    'z9-c532': dict(getter=0x40d700e0, getter2=0x40d700f4, getter2_check=0x40d739e4,
-                    getter2_rom=0x40d718d4, inner=0x40d718ac, descriptor=0x40d76084,
-                    describe=0x40d70060, describe_inner=0x40d7117c,
-                    group=0x40d76068, bank_select=0x40d74a94, limit=0x5f, table=0xa029256b8,
-                    copy=0x40caad00, copy_submit=0x40cab09c, copy_xlate=0x40cabb40,
-                    copy_wait=0x40caac6c, copy_event_wait=0x40d2fd54,
-                    latched=[
-                        (0x5f, 0x40f5c910, 0x40f5c918, True, 0x4115cbf4, 0x4116c430, 0xa04c22980),
-                        (0x55, 0x40f5c91c, 0x40f5c924, True, 0x4116a4b4, 0x4117bbe4, 0xa04c23258),
-                        (0x0b, 0x40f5c928, 0x40f5c930, True, 0x4116a4b8, 0x4117bbfc, 0xa04c23248),
-                        (0x5d, 0x40f5c934, 0x40f5c93c, True, 0x4116a4b0, 0x4117bbcc, 0xa04c23250),
-                    ]),
-    'z9-c533': dict(getter=0x40d700e0, getter2=0x40d700f4, getter2_check=0x40d739e4,
-                    getter2_rom=0x40d718d4, inner=0x40d718ac, descriptor=0x40d76084,
-                    describe=0x40d70060, describe_inner=0x40d7117c,
-                    group=0x40d76068, bank_select=0x40d74a94, limit=0x5f, table=0xa029256b8,
-                    copy=0x40caad00, copy_submit=0x40cab09c, copy_xlate=0x40cabb40,
-                    copy_wait=0x40caac6c, copy_event_wait=0x40d2fd54,
-                    latched=[
-                        (0x5f, 0x40f5c978, 0x40f5c980, True, 0x4115cc5c, 0x4116c498, 0xa04c22980),
-                        (0x55, 0x40f5c984, 0x40f5c98c, True, 0x4116a51c, 0x4117bc4c, 0xa04c23258),
-                        (0x0b, 0x40f5c990, 0x40f5c998, True, 0x4116a520, 0x4117bc64, 0xa04c23248),
-                        (0x5d, 0x40f5c99c, 0x40f5c9a4, True, 0x4116a518, 0x4117bc34, 0xa04c23250),
-                    ]),
-    'z63-c201': dict(getter=0x40d71858, getter2=0x40d7186c, getter2_check=0x40d750ac,
-                     getter2_rom=0x40d72fa4, inner=0x40d72f7c, descriptor=0x40d7782c,
-                     describe=0x40d717dc, describe_inner=0x40d72868,
-                     group=0x40d77810, bank_select=0x40d76144, limit=0x63, table=0xa0292da40,
-                     copy=0x40caab5c, copy_submit=0x40caaf20, copy_xlate=0x40cab97c,
-                     copy_wait=0x40caaac8, copy_event_wait=0x40d32618,
-                     layout='z63',
-                     latched=[
-                         (0x63, 0x40f3f9e8, 0x40f3f9f0, True, 0x4115f39c, 0x4116d0a0, 0xa04ce57f0),
-                         (0x59, 0x40f3f9f4, 0x40f3f9fc, True, 0x4116c214, 0x41179f78, 0xa04ce6360),
-                         (0x0b, 0x40f3fa00, 0x40f3fa08, True, 0x4116c218, 0x41179f90, 0xa04ce6350),
-                         (0x61, 0x40f3fa0c, 0x40f3fa1c, False, 0x4116c210, 0x41179f60, 0xa04ce6358),
-                     ],
-                     direct_latched=[
-                         (0x1f, 0x40d7b67c, 0x40d7b680, 0x40d7b658, 0xa0362d8a8),
-                         (0x24, 0x40d7b700, 0x40d7b704, 0x40d7b6dc, 0xa0362d878),
-                         (0x23, 0x40d7b804, 0x40d7b808, 0x40d7b7e0, 0xa0362d888),
-                         (0x27, 0x40d7b884, 0x40d7b888, 0x40d7b860, 0xa0362d898),
-                     ]),
-}
+PROFILES = nor_resource_profiles()
 
 
 def verify_nor_resource(target, data):

@@ -5,37 +5,10 @@ boot, panic logging, an independent updater, or direct diagnostic commands.
 No controller command or original image modification is performed.
 """
 import struct
+from profile_registry import nor_access_profiles
 
 BASE = 0x40160000
-PROFILES = {
-    'zr-c110': dict(mutex=0xa030f0348, create_call=0x40eb1bac,
-        store=(0x40eb1bb0, 0x40eb1bb8, 0x40eb1bbc, 0x40eb1bc0),
-        requests=(0x40eb1d08, 0x40eb1e80, 0x40eb1f64, 0x40eb2060, 0x40eb2148),
-        unlock=0x401805a4),
-    'zr-c200': dict(mutex=0xa031c2348, create_call=0x40eb1af4,
-        store=(0x40eb1af8, 0x40eb1b00, 0x40eb1b04, 0x40eb1b08),
-        requests=(0x40eb1c50, 0x40eb1dc8, 0x40eb1eac, 0x40eb1fa8, 0x40eb2090),
-        unlock=0x401805a4),
-    'z9-c532': dict(mutex=0xa02f3faf8, create_call=0x40ca8218,
-        store=(0x40ca821c, 0x40ca8224, 0x40ca8228, 0x40ca822c),
-        requests=(0x40ca8374, 0x40ca84ec, 0x40ca85d0, 0x40ca86cc, 0x40ca87b4),
-        unlock=0x4018058c),
-    'z9-c533': dict(mutex=0xa02f3faf8, create_call=0x40ca8218,
-        store=(0x40ca821c, 0x40ca8224, 0x40ca8228, 0x40ca822c),
-        requests=(0x40ca8374, 0x40ca84ec, 0x40ca85d0, 0x40ca86cc, 0x40ca87b4),
-        unlock=0x4018058c),
-    'z63-c201': dict(mutex=0xa03054d58, create_call=0x40ca80c4,
-        create_target=0x40185064, lock=0x401854ac, event_wait=0x40180574,
-        try_lock=0x40185788, try_lock_checks=((0x401858d0, 0x12800628), (0x401858d4, 0x12800509), (0x401858fc, 0x2a1f03e0)),
-        store=(0x40ca80c8, 0x40ca80d0, 0x40ca80d4, 0x40ca80d8),
-        requests=(0x40ca8220, 0x40ca8398, 0x40ca847c, 0x40ca8578, 0x40ca8660),
-        layouts=((0x10, 22, 0x38, 0xbc, 0xe0, (0, 8, 16, 24)),
-                 (0x10, 21, 0x34, 0xa4, 0xc8, (0, 8, 16, 24)),
-                 (0x10, 22, 0x38, 0xbc, 0xe0, (0, 8, 16, 24)),
-                 (0x0c, 21, 0x2c, 0x74, 0x98, (0, 8, 16, 20)),
-                 (0x08, 19, 0x38, 0x68, 0x7c, (0, 8, 16, 24))),
-        unlock=0x40185d18),
-}
+PROFILES = nor_access_profiles()
 
 
 def verify_nor_access(target, data):
