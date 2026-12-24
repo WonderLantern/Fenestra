@@ -54,9 +54,12 @@ static void bump_write_epoch_locked(FxNvmVirtualStore *s) {
     atomic_fetch_add_explicit(&s->active, FX_NVM_EPOCH_INC, memory_order_release);
 }
 static void mark_dropped_write(FxNvmVirtualStore *s) {
+    lock_enter(s);
     atomic_fetch_or_explicit(&s->active, FX_NVM_DROPPED_WRITE_BIT, memory_order_release);
+    bump_write_epoch_locked(s);
     atomic_store_explicit(&s->cleared_state, 0u, memory_order_release);
     atomic_store_explicit(&s->card_healthy, 0u, memory_order_release);
+    lock_leave(s);
 }
 
 static uint32_t crc32_update(uint32_t crc, const uint8_t *data, uint32_t len) {
@@ -297,6 +300,8 @@ FxResult fx_nvm_virtual_activate(FxNvmVirtualStore *store, const FxNvmVirtualIO 
             }
             if (uidx >= 0) {
                 store->slots[uidx].replayed |= FX_NVM_SLOT_UNCERTAIN_BIT;
+            } else {
+                atomic_fetch_or_explicit(&store->active, FX_NVM_DROPPED_WRITE_BIT, memory_order_release);
             }
             lock_leave(store);
             continue;
@@ -339,7 +344,7 @@ FxResult fx_nvm_virtual_activate(FxNvmVirtualStore *store, const FxNvmVirtualIO 
                 sl->valid = 1u;
                 sl->erased = (uint32_t)is_erased;
                 sl->dirty = 0u;
-                sl->replayed = replayed;
+                sl->replayed = (sl->replayed & FX_NVM_SLOT_UNCERTAIN_BIT) | replayed;
                 sl->generation = h[pick].generation;
                 d[pick] = NULL;
                 lock_leave(store);
@@ -690,6 +695,7 @@ FxResult fx_nvm_virtual_clear(FxNvmVirtualStore *store, const FxNvmReplaySpec *s
     lock_enter(store);
     uint32_t active_before = atomic_fetch_and_explicit(&store->active, ~(uint32_t)FX_NVM_DROPPED_WRITE_BIT,
                                                        memory_order_acq_rel);
+    uint32_t had_dropped = active_before & FX_NVM_DROPPED_WRITE_BIT;
     uint32_t epoch_before = active_before >> 4u;
     for (uint32_t i = 0u; i < store->slot_count; ++i) {
         FxNvmShadowSlot *sl = &store->slots[i];
@@ -698,7 +704,8 @@ FxResult fx_nvm_virtual_clear(FxNvmVirtualStore *store, const FxNvmReplaySpec *s
         if (sl->data && free_count < FX_NVM_VIRTUAL_MAX_BLOCKS)
             to_free[free_count++] = sl->data;
         sl->data = NULL;
-        sl->capacity = sl->bytes = sl->valid = sl->erased = sl->dirty = sl->replayed = 0u;
+        sl->capacity = sl->bytes = sl->valid = sl->erased = sl->dirty = 0u;
+        sl->replayed &= FX_NVM_SLOT_UNCERTAIN_BIT;
     }
     atomic_store_explicit(&store->dirty_count, 0u, memory_order_release);
     lock_leave(store);
@@ -745,13 +752,19 @@ FxResult fx_nvm_virtual_clear(FxNvmVirtualStore *store, const FxNvmReplaySpec *s
     uint32_t active_after = atomic_load_explicit(&store->active, memory_order_acquire);
     uint32_t epoch_after = active_after >> 4u;
     if (unlink_failed) {
+        if (had_dropped)
+            atomic_fetch_or_explicit(&store->active, FX_NVM_DROPPED_WRITE_BIT, memory_order_release);
         atomic_store_explicit(&store->cleared_state, 0u, memory_order_release);
         atomic_store_explicit(&store->card_healthy, 0u, memory_order_release);
         atomic_fetch_add_explicit(&store->write_errors, 1u, memory_order_relaxed);
-    } else if (!(active_after & FX_NVM_DROPPED_WRITE_BIT)) {
-        atomic_store_explicit(&store->card_healthy, 1u, memory_order_release);
-        if (epoch_after == epoch_before)
-            atomic_store_explicit(&store->cleared_state, 1u, memory_order_release);
+    } else {
+        for (uint32_t i = 0u; i < store->slot_count; ++i)
+            store->slots[i].replayed &= ~(uint32_t)FX_NVM_SLOT_UNCERTAIN_BIT;
+        if (!(active_after & FX_NVM_DROPPED_WRITE_BIT)) {
+            atomic_store_explicit(&store->card_healthy, 1u, memory_order_release);
+            if (epoch_after == epoch_before)
+                atomic_store_explicit(&store->cleared_state, 1u, memory_order_release);
+        }
     }
     lock_leave(store);
     io_lock_release(store);

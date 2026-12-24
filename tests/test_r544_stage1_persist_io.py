@@ -15,7 +15,10 @@ def _run_host_c(tc: unittest.TestCase, sources: list[str], code: str, *, extra_f
     cc = shutil.which('clang') or shutil.which('gcc')
     if not cc:
         tc.skipTest('host C compiler unavailable')
-    with tempfile.TemporaryDirectory(prefix='fenestra-s1-persist-') as tmp:
+    tmp_root = os.environ.get('FENESTRA_TMP_DIR') or None
+    if tmp_root:
+        Path(tmp_root).mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='fenestra-s1-persist-', dir=tmp_root) as tmp:
         td = Path(tmp)
         src = td / 'test_driver.c'
         exe = td / ('test_driver.exe' if os.name == 'nt' else 'test_driver')
@@ -236,6 +239,7 @@ static uint32_t g_fault_mode = 0u; /* 0=none,1=open,2=read,3=close,4=alloc */
 static int g_fault_hit = 0;
 static int g_fail_alloc_all = 0;
 static int g_fail_write_io = 0;
+static int g_fail_unlink_io = 0;
 
 static int slot_from_path(const char *p) {
     char expected[64];
@@ -311,6 +315,7 @@ static uint32_t m_close(int32_t fd) {
 }
 
 static uint32_t m_unlink(const char *p) {
+    if (g_fail_unlink_io) return 13u;
     int s = slot_from_path(p);
     if (s >= 0) g_lens[s] = 0u;
     return 0u;
@@ -468,6 +473,61 @@ int main(void) {
             return 46;
         }
         if (fx_nvm_virtual_clear(&store, NULL, 0u) != FX_OK) return 47;
+    }
+
+    /* Part 4 (Step-A review): failed clear() MUST preserve FX_NVM_SLOT_UNCERTAIN_BIT and DROPPED_WRITE_BIT! */
+    {
+        FxNvmVirtualStore store;
+        memset(&store, 0, sizeof(store));
+        g_latest = 0u; g_fault_mode = 2u; g_fault_hit = 0;
+        g_fail_alloc_all = 0; g_fail_write_io = 0; g_fail_unlink_io = 0;
+        g_active_fd = 0;
+        write_record(0u, 2u, new_data, 64u, &io);
+        write_record(1u, 1u, old_data, 64u, &io);
+        memset(ram, 0xEE, sizeof(ram));
+        FxNvmReplaySpec spec = {g_blk, 64u, (uintptr_t)ram};
+        if (fx_nvm_virtual_activate(&store, &io, &spec, 1u) != FX_OK) return 50;
+        if (fx_nvm_virtual_status(&store, 1, 0) != FX_NVM_STATUS_VOLATILE) return 51;
+        /* Inject unlink failure during clear(): intact gen2 on card remains, so protection MUST persist! */
+        g_fail_unlink_io = 1;
+        if (fx_nvm_virtual_clear(&store, &spec, 1u) != FX_IO) return 52;
+        g_fail_unlink_io = 0;
+        if (fx_nvm_virtual_status(&store, 1, 0) != FX_NVM_STATUS_VOLATILE) return 53;
+        if (!fx_nvm_virtual_write(&store, g_blk, rep_data, 64u)) return 54;
+        if (fx_nvm_virtual_poll_flush(&store, 500u, 1) == FX_OK) {
+            fprintf(stderr, "STEP-A REPRO: flush succeeded after failed clear() lost uncertain-slot bit!\n");
+            return 55;
+        }
+        if (fx_nvm_virtual_status(&store, 1, 0) != FX_NVM_STATUS_VOLATILE) return 56;
+        FxNvmRecordHeader latest_hdr;
+        memcpy(&latest_hdr, g_files[0], sizeof(latest_hdr));
+        if (latest_hdr.generation != 2u || memcmp(g_files[0] + sizeof(latest_hdr), new_data, 64u) != 0) {
+            fprintf(stderr, "STEP-A REPRO: intact gen2 on card overwritten after failed clear()!\n");
+            return 57;
+        }
+        /* Subsequent healthy clear() unlinks on-card files and lifts uncertain-slot protection cleanly. */
+        if (fx_nvm_virtual_clear(&store, &spec, 1u) != FX_OK) return 58;
+        if (fx_nvm_virtual_status(&store, 1, 0) != FX_NVM_STATUS_CLEARED) return 59;
+        if (!fx_nvm_virtual_write(&store, g_blk, rep_data, 64u)) return 60;
+        if (fx_nvm_virtual_poll_flush(&store, 1000u, 1) != FX_OK) return 61;
+        if (fx_nvm_virtual_status(&store, 1, 0) != FX_NVM_STATUS_VIRTUAL) return 62;
+
+        /* Failed clear() after prior dropped write (R62) must also keep DROPPED_WRITE_BIT until clear succeeds. */
+        g_fail_alloc_all = 1;
+        if (fx_nvm_virtual_write(&store, g_blk + 1u, new_data, 64u) != 0) return 63;
+        g_fail_alloc_all = 0;
+        if (fx_nvm_virtual_status(&store, 1, 0) != FX_NVM_STATUS_VOLATILE) return 64;
+        g_fail_unlink_io = 1;
+        if (fx_nvm_virtual_clear(&store, &spec, 1u) != FX_IO) return 65;
+        g_fail_unlink_io = 0;
+        if (!fx_nvm_virtual_write(&store, g_blk, rep_data, 64u)) return 66;
+        if (fx_nvm_virtual_poll_flush(&store, 1500u, 1) != FX_OK) return 67;
+        if (fx_nvm_virtual_status(&store, 1, 0) != FX_NVM_STATUS_VOLATILE) {
+            fprintf(stderr, "STEP-A REPRO: R42 falsely recovered VIRTUAL after failed clear() dropped R62 bit!\n");
+            return 68;
+        }
+        if (fx_nvm_virtual_clear(&store, &spec, 1u) != FX_OK) return 69;
+        if (fx_nvm_virtual_status(&store, 1, 0) != FX_NVM_STATUS_CLEARED) return 70;
     }
 
     puts("WAVE2B_NVM_OK");

@@ -185,10 +185,10 @@ void fx_modules_apply_load_order(FxModuleInventory *inv,const uint8_t *loadord_d
         /* Reuse index.buckets (2*capacity uint32_t, rebuilt by rehash below) as
          * zero-allocation rank scratch; fall back to a small stack buffer when
          * callers invoke fx_modules_apply_load_order() on a standalone array. */
-        uint32_t stack_ranks[1024];
+        uint32_t stack_ranks[64];
         uint32_t *ranks=NULL;
         if(inv->index.buckets && inv->index.capacity>=n)ranks=inv->index.buckets;
-        else if(n<=1024u)ranks=stack_ranks;
+        else if(n<=64u)ranks=stack_ranks;
         if(ranks) {
             for(uint32_t i=0u;i<n;++i)ranks[i]=UINT32_MAX;
             uint32_t pos=0u,ordinal=0u;
