@@ -9,6 +9,11 @@
 #define FN(a,t) ((t)(uintptr_t)(a))
 #define OWNER_STATE (*(volatile uint32_t *)(uintptr_t)UINT64_C(0xa03df96f0))
 #define PROP(a) FN(UINT64_C(0x403fb508),uint32_t (*)(uint32_t))(a)
+/* Stock Nikon quick selector CONTROL table (0xa03546350) stores 8-byte entries
+ * at +0x008 and selection fields at +0x228/+0x22c: (0x228-8)/8 = 68 total rows
+ * = 17 stock + 51 custom modes maximum without overlapping +0x228/+0x22c. */
+#define FX_C110_CAPTURE_MAX_MODES 51u
+_Static_assert(FX_C110_CAPTURE_MAX_MODES <= FX_VIDEO_MAX_MODES, "ZR capture mode cap");
 extern uint64_t fx_c110_original_capture_resolution(void *);
 extern uint64_t fx_c110_original_capture_lookup(const void *,uint32_t,uint32_t,uint32_t,uint32_t);
 extern uint64_t fx_c110_original_capture_initialize(const void *);
@@ -311,12 +316,12 @@ FxResult fx_c110_capture_resource(void *context,uint32_t op,const FxNamedBinding
             (1u<<FX_CAPTURE_CODEC_PRORES_RAW)|(1u<<FX_CAPTURE_CODEC_PRORES)|
             (1u<<FX_CAPTURE_CODEC_H265_10)|(1u<<FX_CAPTURE_CODEC_H265_8)|(1u<<FX_CAPTURE_CODEC_H264);
         FxVideoConfigurationInfo info={1u,sizeof(info),(1u<<FX_VIDEO_LEGACY_ABI)|(1u<<FX_VIDEO_CONFIGURATION_ABI),
-            sizeof(FxVideoConfigurationData),sizeof(FxVideoConfigurationMode),FX_VIDEO_MAX_MODES,
+            sizeof(FxVideoConfigurationData),sizeof(FxVideoConfigurationMode),FX_C110_CAPTURE_MAX_MODES,
             all_codecs,0u};
         memcpy(a->data,&info,sizeof(info));a->bytes=sizeof(info);
         /* Keep legacy query fields: old modules can still upload ABI3 pairs. */
         a->value[0]=FX_VIDEO_LEGACY_ABI;a->value[1]=FX_CAPTURE_REQUIRED|FX_CAPTURE_NATIVE_MENU;
-        a->value[2]=sizeof(FxVideoConfiguration);a->value[3]=FX_VIDEO_MAX_MODES;return FX_OK;
+        a->value[2]=sizeof(FxVideoConfiguration);a->value[3]=FX_C110_CAPTURE_MAX_MODES;return FX_OK;
     }
     if(action==FX_VIDEO_STATUS) {
         if(q->bytes || q->arg[3])return FX_ARGUMENT;
@@ -331,8 +336,12 @@ FxResult fx_c110_capture_resource(void *context,uint32_t op,const FxNamedBinding
     FxResult result=FX_ARGUMENT;
     if(action==FX_VIDEO_BEGIN) {
         uint64_t bytes=q->arg[3];
-        if(!q->bytes && bytes>=fx_video_configuration_bytes(1u) &&
+        if(!q->bytes && bytes>fx_video_configuration_bytes(FX_C110_CAPTURE_MAX_MODES) &&
            bytes<=fx_video_configuration_bytes(FX_VIDEO_MAX_MODES) &&
+           (bytes-sizeof(FxVideoConfigurationData))%sizeof(FxVideoConfigurationMode)==0u) {
+            result=FX_BOUNDS;
+        } else if(!q->bytes && bytes>=fx_video_configuration_bytes(1u) &&
+           bytes<=fx_video_configuration_bytes(FX_C110_CAPTURE_MAX_MODES) &&
            (bytes-sizeof(FxVideoConfigurationData))%sizeof(FxVideoConfigurationMode)==0u) {
             if(atomic_load(&s->ready) || (current && current!=(uintptr_t)owner))result=FX_BUSY;
             else {
@@ -365,8 +374,13 @@ FxResult fx_c110_capture_resource(void *context,uint32_t op,const FxNamedBinding
             s->uploaded+=q->bytes;a->value[0]=s->uploaded;result=FX_OK;
         }
     } else if(action==FX_VIDEO_COMMIT && !q->bytes && !q->arg[3] && s->upload_bytes && s->uploaded==s->upload_bytes) {
-        result=fx_c110_capture_hooks_prepare(&s->hooks,s->hooks.configuration,s->upload_bytes);
-        if(result==FX_OK && !fx_c110_capture_quick_prepare())result=FX_INTEGRITY;
+        if(!s->hooks.configuration || !s->hooks.configuration->count ||
+           s->hooks.configuration->count>FX_C110_CAPTURE_MAX_MODES) {
+            result=FX_BOUNDS;
+        } else {
+            result=fx_c110_capture_hooks_prepare(&s->hooks,s->hooks.configuration,s->upload_bytes);
+            if(result==FX_OK && !fx_c110_capture_quick_prepare())result=FX_INTEGRITY;
+        }
         if(result==FX_OK) {
             for(uint32_t i=0;i<s->hooks.configuration->count;++i) {
                 const char *src=s->hooks.configuration->modes[i].label;

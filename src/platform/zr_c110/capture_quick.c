@@ -12,6 +12,13 @@
 #define ORIGINAL_VIEW UINT64_C(0xa02871398)
 #define CONTROL UINT64_C(0xa03546350)
 #define CURSOR UINT64_C(0xa035462d8)
+#define FX_C110_QUICK_STOCK_MODES 17u
+#define FX_C110_QUICK_CONTROL_ENTRIES ((0x228u - 8u) / 8u)
+#define FX_C110_QUICK_MAX_MODES (FX_C110_QUICK_CONTROL_ENTRIES - FX_C110_QUICK_STOCK_MODES)
+_Static_assert(8u + (FX_C110_QUICK_STOCK_MODES + FX_C110_QUICK_MAX_MODES) * 8u <= 0x228u,
+               "ZR quick selector entries must not overlap CONTROL+0x228 selection fields");
+_Static_assert(FX_C110_QUICK_MAX_MODES <= FX_VIDEO_MAX_MODES,
+               "ZR quick selector cap must fit within FX_VIDEO_MAX_MODES");
 extern uint64_t fx_c110_original_capture_quick_template(uint32_t,uint32_t);
 extern uint64_t fx_c110_original_capture_quick_control(uint32_t);
 extern uint64_t fx_c110_original_capture_quick_initialize(uint32_t);
@@ -64,6 +71,7 @@ static uint32_t visible(const FxC110CaptureMenu *s,uint32_t index) {
 int fx_c110_capture_quick_prepare(void) {
     FxC110CaptureMenu *s=fx_c110_capture_menu();if(!s)return 0;
     FxC110CaptureQuick *q=&s->quick;if(q->prepared)return 1;
+    if(!s->hooks.configuration || !added(s) || added(s)>FX_C110_QUICK_MAX_MODES)return 0;
     const FxC110QuickControl *control=(const void *)(uintptr_t)ORIGINAL_VIEW;
     if(control->id!=0xd2u || control->kind!=2u || control->count!=63u ||
        control->entries!=UINT64_C(0xa0286a408))return 0;
@@ -144,6 +152,8 @@ uint64_t fx_c110_capture_quick_initialize(uint32_t id) {
     if(!enabled)return result;
     s->quick.initializing=0u;
     if(U32(CONTROL)!=id || U16(CONTROL+4u)!=17u) {fault(s,FX_INTEGRITY);return result;}
+    if(!s->hooks.configuration || !added(s) || added(s)>FX_C110_QUICK_MAX_MODES ||
+       8u+(FX_C110_QUICK_STOCK_MODES+added(s))*8u>0x228u) {fault(s,FX_INTEGRITY);return result;}
     uint32_t index=(uint32_t)fx_c110_original_capture_quick_current();
     if(index>=17u) {fault(s,FX_INTEGRITY);return result;}
     uint32_t selection=visible(s,index);
