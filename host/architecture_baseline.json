@@ -22,6 +22,7 @@
     "src/debug.c",
     "src/file_card.c",
     "src/frame_broker.c",
+    "src/hook_vm.c",
     "src/hud.c",
     "src/machine.c",
     "src/memory.c",
@@ -60,9 +61,7 @@
     "src/video_configuration.c",
     "src/worker_wait.c"
   ],
-  "allowed_core_loader_includes": [
-    "src/core_port.c -> src/card_boot_native.h"
-  ],
+  "allowed_core_loader_includes": [],
   "grandfathered_camera_headers": [],
   "frozen_loader_c_sha256": {
     "src/card_boot_entry.c": "9922b7edfd3ed5d71cbe65c79c3b5e0e93396c6cad1e87d0ba1f7cbb1a5ebdb4",
@@ -118,8 +117,7 @@
     "src/native_resources.c -> src/native_events.inc",
     "src/native_resources.c -> src/native_files.inc",
     "src/native_resources.c -> src/native_irq.inc",
-    "src/native_resources.c -> src/native_mapping.inc",
-    "src/platform.c -> src/ui_controls.inc"
+    "src/native_resources.c -> src/native_mapping.inc"
   ],
   "grandfathered_complexity": {
     "linux/fenestra_agent.c": {
@@ -155,15 +153,6 @@
       "fan_out": 57,
       "max_fn_cc": 51
     },
-    "src/extensions.c": {
-      "sloc": 841,
-      "max_fn_lines": 109,
-      "max_fn_cc": 46
-    },
-    "src/hooks.c": {
-      "max_fn_lines": 127,
-      "max_fn_cc": 83
-    },
     "src/hud.c": {
       "sloc": 672,
       "max_fn_lines": 130,
@@ -182,11 +171,6 @@
     },
     "src/module_manager.c": {
       "max_fn_cc": 47
-    },
-    "src/native_display.c": {
-      "sloc": 961,
-      "max_fn_lines": 115,
-      "max_fn_cc": 48
     },
     "src/native_hook_pages.c": {
       "max_fn_lines": 130,
@@ -213,11 +197,6 @@
       "max_fn_lines": 127,
       "max_fn_cc": 85
     },
-    "src/native_ui.c": {
-      "sloc": 890,
-      "max_fn_lines": 135,
-      "max_fn_cc": 79
-    },
     "src/nor_cpu.c": {
       "max_fn_cc": 46
     },
@@ -239,11 +218,6 @@
     },
     "src/overlay_service.c": {
       "max_fn_cc": 42
-    },
-    "src/platform.c": {
-      "sloc": 1514,
-      "max_fn_lines": 158,
-      "max_fn_cc": 95
     },
     "src/platform/zr_c110/capture_menu.c": {
       "max_fn_lines": 132,

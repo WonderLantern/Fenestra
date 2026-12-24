@@ -203,6 +203,39 @@ FxResult fx_platform_retain_context(FxPlatformOwner *s, FxProviderContext *node)
                ? FX_OK
                : FX_BUSY;
 }
+static FxResult platform_lifecycle_schedule(FxPlatformOwner *s, const FxServiceRequest *q, FxServiceReply *a) {
+    if (q->bytes || q->arg[3]) return FX_ARGUMENT;
+    if (q->arg[1] && (q->arg[1] < FX_MODULE_PERIOD_MIN || q->arg[1] > FX_MODULE_PERIOD_MAX))
+        return FX_ARGUMENT;
+    if (q->arg[2] && (q->arg[2] < FX_MODULE_BUDGET_MIN || q->arg[2] > FX_MODULE_BUDGET_MAX))
+        return FX_ARGUMENT;
+    if (q->arg[1]) atomic_store_explicit(&s->period_ms, (uint32_t)q->arg[1], memory_order_release);
+    if (q->arg[2]) atomic_store_explicit(&s->budget_ms, (uint32_t)q->arg[2], memory_order_release);
+    uint32_t pms = atomic_load_explicit(&s->period_ms, memory_order_acquire);
+    uint32_t bms = atomic_load_explicit(&s->budget_ms, memory_order_acquire);
+    a->value[0] = pms ? pms : FX_MODULE_PERIOD_DEFAULT;
+    a->value[1] = bms ? bms : FX_MODULE_BUDGET_DEFAULT;
+    return FX_OK;
+}
+static FxResult platform_lifecycle_finish(FxPlatformOwner *s) {
+    if (!fxi_ui_try_lock(s)) return FX_BUSY;
+    /* A native hook may report Panic without taking ui_lock. Never
+     * let a late FINISH overwrite that terminal fault. */
+    uint32_t running = FX_OWNER_RUNNING;
+    if (!atomic_compare_exchange_strong(&s->phase, &running, FX_OWNER_FINISHED)) {
+        fxi_ui_unlock(s);
+        return FX_STATE;
+    }
+    /* FINISH makes retained controls read-only, including an already
+     * open native picker. Publish this as a real UI revision before
+     * the worker ceases issuing service requests. */
+    for (uint32_t i = 0; i < s->control_count; ++i)
+        fxi_ui_control_at(s, i)->flags &= ~(uint32_t)FX_UI_ENABLED;
+    fxi_ui_revision_next(s);
+    for (uint32_t i = 0; i < s->control_count; ++i) *fxi_ui_control_revision(s, i) = s->revision;
+    fxi_ui_unlock(s);
+    return FX_OK;
+}
 static FxResult platform_lifecycle(FxPlatformOwner *s, const FxServiceRequest *q, FxServiceReply *a) {
     uint32_t op = (uint32_t)q->arg[0];
     if (op == FX_LIFE_QUERY) {
@@ -214,20 +247,7 @@ static FxResult platform_lifecycle(FxPlatformOwner *s, const FxServiceRequest *q
         return FX_OK;
     }
     if (s->phase != FX_OWNER_RUNNING) return FX_STATE;
-    if (op == FX_LIFE_SCHEDULE) {
-        if (q->bytes || q->arg[3]) return FX_ARGUMENT;
-        if (q->arg[1] && (q->arg[1] < FX_MODULE_PERIOD_MIN || q->arg[1] > FX_MODULE_PERIOD_MAX))
-            return FX_ARGUMENT;
-        if (q->arg[2] && (q->arg[2] < FX_MODULE_BUDGET_MIN || q->arg[2] > FX_MODULE_BUDGET_MAX))
-            return FX_ARGUMENT;
-        if (q->arg[1]) atomic_store_explicit(&s->period_ms, (uint32_t)q->arg[1], memory_order_release);
-        if (q->arg[2]) atomic_store_explicit(&s->budget_ms, (uint32_t)q->arg[2], memory_order_release);
-        uint32_t pms = atomic_load_explicit(&s->period_ms, memory_order_acquire);
-        uint32_t bms = atomic_load_explicit(&s->budget_ms, memory_order_acquire);
-        a->value[0] = pms ? pms : FX_MODULE_PERIOD_DEFAULT;
-        a->value[1] = bms ? bms : FX_MODULE_BUDGET_DEFAULT;
-        return FX_OK;
-    }
+    if (op == FX_LIFE_SCHEDULE) return platform_lifecycle_schedule(s, q, a);
     if (op == FX_LIFE_CONFIGURE) {
         if (q->bytes) return FX_ARGUMENT;
         if (q->arg[2] && (q->arg[2] < FX_MODULE_PERIOD_MIN || q->arg[2] > FX_MODULE_PERIOD_MAX))
@@ -247,25 +267,8 @@ static FxResult platform_lifecycle(FxPlatformOwner *s, const FxServiceRequest *q
         return FX_OK;
     }
     if (op == FX_LIFE_FINISH && !q->bytes && !q->arg[1] && !q->arg[2] && !q->arg[3] &&
-        s->kind == FX_MODULE_APP) {
-        if (!fxi_ui_try_lock(s)) return FX_BUSY;
-        /* A native hook may report Panic without taking ui_lock. Never
-         * let a late FINISH overwrite that terminal fault. */
-        uint32_t running = FX_OWNER_RUNNING;
-        if (!atomic_compare_exchange_strong(&s->phase, &running, FX_OWNER_FINISHED)) {
-            fxi_ui_unlock(s);
-            return FX_STATE;
-        }
-        /* FINISH makes retained controls read-only, including an already
-         * open native picker. Publish this as a real UI revision before
-         * the worker ceases issuing service requests. */
-        for (uint32_t i = 0; i < s->control_count; ++i)
-            fxi_ui_control_at(s, i)->flags &= ~(uint32_t)FX_UI_ENABLED;
-        fxi_ui_revision_next(s);
-        for (uint32_t i = 0; i < s->control_count; ++i) *fxi_ui_control_revision(s, i) = s->revision;
-        fxi_ui_unlock(s);
-        return FX_OK;
-    }
+        s->kind == FX_MODULE_APP)
+        return platform_lifecycle_finish(s);
     return FX_STATE;
 }
 FxResult fx_platform_dispatch(FxPlatformOwner *s, const FxServiceRequest *q, FxServiceReply *a) {
