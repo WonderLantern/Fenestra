@@ -4,11 +4,10 @@
 #include "fenestra_platform.h"
 #include "platform_ui_internal.h"
 
-/* Internal extended UTF-8 / 32-option storage layout (private to Core). */
+/* Internal extended 32-option / 128B option storage layout (private to Core). */
 struct FxUiControlExt {
-    char label[FX_UI_TEXT_V2], text[FX_UI_TEXT_V2];
-    char options[FX_UI_MAX_OPTIONS][FX_UI_TEXT_V2];
-    uint32_t has_label, has_text, option_mask;
+    char options[FX_UI_MAX_OPTIONS][FX_UI_TEXT];
+    uint32_t option_mask;
 };
 
 /* Internal cross-TU helpers for platform*.c (prefixed fxi_ so Core PIE export

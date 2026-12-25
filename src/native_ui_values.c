@@ -65,7 +65,7 @@ static void fetch_control_strings_locked(FxNativeUi *u, const FxUiControl *c,
     if (c->kind == FX_UI_CHOICE) {
         if (!c->id || !u->owner ||
             fxi_ui_get_option_text_locked(u->owner, c->id, c->value, value_out) != FX_OK)
-            copy_cstr(value_out, c->value < FX_UI_OPTIONS ? c->options[c->value] : "", 32u);
+            copy_cstr(value_out, c->value < FX_UI_OPTIONS ? c->options[c->value] : "", FX_UI_OPTION_TEXT);
     }
 }
 
@@ -180,7 +180,7 @@ void fxi_native_ui_picker_labels_locked(FxNativeUi *u, const FxUiControl *c, uin
             if (c->kind == FX_UI_CHOICE) {
                 if (!c->id || !u->owner ||
                     fxi_ui_get_option_text_locked(u->owner, c->id, i, text_buf) != FX_OK)
-                    copy_cstr(text_buf, i < FX_UI_OPTIONS ? c->options[i] : "", 32u);
+                    copy_cstr(text_buf, i < FX_UI_OPTIONS ? c->options[i] : "", FX_UI_OPTION_TEXT);
             } else if (c->kind == FX_UI_SWITCH)
                 copy_cstr(text_buf, i ? "On" : "Off", 4u);
             else if (c->kind == FX_UI_DOCUMENT)

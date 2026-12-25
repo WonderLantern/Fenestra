@@ -230,32 +230,16 @@ FxResult fx_ui_snapshot_layout_u16(FxPlatformOwner *s, FxUiControl *out, uint32_
     fxi_ui_unlock(s);
     return FX_OK;
 }
-static void fill_control_v2(const FxPlatformOwner *s, uint32_t slot, FxUiControlV2 *out) {
+static void fill_control_v2(const FxPlatformOwner *s, uint32_t slot, FxUiControl *out) {
     const FxUiControl *c = fxi_ui_control_at(s, slot);
     const FxUiControlExt *ext = fxi_ui_control_ext_const(s, slot);
-    memset(out, 0, sizeof(*out));
-    out->abi = 2u;
+    *out = *c;
+    out->abi = FX_UI_CONTROL_ABI;
     out->bytes = (uint32_t)sizeof(*out);
-    out->id = c->id;
-    out->parent = c->parent;
-    out->kind = c->kind;
-    out->flags = c->flags;
-    out->value = c->value;
-    out->option_count = c->option_count;
-    if (ext && ext->has_label)
-        fxi_ui_utf8_copy_safe(out->label, sizeof(out->label), ext->label, sizeof(ext->label));
-    else
-        fxi_ui_utf8_copy_safe(out->label, sizeof(out->label), c->label, sizeof(c->label));
-    if (ext && ext->has_text)
-        fxi_ui_utf8_copy_safe(out->text, sizeof(out->text), ext->text, sizeof(ext->text));
-    else
-        fxi_ui_utf8_copy_safe(out->text, sizeof(out->text), c->text, sizeof(c->text));
     uint32_t n = c->option_count < FX_UI_OPTIONS ? c->option_count : FX_UI_OPTIONS;
     for (uint32_t i = 0u; i < n; ++i) {
         if (ext && (ext->option_mask & (1u << i)))
-            fxi_ui_utf8_copy_safe(out->options[i], FX_UI_OPTION_TEXT_V2, ext->options[i], FX_UI_TEXT_V2);
-        else
-            fxi_ui_utf8_copy_safe(out->options[i], FX_UI_OPTION_TEXT_V2, c->options[i], 32u);
+            fxi_ui_utf8_copy_safe(out->options[i], FX_UI_OPTION_TEXT, ext->options[i], FX_UI_TEXT);
     }
 }
 FxResult fxi_ui_get(FxPlatformOwner *s, const FxServiceRequest *q, FxServiceReply *a) {
@@ -264,39 +248,27 @@ FxResult fxi_ui_get(FxPlatformOwner *s, const FxServiceRequest *q, FxServiceRepl
     FxUiControl *c = fxi_ui_control(s, (uint32_t)q->arg[1]);
     if (!c) return fxi_ui_absent_control(s, (uint32_t)q->arg[1]);
     uint32_t slot = fxi_ui_control_index(s, c->id);
-    if (q->arg[2] == 2u) {
-        FxUiControlV2 v2;
-        fill_control_v2(s, slot, &v2);
-        memcpy(a->data, &v2, sizeof(v2));
-        a->bytes = sizeof(v2);
-    } else {
-        memcpy(a->data, c, sizeof(*c));
-        a->bytes = sizeof(*c);
-    }
+    FxUiControl out;
+    fill_control_v2(s, slot, &out);
+    memcpy(a->data, &out, sizeof(out));
+    a->bytes = (uint32_t)sizeof(out);
     a->value[0] = *fxi_ui_control_revision(s, slot);
     a->value[1] = s->revision;
     a->value[2] = fxi_owner_ui(s)->event_serial;
     return FX_OK;
 }
 FxResult fxi_ui_get_label_text_locked(FxPlatformOwner *s, uint32_t id,
-                                      char label[FX_UI_TEXT_V2], char text_out[FX_UI_TEXT_V2]) {
+                                      char label[FX_UI_TEXT], char text_out[FX_UI_TEXT]) {
     if (!s || !id || (!label && !text_out)) return FX_ARGUMENT;
     uint32_t idx = fxi_ui_control_index(s, id);
     if (idx == UINT32_MAX) return FX_EMPTY;
     const FxUiControl *c = fxi_ui_control_at(s, idx);
-    const FxUiControlExt *ext = fxi_ui_control_ext_const(s, idx);
-    if (label) {
-        if (ext && ext->has_label) fxi_ui_utf8_copy_safe(label, FX_UI_TEXT_V2, ext->label, FX_UI_TEXT_V2);
-        else fxi_ui_utf8_copy_safe(label, FX_UI_TEXT_V2, c->label, sizeof(c->label));
-    }
-    if (text_out) {
-        if (ext && ext->has_text) fxi_ui_utf8_copy_safe(text_out, FX_UI_TEXT_V2, ext->text, FX_UI_TEXT_V2);
-        else fxi_ui_utf8_copy_safe(text_out, FX_UI_TEXT_V2, c->text, sizeof(c->text));
-    }
+    if (label) fxi_ui_utf8_copy_safe(label, FX_UI_TEXT, c->label, sizeof(c->label));
+    if (text_out) fxi_ui_utf8_copy_safe(text_out, FX_UI_TEXT, c->text, sizeof(c->text));
     return FX_OK;
 }
 FxResult fxi_ui_get_option_text_locked(FxPlatformOwner *s, uint32_t id, uint32_t index,
-                                       char out[FX_UI_TEXT_V2]) {
+                                       char out[FX_UI_TEXT]) {
     if (!s || !id || !out || index >= FX_UI_MAX_OPTIONS) return FX_ARGUMENT;
     uint32_t idx = fxi_ui_control_index(s, id);
     if (idx == UINT32_MAX) return FX_EMPTY;
@@ -304,9 +276,9 @@ FxResult fxi_ui_get_option_text_locked(FxPlatformOwner *s, uint32_t id, uint32_t
     if (c->kind != FX_UI_CHOICE || index >= c->option_count) return FX_BOUNDS;
     const FxUiControlExt *ext = fxi_ui_control_ext_const(s, idx);
     if (ext && (ext->option_mask & (1u << index)))
-        fxi_ui_utf8_copy_safe(out, FX_UI_TEXT_V2, ext->options[index], FX_UI_TEXT_V2);
+        fxi_ui_utf8_copy_safe(out, FX_UI_TEXT, ext->options[index], FX_UI_TEXT);
     else if (index < FX_UI_OPTIONS)
-        fxi_ui_utf8_copy_safe(out, FX_UI_TEXT_V2, c->options[index], 32u);
+        fxi_ui_utf8_copy_safe(out, FX_UI_TEXT, c->options[index], FX_UI_OPTION_TEXT);
     else
         out[0] = '\0';
     return FX_OK;

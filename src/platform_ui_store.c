@@ -251,17 +251,10 @@ void fxi_ui_utf8_copy_safe(char *dst, uint32_t dst_cap, const char *src, uint32_
     if (n) memcpy(dst, src, n);
     memset(dst + n, 0, dst_cap - n);
 }
-static uint32_t str_len_bounded(const char *s, uint32_t cap) {
-    uint32_t n = 0u;
-    while (n < cap && s[n]) ++n;
-    return n;
-}
-static FxResult ui_validate_control_fields(FxUiControl *c, const FxUiControlV2 *c2, int is_v2,
-                                           const char *src_label, uint32_t src_label_cap,
-                                           const char *src_text, uint32_t src_text_cap, uint32_t max_opts) {
+static FxResult ui_validate_control_fields(const FxUiControl *c) {
     if (!c->id || c->kind < FX_UI_PAGE || c->kind > FX_UI_DOCUMENT || (c->flags & ~7u) ||
-        !fxi_platform_text(src_label, src_label_cap, 0) || !fxi_platform_text(src_text, src_text_cap, 1) ||
-        c->option_count > max_opts ||
+        !fxi_platform_text(c->label, sizeof(c->label), 0) || !fxi_platform_text(c->text, sizeof(c->text), 1) ||
+        c->option_count > FX_UI_MAX_OPTIONS ||
         (c->kind == FX_UI_CHOICE && (!c->option_count || c->value >= c->option_count)) ||
         ((c->kind == FX_UI_SWITCH || c->kind == FX_UI_DIALOG) && c->value > 1u))
         return FX_ARGUMENT;
@@ -270,56 +263,25 @@ static FxResult ui_validate_control_fields(FxUiControl *c, const FxUiControlV2 *
         uint32_t maximum = c->value ? c->value : 36u;
         if (maximum < 1u || maximum >= FX_UI_INPUT_TEXT || c->option_count) return FX_ARGUMENT;
         uint32_t n = 0;
-        while (src_text[n]) {
-            if ((uint8_t)src_text[n] < 32u || (uint8_t)src_text[n] == 127u) return FX_ARGUMENT;
+        while (c->text[n]) {
+            if ((uint8_t)c->text[n] < 32u || (uint8_t)c->text[n] == 127u) return FX_ARGUMENT;
             ++n;
         }
         if (n > maximum) return FX_ARGUMENT;
     }
     uint32_t inline_opts = c->option_count < FX_UI_OPTIONS ? c->option_count : FX_UI_OPTIONS;
-    if (is_v2) {
-        for (uint32_t i = 0u; i < inline_opts; ++i)
-            if (!fxi_platform_text(c2->options[i], FX_UI_OPTION_TEXT_V2, 0)) return FX_ARGUMENT;
-        fxi_ui_utf8_copy_safe(c->label, sizeof(c->label), c2->label, sizeof(c2->label));
-        fxi_ui_utf8_copy_safe(c->text, sizeof(c->text), c2->text, sizeof(c2->text));
-        for (uint32_t i = 0u; i < inline_opts; ++i)
-            fxi_ui_utf8_copy_safe(c->options[i], 32u, c2->options[i], FX_UI_OPTION_TEXT_V2);
-    } else {
-        for (uint32_t i = 0; i < c->option_count; ++i)
-            if (!fxi_platform_text(c->options[i], 32u, 0)) return FX_ARGUMENT;
-    }
+    for (uint32_t i = 0u; i < inline_opts; ++i)
+        if (!fxi_platform_text(c->options[i], FX_UI_OPTION_TEXT, 0)) return FX_ARGUMENT;
     return FX_OK;
 }
-static FxResult ui_decode_control(const FxServiceRequest *q, FxUiControl *c, FxUiControlV2 *c2, int *is_v2_out) {
-    int is_v2 = (q->bytes == sizeof(FxUiControlV2));
-    if (!is_v2 && (q->bytes < FX_UI_CONTROL_V1_BYTES || q->bytes > sizeof(FxUiControl))) return FX_ARGUMENT;
-    memset(c, 0, sizeof(*c));
-    memset(c2, 0, sizeof(*c2));
-    const char *src_label = c->label, *src_text = c->text;
-    uint32_t src_label_cap = sizeof(c->label), src_text_cap = sizeof(c->text), max_opts = FX_UI_OPTIONS;
-    if (is_v2) {
-        memcpy(c2, q->data, sizeof(*c2));
-        if (c2->abi != 2u || c2->bytes != sizeof(*c2)) return FX_ARGUMENT;
-        c->abi = FX_PLATFORM_ABI;
-        c->bytes = (uint32_t)sizeof(*c);
-        c->id = c2->id;
-        c->parent = c2->parent;
-        c->kind = c2->kind;
-        c->flags = c2->flags;
-        c->value = c2->value;
-        c->option_count = c2->option_count;
-        src_label = c2->label;
-        src_text = c2->text;
-        src_label_cap = sizeof(c2->label);
-        src_text_cap = sizeof(c2->text);
-        max_opts = FX_UI_MAX_OPTIONS;
-    } else {
-        memcpy(c, q->data, q->bytes);
-        if (c->abi != FX_PLATFORM_ABI || c->bytes != q->bytes) return FX_ARGUMENT;
-        c->bytes = (uint32_t)sizeof(*c);
-    }
-    *is_v2_out = is_v2;
-    return ui_validate_control_fields(c, c2, is_v2, src_label, src_label_cap, src_text, src_text_cap, max_opts);
+static FxResult ui_decode_control(const FxServiceRequest *q, FxUiControl *c) {
+    if (q->bytes != sizeof(FxUiControl)) return FX_ARGUMENT;
+    memcpy(c, q->data, sizeof(*c));
+    if ((c->abi != FX_UI_CONTROL_ABI && c->abi != FX_PLATFORM_ABI) || c->bytes != sizeof(*c))
+        return FX_ARGUMENT;
+    c->abi = FX_UI_CONTROL_ABI;
+    c->bytes = (uint32_t)sizeof(*c);
+    return ui_validate_control_fields(c);
 }
 static FxResult ui_validate_hierarchy(FxPlatformOwner *s, const FxUiControl *c, const FxUiControl *existing) {
     if (existing && (existing->flags & FX_UI_RETIRED)) return FX_STALE;
@@ -338,52 +300,32 @@ static FxResult ui_validate_hierarchy(FxPlatformOwner *s, const FxUiControl *c, 
     if (!(c->flags & FX_UI_ROOT) && !c->parent && ui->ui_root_index) return FX_STATE;
     return FX_OK;
 }
-static int ui_control_needs_ext(const FxUiControl *c, const FxUiControlV2 *c2, int is_v2) {
-    if (!is_v2) return 0;
-    if (str_len_bounded(c2->label, sizeof(c2->label)) >= FX_UI_TEXT ||
-        str_len_bounded(c2->text, sizeof(c2->text)) >= FX_UI_TEXT || c->option_count > FX_UI_OPTIONS)
-        return 1;
-    uint32_t inline_opts = c->option_count < FX_UI_OPTIONS ? c->option_count : FX_UI_OPTIONS;
-    for (uint32_t i = 0u; i < inline_opts; ++i)
-        if (str_len_bounded(c2->options[i], FX_UI_OPTION_TEXT_V2) >= 32u) return 1;
-    return 0;
+static int ui_control_needs_ext(const FxUiControl *c) {
+    return c->option_count > FX_UI_OPTIONS;
 }
-static void ui_ext_apply(FxUiControlExt *ext, const FxUiControl *c, const FxUiControlV2 *c2,
-                         int is_v2, int is_update) {
+static void ui_ext_apply(FxUiControlExt *ext, const FxUiControl *c, int is_update) {
     if (!ext) return;
-    if (is_v2) {
-        uint32_t inline_opts = c->option_count < FX_UI_OPTIONS ? c->option_count : FX_UI_OPTIONS;
-        fxi_ui_utf8_copy_safe(ext->label, sizeof(ext->label), c2->label, sizeof(c2->label));
-        fxi_ui_utf8_copy_safe(ext->text, sizeof(ext->text), c2->text, sizeof(c2->text));
-        ext->has_label = 1u;
-        ext->has_text = 1u;
-        for (uint32_t i = 0u; i < inline_opts; ++i) {
-            fxi_ui_utf8_copy_safe(ext->options[i], FX_UI_TEXT_V2, c2->options[i], FX_UI_OPTION_TEXT_V2);
-            ext->option_mask |= (1u << i);
+    uint32_t inline_opts = c->option_count < FX_UI_OPTIONS ? c->option_count : FX_UI_OPTIONS;
+    for (uint32_t i = 0u; i < inline_opts; ++i) {
+        fxi_ui_utf8_copy_safe(ext->options[i], FX_UI_TEXT, c->options[i], FX_UI_OPTION_TEXT);
+        ext->option_mask |= (1u << i);
+    }
+    if (is_update) {
+        for (uint32_t i = c->option_count; i < FX_UI_MAX_OPTIONS; ++i) {
+            ext->options[i][0] = '\0';
+            ext->option_mask &= ~(1u << i);
         }
-        if (is_update) {
-            for (uint32_t i = c->option_count; i < FX_UI_MAX_OPTIONS; ++i) {
-                ext->options[i][0] = '\0';
-                ext->option_mask &= ~(1u << i);
-            }
-        }
-    } else if (is_update) {
-        ext->has_label = 0u;
-        ext->has_text = 0u;
-        ext->option_mask = 0u;
     }
 }
 FxResult fxi_ui_put(FxPlatformOwner *s, const FxServiceRequest *q) {
     FxUiControl c;
-    FxUiControlV2 c2;
-    int is_v2 = 0;
-    FxResult r = ui_decode_control(q, &c, &c2, &is_v2);
+    FxResult r = ui_decode_control(q, &c);
     if (r != FX_OK) return r;
     FxUiControl *existing = fxi_ui_control_any(s, c.id);
     r = ui_validate_hierarchy(s, &c, existing);
     if (r != FX_OK) return r;
     FxOwnerUi *ui = fxi_owner_ui(s);
-    int need_ext = ui_control_needs_ext(&c, &c2, is_v2);
+    int need_ext = ui_control_needs_ext(&c);
     /* Pre-check ext allocation before mutating control_count so OOM leaves state untouched. */
     if (need_ext && (!existing || !(*ui_control_ext_slot(s, fxi_ui_control_index(s, existing->id))))) {
         if (!ui->ui_control_memory.allocate || !ui->ui_control_memory.release) return FX_BUDGET;
@@ -405,7 +347,7 @@ FxResult fxi_ui_put(FxPlatformOwner *s, const FxServiceRequest *q) {
         if (!c.parent) ++ui->ui_live_top_level;
         if (c.flags & FX_UI_ROOT) ui->ui_root_index = slot + 1u;
         if (c.flags & FX_UI_VISIBLE) ++ui->ui_visible_count;
-        ui_ext_apply(ext, &c, &c2, is_v2, 0);
+        ui_ext_apply(ext, &c, 0);
     } else {
         slot = fxi_ui_control_index(s, existing->id);
         FxUiControlExt *ext = *ui_control_ext_slot(s, slot);
@@ -418,7 +360,7 @@ FxResult fxi_ui_put(FxPlatformOwner *s, const FxServiceRequest *q) {
         if (!was_vis && now_vis) ++ui->ui_visible_count;
         else if (was_vis && !now_vis) --ui->ui_visible_count;
         *existing = c;
-        ui_ext_apply(ext, &c, &c2, is_v2, 1);
+        ui_ext_apply(ext, &c, 1);
     }
     fxi_ui_revision_next(s);
     *fxi_ui_control_revision(s, slot) = s->revision;
@@ -429,7 +371,7 @@ FxResult fxi_ui_set_option_text(FxPlatformOwner *s, const FxServiceRequest *q, F
     FxUiOptionRequest req;
     memcpy(&req, q->data, sizeof(req));
     if (!req.control || req.flags || req.reserved || req.index >= FX_UI_MAX_OPTIONS ||
-        !fxi_platform_text(req.text, FX_UI_TEXT_V2, 0))
+        !fxi_platform_text(req.text, FX_UI_TEXT, 0))
         return FX_ARGUMENT;
     FxUiControl *c = fxi_ui_control(s, req.control);
     if (!c) return fxi_ui_absent_control(s, req.control);
@@ -437,9 +379,10 @@ FxResult fxi_ui_set_option_text(FxPlatformOwner *s, const FxServiceRequest *q, F
     uint32_t slot = fxi_ui_control_index(s, c->id);
     FxUiControlExt *ext = ui_control_ext_ensure(s, slot);
     if (!ext) return FX_BUDGET;
-    fxi_ui_utf8_copy_safe(ext->options[req.index], FX_UI_TEXT_V2, req.text, FX_UI_TEXT_V2);
+    fxi_ui_utf8_copy_safe(ext->options[req.index], FX_UI_TEXT, req.text, FX_UI_TEXT);
     ext->option_mask |= (1u << req.index);
-    if (req.index < FX_UI_OPTIONS) fxi_ui_utf8_copy_safe(c->options[req.index], 32u, req.text, FX_UI_TEXT_V2);
+    if (req.index < FX_UI_OPTIONS)
+        fxi_ui_utf8_copy_safe(c->options[req.index], FX_UI_OPTION_TEXT, req.text, FX_UI_TEXT);
     fxi_ui_revision_next(s);
     *fxi_ui_control_revision(s, slot) = s->revision;
     a->value[0] = s->revision;

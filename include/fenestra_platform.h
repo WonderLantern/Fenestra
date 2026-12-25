@@ -16,13 +16,17 @@
 #define FX_UI_CONTROL_BUDGET (1024u * 1024u)
 #define FX_UI_EVENTS 16u
 #define FX_UI_EVENT_BUDGET (1024u * 1024u)
-#define FX_UI_TEXT 48u
-#define FX_UI_TEXT_V2 128u /* Extended UTF-8 label/text/option capacity (SL-19). */
+#define FX_UI_TEXT 128u
+#define FX_UI_TEXT_V2 FX_UI_TEXT /* Canonical wide UTF-8 label/text/option capacity (SL-19 / C5a). */
 #define FX_UI_INPUT_TEXT 128u /* Copied UTF-8 input including NUL; not row text size. */
 #define FX_UI_OPTIONS 8u
 #define FX_UI_MAX_OPTIONS 32u
-#define FX_UI_OPTION_TEXT_V2 48u
-#define FX_UI_CONTROL_V2_BYTES 672u
+#define FX_UI_OPTION_TEXT 48u
+#define FX_UI_OPTION_TEXT_V2 FX_UI_OPTION_TEXT
+#define FX_UI_CONTROL_ABI 2u
+#define FX_UI_CONTROL_BYTES 672u
+#define FX_UI_CONTROL_CANONICAL_BYTES FX_UI_CONTROL_BYTES
+#define FX_UI_CONTROL_V2_BYTES FX_UI_CONTROL_BYTES
 /* UI PUT reply.value[1] is the input serial fence at publication;
  * GET reply.value[2] is the sampled input serial. Existing revision
  * fields and wire structure are unchanged. Useful for virtual rows. */
@@ -71,20 +75,16 @@ typedef struct {
 } FxUiFocus;
 
 
-#define FX_UI_CONTROL_V1_BYTES 384u
 #define FX_UI_TEXT_EVENT_V1_BYTES 152u
+/* Canonical wide UTF-8 UI control (Track C5a): 128B label/text and 8x48B
+ * inline options, with up to FX_UI_MAX_OPTIONS (32) 128B UTF-8 options via
+ * FX_UI_SET_OPTION. Truncated 384B v1 mirror retired. */
 typedef struct {
     uint32_t abi,bytes,id,parent,kind,flags,value,option_count;
-    char label[FX_UI_TEXT],text[FX_UI_TEXT],options[FX_UI_OPTIONS][32];
+    char label[FX_UI_TEXT],text[FX_UI_TEXT],options[FX_UI_OPTIONS][FX_UI_OPTION_TEXT];
 } FxUiControl;
-_Static_assert(sizeof(FxUiControl) == FX_UI_CONTROL_V1_BYTES, "UI control ABI 1");
-/* Wide UTF-8 UI control (ABI 2, SL-19): 128B label/text and 48B inline options,
- * with up to FX_UI_MAX_OPTIONS (32) 128B UTF-8 options via FX_UI_SET_OPTION. */
-typedef struct {
-    uint32_t abi,bytes,id,parent,kind,flags,value,option_count;
-    char label[FX_UI_TEXT_V2],text[FX_UI_TEXT_V2],options[FX_UI_OPTIONS][FX_UI_OPTION_TEXT_V2];
-} FxUiControlV2;
-_Static_assert(sizeof(FxUiControlV2) == FX_UI_CONTROL_V2_BYTES, "UI control ABI 2");
+_Static_assert(sizeof(FxUiControl) == FX_UI_CONTROL_BYTES, "UI control ABI");
+typedef FxUiControl FxUiControlV2;
 typedef struct {
     uint32_t control,index,flags,reserved;
     char text[FX_UI_TEXT_V2];

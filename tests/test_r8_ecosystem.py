@@ -1114,7 +1114,7 @@ int main(void) {{
     rep.bytes = FX_SERVICE_BYTES + 1u;
     assert(fx_sdk_text_event(&rep, &dst_ev) == FX_EMPTY);
 
-    /* 4. COMPAT-04: FxUiControl PUT accepts FX_UI_CONTROL_V1_BYTES and rejects undersized payloads */
+    /* 4. COMPAT-04 / Track C5a: FxUiControl PUT accepts unified 672B FX_UI_CONTROL_BYTES and rejects undersized/retired 384B payloads */
     static const FxNamedBinding dummy_bind = {{
         .name = "test.dummy", .kind = FX_BIND_TABLE, .abi = FX_CALL_BYTES,
         .version = 1u, .flags = FX_BIND_READ, .capabilities = FX_SDK_QUERY,
@@ -1131,16 +1131,19 @@ int main(void) {{
     assert(fx_platform_init(&owner, &plat, 1u, 1u, FX_SDK_CAPS) == FX_OK);
     FxUiControl ctrl;
     memset(&ctrl, 0, sizeof(ctrl));
-    ctrl.abi = FX_PLATFORM_ABI; ctrl.bytes = FX_UI_CONTROL_V1_BYTES;
+    assert(sizeof(ctrl) == FX_UI_CONTROL_BYTES && FX_UI_CONTROL_BYTES == 672u);
+    ctrl.abi = FX_UI_CONTROL_ABI; ctrl.bytes = FX_UI_CONTROL_BYTES;
     ctrl.id = 1u; ctrl.kind = FX_UI_ACTION; ctrl.flags = FX_UI_ENABLED | FX_UI_VISIBLE;
     strcpy(ctrl.label, "Go");
     FxServiceRequest req;
     memset(&req, 0, sizeof(req));
     req.operation = FX_S_UI; req.arg[0] = FX_UI_PUT;
-    req.bytes = FX_UI_CONTROL_V1_BYTES;
-    memcpy(req.data, &ctrl, FX_UI_CONTROL_V1_BYTES);
+    req.bytes = FX_UI_CONTROL_BYTES;
+    memcpy(req.data, &ctrl, FX_UI_CONTROL_BYTES);
     assert(fx_platform_dispatch(&owner, &req, &rep) == FX_OK);
-    req.bytes = FX_UI_CONTROL_V1_BYTES - 4u;
+    req.bytes = FX_UI_CONTROL_BYTES - 4u;
+    assert(fx_platform_dispatch(&owner, &req, &rep) == FX_ARGUMENT);
+    req.bytes = 384u; /* Retired truncated v1 payload rejected */
     assert(fx_platform_dispatch(&owner, &req, &rep) == FX_ARGUMENT);
     return 0;
 }}
