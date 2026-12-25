@@ -28,9 +28,8 @@ FxAboutState *fx_port_about_ensure(FxPortState *s) {
     if (!ab) return 0;
     memset(ab, 0, sizeof(*ab));
     const FxPortHal *hal = fx_port_hal();
-    const FxNativeRow *rows = (const FxNativeRow *)s->setup.rows;
     FxNativeMenuProfile profile = fx_port_make_menu_profile(
-        s, &fx_port_core_menu(s)->page, &rows[FX_PORT_SETUP_TEMPLATE_ROW_INDEX], FX_PORT_FENESTRA_ID);
+        s, &fx_port_core_menu(s)->page, fx_port_setup_template_row(s), FX_PORT_FENESTRA_ID);
     uintptr_t row_actions[6] = {
         (uintptr_t)about_open_overview, (uintptr_t)about_open_version,
         (uintptr_t)about_open_license, (uintptr_t)about_open_credits,

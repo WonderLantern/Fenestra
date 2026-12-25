@@ -79,4 +79,5 @@ int fx_resident_step(FxResident *, uint64_t now_ms, uint32_t period_ms, int shut
 /* Verified original RTOS functions, shared across camera profiles. */
 FxResult fx_native_resident_protect(void *, FxPlatformOwner *, uint8_t *, uint32_t, uint32_t);
 FxResidentHost fx_native_resident_host(const FxPlatform *);
+void fx_platform_destroy(FxPlatformOwner *);
 #endif

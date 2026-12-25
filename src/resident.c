@@ -371,8 +371,8 @@ FxResult fx_resident_start(FxResident **out, const FxPlatform *platform, const F
     }
     if (result != FX_OK) {
         if (r) {
-            if (r->allocation)
-                host.memory.release(host.memory.context, r->allocation);
+            fx_platform_destroy(&r->owner);
+            if (r->allocation) host.memory.release(host.memory.context, r->allocation);
             host.memory.release(host.memory.context, r);
         }
         host.source_memory.release(host.source_memory.context, source);

@@ -116,6 +116,9 @@ FxLoadTiming *fx_port_core_load_timing(FxPortState *s);
 const FxNativeEvent *fx_port_nav_table(const FxPortState *s);
 FxNativeMenuProfile fx_port_make_menu_profile(const FxPortState *s, const FxNativePage *parent,
                                               const FxNativeRow *template_row, uint64_t back);
+static inline const FxNativeRow *fx_port_setup_template_row(const FxPortState *s) {
+    return &s->rows[FX_PORT_SETUP_TEMPLATE_ROW_INDEX + 2u];
+}
 
 /* --- Global service state getters (port_state.c) --- */
 FxPtp *fx_port_menu_ptp(void);
