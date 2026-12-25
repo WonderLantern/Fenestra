@@ -1,10 +1,11 @@
-"""Portable In-Repo Runner for the 64 R544 Independent C Regression Fixtures.
+"""Portable In-Repo Runner for the R544 Independent C Regression Fixtures.
 
 Stages `include/`, `src/`, `linux/`, and `tests/r544_fixtures/` into an isolated
 RAM-backed POSIX workspace (`/dev/shm` on Linux/WSL, `tempfile` fallback elsewhere)
 with zero writes to the repository working tree and zero external harness dependency:
-  1. Executes all 56 active R544 regression fixtures in parallel under GCC (`-O2`),
-     verifying 56/56 exit_code == 0 and 0 `REPRO`/`DEFECT`/`VULN` markers.
+  1. Executes all active R544 regression fixtures (`120+` rounds across `R166..R544`)
+     in parallel under GCC (`-O2`), verifying 100% `exit_code == 0` and 0
+     `REPRO`/`DEFECT`/`VULN` markers.
   2. Executes the 8 historical 00c83d8 bug-reproducer fixtures (`R217, R325, R336,
      R337, R342, R343, R346, R351`), verifying every fixture compiles cleanly
      (0 GCC compile errors) and no longer observes the historical unfixed defect.
@@ -47,10 +48,23 @@ def rewrite_script(script: str, gcov_keep: bool) -> str:
         out = re.sub(r'\s--coverage\b', '', out)
         out = re.sub(r'^.*\bgcov\b.*$', ': # gcov skipped in fast regression mode', out, flags=re.M)
     else:
-        out = re.sub(r'\bgcov\s+-j\b', 'gcov -j -b', out)
+        # Strict -O2 harvest: never allow -O0/-O1 supplemental flags to pollute Tier-1 -O2 coverage,
+        # and harvest all .gcno/.gcda directly after execution so split sibling TUs are never missed.
+        out = re.sub(r'-O[01gs]\b', '-O2', out)
+        out = re.sub(r'^.*\bgcov\b.*$', ': # gcov harvested uniformly across all .gcno post-run', out, flags=re.M)
         out = re.sub(r"((?:CFLAGS|flags)=['\"])([^'\"]+)(['\"])",
                      lambda m: m.group(1) + m.group(2) + ' -fprofile-update=atomic' + m.group(3), out)
-    return out
+    def add_bridge(line: str) -> str:
+        s = line.strip()
+        if (
+            s.startswith('gcc ')
+            and ' -o ' in f' {s} '
+            and ' -c ' not in f' {s} '
+            and 'fx_test_runtime_bridge.c' not in s
+        ):
+            return line.replace(' -o ', ' fx_test_runtime_bridge.c -o ', 1)
+        return line
+    return '\n'.join(add_bridge(ln) for ln in out.splitlines()) + '\n'
 
 def expand_tokens(tokens: list[str], tu_splits: dict[str, list[str]]) -> list[str]:
     out, seen = [], set()
@@ -69,16 +83,27 @@ def apply_tu_splits(script: str, tu_splits: dict[str, list[str]]) -> str:
         script,
     )
     out = re.sub(
-        r"(for\s+[A-Za-z_][A-Za-z0-9_]*\s+in\s+)([^;]+)(;\s*do\b[^\n]*source/src/\$)",
+        r"(for\s+[A-Za-z_][A-Za-z0-9_]*\s+in\s+)([^;]+)(;\s*do\b[^\n]*source/src/\$\{?)",
         lambda m: m.group(1) + ' '.join(expand_tokens(m.group(2).split(), tu_splits)) + m.group(3),
         out,
     )
-    def repl_direct(m: re.Match[str]) -> str:
-        stem = m.group(1)
-        if stem not in tu_splits:
-            return m.group(0)
-        return ' '.join([f'source/src/{stem}.c', *(f'source/src/{s}.c' for s in tu_splits[stem])])
-    return re.sub(r'\bsource/src/([A-Za-z0-9_]+)\.c\b', repl_direct, out)
+    new_lines = []
+    for ln in out.splitlines():
+        mc = re.match(r'^(\s*gcc\b.*?\s-c\s+)source/src/([A-Za-z0-9_]+)\.c(\s+-o\s+)(\S+?)/?\2\.o(.*)$', ln)
+        if mc and mc.group(2) in tu_splits:
+            pre, stem, mid, odir, post = mc.groups()
+            for s in [stem, *tu_splits[stem]]:
+                new_lines.append(f'{pre}source/src/{s}.c{mid}{odir}/{s}.o{post}')
+            continue
+        def repl_direct(m: re.Match[str]) -> str:
+            stem = m.group(1)
+            if stem not in tu_splits:
+                return m.group(0)
+            return ' '.join([f'source/src/{stem}.c', *(f'source/src/{s}.c' for s in tu_splits[stem])])
+        if ' -c ' not in f' {ln} ':
+            ln = re.sub(r'\bsource/src/([A-Za-z0-9_]+)\.c\b', repl_direct, ln)
+        new_lines.append(ln)
+    return '\n'.join(new_lines) + '\n'
 
 def run_round(stage: pathlib.Path, rnd: str, tu_splits: dict[str, list[str]], gcov_out: pathlib.Path | None) -> dict:
     work = stage / 'work' / rnd
@@ -90,7 +115,10 @@ def run_round(stage: pathlib.Path, rnd: str, tu_splits: dict[str, list[str]], gc
 
     fix_root = stage / 'r544_fixtures'
     round_src = fix_root / 'rounds' / rnd
-    shutil.copytree(round_src / 'tests', rd / 'tests', dirs_exist_ok=True)
+    for sib in (fix_root / 'rounds').glob('R*'):
+        if sib.name != rnd and not (work / sib.name).exists():
+            (work / sib.name).symlink_to(sib, target_is_directory=True)
+    shutil.copytree(round_src, rd, dirs_exist_ok=True)
     if rnd == 'R181':
         sh_src = fix_root / '_shared' / 'R50' / 'tests' / 'module_fixture.h'
         sh_dst = work / 'R50' / 'tests' / 'module_fixture.h'
@@ -152,11 +180,18 @@ def run_round(stage: pathlib.Path, rnd: str, tu_splits: dict[str, list[str]], gc
         for ln in combined.splitlines()
         if re.search(r'\bREPRO\b|\bDEFECT\b|\bVULN\b', ln)
     ]
-    if gcov_out is not None and rc == 0:
+    if gcov_out is not None and rc == 0 and not compile_err and not repro_hits:
         r_gcov = gcov_out / rnd
         r_gcov.mkdir(parents=True, exist_ok=True)
-        for gz in sorted(rd.glob('*.gcov.json.gz')):
-            shutil.copy2(gz, r_gcov / gz.name)
+        for idx, gcno in enumerate(sorted(work.rglob('*.gcno'))):
+            sub_d = r_gcov / f'u{idx:03d}'
+            sub_d.mkdir(parents=True, exist_ok=True)
+            subprocess.run(
+                ['gcov', '-j', '-b', '-o', str(gcno.parent), str(gcno)],
+                cwd=str(sub_d),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
 
     return {
         'round': rnd,
@@ -318,9 +353,11 @@ class R544IndependentBatchTests(unittest.TestCase):
         active: list[str] = report['active_rounds']
         hist_fixed: list[str] = report['historical_repro_fixed_rounds']
 
-        self.assertEqual(len(active), 56)
+        manifest = json.loads((FIXTURES_DIR / 'manifest.json').read_text(encoding='utf-8'))
+        self.assertGreaterEqual(len(active), 120)
         self.assertEqual(len(hist_fixed), 8)
-        self.assertEqual(len(results), 64)
+        self.assertEqual(len(results), manifest['selected_count'])
+        self.assertEqual(len(results), len(active) + len(hist_fixed))
 
         failed_active = []
         repro_active = []

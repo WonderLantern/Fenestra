@@ -112,12 +112,14 @@ static void *boot_alloc(void *c, uint32_t b) {
 static void boot_free(void *c, void *p) {
     (void)c;
     if (!p) return;
-    if (g_last_rx_base && g_last_rx_bytes) {
-        (void)mprotect((void *)g_last_rx_base, g_last_rx_bytes, PROT_READ | PROT_WRITE);
-        g_last_rx_base = 0u;
-        g_last_rx_bytes = 0u;
+    if (g_last_raw_port == p) {
+        if (g_last_rx_base && g_last_rx_bytes) {
+            (void)mprotect((void *)g_last_rx_base, g_last_rx_bytes, PROT_READ | PROT_WRITE);
+            g_last_rx_base = 0u;
+            g_last_rx_bytes = 0u;
+        }
+        g_last_raw_port = NULL;
     }
-    if (g_last_raw_port == p) g_last_raw_port = NULL;
     fx_fault_heap_free(&g_heap, (uint8_t *)p - 4096u);
 }
 static FxCardMountState boot_mount(void *c) { (void)c; return FX_CARD_MOUNT_READY; }
@@ -134,6 +136,8 @@ static uint32_t boot_close(void *c, int32_t fd) {
 }
 static FxResult boot_wait(void *c, uint32_t ms) { (void)c; (void)ms; return FX_OK; }
 static uint64_t boot_now(void *c) { (void)c; static uint64_t t = 100u; t += 5u; return t; }
+static FxResult boot_copy(uint32_t slot, const void *d, uint32_t b) { (void)slot; (void)d; (void)b; return FX_OK; }
+extern char fx_core_boot_drive(void);
 static FxResult boot_protect_rx(uintptr_t base, uint32_t rx, uint32_t rw) {
     (void)rw;
     if (g_protect_fail) return FX_IO;
@@ -401,23 +405,106 @@ int main(void) {
         };
         FxCardPayloadBoot boot = {
             .abi = FX_CARD_PAYLOAD_ABI, .bytes = sizeof(boot), .io = &bio,
+            .copy = boot_copy,
             .target = "ZR-C110", .application = app,
             .loader_abi = 3u, .loader_flags = FX_CARD_BOOT_FLAG_PIE_DDR,
             .control_address = (uintptr_t)ctrl_blk, .alias_address = (uintptr_t)ctrl_blk,
             .boot_drive = 'A', .protect_rx = boot_protect_rx,
+            .image_base = UINT64_C(0x40000000), .image_rx_bytes = 4096u, .image_mem_bytes = 8192u,
         };
 
-        /* Failed live->install() MUST release FxCoreRuntime (0 leaked runtime bytes!) */
+        /* Pre-read boot contract rejections (misaligned arena, invalid drive, missing copy, oversized target) */
+        {
+            FxCardPayloadBoot bad = boot;
+            bad.arena_address = 1u;
+            fx_universal_core_start(&bad);
+            assert(*(uint32_t *)(void *)(ctrl_blk + 24u) == (uint32_t)FX_ARGUMENT);
+            bad = boot;
+            bad.boot_drive = 'a';
+            fx_universal_core_start(&bad);
+            assert(*(uint32_t *)(void *)(ctrl_blk + 24u) == (uint32_t)FX_ARGUMENT);
+            bad = boot;
+            bad.copy = NULL;
+            fx_universal_core_start(&bad);
+            assert(*(uint32_t *)(void *)(ctrl_blk + 24u) == (uint32_t)FX_ARGUMENT);
+            bad = boot;
+            bad.target = "THIS_TARGET_NAME_IS_DELIBERATELY_LONGER_THAN_SIXTY_FOUR_BYTE_PATH_BUFFER";
+            fx_universal_core_start(&bad);
+            assert(*(uint32_t *)(void *)(ctrl_blk + 24u) == (uint32_t)FX_BOUNDS);
+        }
+
+        /* 1. Failed protect_rx() records FX_BOOT_STAGE_PORT_COPY + FX_IO */
+        g_protect_fail = 1;
+        g_install_rc = FX_OK;
+        g_attach_rc = FX_OK;
+        fx_fault_heap_reset(&g_heap, 0u, 0u);
+        fx_fault_io_init(&g_io);
+        fx_fault_vfs_put_dir(&g_io, "A:", 0x10u);
+        fx_fault_vfs_put_dir(&g_io, "A:\\FENESTRA", 0x10u);
+        fx_fault_vfs_put_dir(&g_io, "A:\\FENESTRA\\PORTS", 0x10u);
+        fx_fault_vfs_put_file(&g_io, "A:\\FENESTRA\\PORTS\\ZR-C110.BIN", prt, prt_bytes, 0x20u);
+        fx_universal_core_start(&boot);
+        assert(*(uint32_t *)(void *)(ctrl_blk + 20u) == FX_BOOT_STAGE_PORT_COPY);
+        assert(*(uint32_t *)(void *)(ctrl_blk + 24u) == (uint32_t)FX_IO);
+        if (g_last_raw_port) boot_free(NULL, g_last_raw_port);
+        fx_fault_assert_no_handle_leaks(&g_io, "core_start_protect_fail_io");
+        fx_fault_assert_no_leaks(&g_heap, "core_start_protect_fail_heap");
+
+        /* 2. Failed live->install() MUST release FxCoreRuntime (0 leaked runtime bytes!) */
         g_protect_fail = 0;
         g_install_rc = FX_STATE;
         g_attach_rc = FX_OK;
         fx_fault_heap_reset(&g_heap, 0u, 0u);
         fx_fault_io_init(&g_io);
-        fx_fault_vfs_put_file(&g_io, "A:\\FENESTRA\\FENESTRA.PRT", prt, prt_bytes, 0x20u);
+        fx_fault_vfs_put_dir(&g_io, "A:", 0x10u);
+        fx_fault_vfs_put_dir(&g_io, "A:\\FENESTRA", 0x10u);
+        fx_fault_vfs_put_dir(&g_io, "A:\\FENESTRA\\PORTS", 0x10u);
+        fx_fault_vfs_put_file(&g_io, "A:\\FENESTRA\\PORTS\\ZR-C110.BIN", prt, prt_bytes, 0x20u);
         fx_universal_core_start(&boot);
+        assert(*(uint32_t *)(void *)(ctrl_blk + 20u) == FX_BOOT_STAGE_PORT_INSTALL);
+        assert(*(uint32_t *)(void *)(ctrl_blk + 24u) == (uint32_t)FX_STATE);
+        assert(fx_core_runtime() == NULL);
         if (g_last_raw_port) boot_free(NULL, g_last_raw_port);
         fx_fault_assert_no_handle_leaks(&g_io, "core_start_install_fail_io");
         fx_fault_assert_no_leaks(&g_heap, "core_start_install_fail_heap");
+
+        /* 3. Deferred attach (FX_TIMEOUT) + hard attach error (FX_STATE) + full COMPLETE */
+        const FxResult attach_cases[3] = {FX_TIMEOUT, FX_STATE, FX_OK};
+        const uint32_t expect_stage[3] = {
+            FX_BOOT_STAGE_ATTACH_DEFERRED, FX_BOOT_STAGE_PORT_ATTACH, FX_BOOT_STAGE_COMPLETE
+        };
+        for (uint32_t ci = 0u; ci < 3u; ++ci) {
+            g_protect_fail = 0;
+            g_install_rc = FX_OK;
+            g_attach_rc = attach_cases[ci];
+            fx_fault_heap_reset(&g_heap, 0u, 0u);
+            fx_fault_io_init(&g_io);
+            fx_fault_vfs_put_dir(&g_io, "A:", 0x10u);
+            fx_fault_vfs_put_dir(&g_io, "A:\\FENESTRA", 0x10u);
+            fx_fault_vfs_put_dir(&g_io, "A:\\FENESTRA\\PORTS", 0x10u);
+            fx_fault_vfs_put_file(&g_io, "A:\\FENESTRA\\PORTS\\ZR-C110.BIN", prt, prt_bytes, 0x20u);
+            fx_universal_core_start(&boot);
+            assert(*(uint32_t *)(void *)(ctrl_blk + 20u) == expect_stage[ci]);
+            assert(*(uint32_t *)(void *)(ctrl_blk + 24u) == (uint32_t)attach_cases[ci]);
+            assert(fx_core_boot_drive() == 'A');
+            FxImageBounds bnd = {0};
+            fx_core_image_bounds(&bnd);
+            assert(bnd.core_rx_begin == UINT64_C(0x40000000) && bnd.port_rx_begin != 0u);
+            if (ci == 2u) {
+                assert(fx_native_hooks() != NULL && fx_native_mappings() != NULL);
+                assert(fx_native_ui_dispatch_domain() != NULL);
+                assert(fx_native_apps_domain() == NULL);
+                assert(fx_native_module_bus() != NULL);
+                fx_native_module_fault(NULL, FX_STATE);
+                assert(fx_native_module_loaded("demo") == 0u);
+                assert(fx_native_apps_flush_native() == FX_OK);
+                assert(fx_native_ui_flush_owner(NULL) == FX_OK);
+            }
+            fx_core_runtime_bind(0, 0);
+            if (g_last_raw_port) boot_free(NULL, g_last_raw_port);
+            fx_fault_assert_no_handle_leaks(&g_io, "core_start_complete_io");
+            fx_fault_assert_no_leaks(&g_heap, "core_start_complete_heap");
+        }
     }
 #endif
 

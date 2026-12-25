@@ -766,8 +766,10 @@ static FxPtp g_ptp;
 static FxFaultIo g_io;
 static int g_ptp_active = 0, g_extra_handled = 0, g_extra_busy = 0;
 static int g_disc_calls = 0, g_revoke_calls = 0, g_tick_calls = 0, g_lin_revoke = 0, g_lin_quiesced = 1;
-static uint8_t g_ptp_buf[512];
+static uint8_t g_ptp_buf[1200];
+static uint8_t g_ptp_hdr[16];
 static uint32_t g_ptp_len = 0u;
+static uint32_t g_ptp_last_code = 0u;
 
 int32_t cov_card_open_raw(const char *p, uint32_t fl, uint32_t at) {
     (void)at; return fx_fault_vfs_open(&g_io, p, fl != 0u, fl != 0u);
@@ -812,10 +814,13 @@ uint32_t fx_rtos_debug(const uint8_t *i, uint32_t b, uint8_t *o, uint32_t *c) { 
 uint32_t fx_linux_request(const uint8_t *i, uint32_t b, uint8_t *o, uint32_t *c) { (void)i;(void)b;(void)o; *c=0u; return FX_PTP_OK; }
 
 static uint8_t *np_buf(void) { return g_ptp_buf; }
-static uint32_t np_len(void) { return g_ptp_len; }
-static const uint8_t *np_hdr(void) { return g_ptp_buf; }
-static void np_send(const uint8_t *a, uint32_t b, uint32_t c, const void *d, uint32_t e) { (void)a;(void)b;(void)c;(void)d;(void)e; }
-static uint32_t np_recv(const uint8_t *a, const uint8_t *b, uint32_t c, uint32_t d) { (void)a;(void)b;(void)c;(void)d; return 0u; }
+static uint32_t np_len(void) { return g_ptp_len ? g_ptp_len : (uint32_t)sizeof(g_ptp_buf); }
+static const uint8_t *np_hdr(void) { return g_ptp_hdr; }
+static void np_send(const uint8_t *a, uint32_t b, uint32_t c, const void *d, uint32_t e) {
+    (void)a; (void)c; (void)d; (void)e;
+    g_ptp_last_code = b;
+}
+static uint32_t np_recv(const uint8_t *a, const uint8_t *b, uint32_t c, uint32_t d) { (void)a;(void)b;(void)c;(void)d; return 1u; }
 static const FxNativePtpDescriptor *np_orig_lk(uint32_t op) { (void)op; return NULL; }
 static void np_orig_sess(uint32_t s) { (void)s; }
 static uint32_t np_orig_ops(uint8_t *o, uint32_t c, const uint8_t *ops) { (void)o;(void)c;(void)ops; return 0u; }
@@ -898,7 +903,7 @@ int main(void) {
     assert(sp.sealed == 2u);
     munmap(pool, 8u * 4096u);
 
-    /* 3. port_module_stage.c line 60: unpinned (digest == NULL) path with valid v4 package + corrupted-SHA rejection */
+    /* 3. port_module_stage.c unpinned (digest == NULL) AND pinned (digest != NULL, line 60) */
     uint8_t wlm[184]; memset(wlm, 0, sizeof(wlm)); memcpy(wlm, "FENESTRA", 8u);
     uint32_t ver = 4u, hbytes = 128u, abi = FX_ABI, isa = FX_ISA_AARCH64, tot = 184u, im = 4096u, sg = 1u;
     uint32_t eabi = FX_MODULE_ENTRY_NATIVE;
@@ -910,6 +915,8 @@ int main(void) {
     uint32_t s0[6] = {0u, 152u, 32u, 4096u, FX_READ | FX_EXECUTE, 4096u};
     memcpy(wlm + 128u, s0, 24u); memset(wlm + 152u, 0x90, 32u);
     fx_sha256(wlm + 128u, 56u, wlm + 56u);
+    uint8_t psha[32];
+    fx_sha256(wlm, tot, psha);
     fx_fault_io_init(&g_io);
     fx_fault_vfs_put_dir(&g_io, "A:", 0x10u);
     fx_fault_vfs_put_dir(&g_io, "A:\\FENESTRA", 0x10u);
@@ -921,6 +928,95 @@ int main(void) {
                                 tot, NULL, FX_SDK_CAPS, fbuf, sizeof(fbuf), pbuf, sizeof(pbuf),
                                 ibuf, sizeof(ibuf), 1000u) == FX_OK);
     assert(stg.attempted == 1u);
+    FxPortModuleStage stg_pin = {0};
+    assert(fx_port_module_stage(&stg_pin, "A:\\FENESTRA\\unpin.wlm", "FENESTRA/unpin.wlm",
+                                tot, psha, FX_SDK_CAPS, fbuf, sizeof(fbuf), pbuf, sizeof(pbuf),
+                                ibuf, sizeof(ibuf), 1000u) == FX_OK);
+    assert(stg_pin.attempted == 1u && memcmp(stg_pin.digest, psha, 32u) == 0);
+
+    /* 4. ptp_device_info.c + native_ptp.c full descriptor/preflight/buffer/execute/operations sweep */
+    {
+        uint8_t in_empty[4] = {0}, out_ops[64] = {0};
+        assert(fx_ptp_extend_operations(NULL, 64u, in_empty, 4u) == 0u);
+        assert(fx_ptp_extend_operations(out_ops, 4u, in_empty, 4u) == 0u);
+        assert(fx_ptp_extend_operations(out_ops, sizeof(out_ops), in_empty, 4u) == 12u);
+        assert(fx_ptp_get32(out_ops) == 4u);
+        /* Already containing all 4 opcodes -> extra == 0 */
+        uint8_t out_ops2[64] = {0};
+        assert(fx_ptp_extend_operations(out_ops2, sizeof(out_ops2), out_ops, 12u) == 12u);
+        /* Overlapping buffer rejection */
+        assert(fx_ptp_extend_operations(out_ops + 2u, 32u, out_ops, 12u) == 0u);
+
+        /* Exercise fx_port_ptp_operations when active + enabled with matching profile pointer */
+        g_ptp_active = 1;
+        fx_ptp_enable(&g_ptp, 1);
+        memset(g_ptp_buf, 0, 16u);
+        assert(fx_port_ptp_operations(out_ops2, sizeof(out_ops2), g_ptp_buf) == 12u);
+
+        /* Exercise HELLO, SUBMIT, FETCH, CONTROL descriptors via fx_native_ptp_lookup */
+        const FxNativePtpDescriptor *dh = fx_native_ptp_lookup(FX_PTP_HELLO);
+        const FxNativePtpDescriptor *ds = fx_native_ptp_lookup(FX_PTP_SUBMIT);
+        const FxNativePtpDescriptor *df = fx_native_ptp_lookup(FX_PTP_FETCH);
+        const FxNativePtpDescriptor *dc = fx_native_ptp_lookup(FX_PTP_CONTROL);
+        assert(dh && ds && df && dc && ds->buffer != NULL);
+
+        uint8_t *bptr = NULL; uint32_t blen = 0u;
+        uint8_t q[32] = {0};
+        assert(ds->buffer(ds, q, &bptr, &blen) == 1u && bptr == g_ptp_buf);
+
+        /* Preflight failure (wrong size) -> 0x201d */
+        assert(dh->execute(dh, q) == 0u && g_ptp_last_code == 0x201du);
+
+        /* Valid HELLO execute -> 0x2001 */
+        fx_ptp_put32(q, 12u); q[4] = 1u; q[5] = 0u;
+        q[6] = (uint8_t)(FX_PTP_HELLO & 0xFFu); q[7] = (uint8_t)(FX_PTP_HELLO >> 8u);
+        assert(dh->execute(dh, q) == 1u && g_ptp_last_code == 0x2001u);
+        uint64_t sess = fx_ptp_get64(g_ptp_buf + 8u);
+
+        /* SUBMIT execute: first invalid CRC -> 0x201d, then valid FXP2 ECHO -> 0x2001 */
+        memset(q, 0, sizeof(q));
+        fx_ptp_put32(q, 12u); q[4] = 1u;
+        q[6] = (uint8_t)(FX_PTP_SUBMIT & 0xFFu); q[7] = (uint8_t)(FX_PTP_SUBMIT >> 8u);
+        fx_ptp_put32(q + 8u, 77u);
+        memset(g_ptp_hdr, 0, sizeof(g_ptp_hdr));
+        fx_ptp_put32(g_ptp_hdr, 12u + FX_PTP_HEADER);
+        g_ptp_hdr[4] = 2u; g_ptp_hdr[5] = 0u;
+        g_ptp_hdr[6] = q[6]; g_ptp_hdr[7] = q[7];
+        fx_ptp_put32(g_ptp_hdr + 8u, 77u);
+        memset(g_ptp_buf, 0, FX_PTP_HEADER);
+        assert(ds->execute(ds, q) == 0u && g_ptp_last_code == 0x201du);
+
+        memcpy(g_ptp_buf, "FXP2", 4u);
+        g_ptp_buf[4] = FX_PTP_VERSION; g_ptp_buf[5] = 0u;
+        g_ptp_buf[6] = (uint8_t)(FX_PTP_ECHO & 0xFFu);
+        g_ptp_buf[7] = (uint8_t)(FX_PTP_ECHO >> 8u);
+        fx_ptp_put64(g_ptp_buf + 8u, sess);
+        fx_ptp_put32(g_ptp_buf + 16u, 1u);
+        fx_ptp_put32(g_ptp_buf + 20u, 0u);
+        fx_ptp_put32(g_ptp_buf + 24u, 0u);
+        fx_ptp_put32(g_ptp_buf + 28u, fx_ptp_crc(g_ptp_buf, FX_PTP_HEADER));
+        assert(ds->execute(ds, q) == 1u && g_ptp_last_code == 0x2001u);
+
+        /* Valid CONTROL execute (id=1, FX_PTP_JOB_STATUS=0) -> 0x2001 */
+        memset(q, 0, sizeof(q));
+        fx_ptp_put32(q, 28u); q[4] = 1u;
+        q[6] = (uint8_t)(FX_PTP_CONTROL & 0xFFu); q[7] = (uint8_t)(FX_PTP_CONTROL >> 8u);
+        fx_ptp_put64(q + 12u, sess);
+        fx_ptp_put32(q + 20u, 1u);
+        fx_ptp_put32(q + 24u, 0u);
+        assert(dc->execute(dc, q) == 1u && g_ptp_last_code == 0x2001u);
+
+        /* FETCH execute: while queued -> BUSY (0x2019), after poll -> OK (0x2001) */
+        memset(q, 0, sizeof(q));
+        fx_ptp_put32(q, 32u); q[4] = 1u;
+        q[6] = (uint8_t)(FX_PTP_FETCH & 0xFFu); q[7] = (uint8_t)(FX_PTP_FETCH >> 8u);
+        fx_ptp_put64(q + 12u, sess);
+        fx_ptp_put32(q + 20u, 1u);
+        fx_ptp_put32(q + 28u, 2048u);
+        assert(df->execute(df, q) == 0u && g_ptp_last_code == 0x2019u);
+        fx_port_ptp_poll();
+        assert(df->execute(df, q) == 1u && g_ptp_last_code == 0x2001u);
+    }
 
     printf("COV_PORT_COMMON_03_PASS\n");
     return 0;
@@ -947,6 +1043,276 @@ int main(void) {
             (td / 'platform_port_profile.h').write_text(profile_hdr, encoding='utf-8', newline='\n')
             out = _build_and_run(td, 'cov_port_common_03', srcs, harness, extra_inc=[td, COMMON])
             self.assertIn('COV_PORT_COMMON_03_PASS', out)
+
+    def test_04_port_module_ui_error_pager_and_accounting_branch_closure(self) -> None:
+        ensure_gcc_ready(self)
+        profile_hdr = r'''
+#ifndef FX_PLATFORM_PORT_PROFILE_H
+#define FX_PLATFORM_PORT_PROFILE_H
+#include <stdint.h>
+void pmui_lock(void *m);
+void pmui_unlock(void *m);
+void *pmui_find_row(uint32_t id, void *parent);
+void pmui_mark_dirty(void *obj, uint32_t flag);
+void *pmui_row_child(void *row, uint32_t child_id);
+void pmui_submit(void *ctx, uint32_t a, uint32_t b);
+extern int g_pmui_mtx;
+extern int g_pmui_cmp;
+#define FX_TARGET_MODEL "ZR"
+#define FX_TARGET_VERSION "C 1.10"
+#define FX_TARGET_BOOT_DRIVE 'A'
+#define FX_TARGET_RECORD_IDENTITY 999u
+#define FX_PORT_SETUP_PAGE_ID 638u
+#define FX_PORT_SETUP_STOCK_ROW_COUNT 45u
+#define FX_PORT_SETUP_TEMPLATE_ROW_INDEX 42u
+#define FX_PORT_STOCK_TEXT_COUNT 3204u
+#define FX_PORT_STOCK_LANGUAGE_COUNT 29u
+#define FX_PORT_GUI_MUTEX (&g_pmui_mtx)
+#define FX_PORT_GUI_LOCK_FN pmui_lock
+#define FX_PORT_GUI_UNLOCK_FN pmui_unlock
+#define FX_PORT_GUI_FIND_ROW pmui_find_row
+#define FX_PORT_GUI_MARK_DIRTY pmui_mark_dirty
+#define FX_PORT_GUI_ROW_CHILD pmui_row_child
+#define FX_PORT_GUI_VALUE_CHILD_ID 2u
+#define FX_PORT_GUI_COMPOSITOR_SUBMIT pmui_submit
+#define FX_PORT_GUI_COMPOSITOR_CTX (&g_pmui_cmp)
+#define FX_PORT_CARD_OPEN 0u
+#define FX_PORT_CARD_UNLINK 0u
+#define FX_PORT_CARD_DIR_OPEN 0u
+#define FX_PORT_CARD_DIR_NEXT 0u
+#define FX_PORT_CARD_RENAME 0u
+#endif
+'''
+        harness = r'''
+#include "port_state.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int g_pmui_mtx = 0, g_pmui_cmp = 0, g_row_o = 0, g_val_o = 0;
+static FxPortState g_s;
+static FxNativeMenu g_menu;
+static FxNativeUiDispatch g_disp;
+static FxNativeUiSpace g_space;
+static FxStartupService g_st;
+static FxSharedAccounts g_acc;
+static FxCapacityRegistry g_cap;
+static FxNativeApps g_apps;
+static FxNativePage g_setup_pg, *g_cur_pg = NULL;
+static FxNativeUi *g_found = NULL;
+static FxPortHal g_hal;
+static int g_ready = 1, g_text_ensure_ok = 1, g_alloc_fail = 0;
+static uint32_t g_repaint_mask = UINT32_MAX, g_presence_cnt = 2u;
+static FxResult g_text_prep_rc = FX_OK, g_space_take_rc = FX_OK, g_ui_init_rc = FX_OK;
+static FxResult g_bind_page_rc = FX_OK, g_apps_init_rc = FX_OK, g_mods_init_rc = FX_OK;
+static int g_pager_enabled = 0, g_mgr_acct_calls = 0;
+
+void pmui_lock(void *m) { (void)m; }
+void pmui_unlock(void *m) { (void)m; }
+void *pmui_find_row(uint32_t id, void *p) { (void)id;(void)p; return &g_row_o; }
+void pmui_mark_dirty(void *o, uint32_t f) { (void)o;(void)f; }
+void *pmui_row_child(void *r, uint32_t c) { (void)r;(void)c; return &g_val_o; }
+void pmui_submit(void *c, uint32_t a, uint32_t b) { (void)c;(void)a;(void)b; }
+static void *cur_page_fn(void) { return g_cur_pg; }
+static FxNativeEvent g_nav[3] = {{0x298u,0,0,0},{0x297u,0,0,0},{0x3cau,0,0,0}};
+
+const FxPortHal *fx_port_hal(void) { return &g_hal; }
+FxPortState *fx_port_state(void) { return &g_s; }
+int fx_port_menu_ui_ready(void) { return g_ready; }
+FxNativePage *fx_port_stock_page(uint32_t g, uint32_t id) { (void)g;(void)id; return &g_setup_pg; }
+FxNativeMenu *fx_port_core_menu(FxPortState *s) { (void)s; return &g_menu; }
+FxNativeUiDispatch *fx_port_core_ui_dispatch(FxPortState *s) { (void)s; return &g_disp; }
+FxNativeUiSpace *fx_port_core_ui_space(FxPortState *s) { (void)s; return &g_space; }
+FxStartupService *fx_port_core_startup(FxPortState *s) { (void)s; return &g_st; }
+FxSharedAccounts *fx_port_core_accounts(FxPortState *s) { (void)s; return &g_acc; }
+FxCapacityRegistry *fx_port_core_capacity(FxPortState *s) { (void)s; return &g_cap; }
+FxNativeApps *fx_port_core_apps_storage(FxPortState *s) { (void)s; return &g_apps; }
+uint32_t fx_port_ui_text_base(void) { return FX_PORT_TEXT_BASE + 26u; }
+uint32_t fx_port_module_text_base(void) { return FX_PORT_TEXT_BASE + 26u + FX_NATIVE_UI_TEXTS + FX_ABOUT_TEXT_COUNT; }
+void *fx_port_allocate(uint32_t b) { return g_alloc_fail ? NULL : calloc(1u, b ? b : 1u); }
+void fx_port_release(void *p) { free(p); }
+void *fx_port_map_allocate(void *c, uint32_t b) { (void)c; return calloc(1u, b ? b : 1u); }
+void fx_port_map_release(void *c, void *p) { (void)c; free(p); }
+uint32_t fx_port_noop(void *p) { (void)p; return 1u; }
+uint32_t fx_port_page_opened(void *p) { (void)p; return 1u; }
+int fx_port_text_ensure(FxPortState *s, uint32_t r) { (void)s;(void)r; return g_text_ensure_ok; }
+uint64_t fx_port_menu_navigate(uint32_t d) { (void)d; return 1u; }
+FxNativeMenuProfile fx_port_make_menu_profile(const FxPortState *s, const FxNativePage *p, const FxNativeRow *r, uint64_t b) {
+    (void)s;
+    return (FxNativeMenuProfile){.page=p,.row=r,.navigation=g_nav,.terminal=0x3cau,.back_event=0x297u,
+        .select_events={0x298u,0x29du,0x2b1u,0x2c0u},.stay=0x749u,.back=b};
+}
+
+FxNativeApps *fx_native_apps_domain(void) { return &g_apps; }
+FxResult fx_native_apps_prepare_navigation(FxNativeApps *a, const FxNativePage *p, uint32_t *d) { (void)a;(void)p;*d=0u;return FX_EMPTY; }
+FxResult fx_native_apps_init(FxNativeApps *a, const FxNativeMenuProfile *pr, const uintptr_t cb[5], void *ctx,
+                             void *(*al)(uint32_t), uint32_t (*cnt)(void *),
+                             FxResult (*ent)(void *, uint32_t, const FxNativePage *, int, FxNativeAppEntry *),
+                             FxResult (*act)(void *, uint32_t),
+                             uint32_t t0, uint32_t t1, uint32_t t2, uint32_t t3, uint32_t t4, uint32_t t5, uint32_t t6) {
+    (void)pr;(void)cb;(void)al;(void)t0;(void)t1;(void)t2;(void)t3;(void)t4;(void)t5;(void)t6;
+    if (g_apps_init_rc != FX_OK) return g_apps_init_rc;
+    a->context = ctx; a->count = cnt; a->entry = ent; a->action = act;
+    return FX_OK;
+}
+void fx_native_apps_account_retained(FxNativeApps *a) { (void)a; }
+FxNativePage *fx_native_apps_page(FxNativeApps *a, uint32_t p) { (void)a;(void)p; return &g_menu.page; }
+FxNativeUi *fx_native_ui_find_page(uint32_t id) { (void)id; return g_found; }
+FxResult fx_native_ui_retirement_target(FxNativeUi *u, uint32_t id, uint32_t *d) { (void)u;(void)id;*d=0u;return FX_EMPTY; }
+FxResult fx_native_ui_prepare_navigation(FxNativeUi *u, const FxNativePage *p, uint32_t *d) { (void)u;(void)p;*d=0u;return FX_EMPTY; }
+void fx_native_ui_refresh_owner(FxPlatformOwner *o) { (void)o; }
+FxResult fx_native_ui_recover_values(FxNativeUi *u, uint32_t id, uint32_t *ch) { (void)u;(void)id;*ch=0u;return FX_OK; }
+int fx_native_ui_row_visible(const FxNativeUi *u, uint32_t p, uint32_t r) { (void)u;(void)p;(void)r; return 1; }
+int fx_native_ui_row_submenu(const FxNativeUi *u, uint32_t r) { (void)u;(void)r; return 0; }
+uint32_t fx_native_ui_value(FxNativeUi *u, uint32_t r, int *e) { (void)u;(void)r;*e=1;return 1u; }
+FxResult fx_native_row_visibility(const FxNativeVisibilityProfile *p, FxNativePage *pg, uint32_t r, int v) { (void)p;(void)pg;(void)r;(void)v;return FX_OK; }
+FxResult fx_native_row_arrow(const FxNativeVisibilityProfile *p, FxNativePage *pg, uint32_t r, int v) { (void)p;(void)pg;(void)r;(void)v;return FX_OK; }
+FxResult fx_native_row_value_visibility(const FxNativeVisibilityProfile *p, FxNativePage *pg, uint32_t r, int v) { (void)p;(void)pg;(void)r;(void)v;return FX_OK; }
+FxResult fx_native_ui_order_page(FxNativeUi *u, FxNativePage *pg) { (void)u;(void)pg;return FX_OK; }
+FxResult fx_native_row_reflow(const FxNativeLayoutProfile *p, FxNativePage *pg) { (void)p;(void)pg;return FX_OK; }
+uint32_t fx_native_ui_repaint_rows(const FxNativeUi *u, const FxNativePage *pg, uint32_t ch) { (void)u;(void)pg;(void)ch;return g_repaint_mask; }
+FxResult fx_native_title_prepare(const FxNativeTitleProfile *t, FxNativePage *pg) { (void)t;(void)pg;return FX_OK; }
+FxResult fx_native_text_prepare(const FxNativeTextProfile *t, FxNativePage *pg, uint32_t r, uint32_t l, uint32_t v, int e, FxNativeUi *u) {
+    (void)t;(void)pg;(void)r;(void)l;(void)v;(void)e;(void)u; return g_text_prep_rc;
+}
+FxResult fx_native_menu_restore(const FxNativePage *p) { (void)p;return FX_OK; }
+FxResult fx_native_backdrop_restore(const FxNativePage *p) { (void)p;return FX_OK; }
+FxResult fx_native_menu_draw(const FxNativeMenuDrawProfile *p, const FxNativePage *pg) { (void)p;(void)pg;return FX_OK; }
+FxResult fx_native_ui_presented(FxNativeUi *u, uint32_t r) { (void)u;(void)r;return FX_OK; }
+uint32_t fx_resident_phase(const FxResident *r) { (void)r;return FX_RESIDENT_RUNNING; }
+const char *fx_resident_identity(const FxResident *r) { (void)r;return "res"; }
+uint32_t fx_port_worker_phase(const FxPortModuleWorker *w) { (void)w;return FX_PORT_WORKER_ACTIVE; }
+const char *fx_port_worker_identity(const FxPortModuleWorker *w) { (void)w;return "wrk.ident"; }
+FxResult fx_port_worker_action(FxPortModuleWorker *w, uint32_t a) { (void)w;(void)a;return FX_OK; }
+void fx_module_manager_ready(FxModuleManager *m) { (void)m; }
+FxResult fx_module_manager_account(FxModuleManager *m, FxAllocationObserver a, FxAllocationObserver b) {
+    (void)m;(void)a;(void)b; ++g_mgr_acct_calls; return FX_OK;
+}
+FxResult fx_native_ui_space_init(FxNativeUiSpace *sp, FxNativeUiDispatch *d, FxIndexMemory m, void *c,
+                                 FxResult (*t)(void *, uint32_t), uint32_t a, uint32_t b, uint32_t e, uint32_t f, uint32_t g) {
+    (void)sp;(void)d;(void)m;(void)a;(void)b;(void)e;(void)f;(void)g;
+    return t(c, 10u);
+}
+FxResult fx_native_ui_space_take(FxNativeUiSpace *sp, uint32_t n, uint32_t *phys) { (void)sp;(void)n;*phys=0x7200u;return g_space_take_rc; }
+void fx_native_ui_space_rollback(FxNativeUiSpace *sp, uint32_t p, uint32_t n) { (void)sp;(void)p;(void)n; }
+FxResult fx_native_ui_pager_enable(FxNativeUi *u, FxNativeUiSpace *sp) { (void)u;(void)sp;++g_pager_enabled;return FX_OK; }
+int fx_native_ui_pager_text(FxNativeUiSpace *sp, uint32_t id, const uint16_t **t, uint32_t *b) { (void)sp;(void)id;(void)t;(void)b;return 0; }
+FxResult fx_ui_presence(FxPlatformOwner *o, uint32_t *c, int *v) { (void)o;*c=g_presence_cnt;*v=1;return FX_OK; }
+FxResult fx_native_ui_init(FxNativeUi *u, FxPlatformOwner *o, const FxNativeMenuProfile *p, void *(*a)(uint32_t),
+                           uint32_t pb, uint32_t tb, uint32_t rb, const uintptr_t at[FX_UI_CONTROLS],
+                           const uintptr_t ot[FX_UI_OPTIONS], const uintptr_t cb[5]) {
+    (void)p;(void)a;(void)rb;(void)at;(void)ot;(void)cb;
+    if (g_ui_init_rc != FX_OK) return g_ui_init_rc;
+    u->owner = o; u->page_base = pb; u->text_base = tb;
+    return FX_OK;
+}
+void fx_native_ui_identity(FxNativeUi *u, const char *id) { (void)u;(void)id; }
+FxNativePage *fx_native_ui_page(FxNativeUi *u, uint32_t p) { (void)u;(void)p;return &g_menu.page; }
+int fx_native_ui_root_visible(FxNativeUi *u) { (void)u;return 1; }
+int fx_native_ui_text(FxNativeUi *u, uint32_t id, const uint16_t **t, uint32_t *b) { (void)u;(void)id;*t=u"";*b=0u;return 1; }
+uint32_t fx_native_ui_page_close(void *p) { (void)p;return 1u; }
+void fx_native_ui_capture_task(void) {}
+const uintptr_t *fx_native_ui_actions_table(void) { static const uintptr_t t[FX_UI_CONTROLS]={0};return t; }
+const uintptr_t *fx_native_ui_options_table(void) { static const uintptr_t t[FX_UI_OPTIONS]={0};return t; }
+FxResult fx_ui_dispatch_register(FxNativeUiDispatch *d, FxPlatformOwner *o) { (void)d;(void)o;return FX_OK; }
+FxResult fx_ui_dispatch_bind_page(FxNativeUiDispatch *d, FxNativeUi *u) { (void)d;(void)u;return g_bind_page_rc; }
+const FxPlatform *fx_platform_target(void) { static FxPlatform p={0};return &p; }
+FxResult fx_native_modules_init(FxNativeModules *m, const FxPlatform *p, const FxNativeMenuProfile *pr,
+                                void *(*a)(uint32_t), uint32_t tb, uint32_t rb, const uintptr_t cb[5], int act) {
+    (void)m;(void)p;(void)pr;(void)a;(void)tb;(void)rb;(void)cb;(void)act; return g_mods_init_rc;
+}
+FxResult fx_native_modules_open(FxNativeModules *m) { (void)m;return FX_OK; }
+int fx_service_name(const char *s, uint32_t max, int allow) { (void)s;(void)max;(void)allow;return 1; }
+FxBindingLease *fx_binding_store_lease_at(const FxBindingStore *s, uint32_t i) { (void)s;(void)i;return NULL; }
+const FxNamedBinding *fx_platform_binding(const FxPlatformOwner *o, uint32_t i) { (void)o;(void)i;return NULL; }
+
+int main(void) {
+    g_hal.ui.current_page = cur_page_fn;
+    FxPlatformOwner owner = {.phase = FX_OWNER_RUNNING};
+    FxNativeUi fake_ui = {.owner = &owner, .revision = 1u};
+    FxNativeRow rows[2] = {{{1u,0,0,0,0,0,0x8001u,0,0,0,0}}, {{2u,0,0,0,0,0,0x8002u,0,0,0,0}}};
+    FxNativeDescriptor desc = {.rows = (uintptr_t)rows, .count = 2u};
+    FxNativePage page = {.identity = (0x7200u << 16) | 2u, .descriptor = (uintptr_t)&desc};
+    g_cur_pg = &page; g_found = &fake_ui;
+
+    /* 1. flush_repaint_rows: bitmask skips row 0 (lines 50-51), row 1 fails fx_native_text_prepare (lines 55-56) */
+    g_repaint_mask = 2u;
+    g_text_prep_rc = FX_BUDGET;
+    assert(fx_native_ui_flush_owner(&owner) == FX_BUSY);
+    g_text_prep_rc = FX_OK;
+    g_repaint_mask = UINT32_MAX;
+
+    /* 2. fx_port_apps_page: fx_native_apps_init failure (line 292), then success */
+    g_apps_init_rc = FX_BUDGET;
+    assert(fx_port_apps_page(&g_s, 0u) == NULL);
+    g_apps_init_rc = FX_OK;
+    assert(fx_port_apps_page(&g_s, 0u) != NULL);
+
+    /* 3. instance_ui failure & rollback branches + worker identity fallback + >16 controls pager enable */
+    FxPlatformOwner *owners[1] = {&owner};
+    FxResident *residents[1] = {NULL}; /* NULL resident -> fx_port_worker_identity fallback (line 232) */
+    FxPortModuleWorker *workers[1] = {(FxPortModuleWorker *)(uintptr_t)0x3000};
+    g_s.owners = owners; g_s.residents = residents; g_s.workers = workers;
+    g_s.capacity = 2u;
+    atomic_store(&g_s.modules, 1u);
+    atomic_store(&g_s.phase, 2u);
+    g_presence_cnt = FX_UI_CONTROLS + 4u; /* >16 controls -> primary_pages=2 & ui_pager_if_needed (lines 159-160, 220) */
+
+    FxNativeAppEntry ent = {0};
+    /* 3a. text_ensure failure after ui_space_ready -> line 189 (Wait: ui_space_ready calls text_ensure(10), so pass on 1st call, fail on 2nd? Simpler: slot >= ui_capacity hits line 189!) */
+    g_s.ui = fx_port_allocate(2u * sizeof(*g_s.ui));
+    g_s.ui_capacity = 1u; g_s.ui_count = 1u;
+    assert(g_apps.entry(&g_s, 0u, &g_setup_pg, 0, &ent) == FX_BUDGET);
+    g_s.ui_count = 0u;
+
+    /* 3b. fx_native_ui_space_take failure -> lines 207-209 */
+    g_space_take_rc = FX_BUDGET;
+    assert(g_apps.entry(&g_s, 0u, &g_setup_pg, 0, &ent) == FX_BUDGET);
+    g_space_take_rc = FX_OK;
+
+    /* 3c. fx_native_ui_init failure -> lines 215-218 */
+    g_ui_init_rc = FX_ARGUMENT;
+    assert(g_apps.entry(&g_s, 0u, &g_setup_pg, 0, &ent) == FX_BUDGET);
+    g_ui_init_rc = FX_OK;
+
+    /* 3d. fx_ui_dispatch_bind_page failure -> lines 226-229 */
+    g_bind_page_rc = FX_INTEGRITY;
+    assert(g_apps.entry(&g_s, 0u, &g_setup_pg, 0, &ent) == FX_BUDGET);
+    g_bind_page_rc = FX_OK;
+
+    /* 3e. Full success withNULL resident + >16 controls -> hits lines 159-160, 220, 232 */
+    assert(g_apps.entry(&g_s, 0u, &g_setup_pg, 1, &ent) == FX_OK);
+    assert(g_pager_enabled >= 1);
+
+    /* 4. fx_port_manage_modules: init fail (lines 338-339), acc->ready=1 (line 346), bind_page fail (line 354) */
+    g_mods_init_rc = FX_BUDGET;
+    assert(fx_port_manage_modules(NULL) == 0u);
+    g_mods_init_rc = FX_OK;
+    atomic_store(&g_acc.ready, 1u);
+    g_bind_page_rc = FX_STATE;
+    assert(fx_port_manage_modules(NULL) == 0u && g_mgr_acct_calls == 1);
+    g_bind_page_rc = FX_OK;
+    assert(fx_port_manage_modules(NULL) == 1u);
+
+    for (uint32_t i = 0u; i < g_s.ui_count; ++i) free(g_s.ui[i]);
+    free(g_s.ui);
+    free(atomic_load(&g_s.management));
+    puts("COV_PORT_COMMON_04_UI_PASS");
+    return 0;
+}
+'''
+        srcs = [
+            COMMON / 'port_module_ui.c',
+            ROOT / 'src/accounting.c',
+            ROOT / 'src/capacity.c',
+            ROOT / 'src/memory.c',
+        ]
+        with tempfile.TemporaryDirectory(prefix='fx_cov04_', dir=TMP_ROOT) as td_str:
+            td = Path(td_str)
+            (td / 'platform_port_profile.h').write_text(profile_hdr, encoding='utf-8', newline='\n')
+            out = _build_and_run(td, 'cov_port_common_04_ui', srcs, harness, extra_inc=[td, COMMON])
+            self.assertIn('COV_PORT_COMMON_04_UI_PASS', out)
 
 
 if __name__ == '__main__':

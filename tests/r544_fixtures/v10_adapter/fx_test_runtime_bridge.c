@@ -55,3 +55,16 @@ void fx_test_runtime_bridge_bind(const FxTestRuntimeBridge *cfg) {
 const FxTestRuntimeBridge *fx_test_runtime_bridge_current(void) {
     return &g_fx_test_bridge;
 }
+
+#include "fenestra_native_scene.h"
+static FxSceneLayerRegistry g_fx_test_bridge_scene_layers;
+__attribute__((weak)) FxSceneLayerRegistry *fx_core_scene_layers(void) {
+    return g_fx_test_bridge.scene_layers_storage
+        ? (FxSceneLayerRegistry *)g_fx_test_bridge.scene_layers_storage
+        : &g_fx_test_bridge_scene_layers;
+}
+
+__attribute__((weak)) int fx_core_has_patch_ddr(void) { return 0; }
+__attribute__((weak)) FxResult fx_core_patch_ddr(uintptr_t a, uint32_t e, uint32_t n) {
+    (void)a; (void)e; (void)n; return FX_CAPABILITY;
+}

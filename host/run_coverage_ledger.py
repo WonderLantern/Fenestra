@@ -9,7 +9,7 @@ entire Fenestra v3 codebase:
      instrumented line and branch from `gcov -j -b` so unreferenced functions or
      unlinked files can never shrink the denominator.
   2. Unified Parallel `-O2` Execution Harvest (`gcov -j -b` lines + branches):
-     - Runs all 56 active R544 independent C regression fixtures in `/dev/shm`.
+     - Runs all active R544 independent C regression fixtures in `/dev/shm`.
      - Runs all C-compiling `tests/test_*.py` suites in parallel workers, capturing
        both POSIX/WSL `gcc` test binaries and host `clang`/`gcc` x86_64 C test
        binaries under strict `gcc -O2 --coverage -fprofile-update=atomic`.
@@ -165,55 +165,81 @@ def _run_worker_module(repo_root: Path, module_name: str, out_json: Path, tmp_di
     arm_elfs: list[Path] = []
     build_seq = 0
     posix_cov_bins: list[str] = []
+    posix_exe_recipes: dict[str, tuple[str, str]] = {}
     host_exe_recipes: dict[str, tuple[list[Path], list[Path], list[str]]] = {}
 
     orig_run_cmd = nr.run_cmd
     orig_subproc_run = subprocess.run
 
-    def _strip_for_o2_cov(args: list[str], bdir: str) -> list[str] | None:
-        """Mirror a test's own gcc link command at pure strict -O2 + --coverage:
-        - Strips -fsanitize=address/undefined (which otherwise inject ~1000 unreachable UBSan trap lines
-          into .gcno and inflate both line and branch denominators!)
-        - Preserves -fsanitize-coverage=trace-pc and -DFX_FAULT_ENABLE_TRACE_PC=1 so fuzz edge assertions hold
-        - Downgrades -Werror (coverage pass is a measurement pass, not the warning gate)
+    def _is_mutant_build(args_list: list[str]) -> bool:
+        return any(
+            re.search(r'(?:^|[/\\_-])(?:mut(?:ant)?|bad|bug|broken|vuln|neg)(?:[_.-]|$)', str(x), re.I)
+            for x in args_list
+        )
+
+    def _strip_for_o2_cov(args: list[str], bdir: str, cov_elf: str) -> tuple[str, list[str]] | None:
+        """Build a sidecar gcc -O2 --coverage command from a test's own gcc link command:
+        - Never mutates the test's own binary in-place (preserving its ASan/UBSan/-Werror checks).
+        - Skips mutant/negative-control builds so mutated sources never enter the coverage ledger.
+        - Strips -fsanitize=address/undefined (which otherwise inject unreachable UBSan trap lines
+          into .gcno and inflate both line and branch denominators).
+        - Preserves -fsanitize-coverage=trace-pc and -DFX_FAULT_ENABLE_TRACE_PC=1.
         - Forces .gcno/.gcda into bdir via -dumpdir so test temp-dir cleanup never deletes coverage data."""
         if not args or args[0] not in ('gcc', 'cc'):
             return None
-        if any(f in args for f in ('-fsyntax-only', '-E', '-S', '-c', '-fsanitize=thread')):
+        if any(f in args for f in ('-fsyntax-only', '-E', '-S', '-c', '-shared', '-fsanitize=thread')):
             return None
         if any(a.startswith('--target=aarch64') for a in args):
             return None
-        if '-o' not in args:
+        if '-o' not in args or _is_mutant_build(args):
             return None
-        new_args = [
-            a for a in args[1:]
-            if a not in ('-O0', '-O1', '-O2', '-O3', '-Os', '-Og', '-fno-sanitize-recover=all')
-            and not a.startswith('-fsanitize=')
+        oidx = args.index('-o')
+        if oidx + 1 >= len(args):
+            return None
+        orig_exe = str(args[oidx + 1])
+        new_args: list[str] = []
+        i = 1
+        while i < len(args):
+            a = str(args[i])
+            if a == '-o' and i + 1 < len(args):
+                new_args.extend(['-o', cov_elf])
+                i += 2
+                continue
+            if a not in ('-O0', '-O1', '-O2', '-O3', '-Os', '-Og', '-fno-sanitize-recover=all') and not a.startswith('-fsanitize='):
+                new_args.append(a)
+            i += 1
+        return orig_exe, [
+            'gcc', '-O2', '--coverage', '-fprofile-update=atomic', '-Wno-error',
+            '-dumpdir', bdir.rstrip('/') + '/', *new_args,
         ]
-        return ['gcc', '-O2', '--coverage', '-fprofile-update=atomic', '-Wno-error',
-                '-dumpdir', bdir.rstrip('/') + '/', *new_args]
 
     def wrapped_run_cmd(args: list[str], **kwargs):
         nonlocal build_seq
+        res = orig_run_cmd(args, **kwargs)
+        if res.returncode != 0 or not args:
+            return res
+        s_args = [str(x) for x in args]
         bdir = f'{posix_base}/b{build_seq + 1:04d}'
-        cov_cmd = _strip_for_o2_cov(list(args), bdir)
-        if cov_cmd is not None:
+        cov_elf = f'{bdir}/posix_mirror.elf'
+        built = _strip_for_o2_cov(s_args, bdir, cov_elf)
+        if built is not None:
+            orig_exe, cov_cmd = built
             build_seq += 1
             orig_run_cmd(['mkdir', '-p', bdir], capture_output=True, timeout=30)
-            # Run gcc inside bdir so .gcno/.gcda files land cleanly in bdir without colliding!
-            rel_cmd = [
-                'python3', '-B', '-c',
-                'import os,sys; os.chdir(sys.argv[1]); os.execvp(sys.argv[2], sys.argv[2:])',
-                bdir, *cov_cmd,
-            ]
-            # Ensure staged paths are synced first
             nr._sync_staged_args(nr._rewrite_tool_args(cov_cmd))
-            res = orig_run_cmd(rel_cmd, **kwargs)
-            if res.returncode == 0:
-                posix_cov_bins.append(bdir)
-                return res
-            # Fallback to original command if sanitizer-specific symbols were required
-        return orig_run_cmd(args, **kwargs)
+            comp = orig_run_cmd(cov_cmd, capture_output=True, text=True, timeout=180)
+            if comp.returncode == 0:
+                posix_exe_recipes[orig_exe] = (bdir, cov_elf)
+            return res
+        # Check if this command executed a tracked POSIX test binary (with or without env/asan prefix)
+        for idx, tok in enumerate(s_args):
+            if tok in posix_exe_recipes:
+                m_bdir, m_elf = posix_exe_recipes[tok]
+                r2 = orig_run_cmd([m_elf, *s_args[idx + 1:]], capture_output=True, text=True, timeout=180)
+                if r2.returncode == 0 and m_bdir not in posix_cov_bins:
+                    posix_cov_bins.append(m_bdir)
+                break
+        return res
 
     def wrapped_subproc_run(cmd, *pargs, **kwargs):
         nonlocal build_seq
@@ -256,6 +282,7 @@ def _run_worker_module(repo_root: Path, module_name: str, out_json: Path, tmp_di
             s_cmd = [str(x) for x in cmd]
             if (
                 '-o' in s_cmd
+                and not _is_mutant_build(s_cmd)
                 and not any(x in s_cmd for x in ('-fsyntax-only', '-E', '-S', '-c', '-shared', 'c++'))
                 and not any(x.startswith('--target=') for x in s_cmd)
                 and not any(x.endswith(('.cpp', '.cc', '.cxx', '.dll', '.so')) for x in s_cmd)
@@ -569,24 +596,36 @@ gen_inc.mkdir(parents=True, exist_ok=True)
 compile_status = {}
 gcov_blobs = []
 try:
-    for idx, (rel, cpath) in enumerate(cfg['files']):
-        odir = stage / f'u{idx:04d}'
-        odir.mkdir()
-        cmd = ['gcc', '-std=c11', '-O2', '--coverage', '-I', cfg['inc_core'], '-I', cfg['inc_src']]
-        if rel.startswith('src/platform/common/'):
-            cmd.extend(['-I', str(gen_inc), '-I', cfg['inc_pcom'], '-I', cfg['inc_zr']])
-        cmd.extend(['-c', cpath, '-o', str(odir / 'unit.o')])
-        r = subprocess.run(cmd, cwd=str(odir), capture_output=True, text=True)
-        if r.returncode != 0:
-            compile_status[rel] = 'compile_skipped: ' + (r.stderr.strip().splitlines()[:1] or ['err'])[0][:160]
-            continue
-        compile_status[rel] = 'ok'
-        for g in sorted(odir.glob('*.gcno')):
-            subprocess.run(['gcov', '-j', '-b', '-o', str(odir), str(g)],
-                           cwd=str(odir), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for gz in sorted(odir.glob('*.gcov.json.gz')):
-            with gzip.open(gz, 'rt', encoding='utf-8', errors='replace') as fh:
-                gcov_blobs.append(json.load(fh))
+    seq = 0
+    for rel, cpath in cfg['files']:
+        modes = [[]]
+        if rel in ('src/core_port.c', 'src/core_runtime.c'):
+            modes.append(['-DFX_UNIVERSAL_CORE=1'])
+        elif rel == 'src/platform.c':
+            modes.append(['-DFX_FREESTANDING=1', '-DFX_UNIVERSAL_CORE=1'])
+        elif rel == 'src/exec.c':
+            modes.append(['-DFX_EXEC_UNIT_TEST=1'])
+        for mflags in modes:
+            odir = stage / f'u{seq:04d}'
+            seq += 1
+            odir.mkdir()
+            cmd = ['gcc', '-std=c11', '-O2', '--coverage', *mflags, '-I', cfg['inc_core'], '-I', cfg['inc_src']]
+            if rel.startswith('src/platform/common/'):
+                cmd.extend(['-I', str(gen_inc), '-I', cfg['inc_pcom'], '-I', cfg['inc_zr']])
+            cmd.extend(['-c', cpath, '-o', str(odir / 'unit.o')])
+            r = subprocess.run(cmd, cwd=str(odir), capture_output=True, text=True)
+            if r.returncode != 0:
+                if not mflags:
+                    compile_status[rel] = 'compile_skipped: ' + (r.stderr.strip().splitlines()[:1] or ['err'])[0][:160]
+                continue
+            if not mflags:
+                compile_status[rel] = 'ok'
+            for g in sorted(odir.glob('*.gcno')):
+                subprocess.run(['gcov', '-j', '-b', '-o', str(odir), str(g)],
+                               cwd=str(odir), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for gz in sorted(odir.glob('*.gcov.json.gz')):
+                with gzip.open(gz, 'rt', encoding='utf-8', errors='replace') as fh:
+                    gcov_blobs.append(json.load(fh))
 finally:
     shutil.rmtree(stage, ignore_errors=True)
 sys.stdout.write(json.dumps({'status': compile_status, 'blobs': gcov_blobs}))
@@ -686,6 +725,11 @@ def _summarize_group(
 
 def _render_markdown(ledger: dict) -> str:
     s = ledger['summary']
+    r544_desc = (
+        f"R544 `{ledger['r544_batch']['active_rounds']}`-fixture batch"
+        if ledger.get('r544_batch')
+        else 'R544 batch skipped (`--skip-r544-batch`)'
+    )
     lines = [
         f"# Fenestra Whole-v3 Strict Coverage Ledger (`{ledger['git_head'][:12]}`)",
         '',
@@ -694,7 +738,7 @@ def _render_markdown(ledger: dict) -> str:
         f"- **`physical_qualified`**: **`{str(ledger['physical_qualified']).lower()}`** (strict offline host `-O2` + Tier-2 AArch64 Unicorn `-O1 -g` DWARF only; physical camera qualification tracked separately).",
         f"- **Git HEAD**: `{ledger['git_head']}`",
         f"- **Generated UTC**: `{ledger['generated_utc']}`",
-        f"- **Denominator Policy**: 100% whole-file `gcc -std=c11 -O2 --coverage -c` (`gcov -j -b`, **no `--gc-sections` shrinking**) + full test execution harvest across R544 56-fixture batch and `{ledger['modules_executed']}` repo C/Unicorn test suites.",
+        f"- **Denominator Policy**: 100% whole-file `gcc -std=c11 -O2 --coverage -c` (`gcov -j -b`, **no `--gc-sections` shrinking**) + full test execution harvest across {r544_desc} and `{ledger['modules_executed']}` repo C/Unicorn test suites.",
         '- **Tier Separation**: Tier-2 AArch64 Unicorn `-O1 -g` DWARF line counts are reported in their own column and **never** merged into Tier-1 strict `-O2` line/branch percentages.',
         '',
         '## 2. Whole-Codebase Summary by Domain',
@@ -777,7 +821,10 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     repo_root = args.repo.resolve()
-    tmp_root = (args.tmp_dir or Path(os.environ.get('FENESTRA_TMP_DIR') or tempfile.gettempdir())).resolve()
+    tmp_root = (
+        args.tmp_dir
+        or Path(os.environ.get('FENESTRA_TMP_DIR') or os.environ.get('FENESTRA_TMPDIR') or tempfile.gettempdir())
+    ).resolve()
     tmp_root.mkdir(parents=True, exist_ok=True)
 
     if args.worker_module:
@@ -803,7 +850,7 @@ def main(argv: list[str] | None = None) -> int:
     with tempfile.TemporaryDirectory(prefix='fx_cov_ledger_', dir=tmp_root) as run_td_str:
         run_td = Path(run_td_str)
 
-        # 2. Harvest 56 active R544 independent C regression fixtures (-O2 lines + branches)
+        # 2. Harvest active R544 independent C regression fixtures (-O2 lines + branches)
         r544_summary = None
         if not args.skip_r544_batch and (repo_root / 'tests' / 'r544_fixtures' / 'manifest.json').is_file():
             sys.path.insert(0, str(repo_root / 'tests'))
@@ -837,6 +884,7 @@ def main(argv: list[str] | None = None) -> int:
             env['PYTHONDONTWRITEBYTECODE'] = '1'
             env['FENESTRA_TEST_ROOT'] = str(repo_root)
             env['FENESTRA_TMP_DIR'] = str(m_tmp)
+            env['FENESTRA_TMPDIR'] = str(m_tmp)
             env['TEMP'] = str(m_tmp)
             env['TMP'] = str(m_tmp)
             try:
