@@ -4,6 +4,7 @@
 
 struct FxCoreRuntime {
     const FxPortServicesV3 *services;
+    uint32_t heap_owned;
     FxCorePatchDdrFn patch_ddr_override;
     void *patch_context_override;
     FxNativeMenu menu_core, menu_wonder;

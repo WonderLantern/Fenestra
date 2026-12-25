@@ -301,13 +301,14 @@ static int build_core_and_setup(FxPortState *s, const FxPortHal *hal, FxNativePa
     return 1;
 }
 
-static void rollback_menu_attach(FxPortState *s) {
+static void rollback_menu_attach(FxPortState *s, int created_unanchored) {
     /* R77-79: zero unpublished core/wonder menus so fx_native_menu_build does not
      * return FX_BUSY on subsequent retry after a transient alloc or CAS failure. */
     memset(fx_port_core_menu(s), 0, sizeof(FxNativeMenu));
     memset(fx_port_core_wonder(s), 0, sizeof(FxNativeMenu));
     memset(&s->setup, 0, sizeof(s->setup));
     atomic_store_explicit(&s->menu_claiming, 0u, memory_order_release);
+    fx_port_release_unanchored_state(s, created_unanchored);
 }
 
 void fx_port_try_install_menu(void) {
@@ -329,29 +330,22 @@ void fx_port_try_install_menu(void) {
     for (uint32_t i = 0u; i < FX_PORT_LANGUAGES; ++i)
         if (!attributes[i]) return;
     const FxPortHal *hal = fx_port_hal();
+    int created = (s == 0);
     if (!s) s = fx_port_ensure_early_state();
     if (!s) return;
-    if (hal->features && hal->features->check_attach_prereqs && !hal->features->check_attach_prereqs(s))
-        return;
+    if (hal->features && hal->features->check_attach_prereqs && !hal->features->check_attach_prereqs(s)) { fx_port_release_unanchored_state(s, created); return; }
     uint32_t claim = 0u;
-    if (!atomic_compare_exchange_strong_explicit(&s->menu_claiming, &claim, 1u,
-            memory_order_acq_rel, memory_order_acquire))
-        return;
-    if (!build_core_and_setup(s, hal, p, d, rows)) { rollback_menu_attach(s); return; }
+    if (!atomic_compare_exchange_strong_explicit(&s->menu_claiming, &claim, 1u, memory_order_acq_rel, memory_order_acquire)) { fx_port_release_unanchored_state(s, created); return; }
+    if (!build_core_and_setup(s, hal, p, d, rows)) { rollback_menu_attach(s, created); return; }
     uint32_t tlock = 0u;
-    if (!atomic_compare_exchange_strong_explicit(&s->text_lock, &tlock, 1u,
-            memory_order_acquire, memory_order_relaxed)) {
-        rollback_menu_attach(s);
-        return;
-    }
+    if (!atomic_compare_exchange_strong_explicit(&s->text_lock, &tlock, 1u, memory_order_acquire, memory_order_relaxed)) { rollback_menu_attach(s, created); return; }
     FxNativeTextBank *bank = 0;
     if (fx_native_text_bank_create((FxIndexMemory){0, fx_port_map_allocate, fx_port_map_release},
             font, attributes, FX_PORT_TEXT_BASE, FX_PORT_LANGUAGES, FX_PORT_TEXT_BASE + fx_port_text_count(),
             font[FX_PORT_SETUP_TEMPLATE_TEXT_ID], ((const uint8_t *)attributes[1])[FX_PORT_SETUP_FIRST_TEXT_ID],
             &bank) != FX_OK) {
         atomic_store_explicit(&s->text_lock, 0u, memory_order_release);
-        rollback_menu_attach(s);
-        return;
+        rollback_menu_attach(s, created); return;
     }
     uintptr_t prev_font_root = *(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT;
     uintptr_t prev_attr_root = *(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT;
@@ -368,8 +362,7 @@ void fx_port_try_install_menu(void) {
         *(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT = prev_attr_root;
         __asm__ volatile("dmb ish" ::: "memory");
         atomic_store_explicit(&s->text_lock, 0u, memory_order_release);
-        rollback_menu_attach(s);
-        return;
+        rollback_menu_attach(s, created); return;
     }
     atomic_store_explicit(&s->menu_attached, 1u, memory_order_release);
     __asm__ volatile("dmb ish" ::: "memory");

@@ -66,6 +66,7 @@ enum {
 
 /* Lifecycle & service binding. */
 FxResult fx_core_runtime_init(const FxPortServicesV3 *services);
+FxCoreRuntime *fx_core_runtime_acquire(const FxPortServicesV3 *services, int *owned_out);
 FxCoreRuntime *fx_core_runtime_ensure(const FxPortServicesV3 *services);
 void fx_core_runtime_release(FxCoreRuntime *runtime);
 void fx_core_runtime_bind(FxCoreRuntime *runtime, const FxPortServicesV3 *services);

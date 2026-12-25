@@ -84,6 +84,7 @@ void *fx_port_map_allocate(void *context, uint32_t bytes);
 void fx_port_map_release(void *context, void *memory);
 uint32_t fx_port_noop(void *p);
 FxPortState *fx_port_ensure_early_state(void);
+void fx_port_release_unanchored_state(FxPortState *s, int created_unanchored);
 
 /* --- Core<->Port v3 immutable services bundle (port_state.c) --- */
 extern const FxPortServicesV3 fx_port_services;

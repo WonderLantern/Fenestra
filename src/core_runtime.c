@@ -34,58 +34,93 @@ static FxCoreRuntime *alloc_runtime(const FxPortServicesV3 *services) {
     if (!rt) return 0;
     memset(rt, 0, sizeof(*rt));
     rt->services = services;
+    rt->heap_owned = 1u;
     return rt;
+}
+
+static void teardown_runtime_bus(FxCoreRuntime *rt, const FxPortServicesV3 *svc) {
+    FxModuleBus *b = atomic_exchange_explicit(&rt->bus, 0, memory_order_acq_rel);
+    if (!b) return;
+    for (uint32_t i = 0u; i < b->endpoints.issued; ++i) {
+        FxModuleEndpoint *e = fx_slot_pool_at(&b->endpoints, i);
+        if (e && e->owner) (void)fx_module_bus_stop(b, e->owner);
+    }
+    (void)fx_module_bus_destroy(b);
+    if (svc && svc->callbacks.release) svc->callbacks.release(b);
+}
+
+static void release_runtime_storage(FxCoreRuntime *rt) {
+    if (!rt) return;
+    const FxPortServicesV3 *svc = rt->services;
+    teardown_runtime_bus(rt, svc);
+    if (rt->heap_owned && svc && svc->callbacks.release)
+        svc->callbacks.release(rt);
+}
+
+FxCoreRuntime *fx_core_runtime_acquire(const FxPortServicesV3 *services, int *owned_out) {
+    if (owned_out) *owned_out = 0;
+#if defined(FX_UNIVERSAL_CORE) || !defined(FX_FREESTANDING)
+    FxCoreRuntime *existing = atomic_load_explicit(&fx_active_runtime, memory_order_acquire);
+    if (existing) {
+        if (!atomic_load_explicit(&fx_active_services, memory_order_acquire) && services_valid(services))
+            atomic_store_explicit(&fx_active_services, services, memory_order_release);
+        return existing;
+    }
+    if (!services_valid(services)) return 0;
+    FxCoreRuntime *rt = alloc_runtime(services);
+    if (!rt) return 0;
+    FxCoreRuntime *expected = 0;
+    if (!atomic_compare_exchange_strong_explicit(&fx_active_runtime, &expected, rt,
+            memory_order_acq_rel, memory_order_acquire)) {
+        services->callbacks.release(rt);
+        return expected;
+    }
+    atomic_store_explicit(&fx_active_services, services, memory_order_release);
+    if (owned_out) *owned_out = 1;
+    return rt;
+#else
+    FxCoreRuntime *rt = fx_port_runtime_anchor();
+    if (rt) return rt;
+    if (!services_valid(services)) return 0;
+    rt = alloc_runtime(services);
+    if (rt && owned_out) *owned_out = 1;
+    return rt;
+#endif
 }
 
 FxResult fx_core_runtime_init(const FxPortServicesV3 *services) {
     if (!services_valid(services)) return FX_ARGUMENT;
 #if defined(FX_UNIVERSAL_CORE) || !defined(FX_FREESTANDING)
-    FxCoreRuntime *existing = atomic_load_explicit(&fx_active_runtime, memory_order_acquire);
-    if (existing) {
-        if (!atomic_load_explicit(&fx_active_services, memory_order_acquire))
-            atomic_store_explicit(&fx_active_services, services, memory_order_release);
-        return FX_OK;
-    }
-    FxCoreRuntime *rt = alloc_runtime(services);
-    if (!rt) return FX_BUDGET;
-    FxCoreRuntime *expected = 0;
-    if (!atomic_compare_exchange_strong_explicit(&fx_active_runtime, &expected, rt,
-            memory_order_acq_rel, memory_order_acquire)) {
-        services->callbacks.release(rt);
-        return FX_OK;
-    }
-    atomic_store_explicit(&fx_active_services, services, memory_order_release);
-    return FX_OK;
+    return fx_core_runtime_acquire(services, 0) ? FX_OK : FX_BUDGET;
 #else
     return FX_OK;
 #endif
 }
 
 FxCoreRuntime *fx_core_runtime_ensure(const FxPortServicesV3 *services) {
-#if defined(FX_UNIVERSAL_CORE) || !defined(FX_FREESTANDING)
-    FxCoreRuntime *rt = atomic_load_explicit(&fx_active_runtime, memory_order_acquire);
-    if (rt) return rt;
-    if (fx_core_runtime_init(services) != FX_OK) return 0;
-    return atomic_load_explicit(&fx_active_runtime, memory_order_acquire);
-#else
-    FxCoreRuntime *rt = fx_port_runtime_anchor();
-    if (rt) return rt;
-    if (!services_valid(services)) return 0;
-    return alloc_runtime(services);
-#endif
+    return fx_core_runtime_acquire(services, 0);
 }
 
 void fx_core_runtime_release(FxCoreRuntime *runtime) {
+    if (!runtime) return;
 #if defined(FX_UNIVERSAL_CORE) || !defined(FX_FREESTANDING)
-    (void)runtime;
-#else
-    if (runtime && runtime->services && runtime->services->callbacks.release)
-        runtime->services->callbacks.release(runtime);
+    FxCoreRuntime *expected = runtime;
+    if (atomic_compare_exchange_strong_explicit(&fx_active_runtime, &expected, 0,
+            memory_order_acq_rel, memory_order_acquire)) {
+        atomic_store_explicit(&fx_active_services, 0, memory_order_release);
+    }
 #endif
+    release_runtime_storage(runtime);
 }
 
 void fx_core_runtime_bind(FxCoreRuntime *runtime, const FxPortServicesV3 *services) {
 #if defined(FX_UNIVERSAL_CORE) || !defined(FX_FREESTANDING)
+    if (!runtime && !services) {
+        atomic_store_explicit(&fx_active_services, 0, memory_order_release);
+        FxCoreRuntime *old = atomic_exchange_explicit(&fx_active_runtime, 0, memory_order_acq_rel);
+        if (old) release_runtime_storage(old);
+        return;
+    }
     if (runtime && services) runtime->services = services;
     atomic_store_explicit(&fx_active_services, services, memory_order_release);
     atomic_store_explicit(&fx_active_runtime, runtime, memory_order_release);
@@ -238,6 +273,7 @@ FxModuleBus *fx_core_module_bus(void) {
     if (!atomic_compare_exchange_strong_explicit(&rt->bus, &zero, b,
             memory_order_release, memory_order_acquire)) {
         FxAllocationObserver obs = b->metadata;
+        (void)fx_module_bus_destroy(b);
         svc->callbacks.release(b);
         fx_allocation_observe(obs, (uint32_t)sizeof(*b), FX_ALLOC_FREE_PENDING);
         return zero;
