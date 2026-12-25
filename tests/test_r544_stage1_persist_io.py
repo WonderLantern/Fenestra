@@ -1025,6 +1025,413 @@ int main(void) {
         out = _run_host_c(self, ['src/card_safe_format.c', 'src/memory.c'], code)
         self.assertIn('WAVE3B_SAFE_FORMAT_OK', out)
 
+    def test_step3_torn_clear_reset_short_write_and_shutdown_cancel_races(self) -> None:
+        """Step-3: NVM torn-clear ordering & active_slot sync, startup torn-reset ordering, short-write loop, and SHUTDOWN_CANCEL non-poisoning."""
+        code = r'''
+#include "fenestra_nvm_virtual.h"
+#include "fenestra_startup.h"
+#include "fenestra_startup_files.h"
+#include "fenestra_startup_service.h"
+#include "fenestra_memory.h"
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    char path[64];
+    int present;
+    uint8_t data[512];
+    uint32_t len;
+} VfsFile;
+
+static VfsFile g_vfs[8];
+typedef struct { VfsFile *f; uint32_t pos; int wr; } VfsFd;
+static VfsFd g_fds[8];
+static int g_fail_unlink_slot = -1;
+static int g_fail_after_unlinks = -1;
+static int g_unlinks_done = 0;
+static int g_tear_write_bytes = -1;
+
+static VfsFile *vfs_find(const char *p, int create) {
+    for (int i = 0; i < 8; ++i)
+        if (g_vfs[i].present && strcmp(g_vfs[i].path, p) == 0) return &g_vfs[i];
+    if (!create) return NULL;
+    for (int i = 0; i < 8; ++i) {
+        if (!g_vfs[i].present) {
+            memset(&g_vfs[i], 0, sizeof(g_vfs[i]));
+            strncpy(g_vfs[i].path, p, 63);
+            g_vfs[i].present = 1;
+            return &g_vfs[i];
+        }
+    }
+    return NULL;
+}
+
+static void *v_alloc(uint32_t b, uint32_t fl) { (void)fl; return malloc(b ? b : 1u); }
+static void v_free(void *p) { free(p); }
+static uint32_t v_mkdir(const char *p) { (void)p; return 0u; }
+static uint64_t v_now(void) { return 10000u; }
+
+static int32_t v_open(const char *p, uint32_t mode, uint32_t attr) {
+    (void)attr;
+    int wr = (mode != 0u);
+    VfsFile *f = vfs_find(p, wr);
+    if (!f) return (int32_t)UINT32_C(0x80000010);
+    if (wr) f->len = 0u;
+    for (int i = 0; i < 8; ++i) {
+        if (!g_fds[i].f) { g_fds[i] = (VfsFd){f, 0u, wr}; return i + 1; }
+    }
+    return -1;
+}
+
+static uint32_t v_read(int32_t fd, void *dst, uint32_t n, uint32_t *got) {
+    VfsFd *o = &g_fds[fd - 1];
+    uint32_t rem = (o->pos < o->f->len) ? (o->f->len - o->pos) : 0u;
+    uint32_t k = n < rem ? n : rem;
+    if (k) memcpy(dst, o->f->data + o->pos, k);
+    o->pos += k;
+    *got = k;
+    return 0u;
+}
+
+static uint32_t v_write(int32_t fd, const void *src, uint32_t n, uint32_t *put, void *u) {
+    (void)u;
+    VfsFd *o = &g_fds[fd - 1];
+    if (g_tear_write_bytes >= 0) {
+        uint32_t allow = (o->f->len < (uint32_t)g_tear_write_bytes)
+            ? ((uint32_t)g_tear_write_bytes - o->f->len) : 0u;
+        if (n > allow) {
+            if (allow) {
+                memcpy(o->f->data + o->pos, src, allow);
+                o->pos += allow;
+                o->f->len += allow;
+            }
+            *put = allow;
+            return 5u;
+        }
+    }
+    memcpy(o->f->data + o->pos, src, n);
+    o->pos += n;
+    o->f->len += n;
+    *put = n;
+    return 0u;
+}
+
+static uint32_t v_close(int32_t fd) { g_fds[fd - 1].f = NULL; return 0u; }
+
+static uint32_t v_unlink(const char *p) {
+    size_t plen = strlen(p);
+    int sl = (plen >= 2u && p[plen - 2u] == '.') ? (p[plen - 1u] - '0') : -1;
+    if (g_fail_unlink_slot >= 0 && sl == g_fail_unlink_slot) return 5u;
+    if (g_fail_after_unlinks >= 0 && g_unlinks_done >= g_fail_after_unlinks) return 5u;
+    VfsFile *f = vfs_find(p, 0);
+    if (!f) return UINT32_C(0x80000010);
+    f->present = 0;
+    ++g_unlinks_done;
+    return 0u;
+}
+
+/* --- Startup reset & short-write harness --- */
+typedef struct {
+    uint8_t files[3][64];
+    uint32_t len[3];
+    int present[3];
+    int open_id;
+    uint32_t pos;
+    uint32_t max_chunk;
+    int zero_write;
+    int over_write;
+    int fail_after_removes;
+    int removes_done;
+} SfMock;
+
+static SfMock g_sf;
+static int32_t sf_open(const char *p, uint32_t flags, uint32_t attr) {
+    (void)attr;
+    int id = p[0] - '0';
+    if (flags == 0u && !g_sf.present[id]) return (int32_t)UINT32_C(0x80000010);
+    if (flags != 0u) { g_sf.present[id] = 1; g_sf.len[id] = 0u; }
+    g_sf.open_id = id;
+    g_sf.pos = 0u;
+    return 10 + id;
+}
+static uint32_t sf_read_cancel_hook(int32_t fd, void *dst, uint32_t n, uint32_t *got);
+static uint32_t sf_read(int32_t fd, void *dst, uint32_t n, uint32_t *got) {
+    int id = fd - 10;
+    uint32_t rem = (g_sf.pos < g_sf.len[id]) ? (g_sf.len[id] - g_sf.pos) : 0u;
+    uint32_t k = n < rem ? n : rem;
+    if (k) memcpy(dst, g_sf.files[id] + g_sf.pos, k);
+    g_sf.pos += k;
+    *got = k;
+    return 0u;
+}
+static uint32_t sf_write(int32_t fd, const void *src, uint32_t n, uint32_t *put, void *u) {
+    (void)u;
+    int id = fd - 10;
+    if (g_sf.zero_write) { *put = 0u; return 0u; }
+    if (g_sf.over_write) { *put = n + 1u; return 0u; }
+    uint32_t k = (g_sf.max_chunk && n > g_sf.max_chunk) ? g_sf.max_chunk : n;
+    memcpy(g_sf.files[id] + g_sf.pos, src, k);
+    g_sf.pos += k;
+    g_sf.len[id] = g_sf.pos;
+    *put = k;
+    return 0u;
+}
+static uint32_t sf_close(int32_t fd) { (void)fd; g_sf.open_id = -1; return 0u; }
+static uint32_t sf_remove(const char *p) {
+    int id = p[0] - '0';
+    if (g_sf.fail_after_removes >= 0 && g_sf.removes_done >= g_sf.fail_after_removes) return 5u;
+    if (!g_sf.present[id]) return UINT32_C(0x80000010);
+    g_sf.present[id] = 0;
+    g_sf.len[id] = 0u;
+    ++g_sf.removes_done;
+    return 0u;
+}
+
+/* --- Startup service SHUTDOWN_CANCEL preemption harness --- */
+static FxStartupService g_ss;
+static FxStartupFiles g_ssf;
+static int g_cancel_in_stop = 0;
+static int g_cancel_after_flag_read = 0;
+
+static FxResult b_act(void *c) { (void)c; return FX_OK; }
+static FxResult b_hlth(void *c) { (void)c; return FX_OK; }
+static uint64_t b_tok(void *c) { (void)c; return 0xCAFEBABEULL; }
+static FxResult b_stop(void *c, uint32_t ep) {
+    (void)c; (void)ep;
+    if (g_cancel_in_stop) (void)fx_startup_service_cancel_shutdown(&g_ss);
+    return FX_OK;
+}
+
+static uint32_t sf_read_cancel_hook(int32_t fd, void *dst, uint32_t n, uint32_t *got) {
+    uint32_t rc = sf_read(fd, dst, n, got);
+    if (g_cancel_after_flag_read && (fd - 10) == (int)FX_STARTUP_FLAG && *got == 64u) {
+        g_cancel_after_flag_read = 0;
+        (void)fx_startup_service_cancel_shutdown(&g_ss);
+    }
+    return rc;
+}
+
+int main(void) {
+    FxNvmVirtualIO io = {
+        v_alloc, v_free, v_open, v_read, v_write, v_close, v_unlink, v_mkdir, v_now, NULL,
+        'A', "606D61", {1, 2, 3}
+    };
+    uint8_t ram[16] = {0};
+    FxNvmReplaySpec spec = {1u, 16u, (uintptr_t)ram};
+
+    /* 1) #154 Item 1: partial clear() failure on EITHER slot 0 or slot 1 + torn next flush preserves surviving data! */
+    for (int fail_slot = 0; fail_slot <= 1; ++fail_slot) {
+        static FxNvmVirtualStore st, reb;
+        memset(&st, 0, sizeof(st));
+        memset(&reb, 0, sizeof(reb));
+        memset(g_vfs, 0, sizeof(g_vfs));
+        memset(g_fds, 0, sizeof(g_fds));
+        g_fail_unlink_slot = -1; g_fail_after_unlinks = -1; g_tear_write_bytes = -1;
+        if (fx_nvm_virtual_activate(&st, &io, &spec, 1u) != FX_OK) return 10;
+        if (!fx_nvm_virtual_write(&st, 1u, "GEN1_PAYLOAD!!!!", 16u) || fx_nvm_virtual_poll_flush(&st, 20000u, 1) != FX_OK) return 11;
+        if (!fx_nvm_virtual_write(&st, 1u, "GEN2_PAYLOAD!!!!", 16u) || fx_nvm_virtual_poll_flush(&st, 30000u, 1) != FX_OK) return 12;
+        if (!fx_nvm_virtual_write(&st, 1u, "GEN3_PAYLOAD!!!!", 16u) || fx_nvm_virtual_poll_flush(&st, 40000u, 1) != FX_OK) return 13;
+
+        g_fail_unlink_slot = fail_slot;
+        if (fx_nvm_virtual_clear(&st, &spec, 1u) != FX_IO) return 14;
+        g_fail_unlink_slot = -1;
+
+        if (!fx_nvm_virtual_write(&st, 1u, "GEN4_TORN_WRITE!", 16u)) return 15;
+        g_tear_write_bytes = 20;
+        if (fx_nvm_virtual_poll_flush(&st, 50000u, 1) != FX_IO) return 16;
+        g_tear_write_bytes = -1;
+
+        memset(ram, 0, sizeof(ram));
+        if (fx_nvm_virtual_activate(&reb, &io, &spec, 1u) != FX_OK) return 17;
+        uint8_t out[16] = {0};
+        if (fx_nvm_virtual_read(&reb, 1u, out, 16u) != 1 || memcmp(out, "GEN3_PAYLOAD!!!!", 16u) != 0) {
+            fprintf(stderr, "BUG1 REPRO (fail_slot=%d): data lost or older gen resurrected!\n", fail_slot);
+            return 18;
+        }
+    }
+
+    /* 2) #155 Item 1: torn clear() after 1 unlink NEVER resurrects erased secret from slot 0 or slot 1! */
+    for (int extra_step = 0; extra_step <= 1; ++extra_step) {
+        static FxNvmVirtualStore st, reb;
+        memset(&st, 0, sizeof(st));
+        memset(&reb, 0, sizeof(reb));
+        memset(g_vfs, 0, sizeof(g_vfs));
+        memset(g_fds, 0, sizeof(g_fds));
+        g_fail_unlink_slot = -1; g_fail_after_unlinks = -1; g_tear_write_bytes = -1;
+        if (fx_nvm_virtual_activate(&st, &io, &spec, 1u) != FX_OK) return 20;
+        if (extra_step) {
+            if (!fx_nvm_virtual_write(&st, 1u, "PRE_SEED_PAYLOAD", 16u) || fx_nvm_virtual_poll_flush(&st, 15000u, 1) != FX_OK) return 21;
+        }
+        if (!fx_nvm_virtual_write(&st, 1u, "SECRET_OLD_GEN!!", 16u) || fx_nvm_virtual_poll_flush(&st, 25000u, 1) != FX_OK) return 22;
+        if (!fx_nvm_virtual_erase(&st, 1u) || fx_nvm_virtual_poll_flush(&st, 35000u, 1) != FX_OK) return 23;
+
+        g_unlinks_done = 0;
+        g_fail_after_unlinks = 1; /* Power cut right after first slot unlink! */
+        if (fx_nvm_virtual_clear(&st, &spec, 1u) != FX_IO) return 24;
+        g_fail_after_unlinks = -1;
+
+        memset(ram, 0xAA, sizeof(ram));
+        if (fx_nvm_virtual_activate(&reb, &io, &spec, 1u) != FX_OK) return 25;
+        uint8_t out[16] = {0};
+        if (fx_nvm_virtual_read(&reb, 1u, out, 16u) != 0 || !fx_nvm_virtual_is_erased(&reb, 1u) ||
+            memcmp(ram, "SECRET_OLD_GEN!!", 16u) == 0) {
+            fprintf(stderr, "NVM_CLEAR_TORN REPRO (extra=%d): resurrected SECRET_OLD_GEN!!\n", extra_step);
+            return 26;
+        }
+    }
+
+    /* 3) #155 Item 3: startup_files.c short-write loop (1-byte & 7-byte legal short writes + stalled/overrun guards)
+     *    and #155 Item 2: torn fx_startup_reset() never resurrects FX_STARTUP_AUTO ON! */
+    static const FxStartupFileProfile prof = {
+        .open = sf_open, .read = sf_read, .write = sf_write,
+        .close = sf_close, .remove = sf_remove,
+        .paths = {"0", "1", "2"}, .missing = UINT32_C(0x80000010),
+    };
+    _Atomic uint32_t sd_ep = 0u;
+    for (int toggle_order = 0; toggle_order <= 1; ++toggle_order) {
+        memset(&g_sf, 0, sizeof(g_sf));
+        g_sf.fail_after_removes = -1;
+        g_sf.max_chunk = toggle_order ? 7u : 1u; /* Legal 1-byte and 7-byte short writes! */
+        FxStartupFiles files = {0};
+        files.profile = &prof;
+        files.shutdown_epoch = &sd_ep;
+        FxStartupIO sio;
+        if (fx_startup_files(&sio, &files) != FX_OK) return 30;
+        FxStartup s;
+        fx_startup_init_profile(&s, 0, 110u);
+        if (fx_startup_inspect(&s, &sio) != FX_OK) return 31;
+        /* Toggle so winner (AUTO OFF) lands in CFG0 (toggle_order==0) or CFG1 (toggle_order==1) while peer has AUTO ON! */
+        if (toggle_order == 0) {
+            if (fx_startup_configure(&s, &sio, FX_STARTUP_DEMO | FX_STARTUP_AUTO) != FX_OK) return 32; /* CFG0 gen1 AUTO ON */
+            if (fx_startup_configure(&s, &sio, FX_STARTUP_DEMO) != FX_OK) return 33;                   /* CFG1 gen2 AUTO OFF */
+            if (fx_startup_configure(&s, &sio, FX_STARTUP_DEMO | FX_STARTUP_AUTO) != FX_OK) return 34; /* CFG0 gen3 AUTO ON */
+            if (fx_startup_configure(&s, &sio, FX_STARTUP_DEMO) != FX_OK) return 35;                   /* CFG1 gen4 AUTO OFF? Wait: slot flips 0->1->0->1; do 1 more so CFG0 is gen5 AUTO OFF! */
+            if (fx_startup_configure(&s, &sio, FX_STARTUP_DEMO | FX_STARTUP_AUTO) != FX_OK) return 36; /* CFG0 gen5 AUTO ON */
+        }
+        /* Explicitly place AUTO ON in older slot and AUTO OFF in newer winner slot (both orientations): */
+        memset(&g_sf, 0, sizeof(g_sf));
+        g_sf.fail_after_removes = -1;
+        g_sf.max_chunk = 1u;
+        fx_startup_init_profile(&s, 0, 110u);
+        if (fx_startup_inspect(&s, &sio) != FX_OK) return 37;
+        if (toggle_order == 0) {
+            /* CFG0 = gen 1 AUTO OFF -> CFG1 = gen 2 AUTO ON -> CFG0 = gen 3 AUTO OFF (winner = CFG0, older = CFG1 AUTO ON!) */
+            if (fx_startup_configure(&s, &sio, FX_STARTUP_DEMO | FX_STARTUP_AUTO) != FX_OK) return 38; /* CFG0 gen1 AUTO ON */
+            if (fx_startup_configure(&s, &sio, FX_STARTUP_DEMO) != FX_OK) return 39;                   /* CFG1 gen2 AUTO OFF */
+        } else {
+            /* CFG0 = gen 1 AUTO ON -> CFG1 = gen 2 AUTO OFF -> CFG0 = gen 3 AUTO ON -> wait: make winner = CFG0 AUTO OFF, older = CFG1 AUTO ON! */
+            s.slot = 0u; /* first write targets CFG1 */
+            if (fx_startup_configure(&s, &sio, FX_STARTUP_DEMO | FX_STARTUP_AUTO) != FX_OK) return 40; /* CFG1 gen1 AUTO ON */
+            if (fx_startup_configure(&s, &sio, FX_STARTUP_DEMO) != FX_OK) return 41;                   /* CFG0 gen2 AUTO OFF */
+        }
+        g_sf.removes_done = 0;
+        g_sf.fail_after_removes = 1; /* Power cut right after first slot remove! */
+        if (fx_startup_reset(&s, &sio, FX_STARTUP_DEMO) != FX_IO) return 42;
+        g_sf.fail_after_removes = -1;
+
+        FxStartup reb_s;
+        fx_startup_init_profile(&reb_s, 0, 110u);
+        if (fx_startup_inspect(&reb_s, &sio) != FX_OK || (reb_s.desired & FX_STARTUP_AUTO) != 0u) {
+            fprintf(stderr, "STARTUP_RESET_TORN REPRO (order=%d): desired=%u resurrected AUTO!\n",
+                    toggle_order, reb_s.desired);
+            return 43;
+        }
+    }
+
+    /* Stalled 0-byte write and over-reported write in create_record must fail closed with FX_IO */
+    {
+        memset(&g_sf, 0, sizeof(g_sf));
+        g_sf.fail_after_removes = -1;
+        FxStartupFiles files = {0};
+        files.profile = &prof;
+        files.shutdown_epoch = &sd_ep;
+        FxStartupIO sio;
+        if (fx_startup_files(&sio, &files) != FX_OK) return 44;
+        uint8_t dummy[64] = {0};
+        g_sf.zero_write = 1;
+        if (sio.create(sio.context, FX_STARTUP_CFG0, dummy, 64u) != FX_IO) return 45;
+        g_sf.zero_write = 0;
+        g_sf.over_write = 1;
+        if (sio.create(sio.context, FX_STARTUP_CFG0, dummy, 64u) != FX_IO) return 46;
+        g_sf.over_write = 0;
+    }
+
+    /* 4) #154 Item 2: preemptive SHUTDOWN_CANCEL (Window A & Window B) never poisons startup.error,
+     *    while genuine end_cleanup timeout positive control DOES set FX_TIMEOUT! */
+    static const FxStartupFileProfile prof_cancel = {
+        .open = sf_open, .read = sf_read_cancel_hook, .write = sf_write,
+        .close = sf_close, .remove = sf_remove,
+        .paths = {"0", "1", "2"}, .missing = UINT32_C(0x80000010),
+    };
+    for (int win = 0; win < 3; ++win) {
+        memset(&g_ss, 0, sizeof(g_ss));
+        memset(&g_ssf, 0, sizeof(g_ssf));
+        memset(&g_sf, 0, sizeof(g_sf));
+        g_sf.fail_after_removes = -1;
+        g_cancel_in_stop = 0;
+        g_cancel_after_flag_read = 0;
+        fx_startup_service_init(&g_ss, 110u, (FxStartupBackend){NULL, b_act, b_hlth, b_stop, b_tok});
+        g_ssf.profile = &prof_cancel;
+        g_ssf.shutdown_epoch = &g_ss.shutdown_epoch;
+        if (fx_startup_files(&g_ss.io, &g_ssf) != FX_OK) return 50;
+        g_ss.journal.desired = FX_STARTUP_DEMO | FX_STARTUP_AUTO;
+        /* Seed CFG0 with AUTO ON */
+        FxStartup seed;
+        fx_startup_init_profile(&seed, 0, 110u);
+        (void)fx_startup_inspect(&seed, &g_ss.io);
+        if (fx_startup_configure(&seed, &g_ss.io, FX_STARTUP_DEMO | FX_STARTUP_AUTO) != FX_OK) return 51;
+
+        fx_startup_service_tick(&g_ss);
+        fx_startup_service_tick(&g_ss);
+        if (atomic_load(&g_ss.phase) != FX_STARTUP_RUNNING || atomic_load(&g_ss.error) != FX_OK) return 52;
+
+        uint32_t ep = fx_startup_service_begin_shutdown(&g_ss);
+        if (win == 0) g_cancel_in_stop = 1;
+        else if (win == 1) g_cancel_after_flag_read = 1;
+        else fx_startup_service_end_cleanup(&g_ss, ep); /* Positive control: genuine 2s timeout without cancel */
+
+        fx_startup_service_tick(&g_ss);
+        g_cancel_in_stop = 0;
+        g_cancel_after_flag_read = 0;
+        fx_startup_service_tick(&g_ss);
+
+        if (win < 2) {
+            if (atomic_load(&g_ss.error) != FX_OK || atomic_load(&g_ss.phase) != FX_STARTUP_RUNNING ||
+                !g_ss.journal.owned || !g_sf.present[FX_STARTUP_FLAG]) {
+                fprintf(stderr, "BUG2 REPRO (win=%d): error=%u phase=%u owned=%u flag=%d\n",
+                        win, atomic_load(&g_ss.error), atomic_load(&g_ss.phase),
+                        g_ss.journal.owned, g_sf.present[FX_STARTUP_FLAG]);
+                return 53 + win;
+            }
+        } else {
+            if (atomic_load(&g_ss.error) != FX_TIMEOUT) {
+                fprintf(stderr, "BUG2 POSITIVE CONTROL FAILED: end_cleanup did not record FX_TIMEOUT (%u)\n",
+                        atomic_load(&g_ss.error));
+                return 56;
+            }
+        }
+    }
+
+    puts("STEP3_PERSIST_CANCEL_OK");
+    return 0;
+}
+'''
+        out = _run_host_c(
+            self,
+            [
+                'src/nvm_virtual.c',
+                'src/nvm_virtual_codec.c',
+                'src/startup.c',
+                'src/startup_files.c',
+                'src/startup_service.c',
+                'src/memory.c',
+            ],
+            code,
+        )
+        self.assertIn('STEP3_PERSIST_CANCEL_OK', out)
+
 
 if __name__ == '__main__':
     unittest.main()

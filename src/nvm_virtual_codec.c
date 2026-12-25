@@ -10,6 +10,10 @@ static uint32_t crc32_update(uint32_t crc, const uint8_t *data, uint32_t len) {
     return crc;
 }
 
+uint32_t fxi_nvm_crc32_step(uint32_t crc, const void *data, uint32_t len) {
+    return data && len ? crc32_update(crc, (const uint8_t *)data, len) : crc;
+}
+
 uint32_t fx_nvm_virtual_crc32(const FxNvmRecordHeader *hdr, const void *payload, uint32_t bytes) {
     if (!hdr) return 0u;
     uint32_t crc = UINT32_C(0xffffffff);
@@ -123,4 +127,17 @@ int fxi_nvm_pick_slot(int st0, const FxNvmRecordHeader *h0,
     if (ok0) return 0;
     if (ok1) return 1;
     return -1;
+}
+
+void fxi_nvm_clear_slot_order(int st0, const FxNvmRecordHeader *h0,
+                              int st1, const FxNvmRecordHeader *h1,
+                              uint32_t order_out[2]) {
+    int pick = fxi_nvm_pick_slot(st0, h0, st1, h1);
+    if (pick == 0 || (pick < 0 && st0 == FX_NVM_LOAD_VALID && st1 != FX_NVM_LOAD_VALID)) {
+        order_out[0] = 1u;
+        order_out[1] = 0u;
+    } else {
+        order_out[0] = 0u;
+        order_out[1] = 1u;
+    }
 }

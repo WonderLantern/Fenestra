@@ -23,5 +23,11 @@ void fxi_nvm_encode_header(FxNvmRecordHeader *hdr, uint32_t block_id, uint64_t g
  * selecting the highest-generation VALID slot. */
 int fxi_nvm_pick_slot(int st0, const FxNvmRecordHeader *h0,
                       int st1, const FxNvmRecordHeader *h1);
+uint32_t fxi_nvm_crc32_step(uint32_t crc, const void *data, uint32_t len);
+/* Orders A/B slot unlinks so corrupt/older slots are always removed BEFORE the
+ * valid higher-generation winner (preventing torn-clear generation resurrection). */
+void fxi_nvm_clear_slot_order(int st0, const FxNvmRecordHeader *h0,
+                              int st1, const FxNvmRecordHeader *h1,
+                              uint32_t order_out[2]);
 
 #endif

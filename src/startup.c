@@ -13,12 +13,15 @@ static uint32_t crc(const uint8_t *p) {
     for(uint32_t i=0;i<60u;++i){c^=p[i];for(uint32_t b=0;b<8u;++b)c=(c>>1)^((0u-(c&1u))&0xedb88320u);}
     return ~c;
 }
-static int valid(const uint8_t *p,uint32_t bytes,int flag,uint32_t identity) {
-    if(bytes!=FX_STARTUP_RECORD || memcmp(p,flag?"FXBOOT1\0":"FXCONF1\0",8u) ||
+static int valid_config(const uint8_t *p,uint32_t bytes,uint32_t identity) {
+    if(bytes!=FX_STARTUP_RECORD || memcmp(p,"FXCONF1\0",8u) ||
        u32(p+8)!=identity || u32(p+60)!=crc(p))return 0;
     for(uint32_t i=32u;i<60u;++i)if(p[i])return 0;
-    if(flag)return !u32(p+20) && !(u32(p+16)&~3u) && (u32(p+24)|u32(p+28))!=0u;
     return u32(p+12)!=0u && !(u32(p+16)&~3u) && !u32(p+20) && !u32(p+24) && !u32(p+28);
+}
+static int is_foreign_record(const uint8_t *p,uint32_t bytes,int flag,uint32_t identity) {
+    return bytes==FX_STARTUP_RECORD && !memcmp(p,flag?"FXBOOT1\0":"FXCONF1\0",8u) &&
+           u32(p+60)==crc(p) && u32(p+8)!=identity;
 }
 static void record(uint8_t out[64],int flag,uint32_t generation,uint32_t desired,uint64_t token,uint32_t identity) {
     memset(out,0,64u);memcpy(out,flag?"FXBOOT1\0":"FXCONF1\0",8u);
@@ -52,12 +55,11 @@ static FxResult write_config_slot(FxStartup *s,const FxStartupIO *io,uint32_t de
     uint32_t slot=s->slot==0u?1u:0u,bytes=0;uint8_t old[65],next[64];
     FxResult r=io->read(io->context,FX_STARTUP_CFG0+slot,old,65u,&bytes);
     if(r==FX_OK) {
-        int foreign=(bytes==FX_STARTUP_RECORD && !memcmp(old,"FXCONF1\0",8u) &&
-                     u32(old+60)==crc(old) && u32(old+8)!=s->record_identity);
         /* Preserve valid foreign-identity records and unverified sole slots,
          * but recover cleanly from a torn/corrupt inactive slot when an active
          * slot (s->slot != UINT32_MAX) is already validated. */
-        if(foreign || (s->slot==UINT32_MAX && !valid(old,bytes,0,s->record_identity)))
+        if(is_foreign_record(old,bytes,0,s->record_identity) ||
+           (s->slot==UINT32_MAX && !valid_config(old,bytes,s->record_identity)))
             return failure(s,FX_INTEGRITY);
         r=io->remove(io->context,FX_STARTUP_CFG0+slot);if(r!=FX_OK)return failure(s,r);
     } else if(r!=FX_EMPTY)return failure(s,r);
@@ -81,7 +83,7 @@ FxResult fx_startup_inspect(FxStartup *s,const FxStartupIO *io) {
         r=io->read(io->context,FX_STARTUP_CFG0+i,rows[i],65u,&sizes[i]);
         if(r==FX_EMPTY)continue;
         if(r!=FX_OK){s->phase=FX_STARTUP_IO_ERROR;return failure(s,r);}
-        if(!valid(rows[i],sizes[i],0,s->record_identity)){invalid=1;continue;}
+        if(!valid_config(rows[i],sizes[i],s->record_identity)){invalid=1;continue;}
         uint32_t generation=u32(rows[i]+12);
         if(selected!=UINT32_MAX && generation==u32(rows[selected]+12) && memcmp(rows[i],rows[selected],64u)) {
             s->phase=FX_STARTUP_IO_ERROR;return failure(s,FX_INTEGRITY);
@@ -121,23 +123,25 @@ FxResult fx_startup_configure(FxStartup *s,const FxStartupIO *io,uint32_t desire
     s->desired=desired;
     s->error=FX_OK;return FX_OK;
 }
-static int is_foreign_record(const uint8_t *p,uint32_t bytes,int flag,uint32_t identity) {
-    return bytes==FX_STARTUP_RECORD && !memcmp(p,flag?"FXBOOT1\0":"FXCONF1\0",8u) &&
-           u32(p+60)==crc(p) && u32(p+8)!=identity;
-}
 FxResult fx_startup_reset(FxStartup *s,const FxStartupIO *io,uint32_t desired) {
     if(!s || !io_valid(io) || desired&~3u ||
        (s->phase!=FX_STARTUP_IO_ERROR && s->phase!=FX_STARTUP_READY) || s->owned)
         return FX_STATE;
     uint8_t buf[65],next[64];uint32_t bytes=0u;
     int present[2]={0,0};
-    /* First pass: verify no slot holds a valid foreign-identity record and no raw IO error occurs. */
+    uint32_t winner=UINT32_MAX,winner_gen=0u;
+    /* First pass: verify no slot holds a valid foreign-identity record and identify
+     * the higher-generation valid winner so older/invalid slots are deleted FIRST. */
     for(uint32_t i=0u;i<2u;++i) {
         FxResult r=io->read(io->context,FX_STARTUP_CFG0+i,buf,65u,&bytes);
         if(r==FX_EMPTY)continue;
         if(r!=FX_OK)return failure(s,r);
         if(is_foreign_record(buf,bytes,0,s->record_identity))return failure(s,FX_INTEGRITY);
         present[i]=1;
+        if(valid_config(buf,bytes,s->record_identity)) {
+            uint32_t g=u32(buf+12u);
+            if(winner==UINT32_MAX || g>winner_gen){winner=i;winner_gen=g;}
+        }
     }
     FxResult fr=io->read(io->context,FX_STARTUP_FLAG,buf,65u,&bytes);
     if(fr!=FX_OK && fr!=FX_EMPTY)return failure(s,fr);
@@ -145,11 +149,13 @@ FxResult fx_startup_reset(FxStartup *s,const FxStartupIO *io,uint32_t desired) {
     if(flag_present && is_foreign_record(buf,bytes,1,s->record_identity))
         return failure(s,FX_INTEGRITY);
     s->persisted_desired=FX_STARTUP_PERSISTED_UNCERTAIN;
-    for(uint32_t i=0u;i<2u;++i) {
-        if(!present[i])continue;
-        FxResult r=io->remove(io->context,FX_STARTUP_CFG0+i);
+    uint32_t first=(winner==0u)?1u:0u;
+    for(uint32_t step=0u;step<2u;++step) {
+        uint32_t idx=first^step;
+        if(!present[idx])continue;
+        FxResult r=io->remove(io->context,FX_STARTUP_CFG0+idx);
         if(r!=FX_OK)return failure(s,r);
-        r=io->read(io->context,FX_STARTUP_CFG0+i,buf,65u,&bytes);
+        r=io->read(io->context,FX_STARTUP_CFG0+idx,buf,65u,&bytes);
         if(r!=FX_EMPTY)return failure(s,r==FX_OK?FX_INTEGRITY:r);
     }
     record(next,0,1u,desired,0u,s->record_identity);

@@ -45,10 +45,17 @@ static FxResult create_record(void *context,uint32_t id,const uint8_t *data,uint
     FxCapacityClaim claim=fx_file_observe_open(s->observer,fd);
     atomic_store(&s->native_error,fd<0?(uint32_t)fd:0u);
     if(fd<0)return FX_IO;
-    uint32_t done=0,r=p->write(fd,data,bytes,&done,0);
+    uint32_t written=0u,calls=0u,r=0u;
+    while(written<bytes) {
+        if(++calls>FX_READ_CALL_LIMIT*64u){r=1u;break;}
+        uint32_t done=0u,room=bytes-written;
+        r=p->write(fd,data+written,room,&done,0);
+        if(r || !done || done>room)break;
+        written+=done;
+    }
     uint32_t closed=p->close(fd);atomic_store(&s->native_error,closed?closed:r);
     fx_file_observe_close(s->observer,&claim,closed);
-    return closed?FX_CLOSE:r || done!=bytes?FX_IO:FX_OK;
+    return closed?FX_CLOSE:(r || written!=bytes)?FX_IO:FX_OK;
 }
 static FxResult remove_record(void *context,uint32_t id) {
     FxStartupFiles *s=context;

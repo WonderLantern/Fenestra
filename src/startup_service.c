@@ -12,29 +12,35 @@ static void activate(FxStartupService *s) {
     if(r==FX_OK)r=fx_startup_service_shutting_down(s)?FX_STATE:s->backend.activate(s->backend.context);
     if(r!=FX_OK)s->journal.error=r;
 }
+static void tick_shutdown(FxStartupService *s,uint32_t ep) {
+    if(fx_sd_completed(&s->shutdown_done_epoch,ep))return;
+    if(s->journal.phase==FX_STARTUP_ARMED && s->backend.health &&
+       s->backend.health(s->backend.context)==FX_OK)
+        fx_startup_running(&s->journal);
+    FxResult stopped=s->backend.stop(s->backend.context,ep);
+    if(stopped!=FX_BUSY && fx_sd_same_active(&s->shutdown_epoch,ep)) {
+        FxResult prev_err=s->journal.error;
+        int cw_ok=fx_sd_cleanup_open(&s->shutdown_epoch,ep);
+        if(stopped==FX_OK && cw_ok && s->journal.phase==FX_STARTUP_RUNNING) {
+            fx_startup_files_set_clean_epoch(&s->io,ep);
+            FxResult cr=fx_startup_clean_shutdown(&s->journal,&s->io,1);
+            fx_startup_files_set_clean_epoch(&s->io,0u);
+            if(cr==FX_TIMEOUT && !fx_sd_same_active(&s->shutdown_epoch,ep) && s->journal.owned)
+                s->journal.error=prev_err;
+        } else if(fx_sd_same_active(&s->shutdown_epoch,ep)) {
+            if(stopped!=FX_OK)
+                s->journal.error=stopped;
+            else if(!cw_ok && s->journal.phase==FX_STARTUP_RUNNING)
+                s->journal.error=FX_TIMEOUT;
+        }
+        if(fx_sd_same_active(&s->shutdown_epoch,ep))
+            atomic_store_explicit(&s->shutdown_done_epoch,fx_sd_gen(ep),memory_order_release);
+    }
+}
 void fx_startup_service_tick(FxStartupService *s) {
     uint32_t ep=atomic_load_explicit(&s->shutdown_epoch,memory_order_acquire);
     if(fx_sd_is_active_word(ep)) {
-        if(!fx_sd_completed(&s->shutdown_done_epoch,ep)) {
-            if(s->journal.phase==FX_STARTUP_ARMED && s->backend.health &&
-               s->backend.health(s->backend.context)==FX_OK)
-                fx_startup_running(&s->journal);
-            FxResult stopped=s->backend.stop(s->backend.context,ep);
-            if(stopped!=FX_BUSY && fx_sd_same_active(&s->shutdown_epoch,ep)) {
-                int cw_ok=fx_sd_cleanup_open(&s->shutdown_epoch,ep);
-                if(stopped==FX_OK && cw_ok && s->journal.phase==FX_STARTUP_RUNNING) {
-                    fx_startup_files_set_clean_epoch(&s->io,ep);
-                    (void)fx_startup_clean_shutdown(&s->journal,&s->io,1);
-                    fx_startup_files_set_clean_epoch(&s->io,0u);
-                } else if(stopped!=FX_OK) {
-                    s->journal.error=stopped;
-                } else if(!cw_ok && s->journal.phase==FX_STARTUP_RUNNING) {
-                    s->journal.error=FX_TIMEOUT;
-                }
-                if(fx_sd_same_active(&s->shutdown_epoch,ep))
-                    atomic_store_explicit(&s->shutdown_done_epoch,fx_sd_gen(ep),memory_order_release);
-            }
-        }
+        tick_shutdown(s,ep);
     } else {
         uint32_t limit=s->max_attempts?s->max_attempts:FX_STARTUP_MAX_ATTEMPTS;
         uint32_t command=atomic_load_explicit(&s->command,memory_order_acquire);

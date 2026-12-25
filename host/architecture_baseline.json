@@ -232,9 +232,6 @@
       "max_fn_lines": 136,
       "max_fn_cc": 80
     },
-    "src/startup_service.c": {
-      "max_fn_cc": 44
-    },
     "src/tasks.c": {
       "max_fn_cc": 45
     },
