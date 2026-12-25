@@ -124,8 +124,8 @@
     },
     {
       "path": "docs/validation.md",
-      "bytes": 26701,
-      "sha256": "a02a7183cfea772970f73d2c9c52ea2a2c6f8da75e1691439ecc5455588a82ba"
+      "bytes": 27250,
+      "sha256": "794258e4e9d58025d49a7089df00cfb9a1388db4bf8a154febd3ade7d3477418"
     },
     {
       "path": "emulation/c110_menu.ld",
@@ -1494,8 +1494,8 @@
     },
     {
       "path": "src/module_manager.c",
-      "bytes": 22846,
-      "sha256": "52d4fe95abdb3795c0fea05b40616ab7d78f81b7c36e75090c952c0e9cff0c73"
+      "bytes": 22848,
+      "sha256": "74ed979c6340dd55a290ee7c0bb65fe11ff3b85950d697647633d3fc38d49b53"
     },
     {
       "path": "src/native_apps.c",
@@ -1669,8 +1669,8 @@
     },
     {
       "path": "src/native_ui_pager.c",
-      "bytes": 23636,
-      "sha256": "1cbba63a30ceac98a918e4566c8d4ff72f7c8363b2f1015a1dae51020add1489"
+      "bytes": 23651,
+      "sha256": "15471dec19b3b9b7980d681c56ec7e88c78a23ac275a06eee74d5b1b33fcd7b9"
     },
     {
       "path": "src/native_ui_reader.c",
@@ -2169,8 +2169,8 @@
     },
     {
       "path": "src/platform_ui_snapshot.c",
-      "bytes": 13122,
-      "sha256": "b3b18400a193025d6e9b181a6ce4ddd87e6347617a8994797e13a4a8585b74cb"
+      "bytes": 13137,
+      "sha256": "2e518ce906eba9641f617b17d2195644fdd72fdf76855da67c691f212e6d516d"
     },
     {
       "path": "src/platform_ui_store.c",
@@ -2671,6 +2671,51 @@
       "path": "tests/test_sdk_helpers.c",
       "bytes": 2427,
       "sha256": "39896587d1d3f4808af972d044c78d8166c0fb6d1489afce968513928aac9db3"
+    },
+    {
+      "path": "tests/test_stage4_bucket6_closure.py",
+      "bytes": 29795,
+      "sha256": "3e5b3af48874f15cda0d26da32b378454cbdd10559166a5605dd562a61f1334c"
+    },
+    {
+      "path": "tests/test_stage4_core_closure_ext_hooks_misc.py",
+      "bytes": 28626,
+      "sha256": "af959e0c419209dba771b601bb67431658603b556778f64fedb72b43140fc752"
+    },
+    {
+      "path": "tests/test_stage4_core_closure_loader_exec.py",
+      "bytes": 26308,
+      "sha256": "7043b249676dbaa45770a1d97c2177b75960bf3b86f2a444029edd48cc5f90ab"
+    },
+    {
+      "path": "tests/test_stage4_core_closure_nor_debug_services.py",
+      "bytes": 21931,
+      "sha256": "e25f56c5ddd9d737e7afa75e6f8bc8a2a40283071b22d313ea89c20f05753560"
+    },
+    {
+      "path": "tests/test_stage4_core_closure_nor_redirect_res.py",
+      "bytes": 38311,
+      "sha256": "15624a0a76eda07d2d017e07345f7ad2989061ad92bbaa62732ab7fd12ea8e99"
+    },
+    {
+      "path": "tests/test_stage4_core_closure_resident_platform_nvm.py",
+      "bytes": 25261,
+      "sha256": "278f7999aa5953cde7a0c9873ffa26c71793710b88a36353b5abaa6b9ca08a85"
+    },
+    {
+      "path": "tests/test_stage4_core_closure_rtos_linux_port.py",
+      "bytes": 24536,
+      "sha256": "3418c2b98bf5207e5ca36666b54b20998c721a95ad8a1ced45aaea55eeaf10c7"
+    },
+    {
+      "path": "tests/test_stage4_port_common_el1_unicorn.py",
+      "bytes": 36028,
+      "sha256": "28edc82a1e9f0ac0f6cbb7928f24142b867156387db5c246501432be124d01f8"
+    },
+    {
+      "path": "tests/test_stage4_port_common_host_ui.py",
+      "bytes": 36467,
+      "sha256": "4920c21111bff5cefac7cbd484be81a4e3987a7784556213946ba583500d82f9"
     },
     {
       "path": "tests/test_startup_journal.py",
