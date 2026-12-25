@@ -675,7 +675,7 @@ int main(void) {
 
     /* 1. Detached gates return FX_EMPTY */
     assert(fx_native_apps_flush_native() == FX_EMPTY);
-    FxPlatformOwner owner;
+    FxPlatformOwner owner = {0};
     memset(&owner, 0, sizeof(owner));
     owner.phase = FX_OWNER_RUNNING;
     assert(fx_native_ui_flush_owner(&owner) == FX_EMPTY);

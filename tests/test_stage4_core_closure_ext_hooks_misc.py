@@ -125,7 +125,7 @@ int main(void) {
     /* Create fresh domain for extensions_streams.c & extensions.c open lines */
     dom = fx_native_extensions(&owner);
     assert(dom != NULL);
-    FxPlatformOwner o2;
+    FxPlatformOwner o2 = {0};
     assert(fx_platform_init(&o2, &plat_ok, 1u, 1u, FX_SDK_CAPS) == FX_OK);
 
     /* 4. Attach client, then FX_STREAM_QUERY (L455-460) + invalid arg[3]!=0 */

@@ -119,8 +119,9 @@ int main(void) {
     /* 1. stream.c (8/8): produce & consume FX_INTEGRITY and FX_BUDGET fault paths */
     uint32_t sb = 0u, stride = 0u;
     assert(fx_stream_layout(4u, 32u, &sb, &stride) == FX_OK);
-    FxStream *s = calloc(1u, sb);
-    assert(s != NULL);
+    static _Alignas(64) uint8_t stream_mem[4096];
+    assert(sb <= sizeof(stream_mem));
+    FxStream *s = (FxStream *)(void *)stream_mem;
     assert(fx_stream_init(s, sb, 4u, 32u, 1u) == FX_OK);
 
     FxStreamSpan span = {0};
@@ -153,7 +154,6 @@ int main(void) {
     FxStreamFrame *fr = (FxStreamFrame *)((uint8_t *)s + FX_STREAM_HEADER);
     fr->sequence = 999u;
     assert(fx_stream_consume_bounded(s, sb, &span) == FX_INTEGRITY);
-    free(s);
 
     /* 2. hooks.c: FX_RESOURCE_PANIC (upload + policy) & code_patch detach (!has_patch_ddr, err->FX_BUSY, OK) */
     memset(&g_hooks_reg, 0, sizeof(g_hooks_reg));
@@ -165,7 +165,7 @@ int main(void) {
         {.name = "test.tbl",             .kind = FX_BIND_TABLE,    .abi = FX_CALL_BYTES, .version = 1u, .flags = FX_BIND_READ|FX_BIND_WRITE, .bytes = 8u, .address = (uintptr_t)&g_fake_table_slot},
     };
     FxPlatform hplat = {.abi = FX_PLATFORM_ABI, .bindings = hbinds, .count = 4u};
-    FxPlatformOwner hown;
+    FxPlatformOwner hown = {0};
     assert(fx_platform_init(&hown, &hplat, 1u, 1u, FX_SDK_CAPS) == FX_OK);
 
     /* Open test.fn binding to get handle for FX_INTERCEPT_CODE_PATCH */
@@ -408,7 +408,7 @@ int main(void) {
         {.name = "rtos.task.delay",             .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uintptr_t)rn_delay},
     };
     FxPlatform rplat = {.abi = FX_PLATFORM_ABI, .bindings = rbinds, .count = 6u, .io = {.cache = rn_cache}};
-    FxPlatformOwner rown;
+    FxPlatformOwner rown = {0};
     assert(fx_platform_init(&rown, &rplat, 1u, 1u, FX_SDK_CAPS) == FX_OK);
 
     atomic_store(&g_map_reg.lock, 1u);

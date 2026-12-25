@@ -2674,13 +2674,13 @@
     },
     {
       "path": "tests/test_stage4_bucket6_closure.py",
-      "bytes": 29795,
-      "sha256": "3e5b3af48874f15cda0d26da32b378454cbdd10559166a5605dd562a61f1334c"
+      "bytes": 29875,
+      "sha256": "ee30e57ce11d6e1eeb0805d1e02e65ab0286673a0770a26646ad83271565317a"
     },
     {
       "path": "tests/test_stage4_core_closure_ext_hooks_misc.py",
-      "bytes": 28626,
-      "sha256": "af959e0c419209dba771b601bb67431658603b556778f64fedb72b43140fc752"
+      "bytes": 28632,
+      "sha256": "6a9b4ff75e9314ca462c3e430006138404f634ff9ea15b328464c6bd23457617"
     },
     {
       "path": "tests/test_stage4_core_closure_loader_exec.py",
@@ -2694,13 +2694,13 @@
     },
     {
       "path": "tests/test_stage4_core_closure_nor_redirect_res.py",
-      "bytes": 38311,
-      "sha256": "15624a0a76eda07d2d017e07345f7ad2989061ad92bbaa62732ab7fd12ea8e99"
+      "bytes": 38329,
+      "sha256": "00d13ce56fbb2771c03d3ff741b86386e91611a559a2a66dc157af897ccf711f"
     },
     {
       "path": "tests/test_stage4_core_closure_resident_platform_nvm.py",
-      "bytes": 25261,
-      "sha256": "278f7999aa5953cde7a0c9873ffa26c71793710b88a36353b5abaa6b9ca08a85"
+      "bytes": 25267,
+      "sha256": "c53b76538125df17c86c0308dea7e358f1e6291eeeb147b4d488164507884af2"
     },
     {
       "path": "tests/test_stage4_core_closure_rtos_linux_port.py",
@@ -2714,8 +2714,8 @@
     },
     {
       "path": "tests/test_stage4_port_common_host_ui.py",
-      "bytes": 36467,
-      "sha256": "4920c21111bff5cefac7cbd484be81a4e3987a7784556213946ba583500d82f9"
+      "bytes": 36473,
+      "sha256": "909160acbe06568f44e2c586a7ae81e7afb90115399a90a19b29b5b1eab278c2"
     },
     {
       "path": "tests/test_startup_journal.py",

@@ -303,7 +303,7 @@ FxResult fx_extensions_stop(FxPlatformOwner *o) { (void)o; return FX_OK; }
 
 int main(void) {
     /* 1. fx_platform_init invalid args (L234) and invalid binding metadata (L241) */
-    FxPlatformOwner owner;
+    FxPlatformOwner owner = {0};
     assert(fx_platform_init(&owner, NULL, 1u, 1u, FX_SDK_CAPS) == FX_ARGUMENT);
     FxNamedBinding bad_b = {.name = "", .kind = FX_BIND_TABLE, .version = 1u, .address = 1u};
     FxPlatform bad_plat = {.abi = FX_PLATFORM_ABI, .bindings = &bad_b, .count = 1u};

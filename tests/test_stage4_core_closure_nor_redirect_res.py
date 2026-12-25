@@ -293,7 +293,7 @@ int main(void) {
         {.name = "rtos.memory.release",  .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uintptr_t)test_free},
     };
     FxPlatform plat = {.abi = FX_PLATFORM_ABI, .bindings = plat_b, .count = 2u, .io = {.cache = mc_cache}};
-    FxPlatformOwner owner;
+    FxPlatformOwner owner = {0};
     assert(fx_platform_init(&owner, &plat, 1u, 1u, FX_SDK_CAPS) == FX_OK);
 
     uint64_t cookie = 0u;
@@ -491,7 +491,7 @@ int main(void) {
         {.name = "rtos.mappings",        .kind = FX_BIND_DEVICE,   .version = 1u, .address = 6u},
     };
     FxPlatform plat = {.abi = FX_PLATFORM_ABI, .bindings = binds, .count = (uint32_t)(sizeof(binds)/sizeof(binds[0]))};
-    FxPlatformOwner owner;
+    FxPlatformOwner owner = {0};
     assert(fx_platform_init(&owner, &plat, 1u, 1u, FX_SDK_CAPS) == FX_OK);
 
     /* 1. core.tick PANIC (FX_OK) & invalid op (FX_ARGUMENT) */
@@ -559,7 +559,7 @@ int main(void) {
     assert(rs->revoked == 1u);
 
     /* 4. Exercise resources() init failure cleanup path (L120-122) on fresh owner with failing allocator */
-    FxPlatformOwner owner2;
+    FxPlatformOwner owner2 = {0};
     assert(fx_platform_init(&owner2, &plat, 2u, 1u, FX_SDK_CAPS) == FX_OK);
     /* Force fx_slot_pool_init failure by temporarily replacing allocate with NULL? No,
      * slot_pool_init only checks budget/memory; pass memory.allocate failing via g_alloc_fail_after=1:
