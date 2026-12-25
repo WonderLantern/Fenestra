@@ -30,9 +30,13 @@ static int services_valid(const FxPortServicesV3 *svc) {
 }
 
 static FxCoreRuntime *alloc_runtime(const FxPortServicesV3 *services) {
-    FxCoreRuntime *rt = (FxCoreRuntime *)services->callbacks.allocate((uint32_t)sizeof(*rt), 0u);
-    if (!rt) return 0;
+    const uint32_t align = (uint32_t)(_Alignof(FxCoreRuntime) > 16u ? _Alignof(FxCoreRuntime) : 16u);
+    void *raw = services->callbacks.allocate((uint32_t)sizeof(FxCoreRuntime) + align, 0u);
+    if (!raw) return 0;
+    uintptr_t aligned = ((uintptr_t)raw + (align - 1u)) & ~(uintptr_t)(align - 1u);
+    FxCoreRuntime *rt = (FxCoreRuntime *)aligned;
     memset(rt, 0, sizeof(*rt));
+    rt->raw_alloc = raw;
     rt->services = services;
     rt->heap_owned = 1u;
     return rt;
@@ -54,7 +58,7 @@ static void release_runtime_storage(FxCoreRuntime *rt) {
     const FxPortServicesV3 *svc = rt->services;
     teardown_runtime_bus(rt, svc);
     if (rt->heap_owned && svc && svc->callbacks.release)
-        svc->callbacks.release(rt);
+        svc->callbacks.release(rt->raw_alloc ? rt->raw_alloc : (void *)rt);
 }
 
 FxCoreRuntime *fx_core_runtime_acquire(const FxPortServicesV3 *services, int *owned_out) {
@@ -72,7 +76,7 @@ FxCoreRuntime *fx_core_runtime_acquire(const FxPortServicesV3 *services, int *ow
     FxCoreRuntime *expected = 0;
     if (!atomic_compare_exchange_strong_explicit(&fx_active_runtime, &expected, rt,
             memory_order_acq_rel, memory_order_acquire)) {
-        services->callbacks.release(rt);
+        services->callbacks.release(rt->raw_alloc ? rt->raw_alloc : (void *)rt);
         return expected;
     }
     atomic_store_explicit(&fx_active_services, services, memory_order_release);
@@ -204,20 +208,27 @@ static void rt_free(void *ptr) {
 
 FxPlatformOwner *fx_core_owner_create(const FxPlatform *platform, uint32_t owner_id,
                                       uint32_t generation, uint32_t capabilities) {
-    uint32_t ui_off = (uint32_t)((sizeof(FxPlatformOwner) + 7u) & ~(size_t)7u);
-    FxPlatformOwner *owner = (FxPlatformOwner *)rt_alloc_zero(ui_off + (uint32_t)sizeof(FxOwnerUi));
-    if (!owner) return 0;
-    owner->ui = (FxOwnerUi *)((uint8_t *)owner + ui_off);
+    const uint32_t align = 16u;
+    uint32_t ui_off = (uint32_t)((sizeof(FxPlatformOwner) + 15u) & ~(size_t)15u);
+    void *raw = rt_alloc_zero(align + ui_off + (uint32_t)sizeof(FxOwnerUi));
+    if (!raw) return 0;
+    uintptr_t base = ((uintptr_t)raw + (align - 1u)) & ~(uintptr_t)(align - 1u);
+    FxPlatformOwner *owner = (FxPlatformOwner *)base;
+    FxOwnerUi *ui = (FxOwnerUi *)(base + ui_off);
+    owner->ui = ui;
     if (platform && fx_platform_init(owner, platform, owner_id, generation, capabilities) != FX_OK) {
-        rt_free(owner);
+        rt_free(raw);
         return 0;
     }
+    ui->owner_raw_alloc = raw;
     return owner;
 }
 
 void fx_core_owner_destroy(FxPlatformOwner *owner) {
-    fx_platform_destroy_ui(owner);
-    rt_free(owner);
+    if (!owner) return;
+    void *raw = (owner->ui && owner->ui->owner_raw_alloc) ? owner->ui->owner_raw_alloc : (void *)owner;
+    fx_platform_destroy(owner);
+    rt_free(raw);
 }
 FxNvmVirtualStore *fx_core_nvm_create(void) { return (FxNvmVirtualStore *)rt_alloc_zero((uint32_t)sizeof(FxNvmVirtualStore)); }
 void fx_core_nvm_destroy(FxNvmVirtualStore *store) { rt_free(store); }
@@ -226,7 +237,10 @@ void fx_core_menu_destroy(FxNativeMenu *menu) { rt_free(menu); }
 FxNativeUi *fx_core_ui_create(void) { return (FxNativeUi *)rt_alloc_zero((uint32_t)sizeof(FxNativeUi)); }
 void fx_core_ui_destroy(FxNativeUi *ui) { rt_free(ui); }
 FxNativeModules *fx_core_native_modules_create(void) { return (FxNativeModules *)rt_alloc_zero((uint32_t)sizeof(FxNativeModules)); }
-void fx_core_native_modules_destroy(FxNativeModules *modules) { rt_free(modules); }
+void fx_core_native_modules_destroy(FxNativeModules *modules) {
+    if (modules) fx_module_manager_destroy(&modules->manager);
+    rt_free(modules);
+}
 
 FxObservation *fx_core_observation_create(void) {
     FxObservation *obs = (FxObservation *)rt_alloc_zero((uint32_t)sizeof(*obs));

@@ -23,7 +23,7 @@ static void host_ui_unlock(void) {
     atomic_store_explicit(&fxi_host_ui_lock, 0u, memory_order_release);
 }
 
-static FxOwnerUi *fxi_owner_ui_alloc(FxPlatformOwner *s, uint32_t *kind_out) {
+static FxOwnerUi *fxi_owner_ui_alloc(FxPlatformOwner *s, uint32_t *kind_out, void **raw_out) {
     (void)s;
     FxHostUiNode *node = (FxHostUiNode *)calloc(1u, sizeof(*node));
     if (!node) return 0;
@@ -32,6 +32,7 @@ static FxOwnerUi *fxi_owner_ui_alloc(FxPlatformOwner *s, uint32_t *kind_out) {
     fxi_host_ui_nodes = node;
     host_ui_unlock();
     *kind_out = 1u;
+    *raw_out = node;
     return &node->ui;
 }
 
@@ -54,29 +55,34 @@ static void fxi_owner_ui_free(FxPlatformOwner *s, FxOwnerUi *ui, uint32_t kind) 
     if (found) free(target);
 }
 #else
-static FxOwnerUi *fxi_owner_ui_alloc(FxPlatformOwner *s, uint32_t *kind_out) {
-    FxOwnerUi *ui = 0;
+static FxOwnerUi *fxi_owner_ui_alloc(FxPlatformOwner *s, uint32_t *kind_out, void **raw_out) {
+    void *raw = 0;
+    uint32_t need = (uint32_t)sizeof(FxOwnerUi) + 16u;
     if (s->bindings.memory.allocate && s->bindings.memory.release) {
-        ui = (FxOwnerUi *)s->bindings.memory.allocate(s->bindings.memory.context, (uint32_t)sizeof(*ui));
-        if (ui) *kind_out = 2u;
+        raw = s->bindings.memory.allocate(s->bindings.memory.context, need);
+        if (raw) *kind_out = 2u;
     } else {
         const FxPortServicesV3 *svc = fx_core_services();
         if (svc && svc->callbacks.allocate && svc->callbacks.release) {
-            ui = (FxOwnerUi *)svc->callbacks.allocate((uint32_t)sizeof(*ui), 0u);
-            if (ui) *kind_out = 3u;
+            raw = svc->callbacks.allocate(need, 0u);
+            if (raw) *kind_out = 3u;
         }
     }
-    if (ui) memset(ui, 0, sizeof(*ui));
+    if (!raw) return 0;
+    FxOwnerUi *ui = (FxOwnerUi *)(((uintptr_t)raw + 15u) & ~(uintptr_t)15u);
+    memset(ui, 0, sizeof(*ui));
+    *raw_out = raw;
     return ui;
 }
 
 static void fxi_owner_ui_free(FxPlatformOwner *s, FxOwnerUi *ui, uint32_t kind) {
     if (!ui) return;
+    void *raw = ui->ui_raw_alloc ? ui->ui_raw_alloc : (void *)ui;
     if (kind == 2u && s && s->bindings.memory.release) {
-        s->bindings.memory.release(s->bindings.memory.context, ui);
+        s->bindings.memory.release(s->bindings.memory.context, raw);
     } else if (kind == 3u) {
         const FxPortServicesV3 *svc = fx_core_services();
-        if (svc && svc->callbacks.release) svc->callbacks.release(ui);
+        if (svc && svc->callbacks.release) svc->callbacks.release(raw);
     }
 }
 #endif
@@ -269,11 +275,14 @@ FxResult fx_platform_init(FxPlatformOwner *s, const FxPlatform *p, uint32_t owne
     fx_binding_store_init(&s->bindings, (FxIndexMemory){0});
     fxi_platform_binding_memory(s);
     uint32_t alloc_kind = 0u;
+    void *raw_ui = 0;
     FxOwnerUi *ui = prebound;
     if (ui) {
+        void *owner_raw = ui->owner_raw_alloc;
         memset(ui, 0, sizeof(*ui));
+        ui->owner_raw_alloc = owner_raw;
     } else {
-        ui = fxi_owner_ui_alloc(s, &alloc_kind);
+        ui = fxi_owner_ui_alloc(s, &alloc_kind, &raw_ui);
         if (!ui) {
             memset(s, 0, sizeof(*s));
             s->ui = prebound;
@@ -282,13 +291,14 @@ FxResult fx_platform_init(FxPlatformOwner *s, const FxPlatform *p, uint32_t owne
         s->ui = ui;
     }
     ui->ui_alloc_kind = alloc_kind;
+    ui->ui_raw_alloc = raw_ui;
     ui->ui_event_memory = s->bindings.memory;
     ui->ui_control_memory = s->bindings.memory;
     ui->ui_control_budget = FX_UI_CONTROL_BUDGET;
     atomic_init(&ui->ui_event_capacity, FX_UI_EVENTS);
     return FX_OK;
 }
-void fx_platform_destroy_ui(FxPlatformOwner *s) {
+void fx_platform_destroy(FxPlatformOwner *s) {
     if (!s) return;
     FxOwnerUi *ui = s->ui;
     uint32_t kind = ui ? ui->ui_alloc_kind : 0u;
@@ -308,10 +318,20 @@ void fx_platform_destroy_ui(FxPlatformOwner *s) {
     }
     s->bindings.memory = bind_mem;
     if (ui) {
-        if (kind == 0u) memset(ui, 0, sizeof(*ui));
-        else { fxi_owner_ui_free(s, ui, kind); s->ui = 0; }
+        if (kind == 0u) {
+            void *owner_raw = ui->owner_raw_alloc;
+            memset(ui, 0, sizeof(*ui));
+            ui->owner_raw_alloc = owner_raw;
+        } else {
+            fxi_owner_ui_free(s, ui, kind);
+            ui = 0;
+        }
     }
-    s->bindings.memory = (FxIndexMemory){0};
+    memset(s, 0, sizeof(*s));
+    s->ui = ui;
+}
+void fx_platform_destroy_ui(FxPlatformOwner *s) {
+    fx_platform_destroy(s);
 }
 FxResult fx_platform_retain_context(FxPlatformOwner *s, FxProviderContext *node) {
     if (!s || !s->platform || !node || !node->context || !node->name || !fxi_platform_text(node->name, 64u, 0))

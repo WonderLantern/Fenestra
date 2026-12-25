@@ -79,6 +79,7 @@ void *fx_core_subsys(FxCoreRuntime *runtime, uint32_t kind);
 FxPlatformOwner *fx_core_owner_create(const FxPlatform *platform, uint32_t owner_id,
                                       uint32_t generation, uint32_t capabilities);
 void fx_core_owner_destroy(FxPlatformOwner *owner);
+void fx_platform_destroy(FxPlatformOwner *owner);
 void fx_platform_destroy_ui(FxPlatformOwner *owner);
 FxNvmVirtualStore *fx_core_nvm_create(void);
 void fx_core_nvm_destroy(FxNvmVirtualStore *store);

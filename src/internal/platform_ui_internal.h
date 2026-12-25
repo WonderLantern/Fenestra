@@ -34,6 +34,8 @@ struct FxOwnerUi {
     FxIndexMemory ui_control_memory;
     uint32_t ui_control_budget;
     uint32_t ui_alloc_kind, ui_inline_ext_used;
+    void *owner_raw_alloc;
+    void *ui_raw_alloc;
     uint32_t ui_root_index, ui_live_top_level, ui_visible_count;
     FxUiControlExt *ui_inline_ext[FX_UI_CONTROLS];
 };

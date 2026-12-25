@@ -57,4 +57,6 @@ void fx_module_manager_tick(FxModuleManager *);
 void fx_module_manager_shutdown(FxModuleManager *);
 /* Clear shutdown gate after a cancelled shutdown so an opened manager resumes (R96-97). */
 void fx_module_manager_resume(FxModuleManager *);
+void fx_module_manager_destroy(FxModuleManager *);
+void fx_platform_destroy(FxPlatformOwner *);
 #endif

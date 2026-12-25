@@ -143,6 +143,7 @@ FxResult fx_native_modules_init(FxNativeModules *m,const FxPlatform *p,const FxN
     r=fx_native_ui_init(&m->ui,&m->manager.ui,profile,allocate,FX_NATIVE_MANAGER_PAGE_BASE,texts,rows,
         fx_native_ui_actions,fx_native_ui_options,callbacks);
     if(r==FX_OK)m->ui.input_ready=fx_native_modules_input;
+    else fx_module_manager_destroy(&m->manager);
     return r;
 }
 FxResult fx_native_modules_open(FxNativeModules *m){
