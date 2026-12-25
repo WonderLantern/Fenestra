@@ -2464,8 +2464,8 @@
     },
     {
       "path": "tests/test_model_resident_wake.py",
-      "bytes": 44960,
-      "sha256": "fd6d2b37e19c46bb6cd63cddc36f7a37a09c7c1a3d157bfdc00d011a29e1271f"
+      "bytes": 44997,
+      "sha256": "d0d0f5c011f593b0d570985fc7189110544908639897aa2e1a4d1080593eb818"
     },
     {
       "path": "tests/test_model_segments_and_text_lock.py",

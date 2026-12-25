@@ -31,6 +31,7 @@ M1_HARNESS = r"""
 #include "fenestra_resident.h"
 #include "fenestra_native_scene.h"
 #include "fenestra_hooks.h"
+#include "fenestra_nor_cpu_native.h"
 #include "fenestra_native_ui.h"
 #include "fenestra_resources.h"
 #include <assert.h>
