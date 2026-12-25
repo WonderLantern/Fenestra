@@ -26,6 +26,11 @@ outside the repository working tree:
        is supplied.
     9. 24-mutant 100% kill-rate gate (`host/verify_mutation_kill_rate.py`) when
        `--with-mutants` is supplied.
+   10. 200+ unbiased C11 auto-mutation >=98% non-equivalent kill-rate gate
+       (`host/run_auto_mutation_sweep.py`) when `--with-auto-mutants` is supplied.
+   11. Instruction-quantum preemptive Unicorn ARM64 chaos & race gate
+       (`host/run_binary_chaos_preempt.py`, stock-ROM when `--firmware` is supplied
+       or `--synthetic` otherwise) when `--with-chaos` is supplied.
 
 Under `--strict`, fail-closed toolchain flags (`FENESTRA_STRICT_TESTS=1`,
 `FENESTRA_REQUIRE_SANITIZERS=1`, `FENESTRA_REQUIRE_QEMU=1`,
@@ -278,6 +283,9 @@ def run_verify(
     repo: Path = REPO_ROOT,
     strict: bool = False,
     with_mutants: bool = False,
+    with_auto_mutants: bool = False,
+    with_chaos: bool = False,
+    chaos_seeds: str = "20",
     jobs: int | None = None,
     firmware: list[str] | None = None,
     firmware_dir: Path | None = None,
@@ -308,6 +316,8 @@ def run_verify(
     total_skipped = 0
     failed_modules = 0
     mutant_report: dict | None = None
+    auto_mutant_report: dict | None = None
+    chaos_report: dict | None = None
     failure_log_dir: Path | None = None
 
     def _record_step(rec: StepReceipt, out: str, err: str) -> None:
@@ -526,6 +536,67 @@ def run_verify(
             shutil.rmtree(mut_work, ignore_errors=True)
             _record_step(r_mut, o_mut, e_mut)
 
+        if with_auto_mutants:
+            auto_mut_script = repo / "host" / "run_auto_mutation_sweep.py"
+            auto_mut_json = run_td / "auto_mutants_report.json"
+            auto_jobs = max(1, min(24, workers))
+            r_am, o_am, e_am = _run_step(
+                "run_auto_mutation_sweep",
+                2,
+                [
+                    sys.executable, "-B", str(auto_mut_script),
+                    "--repo", str(repo),
+                    "--jobs", str(auto_jobs),
+                    "--json-out", str(auto_mut_json),
+                ],
+                cwd=repo,
+                env=env,
+                timeout=3600,
+            )
+            if auto_mut_json.is_file():
+                auto_mutant_report = json.loads(auto_mut_json.read_text(encoding="utf-8"))
+                r_am.summary = (
+                    f"valid={auto_mutant_report.get('total_compile_valid')} "
+                    f"killed={auto_mutant_report.get('killed')}/{auto_mutant_report.get('non_equivalent_total')} "
+                    f"({auto_mutant_report.get('non_equivalent_kill_rate_pct')}%) "
+                    f"survived={auto_mutant_report.get('survived_non_equivalent')}"
+                )
+            _record_step(r_am, o_am, e_am)
+
+        if with_chaos:
+            chaos_script = repo / "host" / "run_binary_chaos_preempt.py"
+            chaos_json = run_td / "preemptive_chaos_report.json"
+            chaos_cmd = [
+                sys.executable, "-B", str(chaos_script),
+                "--seeds", str(chaos_seeds),
+                "--jobs", str(workers),
+                "--json-out", str(chaos_json),
+            ]
+            if fw_map:
+                for tname, fpath in sorted(fw_map.items()):
+                    chaos_cmd.extend(["--firmware", f"{tname}={fpath}"])
+                if has_all_fw:
+                    chaos_cmd.append("--require-all-targets")
+            else:
+                chaos_cmd.append("--synthetic")
+            r_ch, o_ch, e_ch = _run_step(
+                "run_binary_chaos_preempt",
+                2,
+                chaos_cmd,
+                cwd=repo,
+                env=env,
+                timeout=1800,
+            )
+            if chaos_json.is_file():
+                chaos_report = json.loads(chaos_json.read_text(encoding="utf-8"))
+                csum = chaos_report.get("summary") or {}
+                r_ch.summary = (
+                    f"mode={chaos_report.get('mode')} "
+                    f"passed={csum.get('total_passed')}/{csum.get('total_target_seed_runs')} "
+                    f"switches={csum.get('total_context_switches')} clrex={csum.get('total_clrex_executed')}"
+                )
+            _record_step(r_ch, o_ch, e_ch)
+
         overall_ok = all(s.passed for s in steps)
         if not overall_ok:
             if json_out is not None:
@@ -541,9 +612,10 @@ def run_verify(
                 shutil.copy2(par_raw, failure_log_dir / "parallel_raw.log")
             else:
                 (failure_log_dir / "parallel_raw.log").write_text(raw_txt, encoding="utf-8", newline="\n")
-            if mut_json_src := (run_td / "mutants_report.json"):
-                if mut_json_src.is_file():
-                    shutil.copy2(mut_json_src, failure_log_dir / "mutants_report.json")
+            for extra_json_name in ("mutants_report.json", "auto_mutants_report.json", "preemptive_chaos_report.json"):
+                extra_src = run_td / extra_json_name
+                if extra_src.is_file():
+                    shutil.copy2(extra_src, failure_log_dir / extra_json_name)
             for rec, s_out, s_err in step_logs:
                 if not rec.passed:
                     (failure_log_dir / f"{rec.name}.stdout.log").write_text(s_out, encoding="utf-8", newline="\n")
@@ -555,6 +627,8 @@ def run_verify(
         "passed": overall_ok,
         "strict": strict,
         "with_mutants": with_mutants,
+        "with_auto_mutants": with_auto_mutants,
+        "with_chaos": with_chaos,
         "firmware_targets_verified": sorted(fw_map.keys()),
         "wall_seconds": wall_sec,
         "failure_log_dir": str(failure_log_dir) if failure_log_dir is not None else None,
@@ -577,6 +651,21 @@ def run_verify(
             "compile_errors": mutant_report.get("compile_errors"),
             "kill_rate_percent": mutant_report.get("kill_rate_percent"),
             "passed": mutant_report.get("passed"),
+        }
+    if auto_mutant_report is not None:
+        report["auto_mutation_gate"] = {
+            "total_compile_valid": auto_mutant_report.get("total_compile_valid"),
+            "non_equivalent_total": auto_mutant_report.get("non_equivalent_total"),
+            "killed": auto_mutant_report.get("killed"),
+            "survived_non_equivalent": auto_mutant_report.get("survived_non_equivalent"),
+            "equivalent_documented": auto_mutant_report.get("equivalent_documented"),
+            "non_equivalent_kill_rate_pct": auto_mutant_report.get("non_equivalent_kill_rate_pct"),
+            "passed": auto_mutant_report.get("passed"),
+        }
+    if chaos_report is not None:
+        report["preemptive_chaos_gate"] = {
+            "mode": chaos_report.get("mode"),
+            "summary": chaos_report.get("summary"),
         }
 
     if json_out is not None:
@@ -606,6 +695,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo", type=Path, default=REPO_ROOT, help="Repository root (default: parent of host/)")
     ap.add_argument("--strict", action="store_true", help="Fail closed on any missing toolchain or unexempted test skip")
     ap.add_argument("--with-mutants", action="store_true", help="Also run the 24-mutant 100%% kill-rate Tier-2 gate")
+    ap.add_argument("--with-auto-mutants", action="store_true", help="Also run the 200+ unbiased C11 auto-mutation >=98%% kill-rate Tier-2 gate")
+    ap.add_argument("--with-chaos", action="store_true", help="Also run the instruction-quantum preemptive Unicorn ARM64 chaos Tier-2 gate")
+    ap.add_argument("--chaos-seeds", default="20", help="Seeds per target for --with-chaos (default: 20)")
     ap.add_argument("--jobs", type=int, default=None, help="Parallel worker count")
     ap.add_argument("--firmware", action="append", default=[], metavar="TARGET=PATH",
                     help="Optional stock firmware path for Tier-2 ROM/E2E/dist verification (repeatable)")
@@ -621,6 +713,9 @@ def main(argv: list[str] | None = None) -> int:
         repo=args.repo,
         strict=args.strict,
         with_mutants=args.with_mutants,
+        with_auto_mutants=args.with_auto_mutants,
+        with_chaos=args.with_chaos,
+        chaos_seeds=args.chaos_seeds,
         jobs=args.jobs,
         firmware=args.firmware,
         firmware_dir=args.firmware_dir,

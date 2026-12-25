@@ -101,6 +101,9 @@ def main():
     verify_cmd = commands.add_parser('verify', help='run multi-tier portable source, sanitizer, QEMU/Unicorn, and optional ROM/mutant gates')
     verify_cmd.add_argument('--strict', action='store_true', help='fail closed on missing toolchains or unexempted test skips')
     verify_cmd.add_argument('--with-mutants', action='store_true', help='also run the 24-mutant 100%% kill-rate Tier-2 gate')
+    verify_cmd.add_argument('--with-auto-mutants', action='store_true', help='also run the 200+ unbiased C11 auto-mutation >=98%% kill-rate Tier-2 gate')
+    verify_cmd.add_argument('--with-chaos', action='store_true', help='also run the instruction-quantum preemptive Unicorn ARM64 chaos Tier-2 gate')
+    verify_cmd.add_argument('--chaos-seeds', default='20', help='seeds per target for --with-chaos (default: 20)')
     verify_cmd.add_argument('--jobs', type=int, default=None, help='parallel test worker count')
     verify_cmd.add_argument('--firmware', action='append', default=[], metavar='TARGET=PATH',
                             help='optional stock firmware path for Tier-2 ROM/E2E/dist gates (repeatable)')
@@ -304,6 +307,9 @@ def main():
         rc, _ = run_verify(
             strict=args.strict,
             with_mutants=args.with_mutants,
+            with_auto_mutants=args.with_auto_mutants,
+            with_chaos=args.with_chaos,
+            chaos_seeds=args.chaos_seeds,
             jobs=args.jobs,
             firmware=args.firmware,
             firmware_dir=args.firmware_dir,

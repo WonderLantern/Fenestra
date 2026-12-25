@@ -205,6 +205,80 @@ class VerifyAllTests(unittest.TestCase):
             self.assertTrue(data["passed"])
             self.assertGreaterEqual(data["tests"]["ran"], 2)
 
+    def test_optional_tier2_auto_mutants_and_chaos_gates_wire_and_fail_closed(self) -> None:
+        tmp_root = default_tmp_root()
+        tmp_root.mkdir(parents=True, exist_ok=True)
+        ok_suite = (
+            "import unittest\n"
+            "class SampleOkTests(unittest.TestCase):\n"
+            "    def test_ok(self):\n"
+            "        self.assertEqual(3 * 3, 9)\n"
+        )
+        with tempfile.TemporaryDirectory(dir=tmp_root, prefix="fx-va-t2-") as td:
+            d = Path(td)
+            mini = self._make_mini_repo(d, ok_suite)
+            (mini / "host" / "run_auto_mutation_sweep.py").write_text(
+                "import argparse, json, pathlib\n"
+                "ap = argparse.ArgumentParser()\n"
+                "ap.add_argument('--repo')\n"
+                "ap.add_argument('--jobs')\n"
+                "ap.add_argument('--json-out', type=pathlib.Path)\n"
+                "a = ap.parse_args()\n"
+                "a.json_out.write_text(json.dumps({'total_compile_valid': 240, 'non_equivalent_total': 236,\n"
+                "  'killed': 236, 'survived_non_equivalent': 0, 'equivalent_documented': 4,\n"
+                "  'non_equivalent_kill_rate_pct': 100.0, 'passed': True}), encoding='utf-8')\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            (mini / "host" / "run_binary_chaos_preempt.py").write_text(
+                "import argparse, json, pathlib, sys\n"
+                "ap = argparse.ArgumentParser()\n"
+                "ap.add_argument('--seeds')\n"
+                "ap.add_argument('--jobs')\n"
+                "ap.add_argument('--synthetic', action='store_true')\n"
+                "ap.add_argument('--json-out', type=pathlib.Path)\n"
+                "a = ap.parse_args()\n"
+                "assert a.synthetic and a.seeds == '3'\n"
+                "a.json_out.write_text(json.dumps({'mode': 'synthetic-zero-firmware',\n"
+                "  'summary': {'total_passed': 15, 'total_target_seed_runs': 15,\n"
+                "              'total_context_switches': 999, 'total_clrex_executed': 888}}), encoding='utf-8')\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                rc, rep = verify_all.run_verify(
+                    repo=mini,
+                    strict=True,
+                    with_auto_mutants=True,
+                    with_chaos=True,
+                    chaos_seeds="3",
+                    jobs=2,
+                    tmp_dir=d / "tmp",
+                    pattern="test_sample.py",
+                    skip_tier0=True,
+                )
+            self.assertEqual(rc, 0, f"expected Tier-2 pass, got: {rep}")
+            self.assertEqual(rep["auto_mutation_gate"]["killed"], 236)
+            self.assertEqual(rep["preemptive_chaos_gate"]["summary"]["total_passed"], 15)
+
+            # Positive control: non-zero exit from run_auto_mutation_sweep MUST fail verify_all!
+            (mini / "host" / "run_auto_mutation_sweep.py").write_text(
+                "import sys; sys.exit(1)\n", encoding="utf-8", newline="\n"
+            )
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                rc_bad, rep_bad = verify_all.run_verify(
+                    repo=mini,
+                    strict=True,
+                    with_auto_mutants=True,
+                    jobs=1,
+                    tmp_dir=d / "tmp2",
+                    pattern="test_sample.py",
+                    skip_tier0=True,
+                )
+            self.assertEqual(rc_bad, 1)
+            self.assertFalse(rep_bad["passed"])
+
 
 if __name__ == "__main__":
     unittest.main()

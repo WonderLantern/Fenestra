@@ -1466,6 +1466,7 @@ class LinuxOverlayExhaustiveTests(unittest.TestCase):
                 self.assertIn("VFS_LIVE_NAMESPACE_OK", res.stdout)
             else:
                 ran_unshare = False
+                last_unshare_err = ""
                 if shutil.which("sudo"):
                     chk = run_cmd(["sudo", "-n", "true"], capture_output=True, text=True, timeout=10)
                     if chk.returncode == 0:
@@ -1489,6 +1490,14 @@ class LinuxOverlayExhaustiveTests(unittest.TestCase):
                         )
                         if res.returncode == 0:
                             self.assertIn("VFS_LIVE_NAMESPACE_OK", res.stdout)
+                            ran_unshare = True
+                        else:
+                            last_unshare_err = f"\nunshare --user rc={res.returncode}: {res.stderr.strip()}"
+                if not ran_unshare:
+                    msg = f"privileged mount namespace unavailable (requires root or passwordless sudo){last_unshare_err}"
+                    if os.getenv("FENESTRA_STRICT_TESTS") == "1" or os.getenv("FENESTRA_TEST_MOUNTS") == "1":
+                        self.fail(msg)
+                    self.skipTest(msg)
 
 
 if __name__ == "__main__":
