@@ -76,6 +76,7 @@ def _compile_and_run_sanitizer(
 COMMIT1_UI_DOCUMENT_HARNESS = r"""
 #include "fenestra_ui_document.h"
 #include "fenestra_platform.h"
+#include "internal/platform_ui_internal.h"
 #include "fenestra_extensions.h"
 #include <assert.h>
 #include <stdint.h>
@@ -296,6 +297,7 @@ NATIVE_UI_SRCS = [
 COMMIT2_UI_V2_HARNESS = r"""
 #define _POSIX_C_SOURCE 200809L
 #include "fenestra_platform.h"
+#include "internal/platform_ui_internal.h"
 #include "fenestra_extensions.h"
 #include "fenestra_native_ui.h"
 #include "fenestra_native_ui_editor.h"
@@ -465,15 +467,15 @@ static FxResult busy_after_snapshot_cb(FxNativeUi *u, FxUiControl *out, uint32_t
     FxResult r = fx_ui_snapshot_layout(u->owner, out, FX_UI_CONTROLS, count, revision, versions, order);
     if (r == FX_OK && g_arm_post_snapshot_busy) {
         g_arm_post_snapshot_busy = 0;
-        atomic_store_explicit(&u->owner->ui_lock, 1u, memory_order_release);
+        atomic_store_explicit(&u->owner->ui->ui_lock, 1u, memory_order_release);
     }
     return r;
 }
 
 static void free_owner_ui_ext(FxPlatformOwner *owner) {
     for (uint32_t i = 0u; i < FX_UI_CONTROLS; ++i) {
-        free(owner->ui_inline_ext[i]);
-        owner->ui_inline_ext[i] = NULL;
+        free(owner->ui->ui_inline_ext[i]);
+        owner->ui->ui_inline_ext[i] = NULL;
     }
     assert(fx_binding_store_destroy(&owner->bindings) == FX_OK);
 }
@@ -532,9 +534,9 @@ static int run_deterministic_checks(void) {
 
     /* --- Test B (R435): fx_native_ui_editor_page() under FX_BUSY must return NULL, NOT truncated 47B text --- */
     ui.editing = 0u;
-    atomic_store_explicit(&owner.ui_lock, 1u, memory_order_release);
+    atomic_store_explicit(&owner.ui->ui_lock, 1u, memory_order_release);
     FxNativePage *ep_busy = fx_native_ui_editor_page(&ui, root);
-    atomic_store_explicit(&owner.ui_lock, 0u, memory_order_release);
+    atomic_store_explicit(&owner.ui->ui_lock, 0u, memory_order_release);
     if (ep_busy != NULL) {
         fprintf(stderr, "FAIL R435: editor_page published under FX_BUSY with initial='%s'\n",
                 ui.editor ? ui.editor->initial : "(null)");
@@ -574,14 +576,14 @@ static int run_deterministic_checks(void) {
 
     /* Mutate option[0] ONLY beyond byte 31 (same 31-byte V1 prefix!) */
     assert(ui_set_option_v2(&owner, 2u, 0u, opt0_v2) == FX_OK);
-    assert(owner.controls[1].value == 9u);
+    assert(owner.ui->controls[1].value == 9u);
 
     /* Stale picker callback selects option 0 using old observed snapshot + old revision */
     FxResult rr = fx_ui_route_observed(&owner, &pv.control, pv.revision, FX_INPUT_CHANGE, 0u);
     assert(rr == FX_OK); /* Event is queued for module inspection, MUST NOT mutate c->value! */
-    if (owner.controls[1].value != 9u) {
+    if (owner.ui->controls[1].value != 9u) {
         fprintf(stderr, "FAIL R41/R44: stale V2 choice callback mutated c->value from 9 to %u!\n",
-                owner.controls[1].value);
+                owner.ui->controls[1].value);
         return 13;
     }
 
@@ -591,9 +593,9 @@ static int run_deterministic_checks(void) {
     assert(fx_native_ui_presented(&ui, ui.revision) == FX_OK);
     assert(fx_native_ui_picker_snapshot(&ui, &pv) == FX_OK);
     assert(fx_ui_route_observed(&owner, &pv.control, pv.revision, FX_INPUT_CHANGE, 0u) == FX_OK);
-    if (owner.controls[1].value != 0u) {
+    if (owner.ui->controls[1].value != 0u) {
         fprintf(stderr, "FAIL R41/R44: fresh V2 choice callback failed to update c->value (got %u)\n",
-                owner.controls[1].value);
+                owner.ui->controls[1].value);
         return 14;
     }
 
@@ -625,7 +627,7 @@ static int run_deterministic_checks(void) {
     g_arm_post_snapshot_busy = 1;
     changed = 0u;
     FxResult rbusy = fx_native_ui_refresh_values(&ui, &changed);
-    atomic_store_explicit(&owner.ui_lock, 0u, memory_order_release);
+    atomic_store_explicit(&owner.ui->ui_lock, 0u, memory_order_release);
     ui.source = NULL;
     assert(g_arm_post_snapshot_busy == 0);
     assert(rbusy == FX_BUSY && changed == 0u && ui.revision == rev_before);

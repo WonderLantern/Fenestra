@@ -114,7 +114,7 @@
     "include/fenestra_module.h": "a2064aaee666b86b5a4262705346fea233d22926c76e9b616039b7f4123de6c8",
     "include/fenestra_module_index.h": "2e6ce6a88aa7f757176b5f462c356baed9dfbeb02bedcefbc18c4bf57e980c5e",
     "include/fenestra_native_call.h": "fba42eb1f9c34fda891bb99e934afc5264ddc1682c5ca2dca750697fc48fa4ef",
-    "include/fenestra_platform.h": "9dbf8ebabd32a40bba5236afe730d161c56da1a88514a910c8e3371ca05cfa87",
+    "include/fenestra_platform.h": "c211a063bcf5aed86b6135da58d7bb63d60d3d98bc9794d211a8d99b3de4f140",
     "include/fenestra_services.h": "4d41b8841495411ffcd28bf85e01ef21f1e30b73429803514d0f8b6df05a561c",
     "include/fenestra_text.h": "16276c64d7d813025cdc9dbe6c1d100a085aa58426c4778e72daa7f865550151",
     "include/fenestra_translation.h": "2e185da44eabfb118f3e9c367f4ab9b517d8b328a328fea6aaa59679d31a0bd4",

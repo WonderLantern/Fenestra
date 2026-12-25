@@ -1,4 +1,5 @@
 #include "internal/core_runtime_internal.h"
+#include "internal/platform_ui_internal.h"
 #include "fenestra_memory.h"
 #include <stdatomic.h>
 
@@ -168,8 +169,10 @@ static void rt_free(void *ptr) {
 
 FxPlatformOwner *fx_core_owner_create(const FxPlatform *platform, uint32_t owner_id,
                                       uint32_t generation, uint32_t capabilities) {
-    FxPlatformOwner *owner = (FxPlatformOwner *)rt_alloc_zero((uint32_t)sizeof(*owner));
+    uint32_t ui_off = (uint32_t)((sizeof(FxPlatformOwner) + 7u) & ~(size_t)7u);
+    FxPlatformOwner *owner = (FxPlatformOwner *)rt_alloc_zero(ui_off + (uint32_t)sizeof(FxOwnerUi));
     if (!owner) return 0;
+    owner->ui = (FxOwnerUi *)((uint8_t *)owner + ui_off);
     if (platform && fx_platform_init(owner, platform, owner_id, generation, capabilities) != FX_OK) {
         rt_free(owner);
         return 0;

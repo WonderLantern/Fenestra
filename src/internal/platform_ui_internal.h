@@ -2,11 +2,9 @@
 #define FENESTRA_INTERNAL_PLATFORM_UI_H
 #include "fenestra_platform.h"
 
-/* Core-internal UI subobject for FxPlatformOwner (Track C3).
- * Transitional seam: before C3c extracts the 36 UI fields out of
- * FxPlatformOwner into a separately allocated struct FxOwnerUi, fxi_owner_ui()
- * maps directly onto the owner itself so C3a/C3b stay 100% buildable. */
-#ifdef FX_OWNER_UI_SEPARATE
+/* Core-internal UI/event/dispatch subobject for FxPlatformOwner (Track C3).
+ * Allocated contiguously with FxPlatformOwner by fx_core_owner_create() or on
+ * demand during fx_platform_init(); opaque to public SDK and Port headers. */
 struct FxOwnerUi {
     uint32_t control_count;
     uint64_t event_serial;
@@ -42,12 +40,5 @@ struct FxOwnerUi {
 static inline FxOwnerUi *fxi_owner_ui(const FxPlatformOwner *o) {
     return o ? o->ui : 0;
 }
-#else
-typedef FxPlatformOwner FxOwnerUi;
-
-static inline FxOwnerUi *fxi_owner_ui(const FxPlatformOwner *o) {
-    return (FxOwnerUi *)o;
-}
-#endif
 
 #endif

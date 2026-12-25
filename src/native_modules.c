@@ -1,4 +1,5 @@
 #include "fenestra_native_modules.h"
+#include "internal/platform_ui_internal.h"
 #include "fenestra_native_namespace.h"
 #include "fenestra_native_ui_callbacks.h"
 #include "fenestra_memory.h"
@@ -162,5 +163,5 @@ const uint32_t fx_native_modules_metadata[]={0x46584d47u,2u,sizeof(FxNativeModul
     offsetof(FxModuleManager,error),offsetof(FxModuleManager,activated),offsetof(FxModuleManager,loading),
     sizeof(FxManagedModule),offsetof(FxManagedModule,present),offsetof(FxManagedModule,enabled),
     offsetof(FxManagedModule,current),offsetof(FxManagedModule,valid),offsetof(FxManagedModule,file),
-    offsetof(FxPlatformOwner,control_count),offsetof(FxPlatformOwner,controls),offsetof(FxPlatformOwner,owner),
+    offsetof(FxOwnerUi,control_count),offsetof(FxOwnerUi,controls),offsetof(FxPlatformOwner,owner),
     sizeof(FxUiControl),offsetof(FxUiControl,label),offsetof(FxUiControl,text),offsetof(FxUiControl,kind)};

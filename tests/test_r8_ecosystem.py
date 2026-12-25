@@ -871,6 +871,9 @@ const uint32_t fx_core_export_count = 0u;
 #undef FX_BOOT_ALIAS_ADDRESS
 #define FX_BOOT_CONTROL_ADDRESS ((uintptr_t)g_ctrl)
 #define FX_BOOT_ALIAS_ADDRESS ((uintptr_t)g_ctrl)
+#include "fenestra_core_runtime.h"
+FxResult fx_core_runtime_init(const FxPortServicesV3 *s) { (void)s; return FX_OK; }
+void fx_core_runtime_bind(FxCoreRuntime *r, const FxPortServicesV3 *s) { (void)r; (void)s; }
 #include "core_port.c"
 
 static char g_opened[64];

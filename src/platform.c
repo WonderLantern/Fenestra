@@ -1,6 +1,41 @@
 #include "internal/platform_internal.h"
 #include "fenestra_extensions.h"
 
+#if defined(__STDC_HOSTED__) && __STDC_HOSTED__ && !defined(FX_FREESTANDING)
+extern void *calloc(size_t, size_t);
+typedef struct FxHostUiNode {
+    struct FxHostUiNode *next;
+    FxOwnerUi ui;
+} FxHostUiNode;
+static _Atomic(FxHostUiNode *) fxi_host_ui_nodes;
+
+static FxOwnerUi *fxi_owner_ui_alloc(FxPlatformOwner *s) {
+    (void)s;
+    FxHostUiNode *node = (FxHostUiNode *)calloc(1u, sizeof(*node));
+    if (!node) return 0;
+    FxHostUiNode *head = atomic_load_explicit(&fxi_host_ui_nodes, memory_order_acquire);
+    do {
+        node->next = head;
+    } while (!atomic_compare_exchange_weak_explicit(&fxi_host_ui_nodes, &head, node,
+                                                    memory_order_release, memory_order_acquire));
+    return &node->ui;
+}
+#else
+#include "fenestra_core_runtime.h"
+static FxOwnerUi *fxi_owner_ui_alloc(FxPlatformOwner *s) {
+    FxOwnerUi *ui = 0;
+    if (s->bindings.memory.allocate) {
+        ui = (FxOwnerUi *)s->bindings.memory.allocate(s->bindings.memory.context, (uint32_t)sizeof(*ui));
+    } else {
+        const FxPortServicesV3 *svc = fx_core_services();
+        if (svc && svc->callbacks.allocate)
+            ui = (FxOwnerUi *)svc->callbacks.allocate((uint32_t)sizeof(*ui), 0u);
+    }
+    if (ui) memset(ui, 0, sizeof(*ui));
+    return ui;
+}
+#endif
+
 _Static_assert(sizeof(FxUiEvent) == 24u, "UI event wire ABI remains unchanged");
 _Static_assert(sizeof(FxUiTextEvent) == 152u && sizeof(FxUiTextEvent) <= FX_SERVICE_BYTES, "UI text wire ABI");
 _Static_assert(sizeof(FxUiStatus) == 40u, "UI submission status wire ABI");
@@ -177,7 +212,9 @@ FxResult fx_platform_init(FxPlatformOwner *s, const FxPlatform *p, uint32_t owne
         for (uint32_t j = 0; j < i; ++j)
             if (fxi_platform_equal(b->name, p->bindings[j].name)) return FX_INTEGRITY;
     }
+    FxOwnerUi *prebound = s->ui;
     memset(s, 0, sizeof(*s));
+    s->ui = prebound;
     s->platform = p;
     s->owner = owner;
     s->generation = generation;
@@ -186,7 +223,17 @@ FxResult fx_platform_init(FxPlatformOwner *s, const FxPlatform *p, uint32_t owne
     s->phase = FX_OWNER_RUNNING;
     fx_binding_store_init(&s->bindings, (FxIndexMemory){0});
     fxi_platform_binding_memory(s);
-    FxOwnerUi *ui = fxi_owner_ui(s);
+    FxOwnerUi *ui = prebound;
+    if (ui) {
+        memset(ui, 0, sizeof(*ui));
+    } else {
+        ui = fxi_owner_ui_alloc(s);
+        if (!ui) {
+            s->platform = 0;
+            return FX_BUDGET;
+        }
+        s->ui = ui;
+    }
     ui->ui_event_memory = s->bindings.memory;
     ui->ui_control_memory = s->bindings.memory;
     ui->ui_control_budget = FX_UI_CONTROL_BUDGET;
