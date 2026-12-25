@@ -52,6 +52,8 @@ static void xip_bbm_tlbi(void) { ++g_xip_host_tlbi_count; }
 static void xip_bbm_leave(uint64_t d) { (void)d; }
 static uint64_t xip_read_tcr(void) { return g_xip_host_tcr; }
 static uint64_t xip_read_mmfr0(void) { return g_xip_host_mmfr0; }
+static FxResult xip_swap_mmu_page(uintptr_t page);
+FxResult fxi_card_port_xip_swap_mmu_page(uintptr_t page) { return xip_swap_mmu_page(page); }
 static uint64_t xip_read_mair(void) { return g_xip_host_mair; }
 #endif
 
@@ -171,6 +173,7 @@ static int xip_page_hosts_mmu_primitive(uintptr_t page) {
  * PTEs, returns FX_OK idempotently if all roots already map to DDR, and re-verifies all roots
  * and PTEs under DAIF mask to close pre-allocation walk TOCTOU. */
 static FxResult xip_swap_mmu_page(uintptr_t page) {
+    if (page & (FX_BOOT_PAGE - 1u)) return FX_ARGUMENT;
     const FxNativeMmuContext *mmu = (const FxNativeMmuContext *)(uintptr_t)FX_BOOT_MMU_CONTEXT;
     const uint64_t mair = xip_read_mair();
     FxNativeMmuGeometry geo = {0};

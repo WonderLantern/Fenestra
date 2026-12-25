@@ -1049,6 +1049,7 @@ static VfsFile g_vfs[8];
 typedef struct { VfsFile *f; uint32_t pos; int wr; } VfsFd;
 static VfsFd g_fds[8];
 static int g_fail_unlink_slot = -1;
+static int g_fail_open_slot = -1;
 static int g_fail_after_unlinks = -1;
 static int g_unlinks_done = 0;
 static int g_tear_write_bytes = -1;
@@ -1076,6 +1077,9 @@ static uint64_t v_now(void) { return 10000u; }
 static int32_t v_open(const char *p, uint32_t mode, uint32_t attr) {
     (void)attr;
     int wr = (mode != 0u);
+    size_t plen = strlen(p);
+    int sl = (plen >= 2u && p[plen - 2u] == '.') ? (p[plen - 1u] - '0') : -1;
+    if (!wr && g_fail_open_slot >= 0 && sl == g_fail_open_slot) return -7;
     VfsFile *f = vfs_find(p, wr);
     if (!f) return (int32_t)UINT32_C(0x80000010);
     if (wr) f->len = 0u;
@@ -1279,6 +1283,47 @@ int main(void) {
             memcmp(ram, "SECRET_OLD_GEN!!", 16u) == 0) {
             fprintf(stderr, "NVM_CLEAR_TORN REPRO (extra=%d): resurrected SECRET_OLD_GEN!!\n", extra_step);
             return 26;
+        }
+    }
+
+    /* 2b) #160 Item 1: clear() when older slot fails open() transiently (FX_NVM_LOAD_UNCERTAIN):
+     *     - if unlink(older) also fails, preserve newer winner (never resurrect stale gen)!
+     *     - if unlink(older) succeeds, delete both slots cleanly and return FX_OK! */
+    for (int older_slot = 0; older_slot <= 1; ++older_slot) {
+        for (int unlink_also_fails = 0; unlink_also_fails <= 1; ++unlink_also_fails) {
+            static FxNvmVirtualStore st, reb;
+            memset(&st, 0, sizeof(st));
+            memset(&reb, 0, sizeof(reb));
+            memset(g_vfs, 0, sizeof(g_vfs));
+            memset(g_fds, 0, sizeof(g_fds));
+            g_fail_unlink_slot = -1; g_fail_open_slot = -1; g_fail_after_unlinks = -1; g_tear_write_bytes = -1;
+            if (fx_nvm_virtual_activate(&st, &io, &spec, 1u) != FX_OK) return 60;
+            if (older_slot == 0) {
+                /* First write -> slot 1; second -> slot 0 (old); third -> slot 1 (new winner)! */
+                if (!fx_nvm_virtual_write(&st, 1u, "SEED_GEN1_SLOT1!", 16u) || fx_nvm_virtual_poll_flush(&st, 15000u, 1) != FX_OK) return 61;
+            }
+            if (!fx_nvm_virtual_write(&st, 1u, "STALE_OLDER_GEN!", 16u) || fx_nvm_virtual_poll_flush(&st, 25000u, 1) != FX_OK) return 62;
+            if (!fx_nvm_virtual_write(&st, 1u, "FRESH_WINNER_GEN", 16u) || fx_nvm_virtual_poll_flush(&st, 35000u, 1) != FX_OK) return 63;
+
+            g_fail_open_slot = older_slot;
+            g_fail_unlink_slot = unlink_also_fails ? older_slot : -1;
+            FxResult cr = fx_nvm_virtual_clear(&st, &spec, 1u);
+            g_fail_open_slot = -1;
+            g_fail_unlink_slot = -1;
+
+            memset(ram, 0, sizeof(ram));
+            if (fx_nvm_virtual_activate(&reb, &io, &spec, 1u) != FX_OK) return 64;
+            uint8_t out[16] = {0};
+            if (unlink_also_fails) {
+                if (cr != FX_IO) return 65;
+                if (fx_nvm_virtual_read(&reb, 1u, out, 16u) != 1 || memcmp(out, "FRESH_WINNER_GEN", 16u) != 0) {
+                    fprintf(stderr, "BUG_160_1 REPRO (older=%d): resurrected STALE_OLDER_GEN!\n", older_slot);
+                    return 66;
+                }
+            } else {
+                if (cr != FX_OK || fx_nvm_virtual_status(&st, 1, 0) != FX_NVM_STATUS_CLEARED) return 67;
+                if (fx_nvm_virtual_read(&reb, 1u, out, 16u) != 0) return 68;
+            }
         }
     }
 

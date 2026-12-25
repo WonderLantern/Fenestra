@@ -106,6 +106,7 @@ static FxResult batch_prepare_res_plans(FxNorRedirectRegistry *r, const FxNorRed
     void *(*alloc_fn)(uint32_t, uint32_t), void (*free_fn)(void *),
     FxResult (*cache_fn)(void *, uint64_t, uint32_t, uint32_t), void *cache_ctx,
     FxNorGlobalSpan *const *spans, uint32_t span_count, int is_commit,
+    FxNorResPlan *inline_buf, uint32_t inline_cap,
     FxNorResourceTable **res_tbl_out, FxNorResPlan **res_plans_out,
     uint32_t *res_count_out, uint32_t *res_plans_bytes_out) {
     if (!port->describe) return FX_OK;
@@ -120,11 +121,12 @@ static FxResult batch_prepare_res_plans(FxNorRedirectRegistry *r, const FxNorRed
     FxResult result = fxi_nor_ensure_resource_table(r, alloc_fn, free_fn, limit, res_tbl_out);
     if (result != FX_OK) return result;
     uint32_t bytes = res_cap * (uint32_t)sizeof(FxNorResPlan);
-    FxNorResPlan *res_plans = fxi_nor_alloc_budget(r, alloc_fn, free_fn, bytes);
+    FxNorResPlan *res_plans = (inline_buf && res_cap <= inline_cap)
+        ? inline_buf : fxi_nor_alloc_budget(r, alloc_fn, free_fn, bytes);
     if (!res_plans) return FX_BUDGET;
     memset(res_plans, 0, bytes);
     *res_plans_out = res_plans;
-    *res_plans_bytes_out = bytes;
+    *res_plans_bytes_out = (res_plans == inline_buf) ? 0u : bytes;
     uint32_t res_count = 0u;
     for (uint32_t id = 0u; id < limit && result == FX_OK; ++id) {
         FxNorResourceInfo info; uint64_t rom_va = 0u;
@@ -243,17 +245,30 @@ FxResult fxi_nor_global_apply_batch(FxNorRedirectRegistry *r, const FxNorRedirec
         leave(r);
         return FX_BOUNDS;
     }
-    uint32_t ddr_plans_bytes = span_count * (uint32_t)sizeof(FxNorDdrPlan);
-    FxNorDdrPlan *ddr_plans = fxi_nor_alloc_budget(r, alloc_fn, free_fn, ddr_plans_bytes);
+    enum { FXI_NOR_INLINE_PLANS = 8u };
+    FxNorDdrPlan inline_ddr[FXI_NOR_INLINE_PLANS];
+    FxNorPagePlan inline_pages[FXI_NOR_INLINE_PLANS];
+    FxNorResPlan inline_res[FXI_NOR_INLINE_PLANS];
+    uint32_t ddr_plans_bytes = (!is_commit && span_count <= FXI_NOR_INLINE_PLANS)
+        ? 0u : span_count * (uint32_t)sizeof(FxNorDdrPlan);
+    FxNorDdrPlan *ddr_plans = ddr_plans_bytes
+        ? fxi_nor_alloc_budget(r, alloc_fn, free_fn, ddr_plans_bytes) : inline_ddr;
     if (!ddr_plans) { leave(r); return FX_BUDGET; }
-    memset(ddr_plans, 0, ddr_plans_bytes);
+    memset(ddr_plans, 0, span_count * sizeof(FxNorDdrPlan));
 
     FxNorPagePlan *plans = NULL;
-    uint32_t plans_bytes = max_pages * (uint32_t)sizeof(FxNorPagePlan);
+    uint32_t plans_bytes = 0u;
     if (max_pages) {
-        plans = fxi_nor_alloc_budget(r, alloc_fn, free_fn, plans_bytes);
-        if (!plans) { fxi_nor_free_budget(r, free_fn, ddr_plans, ddr_plans_bytes); leave(r); return FX_BUDGET; }
-        memset(plans, 0, plans_bytes);
+        plans_bytes = (!is_commit && max_pages <= FXI_NOR_INLINE_PLANS)
+            ? 0u : max_pages * (uint32_t)sizeof(FxNorPagePlan);
+        plans = plans_bytes
+            ? fxi_nor_alloc_budget(r, alloc_fn, free_fn, plans_bytes) : inline_pages;
+        if (!plans) {
+            if (ddr_plans_bytes) fxi_nor_free_budget(r, free_fn, ddr_plans, ddr_plans_bytes);
+            leave(r);
+            return FX_BUDGET;
+        }
+        memset(plans, 0, max_pages * sizeof(FxNorPagePlan));
     }
 
     uint32_t ddr_count = 0u, page_count = 0u;
@@ -269,7 +284,8 @@ FxResult fxi_nor_global_apply_batch(FxNorRedirectRegistry *r, const FxNorRedirec
                                                      is_commit, plans, page_count);
     if (result == FX_OK)
         result = batch_prepare_res_plans(r, port, alloc_fn, free_fn, cache_fn, cache_ctx, spans, span_count,
-                                         is_commit, &res_tbl, &res_plans, &res_count, &res_plans_bytes);
+                                         is_commit, is_commit ? NULL : inline_res, FXI_NOR_INLINE_PLANS,
+                                         &res_tbl, &res_plans, &res_count, &res_plans_bytes);
     if (result == FX_OK)
         result = fxi_nor_build_span_table(r, alloc_fn, free_fn, spans, span_count, is_commit, &next_span_table);
     if (result == FX_OK && (page_count || ddr_count)) {
@@ -283,9 +299,9 @@ FxResult fxi_nor_global_apply_batch(FxNorRedirectRegistry *r, const FxNorRedirec
         fxi_nor_batch_cleanup_failure(r, free_fn, result, spans, span_count, is_commit, plans, page_count,
                                       ddr_plans, ddr_count, res_plans, res_count, next_span_table);
 
-    if (res_plans) fxi_nor_free_budget(r, free_fn, res_plans, res_plans_bytes);
-    if (plans) fxi_nor_free_budget(r, free_fn, plans, plans_bytes);
-    fxi_nor_free_budget(r, free_fn, ddr_plans, ddr_plans_bytes);
+    if (res_plans_bytes) fxi_nor_free_budget(r, free_fn, res_plans, res_plans_bytes);
+    if (plans_bytes) fxi_nor_free_budget(r, free_fn, plans, plans_bytes);
+    if (ddr_plans_bytes) fxi_nor_free_budget(r, free_fn, ddr_plans, ddr_plans_bytes);
     leave(r);
     return result;
 }
@@ -507,7 +523,7 @@ static FxResult restore(Session *s) {
         uint32_t count = s->batch_mode ? s->batch_count : 1u;
         FxResult result = fxi_nor_global_apply_batch(s->registry, s->port, s->allocate, s->release,
                                                      io->cache, io->context, list, count, 0);
-        if (result == FX_OK) s->phase = FX_NOR_REDIRECT_RESTORED;
+        if (result == FX_OK) { s->phase = FX_NOR_REDIRECT_RESTORED; s->error = FX_OK; }
         else if (result == FX_CLOSE) { s->phase = FX_NOR_REDIRECT_UNCERTAIN; s->error = FX_CLOSE; }
         else s->error = result;
         return result;

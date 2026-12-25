@@ -1085,6 +1085,324 @@ class WslSanitizerTests(unittest.TestCase):
             self.assertNotEqual(rm2.returncode, 0, 'NVM unlocked-cache mutant unexpectedly passed TSan!')
             self.assertIn('ThreadSanitizer', rm2.stderr)
 
+    def test_h11_teardown_oom_nor_revocation_asan_and_mutant(self) -> None:
+        harness = r"""
+#define _POSIX_C_SOURCE 200809L
+#include "fenestra_platform.h"
+#include "fenestra_extensions.h"
+#include "fenestra_services.h"
+#include "fenestra_nor_redirect_port.h"
+#include "fenestra_machine.h"
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) { (void)o; return NULL; }
+
+#define T_BASE UINT64_C(0x40000000)
+#define T_DDR_PA UINT64_C(0xa00000000)
+static uint8_t g_backing[65536];
+static uint8_t g_res4_cache[256];
+static FxNorRedirectRegistry g_reg;
+static FxNorWindow g_win;
+static FxNorRedirectPort g_port;
+static int g_oom_all = 0;
+static int g_live_allocs = 0;
+static int g_alloc_attempts = 0;
+static void *g_tracked[256];
+
+static uint8_t g_fnor[FX_NOR_FILE_HEADER_BYTES + FX_NOR_ENTRY_BYTES + 64u];
+static uint32_t g_fnor_pos = 0u;
+static uint8_t g_decl_seg[FX_NOR_DECL_HEADER_BYTES + FX_NOR_DECL_ENTRY_BYTES];
+
+static void *h_alloc(uint32_t bytes, uint32_t flags) {
+    (void)flags;
+    ++g_alloc_attempts;
+    if (g_oom_all) return NULL;
+    void *p = calloc(1u, bytes ? bytes : 1u);
+    assert(p != NULL);
+    for (int i = 0; i < 256; ++i) if (!g_tracked[i]) { g_tracked[i] = p; break; }
+    ++g_live_allocs;
+    return p;
+}
+static void h_free(void *p) {
+    if (!p) return;
+    for (int i = 0; i < 256; ++i) if (g_tracked[i] == p) { g_tracked[i] = NULL; break; }
+    --g_live_allocs;
+    free(p);
+}
+
+static int32_t c_open(const char *p, uint32_t m, uint32_t f) { (void)p;(void)m;(void)f; g_fnor_pos = 0u; return 1; }
+static uint32_t c_read(int32_t fd, void *dst, uint32_t cap, uint32_t *got) {
+    (void)fd;
+    uint32_t rem = g_fnor_pos < sizeof(g_fnor) ? (uint32_t)sizeof(g_fnor) - g_fnor_pos : 0u;
+    uint32_t k = rem < cap ? rem : cap;
+    if (k) memcpy(dst, g_fnor + g_fnor_pos, k);
+    g_fnor_pos += k; *got = k; return 0u;
+}
+static uint32_t c_close(int32_t fd) { (void)fd; return 0u; }
+
+static FxResult nor_words(void *ctx, uint64_t m, uint64_t p, uint32_t *out, uint32_t cnt) {
+    (void)ctx; (void)p; memcpy(out, g_backing + (m - T_BASE), cnt * 4u); return FX_OK;
+}
+static uint32_t desc_res(uint32_t id, FxNorResourceInfo *info) {
+    if (id != 4u) return 0u;
+    *info = (FxNorResourceInfo){(uintptr_t)g_res4_cache, T_BASE + 4096u, 64u, sizeof(g_res4_cache), 4096u, 0u};
+    return 1u;
+}
+static FxResult cpu_roots(void *c, uint64_t *o, uint32_t cap, uint32_t *n) { (void)c;(void)cap; o[0] = 0x10000u; *n = 1u; return FX_OK; }
+static FxResult cpu_query(void *c, uint64_t r, uint64_t va, uint64_t *pa, uint32_t *at) {
+    (void)c;(void)r; *pa = (va - T_BASE) + T_DDR_PA; *at = 0x100u; return FX_OK;
+}
+static FxResult cpu_read(void *c, uint64_t va, void *dst, uint32_t n) { (void)c; memcpy(dst, g_backing + (va - T_BASE), n); return FX_OK; }
+static FxResult cpu_phys(void *c, uintptr_t a, uint64_t *pa) { (void)c; *pa = (uint64_t)a & ~UINT64_C(4095); return FX_OK; }
+static FxResult cpu_unmap(void *c, uint64_t r, uint64_t va) { (void)c;(void)r;(void)va; return FX_IO; }
+static FxResult cpu_map(void *c, uint64_t r, uint64_t va, uint64_t pa, uint32_t a) { (void)c;(void)r;(void)va;(void)pa;(void)a; return FX_IO; }
+static FxResult cpu_sync(void *c, uintptr_t a, uint32_t b, uint32_t i) { (void)c;(void)a;(void)b;(void)i; return FX_OK; }
+static FxResult cpu_snap(void *c, FxResult (*fn)(void *), void *arg) { (void)c; return fn(arg); }
+static FxResult cpu_tx(void *c, FxResult (*fn)(void *), void *arg) { (void)c; return fn(arg); }
+static FxResult cpu_target(void *c, uint64_t va, uint32_t n) {
+    (void)c; return (va >= T_BASE && va + n <= T_BASE + sizeof(g_backing)) ? FX_OK : FX_CAPABILITY;
+}
+static int cpu_is_ddr(void *c, uint64_t pa, uint32_t n) { (void)c;(void)n; return pa >= T_DDR_PA && pa < T_DDR_PA + sizeof(g_backing); }
+static FxResult cpu_patch_ddr(void *c, uint64_t va, uint64_t pa, const void *src, uint32_t n) {
+    (void)c;(void)va; memcpy(g_backing + (pa - T_DDR_PA), src, n); return FX_OK;
+}
+static FxNorCpuPort get_cpu(const void *c) {
+    return (FxNorCpuPort){
+        .context = (void *)c, .roots = cpu_roots, .query = cpu_query, .read = cpu_read,
+        .physical = cpu_phys, .unmap = cpu_unmap, .map = cpu_map, .sync = cpu_sync,
+        .snapshot = cpu_snap, .transaction = cpu_tx, .target = cpu_target,
+        .is_ddr_pa = cpu_is_ddr, .patch_ddr = cpu_patch_ddr,
+    };
+}
+static FxResult nor_prov(void *ctx, uint32_t op, const FxNamedBinding *b,
+    FxPlatformOwner *owner, uint64_t tok, uint64_t *cookie, const FxServiceRequest *q, FxServiceReply *a) {
+    (void)ctx;(void)b;
+    return fx_nor_redirect_resource(&g_reg, &g_port, op, owner, tok, cookie, q, a);
+}
+static FxResult plat_res(void *ctx, uint32_t op, const FxNamedBinding *b,
+    FxPlatformOwner *owner, uint64_t tok, uint64_t *cookie, const FxServiceRequest *q, FxServiceReply *a) {
+    typedef FxResult (*Fn)(void *, uint32_t, const FxNamedBinding *, FxPlatformOwner *, uint64_t, uint64_t *,
+                           const FxServiceRequest *, FxServiceReply *);
+    return ((Fn)(uintptr_t)b->address)(ctx, op, b, owner, tok, cookie, q, a);
+}
+static FxResult plat_cache(void *ctx, uint64_t a, uint32_t n, uint32_t op) { (void)ctx;(void)a;(void)n;(void)op; return FX_OK; }
+
+static FxResult be_call(void *ctx, const FxServiceRequest *q, FxServiceReply *a) {
+    return fx_platform_dispatch((FxPlatformOwner *)ctx, q, a);
+}
+static FxResult be_stop(void *ctx, uint32_t panic) {
+    return fx_platform_stop((FxPlatformOwner *)ctx, panic);
+}
+
+static uint64_t open_nor_dev(FxPlatformOwner *o) {
+    FxServiceRequest q = {.operation = FX_S_PLATFORM, .arg = {FX_BIND_OPEN, 0, 0, 0}, .bytes = 64u};
+    FxServiceReply a = {0};
+    memcpy(q.data, "camera.nor.redirect", 20u);
+    assert(fx_platform_dispatch(o, &q, &a) == FX_OK);
+    return a.value[0];
+}
+static FxResult dev_call(FxPlatformOwner *o, uint64_t tok, uint64_t cmd, const void *in, uint32_t n) {
+    FxServiceRequest q = {.operation = FX_S_PLATFORM, .arg = {FX_BIND_CALL, tok, cmd, 0}, .bytes = n};
+    FxServiceReply a = {0};
+    if (in && n) memcpy(q.data, in, n);
+    return fx_platform_dispatch(o, &q, &a);
+}
+
+int main(void) {
+    for (size_t i = 0; i < sizeof(g_backing); ++i) g_backing[i] = (uint8_t)(i * 13u + 5u);
+    memcpy(g_res4_cache, g_backing + 4096u + 64u, sizeof(g_res4_cache));
+
+    FxNamedBinding binds[6] = {
+        {"rtos.memory.allocate", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)h_alloc, {0}},
+        {"rtos.memory.release",  FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)h_free, {0}},
+        {"camera.card.open",     FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)c_open, {0}},
+        {"camera.card.read",     FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)c_read, {0}},
+        {"camera.card.close",    FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)c_close, {0}},
+        {"camera.nor.redirect",  FX_BIND_DEVICE,   FX_CALL_DEVICE, 1u, FX_BIND_PROVIDER,
+         FX_SDK_BINDING | FX_SDK_NATIVE, 0u, (uintptr_t)nor_prov, {0}},
+    };
+    FxPlatform plat = {
+        .abi = FX_PLATFORM_ABI, .count = 6u, .model = "T", .firmware = "1", .bindings = binds,
+        .io = {.resource = plat_res, .cache = plat_cache},
+    };
+    memset(plat.identity, 0x42, 32u);
+    memcpy(plat.module_identity, plat.identity, 32u);
+    g_win = (FxNorWindow){{T_BASE, T_BASE, 0u, sizeof(g_backing)}, {NULL, nor_words}};
+    g_port = (FxNorRedirectPort){
+        .window = &g_win, .describe = desc_res, .max_resource = 8u,
+        .cpu_port = get_cpu, .code_begin = T_BASE, .code_end = T_BASE + sizeof(g_backing),
+    };
+
+    /* Build in-memory FNOR patching [4096+64 .. +128) (touches both code & resource 4) */
+    uint8_t repl64[64];
+    memset(repl64, 0xee, sizeof(repl64));
+    FxNorFileHeader fh = {0};
+    memcpy(fh.magic, FX_NOR_FILE_MAGIC, 4u);
+    fh.version = FX_NOR_FILE_VERSION; fh.header_bytes = FX_NOR_FILE_HEADER_BYTES;
+    fh.entry_count = 1u; fh.file_bytes = sizeof(g_fnor);
+    memcpy(fh.target_sha256, plat.identity, 32u);
+    FxNorManifestEntry me = {0};
+    me.nor_offset = 4096u + 64u; me.payload_offset = FX_NOR_FILE_HEADER_BYTES + FX_NOR_ENTRY_BYTES;
+    me.bytes = 64u; me.flags = FX_NOR_ENTRY_HAS_ORIG_SHA;
+    fx_sha256(g_backing + 4096u + 64u, 64u, me.original_sha256);
+    memcpy(g_fnor + FX_NOR_FILE_HEADER_BYTES, &me, sizeof(me));
+    memcpy(g_fnor + FX_NOR_FILE_HEADER_BYTES + FX_NOR_ENTRY_BYTES, repl64, 64u);
+    fx_sha256(g_fnor + FX_NOR_FILE_HEADER_BYTES, sizeof(g_fnor) - FX_NOR_FILE_HEADER_BYTES, fh.payload_sha256);
+    memcpy(g_fnor, &fh, sizeof(fh));
+
+    FxNorDeclHeader dh = {0};
+    memcpy(dh.magic, FX_NOR_DECL_MAGIC, 4u);
+    dh.version = FX_NOR_DECL_VERSION; dh.total_bytes = sizeof(g_decl_seg); dh.count = 1u;
+    FxNorDeclEntry de = {.flags = FX_NOR_DECL_HAS_SHA256};
+    fx_sha256(g_fnor, sizeof(g_fnor), de.sha256);
+    strcpy(de.path, "p.nor");
+    memcpy(g_decl_seg, &dh, sizeof(dh));
+    memcpy(g_decl_seg + FX_NOR_DECL_HEADER_BYTES, &de, sizeof(de));
+
+    /* === Part A: <= 8 spans zero-heap teardown revocation under 100% permanent OOM === */
+    FxPlatformOwner ow1 = {0};
+    assert(fx_platform_init(&ow1, &plat, 1u, 1u, FX_SDK_CAPS) == FX_OK);
+    FxModule mod1 = {.abi = FX_ABI, .isa = FX_ISA_AARCH64, .bytes = 4096u, .prepared = 1u, .segment_count = 1u};
+    mod1.segments[0] = (FxSegment){.flags = FX_READ | FX_SEG_NOR_DECL, .image_offset = 0u,
+                                   .file_bytes = sizeof(g_decl_seg), .memory_bytes = sizeof(g_decl_seg), .alignment = 4096u};
+    uint8_t img1[4096] = {0};
+    memcpy(img1, g_decl_seg, sizeof(g_decl_seg));
+    assert(fx_platform_bind_module(&ow1, &mod1, img1, sizeof(img1)) == FX_OK);
+    assert(ow1.nor_auto_cookie != 0u);
+    assert(g_backing[4096u + 64u] == 0xeeu);
+    assert(fx_nor_redirect_resolve(&g_reg, 4u, (uintptr_t)g_res4_cache) != (uintptr_t)g_res4_cache);
+
+    FxServiceOwner svc1 = {0};
+    fx_service_init(&svc1, 1u, 1u, FX_SDK_CAPS, (FxServiceBackend){&ow1, be_call, be_stop});
+    g_oom_all = 1;
+    int attempts_before = g_alloc_attempts;
+    assert(fx_service_stop(&svc1) == FX_OK);
+    assert(g_alloc_attempts == attempts_before); /* ZERO heap allocation attempts! */
+    g_oom_all = 0;
+    assert(svc1.fault == 0u && atomic_load(&ow1.phase) == FX_OWNER_QUIESCED && atomic_load(&ow1.first_error) == 0u);
+    assert(ow1.nor_auto_cookie == 0u);
+    assert(g_backing[4096u + 64u] == (uint8_t)((4096u + 64u) * 13u + 5u));
+    assert(fx_nor_redirect_resolve(&g_reg, 4u, (uintptr_t)g_res4_cache) == (uintptr_t)g_res4_cache);
+    assert(fx_binding_store_destroy(&ow1.bindings) == FX_OK);
+    /* Only 2 reboot-pinned registry allocations remain: g_reg.res_table + 1 pinned FxNorResourceOverride */
+    int live_after_part_a = g_live_allocs;
+    uint32_t used_after_part_a = atomic_load(&g_reg.used);
+    assert(live_after_part_a == 2 && used_after_part_a > 0u);
+
+    /* === Part B: > 8 spans (12 spans) + concurrent live module under transient OOM retries cleanly === */
+    FxPlatformOwner ow_a = {0}, ow_b = {0};
+    assert(fx_platform_init(&ow_a, &plat, 2u, 1u, FX_SDK_CAPS) == FX_OK);
+    assert(fx_platform_init(&ow_b, &plat, 3u, 1u, FX_SDK_CAPS) == FX_OK);
+    FxModule plain_mod = {.abi = FX_ABI, .isa = FX_ISA_AARCH64, .bytes = 4096u, .prepared = 1u, .segment_count = 1u};
+    plain_mod.segments[0] = (FxSegment){.flags = FX_READ, .file_bytes = 4096u, .memory_bytes = 4096u, .alignment = 4096u};
+    assert(fx_platform_bind_module(&ow_a, &plain_mod, img1, sizeof(img1)) == FX_OK);
+    assert(fx_platform_bind_module(&ow_b, &plain_mod, img1, sizeof(img1)) == FX_OK);
+
+    uint64_t tok_a = open_nor_dev(&ow_a);
+    assert(dev_call(&ow_a, tok_a, FX_NOR_REDIRECT_BEGIN_BATCH, NULL, 0u) == FX_OK);
+    for (uint32_t k = 0u; k < 12u; ++k) {
+        uint32_t off = 8192u + k * 64u;
+        uint8_t pat[16];
+        memset(pat, (int)(0xa0u + k), sizeof(pat));
+        FxNorRedirectSpec sp = {.original_pointer = T_BASE + off, .source_offset = off,
+                                .resource = FX_NOR_REDIRECT_CODE, .bytes = 16u};
+        fx_sha256(g_backing + off, 16u, sp.original_sha256);
+        fx_sha256(pat, 16u, sp.replacement_sha256);
+        assert(dev_call(&ow_a, tok_a, FX_NOR_REDIRECT_ADD_SPAN, &sp, sizeof(sp)) == FX_OK);
+        uint8_t feed_buf[sizeof(FxNorRedirectFeed) + 16u];
+        FxNorRedirectFeed fd = {0u, 16u};
+        memcpy(feed_buf, &fd, sizeof(fd));
+        memcpy(feed_buf + sizeof(fd), pat, 16u);
+        assert(dev_call(&ow_a, tok_a, FX_NOR_REDIRECT_FEED, feed_buf, sizeof(feed_buf)) == FX_OK);
+        assert(dev_call(&ow_a, tok_a, FX_NOR_REDIRECT_VERIFY, NULL, 0u) == FX_OK);
+    }
+    assert(dev_call(&ow_a, tok_a, FX_NOR_REDIRECT_COMMIT_BATCH, NULL, 0u) == FX_OK);
+
+    /* Module B keeps 1 span live so next_span_table allocation is also required during A's detach */
+    uint64_t tok_b = open_nor_dev(&ow_b);
+    uint8_t pat_b[16]; memset(pat_b, 0x55, sizeof(pat_b));
+    FxNorRedirectSpec sp_b = {.original_pointer = T_BASE + 20480u, .source_offset = 20480u,
+                              .resource = FX_NOR_REDIRECT_CODE, .bytes = 16u};
+    fx_sha256(g_backing + 20480u, 16u, sp_b.original_sha256);
+    fx_sha256(pat_b, 16u, sp_b.replacement_sha256);
+    assert(dev_call(&ow_b, tok_b, FX_NOR_REDIRECT_BEGIN, &sp_b, sizeof(sp_b)) == FX_OK);
+    uint8_t fb_b[sizeof(FxNorRedirectFeed) + 16u];
+    FxNorRedirectFeed fd_b = {0u, 16u};
+    memcpy(fb_b, &fd_b, sizeof(fd_b)); memcpy(fb_b + sizeof(fd_b), pat_b, 16u);
+    assert(dev_call(&ow_b, tok_b, FX_NOR_REDIRECT_FEED, fb_b, sizeof(fb_b)) == FX_OK);
+    assert(dev_call(&ow_b, tok_b, FX_NOR_REDIRECT_VERIFY, NULL, 0u) == FX_OK);
+    assert(dev_call(&ow_b, tok_b, FX_NOR_REDIRECT_COMMIT, NULL, 0u) == FX_OK);
+
+    FxServiceOwner svc_a = {0}, svc_b = {0};
+    fx_service_init(&svc_a, 2u, 1u, FX_SDK_CAPS, (FxServiceBackend){&ow_a, be_call, be_stop});
+    fx_service_init(&svc_b, 3u, 1u, FX_SDK_CAPS, (FxServiceBackend){&ow_b, be_call, be_stop});
+
+    /* 3 transient OOM ticks MUST return FX_BUSY without faulting or abandoning A's 12 spans! */
+    g_oom_all = 1;
+    for (int tick = 0; tick < 3; ++tick) {
+        assert(fx_service_stop(&svc_a) == FX_BUSY);
+        assert(svc_a.fault == 0u);
+        assert(atomic_load(&ow_a.phase) == FX_OWNER_STOPPING);
+        assert(atomic_load(&ow_a.first_error) == 0u);
+    }
+    /* Heap recovers on tick 4 -> FX_OK, all 12 spans restored, B still active! */
+    g_oom_all = 0;
+    assert(fx_service_stop(&svc_a) == FX_OK);
+    assert(svc_a.fault == 0u && atomic_load(&ow_a.phase) == FX_OWNER_QUIESCED && atomic_load(&ow_a.first_error) == 0u);
+    for (uint32_t k = 0u; k < 12u; ++k) {
+        uint32_t off = 8192u + k * 64u;
+        assert(g_backing[off] == (uint8_t)(off * 13u + 5u));
+    }
+    assert(g_backing[20480u] == 0x55u);
+
+    /* Now stop B under 100% OOM (1 span <= 8, 0 remaining spans -> zero-heap fast path!) */
+    g_oom_all = 1;
+    assert(fx_service_stop(&svc_b) == FX_OK);
+    g_oom_all = 0;
+    assert(g_backing[20480u] == (uint8_t)(20480u * 13u + 5u));
+    assert(fx_binding_store_destroy(&ow_a.bindings) == FX_OK);
+    assert(fx_binding_store_destroy(&ow_b.bindings) == FX_OK);
+    assert(g_reg.global_spans == NULL && g_reg.span_table == NULL && g_reg.retired == NULL);
+    assert(atomic_load(&g_reg.override_count) == 0u && g_reg.res_table != NULL);
+    assert(g_live_allocs == live_after_part_a && atomic_load(&g_reg.used) == used_after_part_a);
+    for (int i = 0; i < 256; ++i) if (g_tracked[i]) h_free(g_tracked[i]);
+    g_reg.res_table = NULL;
+    assert(g_live_allocs == 0);
+    puts("H11_TEARDOWN_OOM_NOR_OK");
+    return 0;
+}
+"""
+        srcs = [
+            ROOT / 'src/platform.c', ROOT / 'src/platform_bindings.c', ROOT / 'src/platform_ui_events.c',
+            ROOT / 'src/platform_ui_snapshot.c', ROOT / 'src/platform_ui_store.c',
+            ROOT / 'src/extensions.c', ROOT / 'src/extensions_providers.c', ROOT / 'src/extensions_streams.c',
+            ROOT / 'src/stream.c', ROOT / 'src/audio.c', ROOT / 'src/native_call.c',
+            ROOT / 'src/module.c', ROOT / 'src/binding_store.c', ROOT / 'src/slot_pool.c',
+            ROOT / 'src/capacity.c', ROOT / 'src/services.c',
+            ROOT / 'src/nor_redirect.c', ROOT / 'src/nor_redirect_spans.c',
+            ROOT / 'src/nor_redirect_dma.c', ROOT / 'src/nor_redirect_shadow.c',
+            ROOT / 'src/nor_redirect_file.c', ROOT / 'src/nor_cpu.c', ROOT / 'src/nor.c',
+            ROOT / 'src/overlay_ranges.c', ROOT / 'src/sha256.c', ROOT / 'src/memory.c',
+        ]
+        with tempfile.TemporaryDirectory(prefix='fenestra-t1-h11-', dir=TMP_ROOT) as tmp:
+            folder = Path(tmp)
+            r = _compile_run_wsl(folder, 'h11_asan', srcs, harness, 'asan')
+            self.assertEqual(r.returncode, 0, f'H11 ASan failed:\n{r.stdout}\n{r.stderr}')
+            self.assertIn('H11_TEARDOWN_OOM_NOR_OK', r.stdout)
+            # Positive-control mutant: dropping FX_BUDGET -> FX_BUSY mapping in stop_detach_leases MUST fail!
+            ptxt = (ROOT / 'src/platform.c').read_text(encoding='utf-8')
+            old_map = 'if (r == FX_BUDGET) r = FX_BUSY;'
+            self.assertIn(old_map, ptxt)
+            pmut = folder / 'platform_mut.c'
+            pmut.write_text(ptxt.replace(old_map, '/* mutant: drop FX_BUDGET retry */', 2), encoding='utf-8', newline='\n')
+            rm = _compile_run_wsl(folder, 'h11_mut', [pmut, *srcs[1:]], harness, 'asan')
+            self.assertNotEqual(rm.returncode, 0, 'H11 mutant (unhandled teardown FX_BUDGET) unexpectedly passed!')
+            self.assertIn('fx_service_stop(&svc_a) == FX_BUSY', rm.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

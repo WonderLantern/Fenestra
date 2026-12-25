@@ -465,10 +465,12 @@ static FxResult stop_detach_leases(FxPlatformOwner *s, uint32_t panic) {
                 break;
             }
             if (r != FX_OK) {
+                if (r == FX_BUDGET) r = FX_BUSY;
                 uint32_t zero = 0u;
                 if (r != FX_BUSY)
                     (void)atomic_compare_exchange_strong(&s->first_error, &zero, (uint32_t)r);
-                result = r;
+                if (result == FX_OK || r == FX_CLOSE || (result == FX_BUSY && r != FX_BUSY))
+                    result = r;
                 continue;
             }
         }
@@ -483,11 +485,12 @@ static FxResult stop_detach_leases(FxPlatformOwner *s, uint32_t panic) {
                          ? s->platform->io.resource(s->platform->io.context, FX_RESOURCE_AUTO_RESTORE, b, s,
                                                     0u, &s->nor_auto_cookie, 0, 0)
                          : FX_STATE;
+        if (r == FX_BUDGET) r = FX_BUSY;
         if (atomic_load(&s->phase) == FX_OWNER_FAULT) result = FX_STATE;
         else if (r != FX_OK) {
             uint32_t zero = 0u;
             if (r != FX_BUSY) (void)atomic_compare_exchange_strong(&s->first_error, &zero, (uint32_t)r);
-            if (result == FX_OK || r == FX_CLOSE) result = r;
+            if (result == FX_OK || r == FX_CLOSE || (result == FX_BUSY && r != FX_BUSY)) result = r;
         }
     }
     return result;

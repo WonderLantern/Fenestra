@@ -643,6 +643,11 @@ int main(void) {
      * ========================================================================= */
     /* Already installed -> FX_STATE */
     assert(fx_card_port_install(&boot) == FX_STATE);
+    /* Direct unaligned page calls to xip_swap_mmu_page -> FX_ARGUMENT (#160 Item 2) */
+    extern FxResult fxi_card_port_xip_swap_mmu_page(uintptr_t page);
+    assert(fxi_card_port_xip_swap_mmu_page((FX_BOOT_CTX_UNMAP & ~(uintptr_t)4095u) | 1u) == FX_ARGUMENT);
+    assert(fxi_card_port_xip_swap_mmu_page((FX_BOOT_CTX_UNMAP & ~(uintptr_t)4095u) | 2048u) == FX_ARGUMENT);
+    assert(fxi_card_port_xip_swap_mmu_page((FX_BOOT_CTX_UNMAP & ~(uintptr_t)4095u) | 4095u) == FX_ARGUMENT);
     /* State publish CAS, notify/cancel shutdown, wait_boot progress lease & BARRIER_EXPIRED, attach */
     assert(fx_card_port_state_get() == 0u);
     assert(fx_card_port_state_publish(0x12340000u) == 0x12340000u);
