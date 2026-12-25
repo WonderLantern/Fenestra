@@ -23,43 +23,45 @@ struct FxUiControlStore {
 
 /* Read-only host observation of our stable control storage. Never consumed
  * by firmware runtime paths, and never exposes module-owned pointers. */
-const uint32_t fx_ui_controls_metadata[15] = {0x46585543u, 1u, sizeof(FxPlatformOwner),
-    offsetof(FxPlatformOwner, ui_controls), offsetof(FxPlatformOwner, control_count),
-    offsetof(FxPlatformOwner, controls), sizeof(FxUiControl), FX_UI_CONTROLS, sizeof(FxUiControlStore),
+const uint32_t fx_ui_controls_metadata[15] = {0x46585543u, 2u, sizeof(FxOwnerUi),
+    offsetof(FxOwnerUi, ui_controls), offsetof(FxOwnerUi, control_count),
+    offsetof(FxOwnerUi, controls), sizeof(FxUiControl), FX_UI_CONTROLS, sizeof(FxUiControlStore),
     offsetof(FxUiControlStore, blocks), offsetof(FxUiControlStore, directory), UI_CONTROL_CHUNK,
     sizeof(UiControlNode), offsetof(UiControlNode, control), FX_UI_CONTROL_BUDGET};
 
 static UiControlNode *ui_control_node(const FxPlatformOwner *s, uint32_t index) {
     index -= FX_UI_CONTROLS;
-    return &s->ui_controls->directory[index / UI_CONTROL_CHUNK]->nodes[index % UI_CONTROL_CHUNK];
+    return &fxi_owner_ui(s)->ui_controls->directory[index / UI_CONTROL_CHUNK]->nodes[index % UI_CONTROL_CHUNK];
 }
 FxUiControl *fxi_ui_control_at(const FxPlatformOwner *s, uint32_t index) {
-    return index < FX_UI_CONTROLS ? (FxUiControl *)&s->controls[index] : &ui_control_node(s, index)->control;
+    return index < FX_UI_CONTROLS ? (FxUiControl *)&fxi_owner_ui(s)->controls[index] : &ui_control_node(s, index)->control;
 }
 uint32_t *fxi_ui_control_revision(const FxPlatformOwner *s, uint32_t index) {
-    return index < FX_UI_CONTROLS ? (uint32_t *)&s->control_revisions[index] : &ui_control_node(s, index)->revision;
+    return index < FX_UI_CONTROLS ? (uint32_t *)&fxi_owner_ui(s)->control_revisions[index] : &ui_control_node(s, index)->revision;
 }
 static FxUiControlExt **ui_control_ext_slot(FxPlatformOwner *s, uint32_t index) {
-    return index < FX_UI_CONTROLS ? &s->ui_inline_ext[index] : &ui_control_node(s, index)->ext;
+    return index < FX_UI_CONTROLS ? &fxi_owner_ui(s)->ui_inline_ext[index] : &ui_control_node(s, index)->ext;
 }
 const FxUiControlExt *fxi_ui_control_ext_const(const FxPlatformOwner *s, uint32_t index) {
-    return index < FX_UI_CONTROLS ? s->ui_inline_ext[index] : ui_control_node(s, index)->ext;
+    return index < FX_UI_CONTROLS ? fxi_owner_ui(s)->ui_inline_ext[index] : ui_control_node(s, index)->ext;
 }
 uint32_t fxi_ui_control_order(const FxPlatformOwner *s, uint32_t index) {
-    if (!s->ui_controls) return s->ui_order[index];
-    return index < FX_UI_CONTROLS ? s->ui_controls->inline_order[index] : ui_control_node(s, index)->order;
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    if (!ui->ui_controls) return ui->ui_order[index];
+    return index < FX_UI_CONTROLS ? ui->ui_controls->inline_order[index] : ui_control_node(s, index)->order;
 }
 static void ui_control_set_order(FxPlatformOwner *s, uint32_t index, uint32_t value) {
+    FxOwnerUi *ui = fxi_owner_ui(s);
     if (index < FX_UI_CONTROLS) {
         /* Compatibility shadow for old internal observation fixtures. Core
          * always reads the wide order after the first external block. */
-        s->ui_order[index] = (uint8_t)value;
-        if (s->ui_controls) s->ui_controls->inline_order[index] = value;
+        ui->ui_order[index] = (uint8_t)value;
+        if (ui->ui_controls) ui->ui_controls->inline_order[index] = value;
     } else
         ui_control_node(s, index)->order = value;
 }
 static uint32_t *ui_control_next(FxPlatformOwner *s, uint32_t index) {
-    return index < FX_UI_CONTROLS ? &s->ui_controls->inline_next[index] : &ui_control_node(s, index)->next;
+    return index < FX_UI_CONTROLS ? &fxi_owner_ui(s)->ui_controls->inline_next[index] : &ui_control_node(s, index)->next;
 }
 static uint32_t ui_control_hash(uint32_t x) {
     x ^= x >> 16;
@@ -69,11 +71,12 @@ static uint32_t ui_control_hash(uint32_t x) {
     return x ^ (x >> 16);
 }
 uint32_t fxi_ui_control_index(FxPlatformOwner *s, uint32_t id) {
-    if (!s->ui_controls) {
-        for (uint32_t i = 0u; i < s->control_count; ++i)
-            if (s->controls[i].id == id) return i;
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    if (!ui->ui_controls) {
+        for (uint32_t i = 0u; i < ui->control_count; ++i)
+            if (ui->controls[i].id == id) return i;
     } else {
-        FxUiControlStore *store = s->ui_controls;
+        FxUiControlStore *store = ui->ui_controls;
         for (uint32_t at = store->buckets[ui_control_hash(id) & (store->bucket_count - 1u)]; at;) {
             uint32_t index = at - 1u;
             if (fxi_ui_control_at(s, index)->id == id) return index;
@@ -83,7 +86,7 @@ uint32_t fxi_ui_control_index(FxPlatformOwner *s, uint32_t id) {
     return UINT32_MAX;
 }
 static void ui_control_insert(FxPlatformOwner *s, uint32_t index) {
-    FxUiControlStore *store = s->ui_controls;
+    FxUiControlStore *store = fxi_owner_ui(s)->ui_controls;
     if (store) {
         uint32_t bucket = ui_control_hash(fxi_ui_control_at(s, index)->id) & (store->bucket_count - 1u);
         *ui_control_next(s, index) = store->buckets[bucket];
@@ -91,7 +94,8 @@ static void ui_control_insert(FxPlatformOwner *s, uint32_t index) {
     }
 }
 static void *ui_controls_allocate(FxPlatformOwner *s, FxUiControlStore *store, uint32_t bytes) {
-    if (store->used > s->ui_control_budget || bytes > s->ui_control_budget - store->used) return 0;
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    if (store->used > ui->ui_control_budget || bytes > ui->ui_control_budget - store->used) return 0;
     void *p = store->memory.allocate(store->memory.context, bytes);
     if (p) {
         store->used += bytes;
@@ -106,18 +110,20 @@ static void ui_controls_release(FxUiControlStore *store, void *p, uint32_t bytes
     fx_allocation_observe(store->observer, bytes, published ? FX_ALLOC_FREE_PUBLISHED : FX_ALLOC_FREE_PENDING);
 }
 static uint32_t ui_controls_slots(const FxPlatformOwner *s) {
-    return FX_UI_CONTROLS + (s->ui_controls ? s->ui_controls->blocks * UI_CONTROL_CHUNK : 0u);
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    return FX_UI_CONTROLS + (ui->ui_controls ? ui->ui_controls->blocks * UI_CONTROL_CHUNK : 0u);
 }
 /* Normal worker only. Native input, focus, polling and retirement never
  * allocate. The simultaneous old/new index cost is included in the budget. */
 static FxResult ui_controls_grow(FxPlatformOwner *s) {
-    if (s->control_count < ui_controls_slots(s)) return FX_OK;
-    FxUiControlStore *store = s->ui_controls;
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    if (ui->control_count < ui_controls_slots(s)) return FX_OK;
+    FxUiControlStore *store = ui->ui_controls;
     uint32_t fresh = store == 0;
     if (fresh) {
-        FxIndexMemory memory = s->ui_control_memory;
+        FxIndexMemory memory = ui->ui_control_memory;
         if (!memory.allocate || !memory.release) return FX_BUDGET;
-        if (sizeof(*store) > s->ui_control_budget) return FX_BUDGET;
+        if (sizeof(*store) > ui->ui_control_budget) return FX_BUDGET;
         FxAllocationObserver observer = fx_platform_account_observer(s, "ui.controls");
         store = memory.allocate(memory.context, (uint32_t)sizeof(*store));
         if (!store) return FX_BUDGET;
@@ -126,7 +132,7 @@ static FxResult ui_controls_grow(FxPlatformOwner *s) {
         store->observer = observer;
         store->used = store->peak = (uint32_t)sizeof(*store);
         fx_allocation_observe(observer, (uint32_t)sizeof(*store), FX_ALLOC_REQUESTED);
-        for (uint32_t i = 0u; i < FX_UI_CONTROLS; ++i) store->inline_order[i] = s->ui_order[i];
+        for (uint32_t i = 0u; i < FX_UI_CONTROLS; ++i) store->inline_order[i] = ui->ui_order[i];
     }
     uint32_t directory_capacity = store->directory_capacity, bucket_count = store->bucket_count;
     UiControlBlock **directory = store->directory;
@@ -157,7 +163,7 @@ static FxResult ui_controls_grow(FxPlatformOwner *s) {
     /* No fallible operations below. Publish only complete private storage,
      * with ui_lock excluding every graph/snapshot/input reader. */
     if (fresh) {
-        s->ui_controls = store;
+        ui->ui_controls = store;
         fx_allocation_observe(store->observer, (uint32_t)sizeof(*store), FX_ALLOC_PUBLISHED);
     }
     directory[store->blocks] = block;
@@ -174,7 +180,7 @@ static FxResult ui_controls_grow(FxPlatformOwner *s) {
         uint32_t *old = store->buckets, old_count = store->bucket_count;
         store->buckets = buckets;
         store->bucket_count = bucket_count;
-        for (uint32_t i = 0u; i < s->control_count; ++i) ui_control_insert(s, i);
+        for (uint32_t i = 0u; i < ui->control_count; ++i) ui_control_insert(s, i);
         fx_allocation_observe(store->observer, bucket_count * (uint32_t)sizeof(*buckets), FX_ALLOC_PUBLISHED);
         if (old) ui_controls_release(store, old, old_count * (uint32_t)sizeof(*old), 1u);
     }
@@ -194,18 +200,19 @@ failed:
     return result;
 }
 static FxUiControlExt *ui_control_ext_ensure(FxPlatformOwner *s, uint32_t index) {
+    FxOwnerUi *ui = fxi_owner_ui(s);
     FxUiControlExt **slot = ui_control_ext_slot(s, index);
     if (*slot) return *slot;
     uint32_t bytes = (uint32_t)sizeof(FxUiControlExt);
     FxUiControlExt *ext = 0;
-    if (s->ui_controls) {
-        ext = ui_controls_allocate(s, s->ui_controls, bytes);
+    if (ui->ui_controls) {
+        ext = ui_controls_allocate(s, ui->ui_controls, bytes);
         if (!ext) return 0;
         memset(ext, 0, bytes);
-        fx_allocation_observe(s->ui_controls->observer, bytes, FX_ALLOC_PUBLISHED);
+        fx_allocation_observe(ui->ui_controls->observer, bytes, FX_ALLOC_PUBLISHED);
     } else {
-        FxIndexMemory memory = s->ui_control_memory;
-        if (!memory.allocate || !memory.release || bytes > s->ui_control_budget) return 0;
+        FxIndexMemory memory = ui->ui_control_memory;
+        if (!memory.allocate || !memory.release || bytes > ui->ui_control_budget) return 0;
         FxAllocationObserver observer = fx_platform_account_observer(s, "ui.controls");
         ext = memory.allocate(memory.context, bytes);
         if (!ext) return 0;
@@ -326,8 +333,9 @@ static FxResult ui_validate_hierarchy(FxPlatformOwner *s, const FxUiControl *c, 
     if ((c->flags & FX_UI_ROOT) && (c->kind != FX_UI_PAGE || c->parent)) return FX_ARGUMENT;
     /* A direct root replaces only the implicit wrapper. Never orphan other
      * top-level controls or change a cached native page's slot identity. */
-    if ((c->flags & FX_UI_ROOT) && s->ui_live_top_level > (existing ? 1u : 0u)) return FX_STATE;
-    if (!(c->flags & FX_UI_ROOT) && !c->parent && s->ui_root_index) return FX_STATE;
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    if ((c->flags & FX_UI_ROOT) && ui->ui_live_top_level > (existing ? 1u : 0u)) return FX_STATE;
+    if (!(c->flags & FX_UI_ROOT) && !c->parent && ui->ui_root_index) return FX_STATE;
     return FX_OK;
 }
 static int ui_control_needs_ext(const FxUiControl *c, const FxUiControlV2 *c2, int is_v2) {
@@ -374,28 +382,29 @@ FxResult fxi_ui_put(FxPlatformOwner *s, const FxServiceRequest *q) {
     FxUiControl *existing = fxi_ui_control_any(s, c.id);
     r = ui_validate_hierarchy(s, &c, existing);
     if (r != FX_OK) return r;
+    FxOwnerUi *ui = fxi_owner_ui(s);
     int need_ext = ui_control_needs_ext(&c, &c2, is_v2);
     /* Pre-check ext allocation before mutating control_count so OOM leaves state untouched. */
     if (need_ext && (!existing || !(*ui_control_ext_slot(s, fxi_ui_control_index(s, existing->id))))) {
-        if (!s->ui_control_memory.allocate || !s->ui_control_memory.release) return FX_BUDGET;
-        uint32_t cur_used = s->ui_controls ? s->ui_controls->used : 0u;
-        if (cur_used > s->ui_control_budget || sizeof(FxUiControlExt) > s->ui_control_budget - cur_used)
+        if (!ui->ui_control_memory.allocate || !ui->ui_control_memory.release) return FX_BUDGET;
+        uint32_t cur_used = ui->ui_controls ? ui->ui_controls->used : 0u;
+        if (cur_used > ui->ui_control_budget || sizeof(FxUiControlExt) > ui->ui_control_budget - cur_used)
             return FX_BUDGET;
     }
     uint32_t slot = 0u;
     if (!existing) {
         r = ui_controls_grow(s);
         if (r != FX_OK) return r;
-        slot = s->control_count;
+        slot = ui->control_count;
         FxUiControlExt *ext = need_ext ? ui_control_ext_ensure(s, slot) : 0;
         if (need_ext && !ext) return FX_BUDGET;
         ui_control_set_order(s, slot, slot);
-        existing = fxi_ui_control_at(s, s->control_count++);
+        existing = fxi_ui_control_at(s, ui->control_count++);
         *existing = c;
         ui_control_insert(s, slot);
-        if (!c.parent) ++s->ui_live_top_level;
-        if (c.flags & FX_UI_ROOT) s->ui_root_index = slot + 1u;
-        if (c.flags & FX_UI_VISIBLE) ++s->ui_visible_count;
+        if (!c.parent) ++ui->ui_live_top_level;
+        if (c.flags & FX_UI_ROOT) ui->ui_root_index = slot + 1u;
+        if (c.flags & FX_UI_VISIBLE) ++ui->ui_visible_count;
         ui_ext_apply(ext, &c, &c2, is_v2, 0);
     } else {
         slot = fxi_ui_control_index(s, existing->id);
@@ -406,8 +415,8 @@ FxResult fxi_ui_put(FxPlatformOwner *s, const FxServiceRequest *q) {
         }
         uint32_t was_vis = (existing->flags & FX_UI_VISIBLE) != 0u;
         uint32_t now_vis = (c.flags & FX_UI_VISIBLE) != 0u;
-        if (!was_vis && now_vis) ++s->ui_visible_count;
-        else if (was_vis && !now_vis) --s->ui_visible_count;
+        if (!was_vis && now_vis) ++ui->ui_visible_count;
+        else if (was_vis && !now_vis) --ui->ui_visible_count;
         *existing = c;
         ui_ext_apply(ext, &c, &c2, is_v2, 1);
     }
@@ -439,28 +448,29 @@ FxResult fxi_ui_set_option_text(FxPlatformOwner *s, const FxServiceRequest *q, F
 /* Caller owns ui_lock. Logical retirement is atomic with queued-event purge;
  * storage/slot IDs remain retained for original callbacks until reboot. */
 FxResult fxi_ui_remove_controls(FxPlatformOwner *s, uint32_t id, FxServiceReply *a) {
+    FxOwnerUi *ui = fxi_owner_ui(s);
     FxUiControl *c = fxi_ui_control(s, id);
     if (!c) return fxi_ui_absent_control(s, id);
     uint32_t count = 0u;
     fxi_ui_revision_next(s);
     /* PUT requires an existing parent and never permits reparenting. Thus
      * creation order is topological, including arbitrarily deep subtrees. */
-    for (uint32_t i = 0; i < s->control_count; ++i) {
+    for (uint32_t i = 0; i < ui->control_count; ++i) {
         FxUiControl *at = fxi_ui_control_at(s, i);
         if (!(at->flags & FX_UI_RETIRED) && (at == c || fxi_ui_retired_id(s, at->parent))) {
-            if (at->flags & FX_UI_VISIBLE) --s->ui_visible_count;
-            if (!at->parent) --s->ui_live_top_level;
-            if (s->ui_root_index == i + 1u) s->ui_root_index = 0u;
+            if (at->flags & FX_UI_VISIBLE) --ui->ui_visible_count;
+            if (!at->parent) --ui->ui_live_top_level;
+            if (ui->ui_root_index == i + 1u) ui->ui_root_index = 0u;
             at->flags = (at->flags & ~(uint32_t)(FX_UI_ENABLED | FX_UI_VISIBLE)) | FX_UI_RETIRED;
             *fxi_ui_control_revision(s, i) = s->revision;
             ++count;
         }
     }
     uint32_t purged = fxi_ui_purge_retired_events(s);
-    uint64_t focus = atomic_load_explicit(&s->ui_focus, memory_order_acquire);
+    uint64_t focus = atomic_load_explicit(&ui->ui_focus, memory_order_acquire);
     while (((focus >> 32) & 1u) && fxi_ui_retired_id(s, (uint32_t)focus)) {
         uint64_t epoch = focus >> 33, next = (epoch + (epoch < UINT32_C(0x7fffffff) ? 1u : 0u)) << 33;
-        if (atomic_compare_exchange_weak_explicit(&s->ui_focus, &focus, next, memory_order_acq_rel,
+        if (atomic_compare_exchange_weak_explicit(&ui->ui_focus, &focus, next, memory_order_acq_rel,
                                                   memory_order_acquire))
             break;
     }
@@ -470,6 +480,7 @@ FxResult fxi_ui_remove_controls(FxPlatformOwner *s, uint32_t id, FxServiceReply 
     return FX_OK;
 }
 FxResult fxi_ui_reorder_controls(FxPlatformOwner *s, const FxServiceRequest *q, FxServiceReply *a) {
+    FxOwnerUi *ui = fxi_owner_ui(s);
     uint32_t parent = (uint32_t)q->arg[1];
     if (q->arg[1] > UINT32_MAX || q->arg[2] || q->arg[3] || q->bytes % 4u) return FX_ARGUMENT;
     if (parent) {
@@ -478,9 +489,9 @@ FxResult fxi_ui_reorder_controls(FxPlatformOwner *s, const FxServiceRequest *q, 
         if (p->kind != FX_UI_PAGE) return FX_ARGUMENT;
     }
     uint32_t count = 0u;
-    for (uint32_t i = 0; i < s->control_count; ++i) {
+    for (uint32_t i = 0; i < ui->control_count; ++i) {
         uint32_t at = fxi_ui_control_order(s, i);
-        if (at >= s->control_count) return FX_INTEGRITY;
+        if (at >= ui->control_count) return FX_INTEGRITY;
         const FxUiControl *c = fxi_ui_control_at(s, at);
         if (c->parent == parent && !(c->flags & FX_UI_RETIRED)) ++count;
     }
@@ -500,7 +511,7 @@ FxResult fxi_ui_reorder_controls(FxPlatformOwner *s, const FxServiceRequest *q, 
     uint32_t changed = 0u, next = 0u;
     /* Every rejection was resolved before the first write. No several-KiB
      * scratch arrays or 32-bit descendant/duplicate masks on native stacks. */
-    for (uint32_t i = 0; i < s->control_count; ++i) {
+    for (uint32_t i = 0; i < ui->control_count; ++i) {
         uint32_t at = fxi_ui_control_order(s, i);
         const FxUiControl *c = fxi_ui_control_at(s, at);
         if (c->parent != parent || (c->flags & FX_UI_RETIRED)) continue;
@@ -515,6 +526,7 @@ FxResult fxi_ui_reorder_controls(FxPlatformOwner *s, const FxServiceRequest *q, 
     return FX_OK;
 }
 FxResult fxi_ui_move_control(FxPlatformOwner *s, const FxServiceRequest *q, FxServiceReply *a) {
+    FxOwnerUi *ui = fxi_owner_ui(s);
     if (q->bytes || !q->arg[1] || q->arg[1] > UINT32_MAX || q->arg[2] > UINT32_MAX || q->arg[3])
         return FX_ARGUMENT;
     uint32_t id = (uint32_t)q->arg[1], before = (uint32_t)q->arg[2];
@@ -523,9 +535,9 @@ FxResult fxi_ui_move_control(FxPlatformOwner *s, const FxServiceRequest *q, FxSe
     if (before && !b) return fxi_ui_absent_control(s, before);
     if (b && b->parent != c->parent) return FX_ARGUMENT;
     uint32_t from = UINT32_MAX, to = UINT32_MAX;
-    for (uint32_t i = 0u; i < s->control_count; ++i) {
+    for (uint32_t i = 0u; i < ui->control_count; ++i) {
         uint32_t index = fxi_ui_control_order(s, i);
-        if (index >= s->control_count) return FX_INTEGRITY;
+        if (index >= ui->control_count) return FX_INTEGRITY;
         const FxUiControl *at = fxi_ui_control_at(s, index);
         if (at == c) from = i;
         if (b ? at == b : at->parent == c->parent && !(at->flags & FX_UI_RETIRED)) to = b ? i : i + 1u;
@@ -543,23 +555,25 @@ FxResult fxi_ui_move_control(FxPlatformOwner *s, const FxServiceRequest *q, FxSe
     return FX_OK;
 }
 void fxi_ui_control_capacity(FxPlatformOwner *s, FxServiceReply *a) {
+    FxOwnerUi *ui = fxi_owner_ui(s);
     uint32_t live = 0u;
-    for (uint32_t i = 0u; i < s->control_count; ++i)
+    for (uint32_t i = 0u; i < ui->control_count; ++i)
         live += (fxi_ui_control_at(s, i)->flags & FX_UI_RETIRED) == 0u;
     FxUiControlCapacity info = {.abi = 1u, .bytes = sizeof(info), .slots = ui_controls_slots(s),
-        .identities = s->control_count, .live = live, .retired = s->control_count - live,
+        .identities = ui->control_count, .live = live, .retired = ui->control_count - live,
         .native_window = FX_UI_CONTROLS, .flags = FX_UI_CONTROL_NATIVE_BOUNDED,
-        .used = s->ui_controls ? s->ui_controls->used : 0u,
-        .peak = s->ui_controls ? s->ui_controls->peak : 0u, .limit = s->ui_control_budget};
-    if (s->ui_control_memory.allocate && s->ui_control_memory.release) info.flags |= FX_UI_CONTROL_ALLOCATOR;
+        .used = ui->ui_controls ? ui->ui_controls->used : 0u,
+        .peak = ui->ui_controls ? ui->ui_controls->peak : 0u, .limit = ui->ui_control_budget};
+    if (ui->ui_control_memory.allocate && ui->ui_control_memory.release) info.flags |= FX_UI_CONTROL_ALLOCATOR;
     memcpy(a->data, &info, sizeof(info));
     a->bytes = sizeof(info);
 }
 FxResult fxi_ui_hide(FxPlatformOwner *s, const FxServiceRequest *q, FxServiceReply *a) {
+    FxOwnerUi *ui = fxi_owner_ui(s);
     if (q->bytes || !q->arg[1] || q->arg[1] > UINT32_MAX || q->arg[2] || q->arg[3]) return FX_ARGUMENT;
     FxUiControl *c = fxi_ui_control(s, (uint32_t)q->arg[1]);
     if (!c) return fxi_ui_absent_control(s, (uint32_t)q->arg[1]);
-    if (c->flags & FX_UI_VISIBLE) --s->ui_visible_count;
+    if (c->flags & FX_UI_VISIBLE) --ui->ui_visible_count;
     c->flags &= ~(uint32_t)FX_UI_VISIBLE;
     fxi_ui_revision_next(s);
     *fxi_ui_control_revision(s, fxi_ui_control_index(s, c->id)) = s->revision;

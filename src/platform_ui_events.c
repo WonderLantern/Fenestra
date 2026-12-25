@@ -1,54 +1,60 @@
 #include "internal/platform_internal.h"
 
 uint32_t fxi_ui_event_capacity(const FxPlatformOwner *s) {
-    uint32_t n = atomic_load_explicit(&s->ui_event_capacity, memory_order_acquire);
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    uint32_t n = ui ? atomic_load_explicit(&ui->ui_event_capacity, memory_order_acquire) : 0u;
     return n ? n : FX_UI_EVENTS;
 }
 FxUiEvent *fxi_ui_event(FxPlatformOwner *s, uint32_t index) {
-    return s->ui_event_buffer ? &s->ui_event_buffer[index].event : &s->events[index];
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    return ui->ui_event_buffer ? &ui->ui_event_buffer[index].event : &ui->events[index];
 }
 char *fxi_ui_event_text(FxPlatformOwner *s, uint32_t index) {
-    return s->ui_event_buffer ? s->ui_event_buffer[index].text : s->event_text[index];
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    return ui->ui_event_buffer ? ui->ui_event_buffer[index].text : ui->event_text[index];
 }
 uint32_t fxi_ui_purge_retired_events(FxPlatformOwner *s) {
-    uint32_t kept = 0u, old_count = s->event_count, cap = fxi_ui_event_capacity(s);
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    uint32_t kept = 0u, old_count = ui->event_count, cap = fxi_ui_event_capacity(s);
     for (uint32_t i = 0; i < old_count; ++i) {
-        FxUiEvent e = *fxi_ui_event(s, (s->event_head + i) % cap);
+        FxUiEvent e = *fxi_ui_event(s, (ui->event_head + i) % cap);
         if (!fxi_ui_retired_id(s, e.control)) {
-            uint32_t destination = (s->event_head + kept++) % cap;
+            uint32_t destination = (ui->event_head + kept++) % cap;
             *fxi_ui_event(s, destination) = e;
             if (e.event == FX_INPUT_TEXT)
                 memmove(fxi_ui_event_text(s, destination),
-                        fxi_ui_event_text(s, (s->event_head + i) % cap), FX_UI_INPUT_TEXT);
+                        fxi_ui_event_text(s, (ui->event_head + i) % cap), FX_UI_INPUT_TEXT);
         }
     }
-    s->event_count = kept;
+    ui->event_count = kept;
     return old_count - kept;
 }
 /* Caller owns ui_lock. Append before newer input and after older queued
  * events. A retiring control or terminal owner no longer has a recipient. */
 void fxi_ui_flush_cancel(FxPlatformOwner *s) {
-    if (atomic_load_explicit(&s->ui_cancel_state, memory_order_acquire) != 2u) return;
-    if (s->phase != FX_OWNER_RUNNING || !fxi_ui_control(s, s->ui_cancel.control)) {
-        atomic_store_explicit(&s->ui_cancel_state, 0u, memory_order_release);
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    if (atomic_load_explicit(&ui->ui_cancel_state, memory_order_acquire) != 2u) return;
+    if (s->phase != FX_OWNER_RUNNING || !fxi_ui_control(s, ui->ui_cancel.control)) {
+        atomic_store_explicit(&ui->ui_cancel_state, 0u, memory_order_release);
         return;
     }
-    if (s->event_count == fxi_ui_event_capacity(s) || s->event_serial == UINT64_MAX) return;
-    FxUiEvent event = s->ui_cancel;
-    event.serial = ++s->event_serial;
-    *fxi_ui_event(s, (s->event_head + s->event_count) % fxi_ui_event_capacity(s)) = event;
-    ++s->event_count;
-    atomic_store_explicit(&s->ui_cancel_state, 0u, memory_order_release);
+    if (ui->event_count == fxi_ui_event_capacity(s) || ui->event_serial == UINT64_MAX) return;
+    FxUiEvent event = ui->ui_cancel;
+    event.serial = ++ui->event_serial;
+    *fxi_ui_event(s, (ui->event_head + ui->event_count) % fxi_ui_event_capacity(s)) = event;
+    ++ui->event_count;
+    atomic_store_explicit(&ui->ui_cancel_state, 0u, memory_order_release);
 }
 FxResult fx_ui_defer_cancel(FxPlatformOwner *s, const FxUiControl *observed, uint32_t revision, uint32_t value) {
-    if (!s || !observed || !observed->id || !revision) return FX_ARGUMENT;
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    if (!ui || !observed || !observed->id || !revision) return FX_ARGUMENT;
     if (s->phase != FX_OWNER_RUNNING) return FX_STATE;
     uint32_t empty = 0u;
-    if (!atomic_compare_exchange_strong_explicit(&s->ui_cancel_state, &empty, 1u, memory_order_acquire,
+    if (!atomic_compare_exchange_strong_explicit(&ui->ui_cancel_state, &empty, 1u, memory_order_acquire,
                                                  memory_order_relaxed))
         return FX_BUSY;
-    s->ui_cancel = (FxUiEvent){0u, observed->id, FX_INPUT_CANCEL, value, revision};
-    atomic_store_explicit(&s->ui_cancel_state, 2u, memory_order_release);
+    ui->ui_cancel = (FxUiEvent){0u, observed->id, FX_INPUT_CANCEL, value, revision};
+    atomic_store_explicit(&ui->ui_cancel_state, 2u, memory_order_release);
     if (fxi_ui_try_lock(s)) {
         fxi_ui_flush_cancel(s);
         fxi_ui_unlock(s);
@@ -58,6 +64,7 @@ FxResult fx_ui_defer_cancel(FxPlatformOwner *s, const FxUiControl *observed, uin
 }
 static FxResult input(FxPlatformOwner *s, uint32_t id, uint32_t event, uint32_t value,
                       const FxUiControl *observed, uint32_t revision, const char *payload) {
+    FxOwnerUi *ui = fxi_owner_ui(s);
     fxi_ui_flush_cancel(s);
     FxUiControl *c = fxi_ui_control(s, id);
     if (!c) return fxi_ui_absent_control(s, id);
@@ -72,18 +79,18 @@ static FxResult input(FxPlatformOwner *s, uint32_t id, uint32_t event, uint32_t 
     if ((view->kind == FX_UI_SWITCH && event == FX_INPUT_CHANGE && value > 1u) ||
         (view->kind == FX_UI_CHOICE && event == FX_INPUT_CHANGE && value >= view->option_count))
         return FX_ARGUMENT;
-    if (s->event_count == fxi_ui_event_capacity(s) || s->event_serial == UINT64_MAX) {
-        atomic_fetch_add(&s->dropped_inputs, 1u);
+    if (ui->event_count == fxi_ui_event_capacity(s) || ui->event_serial == UINT64_MAX) {
+        atomic_fetch_add(&ui->dropped_inputs, 1u);
         return FX_BUSY;
     }
-    FxUiEvent e = {++s->event_serial, id, event, value, revision};
-    uint32_t slot = (s->event_head + s->event_count) % fxi_ui_event_capacity(s);
+    FxUiEvent e = {++ui->event_serial, id, event, value, revision};
+    uint32_t slot = (ui->event_head + ui->event_count) % fxi_ui_event_capacity(s);
     *fxi_ui_event(s, slot) = e;
     if (event == FX_INPUT_TEXT) {
         memmove(fxi_ui_event_text(s, slot), payload, value + 1u);
         memset(fxi_ui_event_text(s, slot) + value + 1u, 0, FX_UI_INPUT_TEXT - value - 1u);
     }
-    ++s->event_count;
+    ++ui->event_count;
     fx_platform_wake(s);
     if (event == FX_INPUT_CHANGE && (c->kind == FX_UI_SWITCH || c->kind == FX_UI_CHOICE)) {
         uint32_t idx = fxi_ui_control_index(s, c->id);
@@ -179,37 +186,42 @@ static FxResult reference(FxPlatformOwner *s, _Atomic uint32_t *counter, int ret
     return old ? FX_OK : FX_STALE;
 }
 FxResult fx_ui_reference(FxPlatformOwner *s, int retain) {
-    return s ? reference(s, &s->ui_references, retain) : FX_ARGUMENT;
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    return ui ? reference(s, &ui->ui_references, retain) : FX_ARGUMENT;
 }
 FxResult fx_ui_page_reference(FxPlatformOwner *s, int retain) {
-    return s ? reference(s, &s->ui_page_references, retain) : FX_ARGUMENT;
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    return ui ? reference(s, &ui->ui_page_references, retain) : FX_ARGUMENT;
 }
 FxResult fx_ui_focus_read(const FxPlatformOwner *s, FxUiFocus *out) {
-    if (!s || !out) return FX_ARGUMENT;
-    uint64_t word = atomic_load_explicit(&s->ui_focus, memory_order_acquire);
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    if (!ui || !out) return FX_ARGUMENT;
+    uint64_t word = atomic_load_explicit(&ui->ui_focus, memory_order_acquire);
     *out = (FxUiFocus){.abi = 1u, .bytes = sizeof(*out), .control = (uint32_t)word,
         .foreground = (uint32_t)((word >> 32) & 1u), .epoch = word >> 33,
-        .dropped_inputs = atomic_load(&s->dropped_inputs), .phase = atomic_load(&s->phase)};
+        .dropped_inputs = atomic_load(&ui->dropped_inputs), .phase = atomic_load(&s->phase)};
     return FX_OK;
 }
 static void focus_event(FxPlatformOwner *s, uint32_t id, uint32_t event, uint32_t epoch) {
-    if (!id || s->phase != FX_OWNER_RUNNING) return;
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    if (!ui || !id || s->phase != FX_OWNER_RUNNING) return;
     if (!fxi_ui_try_lock(s)) {
-        atomic_fetch_add(&s->dropped_inputs, 1u);
+        atomic_fetch_add(&ui->dropped_inputs, 1u);
         return;
     }
     if (s->phase == FX_OWNER_RUNNING) {
         FxUiControl *c = fxi_ui_control(s, id);
         FxResult r = c ? input(s, id, event, c->value, 0, 0u, 0) : FX_EMPTY;
         if (r == FX_OK)
-            fxi_ui_event(s, (s->event_head + s->event_count - 1u) % fxi_ui_event_capacity(s))->reserved = epoch;
+            fxi_ui_event(s, (ui->event_head + ui->event_count - 1u) % fxi_ui_event_capacity(s))->reserved = epoch;
     }
     fxi_ui_unlock(s);
 }
 FxResult fx_ui_focus_open(FxPlatformOwner *s, uint32_t id, uint64_t *token) {
-    if (!s || !token) return FX_ARGUMENT;
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    if (!ui || !token) return FX_ARGUMENT;
     if (s->phase != FX_OWNER_RUNNING && s->phase != FX_OWNER_FINISHED) return FX_STATE;
-    uint64_t old = atomic_load_explicit(&s->ui_focus, memory_order_acquire), next;
+    uint64_t old = atomic_load_explicit(&ui->ui_focus, memory_order_acquire), next;
     for (;;) {
         if (((old >> 32) & 1u) && (uint32_t)old == id) {
             *token = old;
@@ -217,7 +229,7 @@ FxResult fx_ui_focus_open(FxPlatformOwner *s, uint32_t id, uint64_t *token) {
         }
         if ((old >> 33) == UINT32_C(0x7fffffff)) return FX_BUDGET;
         next = (((old >> 33) + 1u) << 33) | UINT64_C(0x100000000) | id;
-        if (atomic_compare_exchange_weak_explicit(&s->ui_focus, &old, next, memory_order_acq_rel,
+        if (atomic_compare_exchange_weak_explicit(&ui->ui_focus, &old, next, memory_order_acq_rel,
                                                   memory_order_acquire))
             break;
     }
@@ -227,29 +239,31 @@ FxResult fx_ui_focus_open(FxPlatformOwner *s, uint32_t id, uint64_t *token) {
     return FX_OK;
 }
 FxResult fx_ui_focus_close(FxPlatformOwner *s, uint64_t token) {
-    if (!s || !((token >> 32) & 1u)) return FX_ARGUMENT;
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    if (!ui || !((token >> 32) & 1u)) return FX_ARGUMENT;
     /* Exhaustion forbids another open, but must never prevent the final
      * page from clearing foreground. No future token can reuse this epoch. */
     uint64_t epoch = token >> 33;
     uint64_t next = (epoch + (epoch < UINT32_C(0x7fffffff) ? 1u : 0u)) << 33, expected = token;
-    if (!atomic_compare_exchange_strong_explicit(&s->ui_focus, &expected, next, memory_order_acq_rel,
+    if (!atomic_compare_exchange_strong_explicit(&ui->ui_focus, &expected, next, memory_order_acq_rel,
                                                  memory_order_acquire))
         return FX_STALE;
     focus_event(s, (uint32_t)token, FX_INPUT_BLUR, (uint32_t)(next >> 33));
     return FX_OK;
 }
 static FxResult poll_event(FxPlatformOwner *s, void *out, uint32_t capacity, uint32_t *bytes) {
+    FxOwnerUi *ui = fxi_owner_ui(s);
     *bytes = 0u;
     fxi_ui_flush_cancel(s);
-    if (!s->event_count) return FX_EMPTY;
-    const FxUiEvent *event = fxi_ui_event(s, s->event_head);
+    if (!ui->event_count) return FX_EMPTY;
+    const FxUiEvent *event = fxi_ui_event(s, ui->event_head);
     uint32_t size = event->event == FX_INPUT_TEXT ? sizeof(FxUiTextEvent) : sizeof(FxUiEvent);
     if (capacity < size) return FX_BOUNDS; /* Never consume a truncated text result. */
     memcpy(out, event, sizeof(*event));
     if (event->event == FX_INPUT_TEXT)
-        memcpy((uint8_t *)out + sizeof(*event), fxi_ui_event_text(s, s->event_head), FX_UI_INPUT_TEXT);
-    s->event_head = (s->event_head + 1u) % fxi_ui_event_capacity(s);
-    --s->event_count;
+        memcpy((uint8_t *)out + sizeof(*event), fxi_ui_event_text(s, ui->event_head), FX_UI_INPUT_TEXT);
+    ui->event_head = (ui->event_head + 1u) % fxi_ui_event_capacity(s);
+    --ui->event_count;
     *bytes = size;
     fxi_ui_flush_cancel(s);
     return FX_OK;
@@ -269,6 +283,7 @@ FxResult fx_ui_poll_event(FxPlatformOwner *s, FxUiEvent *out) {
 /* Caller owns ui_lock. This path runs only on a normal service worker;
  * callback enqueue/peek/pop never allocate or keep a queue element pointer. */
 static FxResult ui_queue(FxPlatformOwner *s, const FxServiceRequest *q, FxServiceReply *a) {
+    FxOwnerUi *ui = fxi_owner_ui(s);
     if (q->bytes || q->arg[1] > UINT32_MAX || q->arg[2] || q->arg[3]) return FX_ARGUMENT;
     uint32_t wanted = (uint32_t)q->arg[1];
     if (wanted) {
@@ -278,11 +293,11 @@ static FxResult ui_queue(FxPlatformOwner *s, const FxServiceRequest *q, FxServic
             if (capacity > FX_UI_EVENT_BUDGET / (2u * (uint32_t)sizeof(FxUiTextEvent))) return FX_BUDGET;
             capacity *= 2u;
         }
-        if (capacity < s->event_count) return FX_BUSY;
+        if (capacity < ui->event_count) return FX_BUSY;
         if (capacity != fxi_ui_event_capacity(s)) {
-            FxIndexMemory memory = s->ui_event_memory;
+            FxIndexMemory memory = ui->ui_event_memory;
             uint32_t bytes = capacity > FX_UI_EVENTS ? capacity * (uint32_t)sizeof(FxUiTextEvent) : 0u;
-            if (bytes > FX_UI_EVENT_BUDGET - s->ui_event_bytes) return FX_BUDGET;
+            if (bytes > FX_UI_EVENT_BUDGET - ui->ui_event_bytes) return FX_BUDGET;
             FxUiTextEvent *next = 0;
             FxAllocationObserver observer = {0};
             if (bytes) {
@@ -291,35 +306,35 @@ static FxResult ui_queue(FxPlatformOwner *s, const FxServiceRequest *q, FxServic
                 if (!next) return FX_BUDGET;
                 observer = fx_platform_account_observer(s, "ui.events");
                 fx_allocation_observe(observer, bytes, FX_ALLOC_REQUESTED);
-                uint32_t overlap = s->ui_event_bytes + bytes;
-                if (s->ui_event_peak < overlap) s->ui_event_peak = overlap;
+                uint32_t overlap = ui->ui_event_bytes + bytes;
+                if (ui->ui_event_peak < overlap) ui->ui_event_peak = overlap;
                 if (s->phase != FX_OWNER_RUNNING) {
                     memory.release(memory.context, next);
                     fx_allocation_observe(observer, bytes, FX_ALLOC_FREE_PENDING);
                     return FX_STATE;
                 }
             }
-            for (uint32_t i = 0u; i < s->event_count; ++i) {
-                uint32_t at = (s->event_head + i) % fxi_ui_event_capacity(s);
+            for (uint32_t i = 0u; i < ui->event_count; ++i) {
+                uint32_t at = (ui->event_head + i) % fxi_ui_event_capacity(s);
                 FxUiEvent event = *fxi_ui_event(s, at);
                 if (next) {
                     next[i].event = event;
                     if (event.event == FX_INPUT_TEXT)
                         memcpy(next[i].text, fxi_ui_event_text(s, at), FX_UI_INPUT_TEXT);
                 } else {
-                    s->events[i] = event;
+                    ui->events[i] = event;
                     if (event.event == FX_INPUT_TEXT)
-                        memcpy(s->event_text[i], fxi_ui_event_text(s, at), FX_UI_INPUT_TEXT);
+                        memcpy(ui->event_text[i], fxi_ui_event_text(s, at), FX_UI_INPUT_TEXT);
                 }
             }
-            FxUiTextEvent *old = s->ui_event_buffer;
-            uint32_t old_bytes = s->ui_event_bytes;
-            FxAllocationObserver old_observer = s->ui_event_observer;
-            s->ui_event_buffer = next;
-            s->ui_event_bytes = bytes;
-            s->ui_event_observer = observer;
-            s->event_head = 0u;
-            atomic_store_explicit(&s->ui_event_capacity, capacity, memory_order_release);
+            FxUiTextEvent *old = ui->ui_event_buffer;
+            uint32_t old_bytes = ui->ui_event_bytes;
+            FxAllocationObserver old_observer = ui->ui_event_observer;
+            ui->ui_event_buffer = next;
+            ui->ui_event_bytes = bytes;
+            ui->ui_event_observer = observer;
+            ui->event_head = 0u;
+            atomic_store_explicit(&ui->ui_event_capacity, capacity, memory_order_release);
             if (next) fx_allocation_observe(observer, bytes, FX_ALLOC_PUBLISHED);
             if (old) {
                 memory.release(memory.context, old);
@@ -328,8 +343,8 @@ static FxResult ui_queue(FxPlatformOwner *s, const FxServiceRequest *q, FxServic
         }
         fxi_ui_flush_cancel(s);
     }
-    FxUiQueueInfo info = {1u, sizeof(info), fxi_ui_event_capacity(s), s->event_count, s->ui_event_bytes,
-        s->ui_event_peak, FX_UI_EVENT_BUDGET, atomic_load(&s->dropped_inputs), atomic_load(&s->ui_cancel_state)};
+    FxUiQueueInfo info = {1u, sizeof(info), fxi_ui_event_capacity(s), ui->event_count, ui->ui_event_bytes,
+        ui->ui_event_peak, FX_UI_EVENT_BUDGET, atomic_load(&ui->dropped_inputs), atomic_load(&ui->ui_cancel_state)};
     memcpy(a->data, &info, sizeof(info));
     a->bytes = sizeof(info);
     return FX_OK;
@@ -360,8 +375,9 @@ static FxResult ui_query_op(FxPlatformOwner *s, const FxServiceRequest *q, FxSer
     }
     if (q->arg[0] == FX_UI_STATUS) {
         if (!fxi_ui_try_lock(s)) return FX_BUSY;
-        uint64_t focus = atomic_load_explicit(&s->ui_focus, memory_order_acquire);
-        uint64_t submitted = atomic_load_explicit(&s->ui_submission, memory_order_acquire);
+        FxOwnerUi *ui = fxi_owner_ui(s);
+        uint64_t focus = atomic_load_explicit(&ui->ui_focus, memory_order_acquire);
+        uint64_t submitted = atomic_load_explicit(&ui->ui_submission, memory_order_acquire);
         FxUiStatus status = {1u, sizeof(status), s->revision, (uint32_t)(submitted >> 32), (uint32_t)focus,
             (uint32_t)((focus >> 32) & 1u), (uint32_t)(focus >> 33), (uint32_t)submitted,
             atomic_load(&s->phase), 0u};
@@ -390,13 +406,14 @@ FxResult fxi_platform_handle_ui(FxPlatformOwner *s, const FxServiceRequest *q, F
         fxi_ui_unlock(s);
         return FX_STATE;
     }
+    FxOwnerUi *ui = fxi_owner_ui(s);
     FxResult r = FX_ARGUMENT;
     if (op == FX_UI_PUT) {
         if (!q->arg[1] && !q->arg[2] && !q->arg[3]) {
             r = fxi_ui_put(s, q);
             if (r == FX_OK) {
                 a->value[0] = s->revision;
-                a->value[1] = s->event_serial;
+                a->value[1] = ui->event_serial;
             }
         }
     } else if (op == FX_UI_HIDE) {
@@ -414,7 +431,7 @@ FxResult fxi_platform_handle_ui(FxPlatformOwner *s, const FxServiceRequest *q, F
         r = fxi_ui_move_control(s, q, a);
     } else if (op == FX_UI_POLL) {
         if (!q->bytes && !q->arg[1] && !q->arg[2] && !q->arg[3]) {
-            a->value[0] = atomic_load(&s->dropped_inputs);
+            a->value[0] = atomic_load(&ui->dropped_inputs);
             r = poll_event(s, a->data, sizeof(a->data), &a->bytes);
         }
     }

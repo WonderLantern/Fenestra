@@ -131,24 +131,26 @@ int fxi_platform_equal(const char *a, const char *b) {
     return 0;
 }
 int fxi_ui_try_lock(FxPlatformOwner *s) {
-    if (!s) return 0;
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    if (!ui) return 0;
     uint32_t z = 0u;
-    return atomic_compare_exchange_strong_explicit(&s->ui_lock, &z, 1u, memory_order_acquire,
+    return atomic_compare_exchange_strong_explicit(&ui->ui_lock, &z, 1u, memory_order_acquire,
                                                    memory_order_relaxed);
 }
 void fxi_ui_unlock(FxPlatformOwner *s) {
-    if (!s) return;
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    if (!ui) return;
     uint32_t revision = atomic_load_explicit(&s->revision, memory_order_relaxed);
-    if (s->ui_presence_revision != revision) {
+    if (ui->ui_presence_revision != revision) {
         uint32_t visible = 0u;
-        if (s->ui_root_index)
-            visible = (fxi_ui_control_at(s, s->ui_root_index - 1u)->flags & FX_UI_VISIBLE) != 0u;
+        if (ui->ui_root_index)
+            visible = (fxi_ui_control_at(s, ui->ui_root_index - 1u)->flags & FX_UI_VISIBLE) != 0u;
         else
-            visible = s->ui_visible_count != 0u;
-        s->ui_presence_revision = revision;
-        atomic_store_explicit(&s->ui_presence, s->control_count | (visible << 31), memory_order_release);
+            visible = ui->ui_visible_count != 0u;
+        ui->ui_presence_revision = revision;
+        atomic_store_explicit(&ui->ui_presence, ui->control_count | (visible << 31), memory_order_release);
     }
-    atomic_store_explicit(&s->ui_lock, 0u, memory_order_release);
+    atomic_store_explicit(&ui->ui_lock, 0u, memory_order_release);
 }
 int fxi_platform_bind_lock(FxPlatformOwner *s) {
     uint32_t z = 0u;
@@ -184,10 +186,11 @@ FxResult fx_platform_init(FxPlatformOwner *s, const FxPlatform *p, uint32_t owne
     s->phase = FX_OWNER_RUNNING;
     fx_binding_store_init(&s->bindings, (FxIndexMemory){0});
     fxi_platform_binding_memory(s);
-    s->ui_event_memory = s->bindings.memory;
-    s->ui_control_memory = s->bindings.memory;
-    s->ui_control_budget = FX_UI_CONTROL_BUDGET;
-    atomic_init(&s->ui_event_capacity, FX_UI_EVENTS);
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    ui->ui_event_memory = s->bindings.memory;
+    ui->ui_control_memory = s->bindings.memory;
+    ui->ui_control_budget = FX_UI_CONTROL_BUDGET;
+    atomic_init(&ui->ui_event_capacity, FX_UI_EVENTS);
     return FX_OK;
 }
 FxResult fx_platform_retain_context(FxPlatformOwner *s, FxProviderContext *node) {
@@ -229,21 +232,23 @@ static FxResult platform_lifecycle_finish(FxPlatformOwner *s) {
     /* FINISH makes retained controls read-only, including an already
      * open native picker. Publish this as a real UI revision before
      * the worker ceases issuing service requests. */
-    for (uint32_t i = 0; i < s->control_count; ++i)
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    for (uint32_t i = 0; i < ui->control_count; ++i)
         fxi_ui_control_at(s, i)->flags &= ~(uint32_t)FX_UI_ENABLED;
     fxi_ui_revision_next(s);
-    for (uint32_t i = 0; i < s->control_count; ++i) *fxi_ui_control_revision(s, i) = s->revision;
+    for (uint32_t i = 0; i < ui->control_count; ++i) *fxi_ui_control_revision(s, i) = s->revision;
     fxi_ui_unlock(s);
     return FX_OK;
 }
 static FxResult platform_lifecycle(FxPlatformOwner *s, const FxServiceRequest *q, FxServiceReply *a) {
+    FxOwnerUi *ui = fxi_owner_ui(s);
     uint32_t op = (uint32_t)q->arg[0];
     if (op == FX_LIFE_QUERY) {
         if (q->bytes || q->arg[1] || q->arg[2] || q->arg[3]) return FX_ARGUMENT;
         a->value[0] = s->kind;
         a->value[1] = s->phase;
         a->value[2] = s->binding_count;
-        a->value[3] = (uint64_t)atomic_load(&s->ui_references) + atomic_load(&s->ui_page_references);
+        a->value[3] = ui ? (uint64_t)atomic_load(&ui->ui_references) + atomic_load(&ui->ui_page_references) : 0u;
         return FX_OK;
     }
     if (s->phase != FX_OWNER_RUNNING) return FX_STATE;
@@ -255,7 +260,7 @@ static FxResult platform_lifecycle(FxPlatformOwner *s, const FxServiceRequest *q
         if (q->arg[3] && (q->arg[3] < FX_MODULE_BUDGET_MIN || q->arg[3] > FX_MODULE_BUDGET_MAX))
             return FX_ARGUMENT;
         if (q->arg[1]) {
-            if (s->configured || s->binding_count || s->control_count ||
+            if (s->configured || s->binding_count || (ui && ui->control_count) ||
                 q->arg[1] < FX_MODULE_APP || q->arg[1] > FX_MODULE_SERVICE)
                 return FX_STATE;
             s->kind = (uint32_t)q->arg[1];
@@ -379,7 +384,8 @@ FxResult fx_platform_stop(FxPlatformOwner *s, uint32_t panic) {
     fxi_platform_bind_unlock(s);
     if (panic) return result; /* Retain image, callbacks and uncertain native IO. */
     if (result != FX_OK) return result;
-    if (atomic_load(&s->ui_references)) return FX_BUSY;
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    if (ui && atomic_load(&ui->ui_references)) return FX_BUSY;
     /* Published GUI storage and core callbacks are retained through reboot.
      * A concurrent fault takes precedence over successful ordinary cleanup. */
     phase = FX_OWNER_STOPPING;
@@ -393,16 +399,17 @@ FxResult fx_platform_notify_locked(FxPlatformOwner *s, uint64_t token, uint32_t 
     if (!l || l->attached != 1u) return FX_STALE;
     if (fx_platform_binding(s, l->index)->kind != FX_BIND_HOOK) return FX_CAPABILITY;
     if (!fxi_ui_try_lock(s)) return FX_BUSY;
+    FxOwnerUi *ui = fxi_owner_ui(s);
     fxi_ui_flush_cancel(s);
     FxResult r = FX_OK;
     if (s->phase != FX_OWNER_RUNNING) r = FX_STATE;
-    else if (s->event_count == fxi_ui_event_capacity(s) || s->event_serial == UINT64_MAX) {
-        atomic_fetch_add(&s->dropped_inputs, 1u);
+    else if (ui->event_count == fxi_ui_event_capacity(s) || ui->event_serial == UINT64_MAX) {
+        atomic_fetch_add(&ui->dropped_inputs, 1u);
         r = FX_BUSY;
     } else {
-        *fxi_ui_event(s, (s->event_head + s->event_count) % fxi_ui_event_capacity(s)) =
-            (FxUiEvent){++s->event_serial, 0u, event, value, (uint32_t)(token & 65535u)};
-        ++s->event_count;
+        *fxi_ui_event(s, (ui->event_head + ui->event_count) % fxi_ui_event_capacity(s)) =
+            (FxUiEvent){++ui->event_serial, 0u, event, value, (uint32_t)(token & 65535u)};
+        ++ui->event_count;
     }
     fxi_ui_unlock(s);
     return r;

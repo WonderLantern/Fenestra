@@ -33,11 +33,12 @@ FxResult fx_ui_retired_parent_slot(FxPlatformOwner *s, uint32_t id, uint32_t *sl
     if (!s || !slot) return FX_ARGUMENT;
     if (!id) return FX_EMPTY;
     if (!fxi_ui_try_lock(s)) return FX_BUSY;
+    FxOwnerUi *ui = fxi_owner_ui(s);
     FxUiControl *c = fxi_ui_control_any(s, id);
     FxResult r = FX_EMPTY;
     if (c && (c->flags & FX_UI_RETIRED)) {
         r = FX_INTEGRITY;
-        for (uint32_t i = 0; i <= s->control_count; ++i) {
+        for (uint32_t i = 0; i <= ui->control_count; ++i) {
             if (!c->parent) {
                 *slot = UINT32_MAX;
                 r = FX_OK;
@@ -56,8 +57,9 @@ FxResult fx_ui_retired_parent_slot(FxPlatformOwner *s, uint32_t id, uint32_t *sl
     return r;
 }
 FxResult fx_ui_presence(FxPlatformOwner *s, uint32_t *count, int *visible) {
-    if (!s || !count || !visible) return FX_ARGUMENT;
-    uint32_t summary = atomic_load_explicit(&s->ui_presence, memory_order_acquire);
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    if (!ui || !count || !visible) return FX_ARGUMENT;
+    uint32_t summary = atomic_load_explicit(&ui->ui_presence, memory_order_acquire);
     *count = summary & UINT32_C(0x7fffffff);
     *visible = (summary >> 31) != 0u;
     return FX_OK;
@@ -67,11 +69,12 @@ FxResult fx_ui_snapshot_range(FxPlatformOwner *s, uint32_t first, FxUiControl *o
                               uint32_t *versions, uint32_t *order) {
     if (!s || !count || !total || !revision || (capacity && !out)) return FX_ARGUMENT;
     if (!fxi_ui_try_lock(s)) return FX_BUSY;
-    if (first > s->control_count) {
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    if (first > ui->control_count) {
         fxi_ui_unlock(s);
         return FX_BOUNDS;
     }
-    uint32_t n = s->control_count - first;
+    uint32_t n = ui->control_count - first;
     if (n > capacity) n = capacity;
     for (uint32_t i = 0u; i < n; ++i) {
         uint32_t index = first + i;
@@ -80,7 +83,7 @@ FxResult fx_ui_snapshot_range(FxPlatformOwner *s, uint32_t first, FxUiControl *o
         if (order) order[i] = fxi_ui_control_order(s, index);
     }
     *count = n;
-    *total = s->control_count;
+    *total = ui->control_count;
     *revision = s->revision;
     fxi_ui_unlock(s);
     return FX_OK;
@@ -95,6 +98,7 @@ FxResult fx_ui_project_page(FxPlatformOwner *s, uint32_t parent, uint32_t first,
     if (!s || !parent_copy || !count || !total || !revision || capacity > FX_UI_CONTROLS || (capacity && !out))
         return FX_ARGUMENT;
     if (!fxi_ui_try_lock(s)) return FX_BUSY;
+    FxOwnerUi *ui = fxi_owner_ui(s);
     FxUiControl *p = 0;
     if (parent) {
         p = fxi_ui_control(s, parent);
@@ -108,7 +112,7 @@ FxResult fx_ui_project_page(FxPlatformOwner *s, uint32_t parent, uint32_t first,
             return FX_ARGUMENT;
         }
     } else {
-        for (uint32_t i = 0u; i < s->control_count; ++i) {
+        for (uint32_t i = 0u; i < ui->control_count; ++i) {
             FxUiControl *at = fxi_ui_control_at(s, i);
             if ((at->flags & (FX_UI_ROOT | FX_UI_RETIRED)) == FX_UI_ROOT) {
                 p = at;
@@ -118,9 +122,9 @@ FxResult fx_ui_project_page(FxPlatformOwner *s, uint32_t parent, uint32_t first,
         }
     }
     uint32_t selected[FX_UI_CONTROLS], display[FX_UI_CONTROLS], n = 0u, all = 0u;
-    for (uint32_t i = 0u; i < s->control_count; ++i) {
+    for (uint32_t i = 0u; i < ui->control_count; ++i) {
         uint32_t slot = fxi_ui_control_order(s, i);
-        if (slot >= s->control_count) {
+        if (slot >= ui->control_count) {
             fxi_ui_unlock(s);
             return FX_INTEGRITY;
         }
@@ -183,21 +187,22 @@ FxResult fx_ui_snapshot_layout(FxPlatformOwner *s, FxUiControl *out, uint32_t ca
                                uint8_t order[FX_UI_CONTROLS]) {
     if (!s || !out || !count || !revision) return FX_ARGUMENT;
     if (!fxi_ui_try_lock(s)) return FX_BUSY;
-    if (capacity < s->control_count) {
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    if (capacity < ui->control_count) {
         fxi_ui_unlock(s);
         return FX_BOUNDS;
     }
     /* The byte-order compatibility API cannot encode wide slot indices. */
-    if (order && s->control_count > 256u) {
+    if (order && ui->control_count > 256u) {
         fxi_ui_unlock(s);
         return FX_BOUNDS;
     }
-    for (uint32_t i = 0u; i < s->control_count; ++i) {
+    for (uint32_t i = 0u; i < ui->control_count; ++i) {
         out[i] = *fxi_ui_control_at(s, i);
         if (control_revisions) control_revisions[i] = *fxi_ui_control_revision(s, i);
         if (order) order[i] = (uint8_t)fxi_ui_control_order(s, i);
     }
-    *count = s->control_count;
+    *count = ui->control_count;
     *revision = s->revision;
     fxi_ui_unlock(s);
     return FX_OK;
@@ -206,20 +211,21 @@ FxResult fx_ui_snapshot_layout_u16(FxPlatformOwner *s, FxUiControl *out, uint32_
                                    uint32_t *revision, uint32_t *control_revisions, uint16_t *order) {
     if (!s || !out || !count || !revision) return FX_ARGUMENT;
     if (!fxi_ui_try_lock(s)) return FX_BUSY;
-    if (capacity < s->control_count) {
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    if (capacity < ui->control_count) {
         fxi_ui_unlock(s);
         return FX_BOUNDS;
     }
-    if (order && s->control_count > 65535u) {
+    if (order && ui->control_count > 65535u) {
         fxi_ui_unlock(s);
         return FX_BOUNDS;
     }
-    for (uint32_t i = 0u; i < s->control_count; ++i) {
+    for (uint32_t i = 0u; i < ui->control_count; ++i) {
         out[i] = *fxi_ui_control_at(s, i);
         if (control_revisions) control_revisions[i] = *fxi_ui_control_revision(s, i);
         if (order) order[i] = (uint16_t)fxi_ui_control_order(s, i);
     }
-    *count = s->control_count;
+    *count = ui->control_count;
     *revision = s->revision;
     fxi_ui_unlock(s);
     return FX_OK;
@@ -269,7 +275,7 @@ FxResult fxi_ui_get(FxPlatformOwner *s, const FxServiceRequest *q, FxServiceRepl
     }
     a->value[0] = *fxi_ui_control_revision(s, slot);
     a->value[1] = s->revision;
-    a->value[2] = s->event_serial;
+    a->value[2] = fxi_owner_ui(s)->event_serial;
     return FX_OK;
 }
 FxResult fxi_ui_get_label_text_locked(FxPlatformOwner *s, uint32_t id,
