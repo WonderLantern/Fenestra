@@ -40,6 +40,9 @@ FxResult fx_native_text_bank_grow(FxIndexMemory memory,FxNativeTextBank *old,uin
     return text_bank(memory,old,old->fonts,old->attributes,old->stock,old->languages,required,
         old->font_default,old->attribute_default,out);
 }
+void fx_native_text_bank_destroy(FxIndexMemory memory,FxNativeTextBank *bank) {
+    if(bank && memory.release)memory.release(memory.context,bank);
+}
 
 void fx_native_font_enter(FxNativeFont *s, const FxNativeFontProfile *p,
                           const FxTextRegions *regions,const void *request) {

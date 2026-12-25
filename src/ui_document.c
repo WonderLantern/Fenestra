@@ -2,6 +2,7 @@
 #include "fenestra_memory.h"
 typedef struct {uint32_t control,version,received;uint64_t token,publisher;FxUiDocument *current,*staging;} DocumentSlot;
 typedef struct {
+    void (*destroy_owner)(FxPlatformOwner *);
     FxPlatformOwner *owner;
     _Atomic uint32_t lock;
     _Atomic uint32_t revoked;
@@ -14,8 +15,33 @@ typedef struct {
 } Documents;
 struct FxUiDocument {FxPlatformOwner *owner;_Atomic uint32_t references;uint32_t bytes,version;FxAllocationObserver observer;uint32_t retained;char text[];};
 static int release_memory(FxPlatformOwner *o,void *p) {
+    if(!o || !o->platform || !p)return 0;
     const FxNamedBinding *b=fx_platform_find(o,"rtos.memory.release");uint64_t ignored=0,args[8]={(uintptr_t)p};
-    return p && b && o->platform->io.call && o->platform->io.call(o->platform->io.context,b,args,&ignored)==FX_OK;
+    return b && o->platform->io.call && o->platform->io.call(o->platform->io.context,b,args,&ignored)==FX_OK;
+}
+static void destroy_owner_documents(FxPlatformOwner *o) {
+    if(!o)return;
+    Documents *s=atomic_exchange_explicit(&o->ui_documents,0,memory_order_acq_rel);
+    if(!s)return;
+    for(uint32_t i=0u;i<s->slot_capacity;++i) {
+        FxUiDocument *docs[2]={s->slots[i].current,s->slots[i].staging};
+        s->slots[i].current=0;s->slots[i].staging=0;
+        for(uint32_t k=0u;k<2u;++k) {
+            FxUiDocument *d=docs[k];
+            if(!d)continue;
+            if(atomic_fetch_sub_explicit(&d->references,1u,memory_order_acq_rel)==1u) {
+                uint32_t nb=(uint32_t)sizeof(*d)+d->bytes+1u,ret=d->retained;
+                FxAllocationObserver dobs=d->observer;
+                if(release_memory(o,d))fx_allocation_observe(dobs,nb,ret?FX_ALLOC_FREE_PUBLISHED:FX_ALLOC_FREE_PENDING);
+            } else d->owner=0;
+        }
+    }
+    if(s->slots && s->slots!=s->inline_slots) {
+        if(release_memory(o,s->slots))
+            fx_allocation_observe(s->observer,s->slot_capacity*(uint32_t)sizeof(DocumentSlot),FX_ALLOC_FREE_PUBLISHED);
+    }
+    FxAllocationObserver obs=s->observer;
+    if(release_memory(o,s))fx_allocation_observe(obs,(uint32_t)sizeof(*s),FX_ALLOC_FREE_PUBLISHED);
 }
 static void *allocate(FxPlatformOwner *o,uint32_t bytes,FxAllocationObserver observer) {
     const FxNamedBinding *b=fx_platform_find(o,"rtos.memory.allocate");
@@ -30,6 +56,7 @@ static Documents *state(FxPlatformOwner *o,int create) {
     if(s || !create)return s;
     FxAllocationObserver observer=fx_platform_account_observer(o,"ui.documents");
     s=allocate(o,(uint32_t)sizeof(*s),observer);if(!s)return 0;
+    s->destroy_owner=destroy_owner_documents;
     s->owner=o;s->observer=observer;s->slots=s->inline_slots;s->slot_capacity=FX_UI_CONTROLS;
     void *empty=0;
     if(!atomic_compare_exchange_strong_explicit(&o->ui_documents,&empty,s,memory_order_release,memory_order_acquire)) {

@@ -86,7 +86,8 @@ static FxResult prepare(FxNorCpuImage *j,uint32_t i) {
     result=fx_sha256_update(&hash,image+skip,count);if(result!=FX_OK)return result;
     memcpy(image+skip,j->replacement+(start-j->address),count);
     result=j->port.sync(j->port.context,(uintptr_t)image,FX_NOR_CPU_PAGE,0u);
-    if(result==FX_OK)j->hash=hash;return result;
+    if(result==FX_OK)j->hash=hash;
+    return result;
 }
 FxResult fx_nor_cpu_step(FxNorCpuImage *j,uint32_t budget) {
     if(!j || budget<FX_NOR_CPU_PAGE)return FX_ARGUMENT;

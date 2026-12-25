@@ -363,6 +363,8 @@ FxPortState *fx_port_ensure_early_state(void) {
 void fx_port_release_unanchored_state(FxPortState *s, int created_unanchored) {
 #ifndef FX_CARD_PORT_INPUTS
     if (s && created_unanchored) {
+        FxNativeTextBank *tb = atomic_exchange_explicit(&s->text_bank, 0, memory_order_acq_rel);
+        if (tb) fx_native_text_bank_destroy((FxIndexMemory){0, fx_port_map_allocate, fx_port_map_release}, tb);
         const FxPortHal *hal = fx_port_hal();
         if (hal && hal->features && hal->features->on_state_free)
             hal->features->on_state_free(s);

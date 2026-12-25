@@ -300,6 +300,9 @@ FxResult fx_platform_init(FxPlatformOwner *s, const FxPlatform *p, uint32_t owne
 }
 void fx_platform_destroy(FxPlatformOwner *s) {
     if (!s) return;
+    typedef struct { void (*destroy_owner)(FxPlatformOwner *); } FxOwnerDocCleanup;
+    FxOwnerDocCleanup *docs = (FxOwnerDocCleanup *)atomic_load_explicit(&s->ui_documents, memory_order_acquire);
+    if (docs && docs->destroy_owner) docs->destroy_owner(s);
     FxOwnerUi *ui = s->ui;
     uint32_t kind = ui ? ui->ui_alloc_kind : 0u;
     if (ui) {

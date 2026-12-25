@@ -361,6 +361,7 @@ void fx_port_try_install_menu(void) {
         *(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT = prev_font_root;
         *(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT = prev_attr_root;
         __asm__ volatile("dmb ish" ::: "memory");
+        fx_native_text_bank_destroy((FxIndexMemory){0, fx_port_map_allocate, fx_port_map_release}, bank);
         atomic_store_explicit(&s->text_lock, 0u, memory_order_release);
         rollback_menu_attach(s, created); return;
     }

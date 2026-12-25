@@ -36,6 +36,7 @@ typedef struct FxNativeTextBank {
 FxResult fx_native_text_bank_create(FxIndexMemory,const uint8_t *fonts,const uintptr_t *attributes,
     uint32_t stock,uint32_t languages,uint32_t required,uint8_t font,uint8_t attribute,FxNativeTextBank **);
 FxResult fx_native_text_bank_grow(FxIndexMemory,FxNativeTextBank *,uint32_t required,FxNativeTextBank **);
+void fx_native_text_bank_destroy(FxIndexMemory,FxNativeTextBank *);
 
 /* A null state keeps the original lock/unlock behavior, including before
  * activation. enter/leave must be paired at the original request boundaries. */

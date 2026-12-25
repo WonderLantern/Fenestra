@@ -500,7 +500,7 @@ static FxResult dma_dest(const FxNorCopyPort *p, uintptr_t dst, uint32_t bytes) 
 }
 static uint32_t dma_xlate(uint32_t ch, uint32_t is_dst, uint64_t addr) {
     (void)ch; (void)is_dst;
-    if (g_xlate_break && addr >= (uint64_t)(uintptr_t)g_rom + 32u) return (uint32_t)(addr + 0x1000u);
+    if (g_xlate_break && addr >= (uint64_t)(uintptr_t)g_rom + 32u) return ((uint32_t)(addr + 0x1000u)) | 0x10000000u;
     return (uint32_t)(addr & 0xffffffffu) | 0x10000000u;
 }
 static uint32_t dma_submit(uint32_t ch, uint64_t dst, uint64_t src, uint32_t bytes, void *desc) {

@@ -104,9 +104,12 @@ class V3HardeningBehavioralTests(unittest.TestCase):
 #include "fenestra_core_runtime.h"
 #include "fenestra_extensions.h"
 #include "fenestra_module_manager.h"
+#include "fenestra_native_font.h"
+#include "fenestra_nor_cpu.h"
 #include "fenestra_platform.h"
 #include "fenestra_resident.h"
 #include "fenestra_sha256.h"
+#include "fenestra_ui_document.h"
 
 FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) { (void)o; return 0; }
 
@@ -208,6 +211,21 @@ static FxResult res_prot(void *c, FxPlatformOwner *o, uint8_t *p, uint32_t b, ui
 static int res_enter(void *c, uintptr_t e, const FxNativeBootstrap *b, FxNativeExports *x) {
     (void)c; (void)e; (void)b; (void)x; return 0;
 }
+static FxResult plat_call_u64(void *ctx, const FxNamedBinding *b, const uint64_t args[8], uint64_t *out) {
+    (void)ctx;
+    if (!b || !b->address || !out) return FX_ARGUMENT;
+    if (strcmp(b->name, "rtos.memory.allocate") == 0) {
+        void *p = ((void *(*)(uint32_t, uint32_t))(uintptr_t)b->address)((uint32_t)args[0], (uint32_t)args[1]);
+        *out = (uint64_t)(uintptr_t)p;
+        return FX_OK;
+    }
+    if (strcmp(b->name, "rtos.memory.release") == 0) {
+        ((void (*)(void *))(uintptr_t)b->address)((void *)(uintptr_t)args[0]);
+        *out = 0u;
+        return FX_OK;
+    }
+    return FX_CAPABILITY;
+}
 
 int main(void) {
     FxPortServicesV3 svc = {
@@ -216,8 +234,13 @@ int main(void) {
         .callbacks = {.allocate = t_alloc, .release = t_free},
     };
 
-    /* 1. fx_core_runtime_init + 16B alignment on 8-mod-16 heap + lazy bus + bind(0, 0) zero-leak. */
+    /* 1. fx_core_runtime_init ABI validation (M02) + 16B alignment on 8-mod-16 heap + lazy bus + bind(0, 0) zero-leak. */
     heap_reset(0u);
+    FxPortServicesV3 bad_svc = svc;
+    bad_svc.abi = FX_PORT_SERVICES_ABI + 1u;
+    assert(fx_core_runtime_init(&bad_svc) == FX_ARGUMENT);
+    bad_svc.abi = 1u;
+    assert(fx_core_runtime_init(&bad_svc) == FX_ARGUMENT);
     assert(fx_core_runtime_init(&svc) == FX_OK);
     FxCoreRuntime *rt = fx_core_runtime();
     assert(rt != 0 && ((uintptr_t)rt & 15u) == 0u);
@@ -386,6 +409,72 @@ int main(void) {
     assert(res_out == 0);
     assert(atomic_load(&g_live_count) == 0u && atomic_load(&g_live_bytes) == 0u);
 
+    /* 8. #121.3 + M12: ui_document.c grown slots + current + staging teardown on fx_core_owner_destroy, plus FAULT preservation on FINISH. */
+    heap_reset(0u);
+    assert(fx_core_runtime_init(&svc) == FX_OK);
+    FxPlatform doc_plat = {.abi = FX_PLATFORM_ABI, .bindings = binds, .count = 2u, .io = {.call = plat_call_u64}};
+    FxPlatformOwner *doc_own = fx_core_owner_create(&doc_plat, 19u, 1u, FX_SDK_CAPS);
+    assert(doc_own != 0);
+    uint64_t doc_cookie = 0u;
+    assert(fx_ui_document_resource(0, FX_RESOURCE_ATTACH, 0, doc_own, 101u, &doc_cookie, 0, 0) == FX_OK);
+    /* Populate >FX_UI_CONTROLS (20 controls) so Documents grows s->slots dynamically, committing 19 and leaving #20 in staging! */
+    for (uint32_t cid = 1u; cid <= 20u; ++cid) {
+        FxUiDocumentRequest dreq = {.control = cid, .bytes = 5u};
+        memset(&g_req, 0, sizeof(g_req));
+        memset(&g_rep, 0, sizeof(g_rep));
+        g_req.arg[2] = FX_DOCUMENT_BEGIN;
+        g_req.bytes = sizeof(dreq);
+        memcpy(g_req.data, &dreq, sizeof(dreq));
+        assert(fx_ui_document_resource(0, FX_RESOURCE_CALL, 0, doc_own, 101u, &doc_cookie, &g_req, &g_rep) == FX_OK);
+        uint64_t dtok = g_rep.value[0];
+        dreq.token = dtok;
+        dreq.offset = 0u;
+        dreq.bytes = 5u;
+        memset(&g_req, 0, sizeof(g_req));
+        memset(&g_rep, 0, sizeof(g_rep));
+        g_req.arg[2] = FX_DOCUMENT_WRITE;
+        g_req.bytes = sizeof(dreq) + 5u;
+        memcpy(g_req.data, &dreq, sizeof(dreq));
+        memcpy(g_req.data + sizeof(dreq), "hello", 5u);
+        assert(fx_ui_document_resource(0, FX_RESOURCE_CALL, 0, doc_own, 101u, &doc_cookie, &g_req, &g_rep) == FX_OK);
+        if (cid < 20u) {
+            dreq.bytes = 0u;
+            memset(&g_req, 0, sizeof(g_req));
+            memset(&g_rep, 0, sizeof(g_rep));
+            g_req.arg[2] = FX_DOCUMENT_COMMIT;
+            g_req.bytes = sizeof(dreq);
+            memcpy(g_req.data, &dreq, sizeof(dreq));
+            assert(fx_ui_document_resource(0, FX_RESOURCE_CALL, 0, doc_own, 101u, &doc_cookie, &g_req, &g_rep) == FX_OK);
+        }
+    }
+    /* M12: FX_LIFE_FINISH on a faulted owner must return FX_STATE and NEVER clobber FX_OWNER_FAULT! */
+    assert(fx_owner_latch_fault(doc_own, FX_INTEGRITY) == 1);
+    assert(atomic_load(&doc_own->phase) == FX_OWNER_FAULT);
+    memset(&g_req, 0, sizeof(g_req));
+    memset(&g_rep, 0, sizeof(g_rep));
+    g_req.operation = FX_S_LIFECYCLE;
+    g_req.arg[0] = FX_LIFE_FINISH;
+    assert(fx_platform_dispatch(doc_own, &g_req, &g_rep) == FX_STATE);
+    assert(atomic_load(&doc_own->phase) == FX_OWNER_FAULT);
+    fx_core_owner_destroy(doc_own);
+    fx_core_runtime_bind(0, 0);
+    assert(atomic_load(&g_live_count) == 0u && atomic_load(&g_live_bytes) == 0u);
+
+    /* 9. #121.2: fx_native_text_bank_create + fx_native_text_bank_destroy frees 100% of language tables & font map. */
+    heap_reset(0u);
+    uint8_t stock_fonts[16] = {1u, 1u, 2u};
+    uint8_t stock_attr_row[16] = {3u, 3u, 3u};
+    uintptr_t stock_attrs[4] = {
+        (uintptr_t)stock_attr_row, (uintptr_t)stock_attr_row,
+        (uintptr_t)stock_attr_row, (uintptr_t)stock_attr_row,
+    };
+    FxIndexMemory tb_mem = {0, idx_alloc, idx_free};
+    FxNativeTextBank *tb = 0;
+    assert(fx_native_text_bank_create(tb_mem, stock_fonts, stock_attrs, 16u, 4u, 80u, 1u, 3u, &tb) == FX_OK);
+    assert(tb != 0 && atomic_load(&g_live_count) == 1u);
+    fx_native_text_bank_destroy(tb_mem, tb);
+    assert(atomic_load(&g_live_count) == 0u && atomic_load(&g_live_bytes) == 0u);
+
     puts("V3_RUNTIME_OWNER_OK");
     return 0;
 }
@@ -400,8 +489,12 @@ int main(void) {
             "src/binding_store.c",
             "src/module_bus.c",
             "src/module_manager.c",
+            "src/native_font.c",
+            "src/nor_cpu.c",
             "src/resident.c",
             "src/services.c",
+            "src/text_regions.c",
+            "src/ui_document.c",
             "src/module.c",
             "src/runtime.c",
             "src/slot_pool.c",
@@ -651,8 +744,12 @@ int main(void) {
             "src/binding_store.c",
             "src/module_bus.c",
             "src/module_manager.c",
+            "src/native_font.c",
+            "src/nor_cpu.c",
             "src/resident.c",
             "src/services.c",
+            "src/text_regions.c",
+            "src/ui_document.c",
             "src/module.c",
             "src/runtime.c",
             "src/slot_pool.c",
