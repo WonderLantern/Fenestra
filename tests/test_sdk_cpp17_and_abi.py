@@ -52,7 +52,8 @@ class SdkCpp17AndAbiTests(unittest.TestCase):
             self.skipTest('LLVM clang required for freestanding AArch64 header compilation')
 
         headers = list(export_sdk.PUBLIC_SDK_HEADERS)
-        self.assertEqual(len(headers), 64)
+        self.assertEqual(len(headers), 63)
+        self.assertNotIn('include/fenestra_nor_cpu.h', headers)
 
         common = [
             clang, '--target=aarch64-none-elf', '-O2',
@@ -136,7 +137,7 @@ class SdkCpp17AndAbiTests(unittest.TestCase):
             self.assertTrue((out_dir / 'cpp17_sdk_mod.wlm').is_file())
 
     def test_exported_sdk_extern_link_closure_has_no_orphans(self) -> None:
-        # 1) Every non-static fx_* declaration across all 64 PUBLIC_SDK_HEADERS must be defined in src/.
+        # 1) Every non-static fx_* declaration across all 63 PUBLIC_SDK_HEADERS must be defined in src/.
         decls: dict[str, list[str]] = {}
         for rel in export_sdk.PUBLIC_SDK_HEADERS:
             for name in _extract_top_level_fx_decls(ROOT / rel):

@@ -2,7 +2,7 @@
 #include "fenestra_platform.h"
 #include "fenestra_extensions.h"
 #include "fenestra_module.h"
-#include "fenestra_nor_redirect.h"
+#include "fenestra_nor_redirect_port.h"
 #include "fenestra_machine.h"
 #include <assert.h>
 #include <stdio.h>

@@ -1967,7 +1967,7 @@ int main(void) {
 
 
 COMMIT7_NOR_LINUX_HARNESS = r"""
-#include "fenestra_nor_redirect.h"
+#include "fenestra_nor_redirect_port.h"
 #include "fenestra_extensions.h"
 #include "fenestra_machine.h"
 #include "fenestra_platform.h"

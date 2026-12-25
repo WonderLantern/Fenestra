@@ -254,7 +254,7 @@ int main(void) {
 """
 
 NOR_V2_C = r"""
-#include "fenestra_nor_redirect.h"
+#include "fenestra_nor_redirect_port.h"
 #include "fenestra_capacity.h"
 #include "fenestra_overlay_ranges.h"
 #include "fenestra_sha256.h"
@@ -1028,7 +1028,7 @@ class BatchAMmuNorNvmTests(unittest.TestCase):
             return f'static const uint8_t {name}[{len(data)}] = {{{",".join(str(b) for b in data)}}};\n'
 
         c_code = (
-            '#include "fenestra_nor_redirect.h"\n#include "fenestra_capacity.h"\n'
+            '#include "fenestra_nor_redirect_port.h"\n#include "fenestra_capacity.h"\n'
             '#include <assert.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n'
             + c_arr('g_multi_blob', multi_blob)
             + c_arr('g_other_blob', other_only_blob)

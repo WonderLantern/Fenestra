@@ -166,7 +166,7 @@ int main(void) {
 
     def test_h09_alignment_fx_close_cross_allocator_and_concurrent_readers(self) -> None:
         code = r'''
-#include "fenestra_nor_redirect.h"
+#include "fenestra_nor_redirect_port.h"
 #include "fenestra_capacity.h"
 #include "fenestra_memory.h"
 #include "fenestra_sha256.h"

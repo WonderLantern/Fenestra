@@ -5,7 +5,7 @@
 #include "fenestra_capacity.h"
 #include "fenestra_hooks.h"
 #include "fenestra_native_scene.h"
-#include "fenestra_nor_redirect.h"
+#include "fenestra_nor_redirect_port.h"
 #include "fenestra_nor_cpu_native.h"
 #include "fenestra_load_sequence.h"
 #include "fenestra_module_bus.h"

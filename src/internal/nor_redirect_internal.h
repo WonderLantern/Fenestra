@@ -1,6 +1,6 @@
 #ifndef FENESTRA_INTERNAL_NOR_REDIRECT_INTERNAL_H
 #define FENESTRA_INTERNAL_NOR_REDIRECT_INTERNAL_H
-#include "fenestra_nor_redirect.h"
+#include "fenestra_nor_redirect_port.h"
 #include "fenestra_memory.h"
 
 enum { FXI_SPAN_OFF = 0u, FXI_SPAN_LIVE = 1u, FXI_SPAN_UNCERTAIN = 2u };

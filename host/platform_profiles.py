@@ -741,7 +741,7 @@ def generate(target,firmware,output,overwrite=False):
     # Legacy monolithic builds do not advertise a device whose routes are absent.
     latched_entries=','.join(f'{{{row["resource"]}u,0u,(uintptr_t)UINT64_C({row["slot"]:#x})}}'
                              for row in nor_resource['latched_slots'])
-    lines.insert(2, '#ifdef FX_CARD_NOR_REDIRECT\n#include "fenestra_nor_redirect.h"\n'
+    lines.insert(2, '#ifdef FX_CARD_NOR_REDIRECT\n#include "fenestra_nor_redirect_port.h"\n'
         '#include "fenestra_nor_cpu_native.h"\n'
         'extern const FxNorCpuNativeProfile fx_card_nor_cpu_profile;\n'
         f'static const FxNorLatchedSlot fx_target_nor_latched_slots[]={{{latched_entries}}};\n'

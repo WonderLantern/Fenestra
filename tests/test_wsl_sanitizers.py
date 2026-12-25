@@ -223,7 +223,7 @@ int main(void) {
 
 H09_HARNESS = r"""
 #define _POSIX_C_SOURCE 200809L
-#include "fenestra_nor_redirect.h"
+#include "fenestra_nor_redirect_port.h"
 #include "fenestra_nor_file.h"
 #include "fenestra_capacity.h"
 #include "fenestra_sha256.h"

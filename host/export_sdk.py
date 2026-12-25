@@ -57,7 +57,6 @@ PUBLIC_SDK_HEADERS=(
     'include/fenestra_native_mapping.h',
     'include/fenestra_native_sdk.h',
     'include/fenestra_nor.h',
-    'include/fenestra_nor_cpu.h',
     'include/fenestra_nor_file.h',
     'include/fenestra_nor_redirect.h',
     'include/fenestra_nor_sdk.h',
