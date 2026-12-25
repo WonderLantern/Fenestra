@@ -474,8 +474,8 @@
     },
     {
       "path": "host/run_tests_parallel.py",
-      "bytes": 9923,
-      "sha256": "991b960ab9f3a620f01613f07d34fdadcc525aad1a502688d05ab66a97f63f4d"
+      "bytes": 10265,
+      "sha256": "78c5d2fa3933b4ac6c8e2954a00712967a13a63771c0959744cf8302cd0203a1"
     },
     {
       "path": "host/symbolize_module.py",
@@ -489,8 +489,8 @@
     },
     {
       "path": "host/verify_all.py",
-      "bytes": 23398,
-      "sha256": "314f6b46f550d23b6699f40fe0e4f0c08afabd082b3ccc483fa052ca6ca53c01"
+      "bytes": 23811,
+      "sha256": "66d5d015e9f4fb1b1aecaaba73d2383bcd25fffc8c3d5e7cacd8a76d9981a901"
     },
     {
       "path": "host/verify_architecture_boundaries.py",
@@ -4354,8 +4354,8 @@
     },
     {
       "path": "tests/test_verify_all.py",
-      "bytes": 7660,
-      "sha256": "deb338d329d477fd672f768efcb5aa4f1f18d2596597f38ed62689726774d6ac"
+      "bytes": 8284,
+      "sha256": "721efc6aad42b2a7ef505286c9e21b7fdd43aa5c702ed6c6622e0bde2ff89848"
     },
     {
       "path": "tests/test_verify_test_quality.py",

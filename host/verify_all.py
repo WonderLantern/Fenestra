@@ -49,8 +49,9 @@ import time
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
+TEST_HEADER_LINE_RE = re.compile(r"^test_[A-Za-z0-9_]+\s+\([^)]+\)$")
 SKIP_LINE_RE = re.compile(
-    r"^(?P<test>test_[A-Za-z0-9_]+(?:\s+\([^)]+\))?)\s+\.\.\.\s+skipped\s+'(?P<reason>.*)'$"
+    r"^(?P<head>.+?)\s+\.\.\.\s+skipped\s+'(?P<reason>.*)'$"
 )
 SUMMARY_TOTALS_RE = re.compile(
     r"^TOTAL_MODULES=(?P<mods>\d+)\s+TOTAL_RAN=(?P<ran>\d+)\s+"
@@ -389,15 +390,24 @@ def run_verify(
                 f"modules={total_modules} ran={total_ran} skipped={total_skipped} failed={failed_modules}"
             )
 
+        prev_nonempty = ""
         for ln in raw_txt.splitlines():
-            ms = SKIP_LINE_RE.match(ln.strip())
-            if not ms:
+            stripped = ln.strip()
+            if not stripped:
                 continue
-            entry = {"test": ms.group("test"), "reason": ms.group("reason")}
-            if _is_exempt_skip(entry["reason"], has_all_firmware=has_all_fw):
-                exempt_skips.append(entry)
-            else:
-                unexempted_skips.append(entry)
+            ms = SKIP_LINE_RE.match(stripped)
+            if ms:
+                head = ms.group("head").strip()
+                if not head.startswith("test_") and TEST_HEADER_LINE_RE.match(prev_nonempty):
+                    test_id = prev_nonempty
+                else:
+                    test_id = head
+                entry = {"test": test_id, "reason": ms.group("reason")}
+                if _is_exempt_skip(entry["reason"], has_all_firmware=has_all_fw):
+                    exempt_skips.append(entry)
+                else:
+                    unexempted_skips.append(entry)
+            prev_nonempty = stripped
 
         unaccounted_skips = max(0, total_skipped - (len(exempt_skips) + len(unexempted_skips)))
         if strict and (unexempted_skips or unaccounted_skips > 0 or total_ran == 0):

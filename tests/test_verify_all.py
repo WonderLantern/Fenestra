@@ -1,7 +1,9 @@
 """Behavioral and positive-control tests for host/verify_all.py, `fenestra.py verify`, and `verify_source.py --distribution`."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 from pathlib import Path
 import shutil
@@ -43,6 +45,7 @@ class VerifyAllTests(unittest.TestCase):
             "    def test_ok(self):\n"
             "        self.assertEqual(2 + 2, 4)\n"
             "    def test_sneaky_skip(self):\n"
+            "        \"\"\"Docstring skip must also be parsed accurately.\"\"\"\n"
             "        self.skipTest('synthetic missing optional tool')\n"
         )
         with tempfile.TemporaryDirectory(dir=tmp_root, prefix="fx-va-pos-") as td:
@@ -50,30 +53,34 @@ class VerifyAllTests(unittest.TestCase):
             mini = self._make_mini_repo(d, skipping_suite)
             work_tmp = d / "tmp"
             json_strict = d / "strict.json"
-            rc_strict, rep_strict = verify_all.run_verify(
-                repo=mini,
-                strict=True,
-                jobs=2,
-                tmp_dir=work_tmp,
-                json_out=json_strict,
-                pattern="test_sample.py",
-                skip_tier0=True,
-            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                rc_strict, rep_strict = verify_all.run_verify(
+                    repo=mini,
+                    strict=True,
+                    jobs=2,
+                    tmp_dir=work_tmp,
+                    json_out=json_strict,
+                    pattern="test_sample.py",
+                    skip_tier0=True,
+                )
             self.assertEqual(rc_strict, 1, f"expected strict failure on skip, got: {rep_strict}")
             self.assertFalse(rep_strict["passed"])
             self.assertEqual(len(rep_strict["tests"]["skipped_unexempted"]), 1)
+            self.assertIn("test_sneaky_skip", rep_strict["tests"]["skipped_unexempted"][0]["test"])
             self.assertIn("synthetic missing optional tool", rep_strict["tests"]["skipped_unexempted"][0]["reason"])
             self.assertFalse((mini / "build").exists(), "verify_all must never create repo/build")
 
             # Non-strict mode records the skip without failing when rc==0.
-            rc_non_strict, rep_non_strict = verify_all.run_verify(
-                repo=mini,
-                strict=False,
-                jobs=2,
-                tmp_dir=work_tmp,
-                pattern="test_sample.py",
-                skip_tier0=True,
-            )
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                rc_non_strict, rep_non_strict = verify_all.run_verify(
+                    repo=mini,
+                    strict=False,
+                    jobs=2,
+                    tmp_dir=work_tmp,
+                    pattern="test_sample.py",
+                    skip_tier0=True,
+                )
             self.assertEqual(rc_non_strict, 0)
             self.assertTrue(rep_non_strict["passed"])
 
@@ -91,14 +98,16 @@ class VerifyAllTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=tmp_root, prefix="fx-va-fw-") as td:
             d = Path(td)
             mini = self._make_mini_repo(d, fw_skip_suite)
-            rc, rep = verify_all.run_verify(
-                repo=mini,
-                strict=True,
-                jobs=2,
-                tmp_dir=d / "tmp",
-                pattern="test_sample.py",
-                skip_tier0=True,
-            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                rc, rep = verify_all.run_verify(
+                    repo=mini,
+                    strict=True,
+                    jobs=2,
+                    tmp_dir=d / "tmp",
+                    pattern="test_sample.py",
+                    skip_tier0=True,
+                )
             self.assertEqual(rc, 0, f"expected exempt firmware skip to pass: {rep}")
             self.assertEqual(len(rep["tests"]["skipped_exempt"]), 1)
             self.assertEqual(len(rep["tests"]["skipped_unexempted"]), 0)

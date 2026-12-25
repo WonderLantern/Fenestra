@@ -83,6 +83,7 @@ def _run_module(
     env['TMP'] = str(td)
     env['TMPDIR'] = str(td)
     env['FENESTRA_TMP_DIR'] = str(td)
+    env['FENESTRA_TMPDIR'] = str(td)
     env['PYTHONDONTWRITEBYTECODE'] = '1'
     try:
         r = subprocess.run(
@@ -99,10 +100,14 @@ def _run_module(
         se = exc.stderr.decode('utf-8', 'replace') if isinstance(exc.stderr, bytes) else (exc.stderr or '')
         return (mod, 124, 0, 0, dt, so, se + f'\nTIMEOUT after {timeout}s\n')
     dt = time.monotonic() - t0
-    combined = r.stderr + '\n' + r.stdout
-    m_ran = re.search(r'^Ran (\d+) tests? in', combined, re.M)
-    ran = int(m_ran.group(1)) if m_ran else 0
-    m_skip = re.search(r'skipped=(\d+)', combined)
+    ran_matches = list(re.finditer(r'^Ran (\d+) tests? in [0-9.]+s\s*$', r.stderr, re.M))
+    if not ran_matches:
+        ran_matches = list(re.finditer(r'^Ran (\d+) tests? in [0-9.]+s\s*$', r.stdout, re.M))
+        tail_stream = r.stdout[ran_matches[-1].end():] if ran_matches else r.stdout
+    else:
+        tail_stream = r.stderr[ran_matches[-1].end():]
+    ran = int(ran_matches[-1].group(1)) if ran_matches else 0
+    m_skip = re.search(r'^(?:OK|FAILED)\s+\([^\n)]*\bskipped=(\d+)', tail_stream, re.M)
     skipped = int(m_skip.group(1)) if m_skip else 0
     if r.returncode == 0:
         shutil.rmtree(td, ignore_errors=True)
