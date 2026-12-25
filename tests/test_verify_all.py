@@ -69,6 +69,8 @@ class VerifyAllTests(unittest.TestCase):
             self.assertEqual(len(rep_strict["tests"]["skipped_unexempted"]), 1)
             self.assertIn("test_sneaky_skip", rep_strict["tests"]["skipped_unexempted"][0]["test"])
             self.assertIn("synthetic missing optional tool", rep_strict["tests"]["skipped_unexempted"][0]["reason"])
+            self.assertIsNotNone(rep_strict["failure_log_dir"])
+            self.assertTrue((Path(rep_strict["failure_log_dir"]) / "parallel_raw.log").is_file())
             self.assertFalse((mini / "build").exists(), "verify_all must never create repo/build")
 
             # Non-strict mode records the skip without failing when rc==0.
@@ -83,6 +85,44 @@ class VerifyAllTests(unittest.TestCase):
                 )
             self.assertEqual(rc_non_strict, 0)
             self.assertTrue(rep_non_strict["passed"])
+            self.assertIsNone(rep_non_strict["failure_log_dir"])
+
+    def test_failed_test_preserves_raw_logs_and_failed_module_names_positive_control(self) -> None:
+        """Positive control: failing module must preserve parallel_raw.log/summary.log after TemporaryDirectory exits."""
+        tmp_root = default_tmp_root()
+        tmp_root.mkdir(parents=True, exist_ok=True)
+        failing_suite = (
+            "import unittest\n"
+            "class SampleFailTests(unittest.TestCase):\n"
+            "    def test_explode(self):\n"
+            "        self.fail('synthetic raw diagnostic boom')\n"
+        )
+        with tempfile.TemporaryDirectory(dir=tmp_root, prefix="fx-va-fail-") as td:
+            d = Path(td)
+            mini = self._make_mini_repo(d, failing_suite)
+            json_fail = d / "fail_receipt.json"
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                rc_fail, rep_fail = verify_all.run_verify(
+                    repo=mini,
+                    strict=True,
+                    jobs=1,
+                    tmp_dir=d / "tmp",
+                    json_out=json_fail,
+                    pattern="test_sample.py",
+                    skip_tier0=True,
+                )
+            self.assertEqual(rc_fail, 1)
+            self.assertFalse(rep_fail["passed"])
+            self.assertEqual(rep_fail["tests"]["failed_modules"], 1)
+            self.assertEqual(rep_fail["tests"]["failed_module_names"], ["test_sample.py"])
+            log_dir = Path(rep_fail["failure_log_dir"])
+            self.assertTrue(log_dir.is_dir(), f"expected preserved failure log dir: {log_dir}")
+            raw_log = (log_dir / "parallel_raw.log").read_text(encoding="utf-8")
+            sum_log = (log_dir / "parallel_summary.log").read_text(encoding="utf-8")
+            self.assertIn("synthetic raw diagnostic boom", raw_log)
+            self.assertIn("test_sample.py: rc=1", sum_log)
+            self.assertIn("[FAILURE LOGS PRESERVED]", buf.getvalue())
 
     def test_strict_allows_documented_firmware_skip_when_no_firmware_supplied(self) -> None:
         tmp_root = default_tmp_root()

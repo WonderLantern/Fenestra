@@ -58,6 +58,11 @@ SUMMARY_TOTALS_RE = re.compile(
     r"TOTAL_SKIPPED=(?P<skipped>\d+)\s+FAILED=(?P<failed>\d+)",
     re.MULTILINE,
 )
+FAILED_MODULE_LINE_RE = re.compile(
+    r"^\s+(?P<mod>test_[A-Za-z0-9_]+\.py):\s+rc=(?!0\b)\d+",
+    re.MULTILINE,
+)
+VFS_RAN_RE = re.compile(r"^Ran\s+(?P<ran>\d+)\s+tests?\b", re.MULTILINE)
 FIRMWARE_SKIP_REASON_RE = re.compile(
     r"(?:FENESTRA_TEST_[A-Z0-9_]*FW|firmware image not available|pinned firmware images)",
     re.IGNORECASE,
@@ -158,34 +163,47 @@ def _run_step(
     return rec, proc.stdout or "", proc.stderr or ""
 
 
-def _try_run_linux_vfs_step(repo: Path, env: dict[str, str], *, strict: bool) -> StepReceipt | None:
+def _try_run_linux_vfs_step(repo: Path, env: dict[str, str], *, strict: bool) -> tuple[StepReceipt, str, str] | None:
     """Run Linux VFS overlay test in an isolated mount namespace when supported."""
     t0 = time.monotonic()
     if os.name != "nt":
         if not shutil.which("unshare"):
             if strict:
-                return StepReceipt("linux_vfs_overlay", 1, 1, False, 0.0, "unshare unavailable on Linux under --strict")
+                return (
+                    StepReceipt("linux_vfs_overlay", 1, 1, False, 0.0, "unshare unavailable on Linux under --strict"),
+                    "",
+                    "unshare unavailable on Linux under --strict\n",
+                )
             return None
         vfs_env = env.copy()
         vfs_env["FENESTRA_TEST_MOUNTS"] = "1"
         if hasattr(os, "geteuid") and os.geteuid() == 0:
             cmd = ["unshare", "--mount", "--propagation", "private", sys.executable, "-B",
-                   "-m", "unittest", "discover", "-s", "tests", "-p", "test_linux_file_overlay.py", "-v"]
+                   "-m", "unittest", "discover", "-s", "tests", "-p", "test_linux_*overlay*.py", "-v"]
         elif shutil.which("sudo"):
             cmd = ["sudo", "-n", "env", "FENESTRA_TEST_MOUNTS=1", "PYTHONDONTWRITEBYTECODE=1",
                    "unshare", "--mount", "--propagation", "private", sys.executable, "-B",
-                   "-m", "unittest", "discover", "-s", "tests", "-p", "test_linux_file_overlay.py", "-v"]
+                   "-m", "unittest", "discover", "-s", "tests", "-p", "test_linux_*overlay*.py", "-v"]
         else:
             if strict:
-                return StepReceipt("linux_vfs_overlay", 1, 1, False, 0.0, "root/sudo unavailable for Linux VFS under --strict")
+                return (
+                    StepReceipt("linux_vfs_overlay", 1, 1, False, 0.0, "root/sudo unavailable for Linux VFS under --strict"),
+                    "",
+                    "root/sudo unavailable for Linux VFS under --strict\n",
+                )
             return None
         proc = subprocess.run(cmd, cwd=str(repo), env=vfs_env, capture_output=True, text=True, timeout=120)
         dt = round(time.monotonic() - t0, 3)
-        combined = proc.stdout + "\n" + proc.stderr
-        ok = proc.returncode == 0 and "OK" in combined and "skipped=" not in combined
+        combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        m_ran = VFS_RAN_RE.search(combined)
+        ok = proc.returncode == 0 and m_ran is not None and int(m_ran.group("ran")) >= 2 and "OK" in combined and "skipped=" not in combined
         tail = [ln.strip() for ln in combined.splitlines() if ln.strip()]
-        return StepReceipt("linux_vfs_overlay", 1, 0 if ok else (proc.returncode or 1), ok, dt,
-                           tail[-1][:240] if tail else f"rc={proc.returncode}")
+        return (
+            StepReceipt("linux_vfs_overlay", 1, 0 if ok else (proc.returncode or 1), ok, dt,
+                        tail[-1][:240] if tail else f"rc={proc.returncode}"),
+            proc.stdout or "",
+            proc.stderr or "",
+        )
 
     # Windows host with WSL Linux runner: sync staged repo (if non-automounted) and run isolated mount namespace check.
     if str(repo / "tests") not in sys.path:
@@ -204,16 +222,21 @@ def _try_run_linux_vfs_step(repo: Path, env: dict[str, str], *, strict: bool) ->
         "env", "PYTHONDONTWRITEBYTECODE=1", "FENESTRA_TEST_MOUNTS=1",
         "unshare", "--mount", "--propagation", "private",
         "python3", "-B", "-m", "unittest", "discover",
-        "-s", f"{repo_wsl}/tests", "-p", "test_linux_file_overlay.py", "-v",
+        "-s", f"{repo_wsl}/tests", "-p", "test_linux_*overlay*.py", "-v",
     ]
     wsl_env = nr._wsl_subprocess_env(env) if hasattr(nr, "_wsl_subprocess_env") else env
     proc = subprocess.run(cmd, cwd=str(repo), env=wsl_env, capture_output=True, text=True, timeout=120)
     dt = round(time.monotonic() - t0, 3)
-    combined = proc.stdout + "\n" + proc.stderr
-    ok = proc.returncode == 0 and "Ran 2 tests" in combined and "skipped=" not in combined
+    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    m_ran = VFS_RAN_RE.search(combined)
+    ok = proc.returncode == 0 and m_ran is not None and int(m_ran.group("ran")) >= 2 and "OK" in combined and "skipped=" not in combined
     tail = [ln.strip() for ln in combined.splitlines() if ln.strip()]
-    return StepReceipt("linux_vfs_overlay", 1, 0 if ok else (proc.returncode or 1), ok, dt,
-                       tail[-1][:240] if tail else f"rc={proc.returncode}")
+    return (
+        StepReceipt("linux_vfs_overlay", 1, 0 if ok else (proc.returncode or 1), ok, dt,
+                    tail[-1][:240] if tail else f"rc={proc.returncode}"),
+        proc.stdout or "",
+        proc.stderr or "",
+    )
 
 
 def _parse_firmware_args(repo: Path, fw_pairs: list[str], fw_dir: Path | None) -> dict[str, Path]:
@@ -276,13 +299,20 @@ def run_verify(
     has_all_fw = len(fw_map) == len(PROFILES)
 
     steps: list[StepReceipt] = []
+    step_logs: list[tuple[StepReceipt, str, str]] = []
     exempt_skips: list[dict[str, str]] = []
     unexempted_skips: list[dict[str, str]] = []
+    failed_module_names: list[str] = []
     total_modules = 0
     total_ran = 0
     total_skipped = 0
     failed_modules = 0
     mutant_report: dict | None = None
+    failure_log_dir: Path | None = None
+
+    def _record_step(rec: StepReceipt, out: str, err: str) -> None:
+        steps.append(rec)
+        step_logs.append((rec, out, err))
 
     with tempfile.TemporaryDirectory(dir=tmp_base, prefix="fx-verify-all-") as run_td_str:
         run_td = Path(run_td_str)
@@ -290,7 +320,7 @@ def run_verify(
 
         # ---------------- TIER 0 ----------------
         if not skip_tier0:
-            r_src, _, _ = _run_step(
+            r_src, o_src, e_src = _run_step(
                 "verify_source_distribution",
                 0,
                 [sys.executable, "-B", str(repo / "verify_source.py"), "--distribution"],
@@ -298,9 +328,9 @@ def run_verify(
                 env=env,
                 timeout=120,
             )
-            steps.append(r_src)
+            _record_step(r_src, o_src, e_src)
 
-            r_arch, _, _ = _run_step(
+            r_arch, o_arch, e_arch = _run_step(
                 "verify_architecture_boundaries",
                 0,
                 [
@@ -312,9 +342,9 @@ def run_verify(
                 env=env,
                 timeout=120,
             )
-            steps.append(r_arch)
+            _record_step(r_arch, o_arch, e_arch)
 
-            r_vtq, _, _ = _run_step(
+            r_vtq, o_vtq, e_vtq = _run_step(
                 "verify_test_quality",
                 0,
                 [sys.executable, "-B", str(repo / "host" / "verify_test_quality.py"), "--root", str(repo)],
@@ -322,10 +352,10 @@ def run_verify(
                 env=env,
                 timeout=120,
             )
-            steps.append(r_vtq)
+            _record_step(r_vtq, o_vtq, e_vtq)
 
             fl_work = run_td / "loader_verify"
-            r_fl, _, _ = _run_step(
+            r_fl, o_fl, e_fl = _run_step(
                 "verify_frozen_loader",
                 0,
                 [
@@ -339,11 +369,11 @@ def run_verify(
                 timeout=180,
             )
             shutil.rmtree(fl_work, ignore_errors=True)
-            steps.append(r_fl)
+            _record_step(r_fl, o_fl, e_fl)
 
             rom_script = repo / "host" / "verify_target_rom_contracts.py"
             if rom_script.is_file() and not fw_map:
-                r_rom_static, _, _ = _run_step(
+                r_rom_static, o_rs, e_rs = _run_step(
                     "verify_target_rom_contracts_static",
                     0,
                     [sys.executable, "-B", str(rom_script), "--static-only"],
@@ -351,7 +381,7 @@ def run_verify(
                     env=env,
                     timeout=120,
                 )
-                steps.append(r_rom_static)
+                _record_step(r_rom_static, o_rs, e_rs)
 
         # ---------------- TIER 1 ----------------
         par_tmp = run_td / "parallel_tests"
@@ -389,6 +419,10 @@ def run_verify(
             r_par.summary = (
                 f"modules={total_modules} ran={total_ran} skipped={total_skipped} failed={failed_modules}"
             )
+        for m_fm in FAILED_MODULE_LINE_RE.finditer(summary_txt):
+            mod_name = m_fm.group("mod")
+            if mod_name not in failed_module_names:
+                failed_module_names.append(mod_name)
 
         prev_nonempty = ""
         for ln in raw_txt.splitlines():
@@ -417,12 +451,12 @@ def run_verify(
             r_par.summary += (
                 f" [STRICT FAIL: unexempted_skips={len(unexempted_skips)} unaccounted_skips={unaccounted_skips}]"
             )
-        steps.append(r_par)
+        _record_step(r_par, par_out, par_err)
 
         if pattern == "test_*.py":
-            vfs_rec = _try_run_linux_vfs_step(repo, env, strict=strict)
-            if vfs_rec is not None:
-                steps.append(vfs_rec)
+            vfs_res = _try_run_linux_vfs_step(repo, env, strict=strict)
+            if vfs_res is not None:
+                _record_step(*vfs_res)
 
         # ---------------- TIER 2 (Stock ROM / E2E / Dist / Mutants) ----------------
         if fw_map:
@@ -435,19 +469,19 @@ def run_verify(
                 rom_cmd = [sys.executable, "-B", str(rom_script), *fw_cli]
                 if has_all_fw:
                     rom_cmd.append("--require-all-targets")
-                r_rom, _, _ = _run_step("verify_target_rom_contracts_rom", 2, rom_cmd, cwd=repo, env=env, timeout=300)
-                steps.append(r_rom)
+                r_rom, o_rom, e_rom = _run_step("verify_target_rom_contracts_rom", 2, rom_cmd, cwd=repo, env=env, timeout=300)
+                _record_step(r_rom, o_rom, e_rom)
 
             e2e_script = repo / "host" / "run_binary_e2e.py"
             if e2e_script.is_file():
                 e2e_cmd = [sys.executable, "-B", str(e2e_script), *fw_cli]
                 if has_all_fw:
                     e2e_cmd.append("--require-all-targets")
-                r_e2e, _, _ = _run_step("run_binary_e2e_rom", 2, e2e_cmd, cwd=repo, env=env, timeout=900)
-                steps.append(r_e2e)
+                r_e2e, o_e2e, e_e2e = _run_step("run_binary_e2e_rom", 2, e2e_cmd, cwd=repo, env=env, timeout=900)
+                _record_step(r_e2e, o_e2e, e_e2e)
 
             dist_out = run_td / "dist_verify"
-            r_dist, _, _ = _run_step(
+            r_dist, o_dist, e_dist = _run_step(
                 "verify_dist",
                 2,
                 [
@@ -462,13 +496,13 @@ def run_verify(
                 timeout=900,
             )
             shutil.rmtree(dist_out, ignore_errors=True)
-            steps.append(r_dist)
+            _record_step(r_dist, o_dist, e_dist)
 
         if with_mutants:
             mut_work = run_td / "mutants_work"
             mut_json = run_td / "mutants_report.json"
             mut_jobs = max(1, min(6, workers))
-            r_mut, _, _ = _run_step(
+            r_mut, o_mut, e_mut = _run_step(
                 "verify_mutation_kill_rate",
                 2,
                 [
@@ -490,9 +524,31 @@ def run_verify(
                     f"compile_errors={mutant_report.get('compile_errors')}"
                 )
             shutil.rmtree(mut_work, ignore_errors=True)
-            steps.append(r_mut)
+            _record_step(r_mut, o_mut, e_mut)
 
-    overall_ok = all(s.passed for s in steps)
+        overall_ok = all(s.passed for s in steps)
+        if not overall_ok:
+            if json_out is not None:
+                failure_log_dir = json_out.resolve().parent / f"{json_out.stem}_failure_logs"
+            else:
+                failure_log_dir = tmp_base / f"fenestra-verify-failed-{int(time.time())}-{os.getpid()}"
+            failure_log_dir.mkdir(parents=True, exist_ok=True)
+            if par_log.is_file():
+                shutil.copy2(par_log, failure_log_dir / "parallel_summary.log")
+            else:
+                (failure_log_dir / "parallel_summary.log").write_text(summary_txt, encoding="utf-8", newline="\n")
+            if par_raw.is_file():
+                shutil.copy2(par_raw, failure_log_dir / "parallel_raw.log")
+            else:
+                (failure_log_dir / "parallel_raw.log").write_text(raw_txt, encoding="utf-8", newline="\n")
+            if mut_json_src := (run_td / "mutants_report.json"):
+                if mut_json_src.is_file():
+                    shutil.copy2(mut_json_src, failure_log_dir / "mutants_report.json")
+            for rec, s_out, s_err in step_logs:
+                if not rec.passed:
+                    (failure_log_dir / f"{rec.name}.stdout.log").write_text(s_out, encoding="utf-8", newline="\n")
+                    (failure_log_dir / f"{rec.name}.stderr.log").write_text(s_err, encoding="utf-8", newline="\n")
+
     wall_sec = round(time.monotonic() - t_all, 3)
     report = {
         "schema": "fenestra.verify-all/v1",
@@ -501,6 +557,7 @@ def run_verify(
         "with_mutants": with_mutants,
         "firmware_targets_verified": sorted(fw_map.keys()),
         "wall_seconds": wall_sec,
+        "failure_log_dir": str(failure_log_dir) if failure_log_dir is not None else None,
         "tests": {
             "modules": total_modules,
             "ran": total_ran,
@@ -508,6 +565,7 @@ def run_verify(
             "skipped_exempt": exempt_skips,
             "skipped_unexempted": unexempted_skips,
             "failed_modules": failed_modules,
+            "failed_module_names": failed_module_names,
         },
         "steps": [asdict(s) for s in steps],
     }
@@ -531,6 +589,8 @@ def run_verify(
     if unexempted_skips:
         for sk in unexempted_skips:
             print(f"  [UNEXEMPTED SKIP] {sk['test']}: {sk['reason']}", file=sys.stderr)
+    if failure_log_dir is not None:
+        print(f"  [FAILURE LOGS PRESERVED] {failure_log_dir}", file=sys.stderr)
 
     verdict = "VERIFY PASS" if overall_ok else "VERIFY FAIL"
     print(
