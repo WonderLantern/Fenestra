@@ -98,6 +98,20 @@ def main():
     manifest_cmd.add_argument('--card-dir', type=Path, help='optional FENESTRA/ directory to check referenced .wlm and .nor files')
     manifest_cmd.add_argument('--sdk-version', default=FENESTRA_VERSION)
 
+    verify_cmd = commands.add_parser('verify', help='run multi-tier portable source, sanitizer, QEMU/Unicorn, and optional ROM/mutant gates')
+    verify_cmd.add_argument('--strict', action='store_true', help='fail closed on missing toolchains or unexempted test skips')
+    verify_cmd.add_argument('--with-mutants', action='store_true', help='also run the 24-mutant 100%% kill-rate Tier-2 gate')
+    verify_cmd.add_argument('--jobs', type=int, default=None, help='parallel test worker count')
+    verify_cmd.add_argument('--firmware', action='append', default=[], metavar='TARGET=PATH',
+                            help='optional stock firmware path for Tier-2 ROM/E2E/dist gates (repeatable)')
+    verify_cmd.add_argument('--firmware-dir', type=Path, default=None,
+                            help='optional directory to auto-discover stock firmware images by SHA-256')
+    verify_cmd.add_argument('--tmp-dir', type=Path, default=None, help='isolated temporary directory outside repository root')
+    verify_cmd.add_argument('--json-out', type=Path, default=None, help='write machine-readable JSON verification receipt')
+    verify_cmd.add_argument('--pattern', default='test_*.py', help='test filename glob pattern (default: test_*.py)')
+    verify_cmd.add_argument('--skip-tier0', action='store_true', help='skip Tier-0 static checks')
+    verify_cmd.add_argument('--timeout', type=int, default=900, help='per-test-module timeout in seconds (default: 900)')
+
     for c in (build, loader, port):
         c.add_argument('--target', choices=targets, required=True)
         c.add_argument('--firmware', type=Path, required=True,
@@ -284,6 +298,23 @@ def main():
         from build_dist import build_embedded
         print(json.dumps(build_embedded(args.target, args.firmware.resolve(strict=True), args.output,
                                         overwrite=args.overwrite, timeout=args.timeout), indent=2))
+        return
+    if args.command == 'verify':
+        from verify_all import run_verify
+        rc, _ = run_verify(
+            strict=args.strict,
+            with_mutants=args.with_mutants,
+            jobs=args.jobs,
+            firmware=args.firmware,
+            firmware_dir=args.firmware_dir,
+            tmp_dir=args.tmp_dir,
+            json_out=args.json_out,
+            pattern=args.pattern,
+            skip_tier0=args.skip_tier0,
+            timeout=args.timeout,
+        )
+        if rc != 0:
+            raise SystemExit(rc)
         return
 
 

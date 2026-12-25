@@ -14,32 +14,47 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements.txt -r requirements-host.txt
-      - name: Verify source inventory
-        if: runner.os == 'Linux'
-        run: python -B verify_source.py
-      - name: Verify architecture boundaries (Tier 0)
-        run: python -B host/verify_architecture_boundaries.py --baseline host/architecture_baseline.json
-      - name: Install Linux cross/LLVM/sanitizer toolchains
+      - name: Verify source inventory (strict distribution)
+        run: python -B verify_source.py --distribution
+      - name: Verify architecture boundaries and complexity ratchet (Tier 0)
+        run: python -B host/verify_architecture_boundaries.py --baseline host/architecture_baseline.json --ratchet-check
+      - name: Verify anti-Maginot test quality (Tier 0)
+        run: python -B host/verify_test_quality.py
+      - name: Ensure Windows LLVM toolchain on PATH
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (Test-Path 'C:\Program Files\LLVM\bin') {
+            echo 'C:\Program Files\LLVM\bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
+          }
+          clang --version
+          ld.lld --version
+      - name: Install Linux cross/LLVM/sanitizer/QEMU toolchains
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends gcc libc6-dev clang lld gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          sudo apt-get install -y -qq --no-install-recommends gcc libc6-dev clang lld gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-system-arm
           gcc --version | head -n 1
           TSAN_LIB=$(gcc -print-file-name=libtsan.so)
           echo "libtsan=$TSAN_LIB"
           test -f "$TSAN_LIB"
           clang --version
           ld.lld --version
+          qemu-system-aarch64 --version | head -n 1
       - name: Verify Frozen Card Loader invariants (Tier 0)
-        if: runner.os == 'Linux'
-        run: python -B host/verify_frozen_loader.py --baseline host/architecture_baseline.json --work-dir build/loader-verify
+        run: python -B host/verify_frozen_loader.py --baseline host/architecture_baseline.json --work-dir "${{ runner.temp }}/loader-verify"
       - name: Run test suite
         env:
+          FENESTRA_STRICT_TESTS: ${{ runner.os == 'Linux' && '1' || '0' }}
           FENESTRA_REQUIRE_SANITIZERS: ${{ runner.os == 'Linux' && '1' || '0' }}
+          FENESTRA_REQUIRE_QEMU: ${{ runner.os == 'Linux' && '1' || '0' }}
+          FENESTRA_REQUIRE_CLANG: '1'
+          FENESTRA_REQUIRE_UNICORN: '1'
         run: python -B -m unittest discover -s tests -v
       - name: AArch64 Linux helper build
         if: runner.os == 'Linux'
-        run: python -B host/build_linux_overlay.py --output-dir build/linux-overlay-aarch64
+        run: python -B host/build_linux_overlay.py --output-dir "${{ runner.temp }}/linux-overlay-aarch64"
       - name: Linux VFS substitution
         if: runner.os == 'Linux'
         run: sudo env FENESTRA_TEST_MOUNTS=1 unshare --mount --propagation private "$(command -v python)" -B -m unittest discover -s tests -p test_linux_file_overlay.py -v
