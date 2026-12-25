@@ -175,7 +175,7 @@ int main(void) {
     g_linux_profile.queue_block_end = g_pool_addr + sizeof(g_pool);
     atomic_store(&g_cb, (uintptr_t)rx_stub);
     g_linux.hooked = 1u;
-    FxAccountState acct;
+    FxAccountState acct = {0};
     assert(fx_account_init(&acct, 1u, 1u, (FxIndexMemory){0, acct_alloc, acct_free}) == FX_OK);
     FxAccountRow *row = NULL;
     assert(fx_account_get(&acct, "linux.stage", FX_ACCOUNT_MANAGED, 0u, &row) == FX_OK);
