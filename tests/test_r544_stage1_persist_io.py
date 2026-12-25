@@ -1321,7 +1321,8 @@ int main(void) {
                     return 66;
                 }
             } else {
-                if (cr != FX_OK || fx_nvm_virtual_status(&st, 1, 0) != FX_NVM_STATUS_CLEARED) return 67;
+                /* H-02 fail-closed: non-ENOENT open() error still reports FX_IO / VOLATILE while unlinking both slots! */
+                if (cr != FX_IO || fx_nvm_virtual_status(&st, 1, 0) != FX_NVM_STATUS_VOLATILE) return 67;
                 if (fx_nvm_virtual_read(&reb, 1u, out, 16u) != 0) return 68;
             }
         }

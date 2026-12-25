@@ -91,15 +91,18 @@ static FxResult write_exact(const FxNvmVirtualIO *io, int32_t fd, const void *sr
 
 static int try_load_slot_file(const FxNvmVirtualIO *io, uint32_t block_id, uint32_t expected_bytes,
                               uint32_t slot_idx, FxNvmRecordHeader *hdr_out,
-                              uint8_t **data_out, uint32_t *cap_out, int *close_bad_out) {
+                              uint8_t **data_out, uint32_t *cap_out, int *io_bad_out) {
     char path[64];
     if (!fx_nvm_virtual_path(io->drive, io->tag6, block_id, slot_idx, path)) return FX_NVM_LOAD_MISSING;
     if (!io->open || !io->close) return FX_NVM_LOAD_UNCERTAIN;
     int32_t fd = io->open(path, 0u, 0u);
-    if (fd < 0)
-        return ((uint32_t)fd == UINT32_C(0x80000010)) ? FX_NVM_LOAD_MISSING : FX_NVM_LOAD_UNCERTAIN;
+    if (fd < 0) {
+        if ((uint32_t)fd == UINT32_C(0x80000010)) return FX_NVM_LOAD_MISSING;
+        if (io_bad_out) *io_bad_out = 1;
+        return FX_NVM_LOAD_UNCERTAIN;
+    }
     if (!io->read) {
-        if (io->close(fd) != 0u && close_bad_out) *close_bad_out = 1;
+        if (io->close(fd) != 0u && io_bad_out) *io_bad_out = 1;
         return FX_NVM_LOAD_UNCERTAIN;
     }
     FxNvmRecordHeader hdr;
@@ -129,7 +132,7 @@ static int try_load_slot_file(const FxNvmVirtualIO *io, uint32_t block_id, uint3
         if (err) r = FX_IO;
         else if (got) r = FX_INTEGRITY;
     }
-    if (io->close(fd) != 0u) { if (close_bad_out) *close_bad_out = 1; r = FX_CLOSE; }
+    if (io->close(fd) != 0u) { if (io_bad_out) *io_bad_out = 1; r = FX_CLOSE; }
     if (r == FX_OK) {
         uint32_t want_crc = (data_out || !hdr.payload_bytes)
             ? fx_nvm_virtual_crc32(&hdr, buf, hdr.payload_bytes) : ~stream_crc;
@@ -527,9 +530,9 @@ done:
 static void clear_one_block(FxNvmVirtualStore *store, uint32_t bid, int *unlink_failed) {
     FxNvmRecordHeader h[2];
     memset(h, 0, sizeof(h));
-    int close_bad = 0;
-    int st0 = try_load_slot_file(&store->io, bid, 0u, 0u, &h[0], NULL, NULL, &close_bad);
-    int st1 = try_load_slot_file(&store->io, bid, 0u, 1u, &h[1], NULL, NULL, &close_bad);
+    int io_bad = 0;
+    int st0 = try_load_slot_file(&store->io, bid, 0u, 0u, &h[0], NULL, NULL, &io_bad);
+    int st1 = try_load_slot_file(&store->io, bid, 0u, 1u, &h[1], NULL, NULL, &io_bad);
     int st[2] = {st0, st1}, gone[2] = {st0 == FX_NVM_LOAD_MISSING, st1 == FX_NVM_LOAD_MISSING};
     uint32_t ord[2];
     fxi_nvm_clear_slot_order(st0, &h[0], st1, &h[1], ord);
@@ -544,7 +547,7 @@ static void clear_one_block(FxNvmVirtualStore *store, uint32_t bid, int *unlink_
         uint32_t ur = store->io.unlink(path);
         if (ur == 0u || ur == UINT32_C(0x80000010)) gone[s] = 1;
     }
-    if (!gone[0] || !gone[1] || close_bad) *unlink_failed = 1;
+    if (!gone[0] || !gone[1] || io_bad) *unlink_failed = 1;
     if (gone[0] != gone[1]) {
         lock_enter(store);
         int idx = nvm_ensure_slot_locked(store, bid);

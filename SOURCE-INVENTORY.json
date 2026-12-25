@@ -1779,8 +1779,8 @@
     },
     {
       "path": "src/nvm_virtual.c",
-      "bytes": 26882,
-      "sha256": "748037327f7d48c1fecbc9c945acb4d3da358b0a6bcf8f7a7fdaee796d931442"
+      "bytes": 26919,
+      "sha256": "8b1ce106ce4b208832cc0b837c7d462560f26846fcbf222a4a5f727c051ef625"
     },
     {
       "path": "src/nvm_virtual_codec.c",
@@ -4214,8 +4214,8 @@
     },
     {
       "path": "tests/test_r544_stage1_persist_io.py",
-      "bytes": 63697,
-      "sha256": "7abb58e79007feefe27ad49c60a9b5d073b3bfa8ce2829cf0637931fa40c5def"
+      "bytes": 63821,
+      "sha256": "b0aa7d33eb5d37f259dae73cc84406088f456884cbc207f797820f34e5966055"
     },
     {
       "path": "tests/test_r544_stage1_ui_concurrency.py",
