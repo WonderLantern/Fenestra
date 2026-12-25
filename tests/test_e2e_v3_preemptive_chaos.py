@@ -67,6 +67,7 @@ class PreemptiveBinaryChaosTests(unittest.TestCase):
         self.assertGreater(st['planted_broken_lock_torn_reads'], 0)
         self.assertEqual(st['mutex_protected_torn_reads'], 0)
         self.assertGreater(st['mutex_contentions_observed'], 0)
+        self.assertEqual(st['event_wait_timeout_rc'], (-50) & 0xFFFFFFFFFFFFFFFF)
         self.assertGreater(st['total_clrex_executed'], 50)
 
     def test_seed_spec_parser(self) -> None:

@@ -1106,6 +1106,7 @@ class PreemptiveChaosUnicornVM(e2e.FullBinaryUnicornVM):
                         t['sleep_until_ticks'] = 0
                         t['regs'][a64.UC_ARM64_REG_X0] = 0
                         t['regs'][a64.UC_ARM64_REG_PC] = resume_lr
+                        t['regs_dirty'] = True
             return 0
 
         def trap_event_clear_keep_preempt(u) -> int:
@@ -1379,8 +1380,8 @@ class PreemptiveChaosUnicornVM(e2e.FullBinaryUnicornVM):
         return regs
 
     def spawn_thread(self, *, name: str, entry: int, arg0: int = 0, arg1: int = 0, arg2: int = 0,
-                     arg3: int = 0, sp: int | None = None, is_bg: bool = False,
-                     on_halt=None) -> dict:
+                     arg3: int = 0, arg4: int = 0, arg5: int = 0, sp: int | None = None,
+                     is_bg: bool = False, on_halt=None) -> dict:
         tid = len(self.threads) + 1
         if sp is None:
             sp = CHAOS_STACKS_BASE + tid * CHAOS_STACK_STRIDE - 16
@@ -1390,7 +1391,8 @@ class PreemptiveChaosUnicornVM(e2e.FullBinaryUnicornVM):
             'core_id': (tid - 1) % 4,
             'stack_top': sp,
             'is_bg': is_bg,
-            'regs': self._default_thread_regs(entry, sp, arg0, arg1, arg2, arg3),
+            'regs': self._default_thread_regs(entry, sp, arg0, arg1, arg2, arg3, arg4, arg5),
+            'regs_dirty': True,
             'virt_sysregs': {'tcr': 0x200803519, 'mmfr0': 2, 'mair': 0xFF, 'sctlr': 0x30C5183D, 'spsr': 0},
             'in_el0': False,
             'saved_sp_el1': 0,
@@ -1415,6 +1417,7 @@ class PreemptiveChaosUnicornVM(e2e.FullBinaryUnicornVM):
         t['regs'][a64.UC_ARM64_REG_PSTATE] = 0x005
         t['in_el0'] = False
         t['done'] = False
+        t['regs_dirty'] = True
 
     def _execute_clrex(self) -> None:
         """Execute a real AArch64 CLREX (0xD5033F5F) instruction to clear Unicorn's exclusive monitor."""
@@ -1432,12 +1435,14 @@ class PreemptiveChaosUnicornVM(e2e.FullBinaryUnicornVM):
         t['virt_sysregs'] = dict(self._virt_sysregs)
         t['in_el0'] = self._in_el0
         t['saved_sp_el1'] = self._saved_sp_el1
+        t['regs_dirty'] = False
 
     def _load_thread(self, t: dict) -> None:
         self.uc.reg_write_batch(list(t['regs'].items()))
         self._virt_sysregs = dict(t['virt_sysregs'])
         self._in_el0 = t['in_el0']
         self._saved_sp_el1 = t['saved_sp_el1']
+        t['regs_dirty'] = False
 
     def _wake_expired_timers(self) -> None:
         a64 = self._a64
@@ -1456,6 +1461,7 @@ class PreemptiveChaosUnicornVM(e2e.FullBinaryUnicornVM):
                     t['waiting_event'] = None
                     t['regs'][a64.UC_ARM64_REG_X0] = (-50) & 0xFFFFFFFFFFFFFFFF
                     t['regs'][a64.UC_ARM64_REG_PC] = resume_lr
+                    t['regs_dirty'] = True
 
     def _core_irq_masked_holder(self) -> dict[int, int]:
         """Return {core_id: tid} for any non-EL0 thread currently mid-critical-section with DAIF.I==1."""
@@ -1521,6 +1527,7 @@ class PreemptiveChaosUnicornVM(e2e.FullBinaryUnicornVM):
                 if last_tid != -1:
                     self.total_context_switches += 1
                 last_tid = chosen['tid']
+            if switched or chosen.get('regs_dirty', False):
                 self._load_thread(chosen)
 
             self._cur_thread = chosen
@@ -1576,7 +1583,10 @@ class PreemptiveChaosUnicornVM(e2e.FullBinaryUnicornVM):
             self._save_current_thread(chosen, pc_override=next_pc)
             self._cur_thread = None
 
-            if next_pc == HALT_ADDR:
+            if (next_pc == HALT_ADDR
+                    and chosen['waiting_event'] is None
+                    and chosen['waiting_mutex'] is None
+                    and chosen['sleep_until_ticks'] <= self.virtual_ticks):
                 ret_x0 = chosen['regs'][a64.UC_ARM64_REG_X0]
                 if chosen['on_halt'] is not None:
                     chosen['on_halt'](chosen, ret_x0)
@@ -1601,6 +1611,9 @@ typedef struct {
     volatile uint64_t torn_errors;
     uint64_t lock_fn;
     uint64_t unlock_fn;
+    uint64_t event_wait_fn;
+    volatile uint64_t event_timeout_rc;
+    volatile uint32_t event_out_bits;
 } PlantedRaceState;
 
 void planted_nonatomic_worker(PlantedRaceState *s, uint32_t iters) {
@@ -1663,6 +1676,14 @@ void planted_multiword_reader(PlantedRaceState *s, uint32_t iters, uint32_t use_
             ++s->torn_errors;
         if (use_lock) unlock_f(77u);
     }
+}
+
+void planted_event_timeout_worker(PlantedRaceState *s) {
+    int64_t (*wait_f)(uint32_t, uint32_t, uint32_t, volatile uint32_t *, uint32_t) =
+        (int64_t (*)(uint32_t, uint32_t, uint32_t, volatile uint32_t *, uint32_t))(uintptr_t)s->event_wait_fn;
+    s->event_out_bits = 0xDEADBEEFu;
+    int64_t rc = wait_f(2u, 1u, 0u, &s->event_out_bits, 5u);
+    s->event_timeout_rc = (uint64_t)rc;
 }
 '''
 
@@ -1733,8 +1754,8 @@ def run_planted_race_self_test(
         mtx_unlock_va = vm.prof['functions']['rtos.mutex.unlock']
         iters = 96
 
-        # 1. Planted non-atomic RMW counter race (2 threads x 160 increments -> MUST lose updates!)
-        vm.uc.mem_write(state_va, b'\x00' * 64)
+        # 1. Planted non-atomic RMW counter race (2 threads x 96 increments -> MUST lose updates!)
+        vm.uc.mem_write(state_va, b'\x00' * 96)
         t1 = vm.spawn_thread(name='rmw_a', entry=syms['planted_nonatomic_worker'][0], arg0=state_va, arg1=iters)
         t2 = vm.spawn_thread(name='rmw_b', entry=syms['planted_nonatomic_worker'][0], arg0=state_va, arg1=iters)
         vm.run_preemptive_scheduler(stop_predicate=lambda: t1['done'] and t2['done'], el0_irq_prob=0.0)
@@ -1777,9 +1798,38 @@ def run_planted_race_self_test(
         vm.run_preemptive_scheduler(stop_predicate=lambda: tw1['done'] and tr1['done'], el0_irq_prob=0.0)
         safe_lock_torn_reads = vm._r64(state_va + 40)
         safe_lock_contentions = vm.mutex_contentions
+
+        # 4. Single-thread rtos.event.wait(..., ticks=5) timeout without context switch (switched == False)
+        # MUST reload out-of-band X0 = (-50) & 0xFFFFFFFFFFFFFFFF into live guest registers!
+        vm.threads.clear()
+        ev_wait_va = vm.prof['functions']['rtos.event.wait']
+        vm._w64(state_va + 64, ev_wait_va)
+        vm._w64(state_va + 72, 0x1111111111111111)
+        tev = vm.spawn_thread(name='ev_to', entry=syms['planted_event_timeout_worker'][0], arg0=state_va)
+        vm.run_preemptive_scheduler(stop_predicate=lambda: tev['done'], el0_irq_prob=0.0)
+        event_timeout_rc = vm._r64(state_va + 72)
+        event_timeout_out = vm._r32(state_va + 80)
+
+        # Also verify direct AArch64 thunk call to rtos.event.wait(2, 1, 0, 0, 5)
+        vm.threads.clear()
+        tev_direct = vm.spawn_thread(
+            name='ev_to_direct', entry=ev_wait_va, arg0=2, arg1=1, arg2=0, arg3=0, arg4=5,
+        )
+        vm.run_preemptive_scheduler(stop_predicate=lambda: tev_direct['done'], el0_irq_prob=0.0)
+        direct_timeout_x0 = tev_direct['regs'][vm._a64.UC_ARM64_REG_X0]
+
         clrex_total = vm.total_clrex_executed
         del vm
         gc.collect()
+
+        expected_timeout_u64 = (-50) & 0xFFFFFFFFFFFFFFFF
+        if (event_timeout_rc != expected_timeout_u64
+                or direct_timeout_x0 != expected_timeout_u64
+                or event_timeout_out != 0):
+            raise AssertionError(
+                f'rtos.event.wait timeout X0 reload failed: guest_rc={event_timeout_rc:#x} '
+                f'direct_x0={direct_timeout_x0:#x} out_bits={event_timeout_out:#x}'
+            )
 
         if lost_updates <= 0:
             raise AssertionError(
@@ -1807,6 +1857,7 @@ def run_planted_race_self_test(
             'planted_broken_lock_torn_reads': broken_lock_torn_reads,
             'mutex_protected_torn_reads': safe_lock_torn_reads,
             'mutex_contentions_observed': safe_lock_contentions,
+            'event_wait_timeout_rc': event_timeout_rc,
             'total_clrex_executed': clrex_total,
         }
 
@@ -2618,6 +2669,7 @@ def render_chaos_markdown(report: dict) -> str:
         f"- **Planted Non-Atomic RMW Counter**: `{st['planted_nonatomic_counter']}/{st['expected_increments']}` (**CAUGHT** `{st['planted_nonatomic_lost_updates']}` lost updates)",
         f"- **Atomic `LDAXR`/`STLXR` Counter under `CLREX` Preemption**: `{st['atomic_ldaxr_stlxr_counter']}/{st['expected_increments']}` (`0` lost updates across `{st['clrex_induced_stlxr_retries']}` `CLREX`-induced `STLXR` retries)",
         f"- **Planted Broken-Lock Multi-Word Reader**: **CAUGHT** `{st['planted_broken_lock_torn_reads']}` torn reads vs `{st['mutex_protected_torn_reads']}` torn reads under blocking RTOS mutex (`{st['mutex_contentions_observed']}` contentions)",
+        f"- **Single-Thread `rtos.event.wait(..., ticks=5)` Timeout Reload (`regs_dirty`)**: `{st['event_wait_timeout_rc']:#x}` (`-50` u64, `0` stale-`X0` leaks)",
         '',
         '## Per-Target Preemptive Chaos Matrix',
         '',
@@ -2784,7 +2836,8 @@ def main(argv: list[str] | None = None) -> int:
             f"[PASS] planted-race self-test: lost_rmw={res['planted_nonatomic_lost_updates']} "
             f"stlxr_retries={res['clrex_induced_stlxr_retries']} "
             f"torn_unlocked={res['planted_broken_lock_torn_reads']} "
-            f"torn_locked={res['mutex_protected_torn_reads']}"
+            f"torn_locked={res['mutex_protected_torn_reads']} "
+            f"ev_timeout={res['event_wait_timeout_rc']:#x}"
         )
         return 0
 
