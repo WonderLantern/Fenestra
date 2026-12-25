@@ -241,7 +241,7 @@ static FxResult window_snapshot(FxNativeUi *u,FxUiControl *out,uint32_t *count,u
     if(!modal){order[0]=0u;for(uint32_t i=1u;i<=children;++i)++order[i];}
     uint32_t n=children+1u;
     if(!modal && page->ordinal*FX_NATIVE_UI_PAGE_ITEMS+children<total) {
-        out[n]=(FxUiControl){.abi=1u,.bytes=sizeof(FxUiControl),.parent=out[0].id,
+        out[n]=(FxUiControl){.abi=FX_UI_CONTROL_ABI,.bytes=sizeof(FxUiControl),.parent=out[0].id,
             .kind=FX_UI_PAGE,.flags=FX_UI_ENABLED|FX_UI_VISIBLE};
         memcpy(out[n].label,"Next page",10u);versions[n]=*revision;order[n]=(uint8_t)n;++n;
     }

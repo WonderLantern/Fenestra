@@ -143,7 +143,7 @@ FxResult fx_ui_project_page(FxPlatformOwner *s, uint32_t parent, uint32_t first,
         }
         selected[j] = slot;
     }
-    FxUiControl wrapper = {.abi = 1u, .bytes = sizeof(wrapper), .kind = FX_UI_PAGE,
+    FxUiControl wrapper = {.abi = FX_UI_CONTROL_ABI, .bytes = sizeof(wrapper), .kind = FX_UI_PAGE,
         .flags = FX_UI_ROOT | (all ? FX_UI_VISIBLE : 0u)};
     *parent_copy = p ? *p : wrapper;
     for (uint32_t i = 0u; i < n; ++i) {

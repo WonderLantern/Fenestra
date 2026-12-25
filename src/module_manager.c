@@ -107,7 +107,7 @@ static FxResult put(FxModuleManager *m,uint32_t id,uint32_t kind,const char *lab
     FxServiceRequest *q=&m->ui_request;fx_ram_zero(q,sizeof(*q));
     q->operation=FX_S_UI;q->bytes=sizeof(FxUiControl);
     FxUiControl *c=(FxUiControl *)(void *)q->data;
-    c->abi=FX_PLATFORM_ABI;c->bytes=sizeof(*c);c->id=id;c->parent=id==1u?0u:1u;
+    c->abi=FX_UI_CONTROL_ABI;c->bytes=sizeof(*c);c->id=id;c->parent=id==1u?0u:1u;
     c->kind=kind;c->flags=flags;c->value=value;
     copy_text(c->label,label,sizeof(c->label));copy_text(c->text,text,sizeof(c->text));
     /* A retry must not manufacture revisions for unchanged earlier rows. */
