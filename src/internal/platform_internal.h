@@ -42,6 +42,7 @@ FxResult fxi_ui_remove_controls(FxPlatformOwner *s, uint32_t id, FxServiceReply 
 FxResult fxi_ui_reorder_controls(FxPlatformOwner *s, const FxServiceRequest *q, FxServiceReply *a);
 FxResult fxi_ui_move_control(FxPlatformOwner *s, const FxServiceRequest *q, FxServiceReply *a);
 void fxi_ui_control_capacity(FxPlatformOwner *s, FxServiceReply *a);
+void fxi_ui_controls_teardown(FxPlatformOwner *s);
 
 /* Read-only UI snapshot, projection, and v2 text helpers (src/platform_ui_snapshot.c). */
 FxResult fxi_ui_get(FxPlatformOwner *s, const FxServiceRequest *q, FxServiceReply *a);

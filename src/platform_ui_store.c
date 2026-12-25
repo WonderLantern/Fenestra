@@ -123,14 +123,16 @@ static FxResult ui_controls_grow(FxPlatformOwner *s) {
     if (fresh) {
         FxIndexMemory memory = ui->ui_control_memory;
         if (!memory.allocate || !memory.release) return FX_BUDGET;
-        if (sizeof(*store) > ui->ui_control_budget) return FX_BUDGET;
+        if (ui->ui_inline_ext_used > ui->ui_control_budget ||
+            sizeof(*store) > ui->ui_control_budget - ui->ui_inline_ext_used)
+            return FX_BUDGET;
         FxAllocationObserver observer = fx_platform_account_observer(s, "ui.controls");
         store = memory.allocate(memory.context, (uint32_t)sizeof(*store));
         if (!store) return FX_BUDGET;
         memset(store, 0, sizeof(*store));
         store->memory = memory;
         store->observer = observer;
-        store->used = store->peak = (uint32_t)sizeof(*store);
+        store->used = store->peak = ui->ui_inline_ext_used + (uint32_t)sizeof(*store);
         fx_allocation_observe(observer, (uint32_t)sizeof(*store), FX_ALLOC_REQUESTED);
         for (uint32_t i = 0u; i < FX_UI_CONTROLS; ++i) store->inline_order[i] = ui->ui_order[i];
     }
@@ -212,11 +214,15 @@ static FxUiControlExt *ui_control_ext_ensure(FxPlatformOwner *s, uint32_t index)
         fx_allocation_observe(ui->ui_controls->observer, bytes, FX_ALLOC_PUBLISHED);
     } else {
         FxIndexMemory memory = ui->ui_control_memory;
-        if (!memory.allocate || !memory.release || bytes > ui->ui_control_budget) return 0;
+        if (!memory.allocate || !memory.release ||
+            ui->ui_inline_ext_used > ui->ui_control_budget ||
+            bytes > ui->ui_control_budget - ui->ui_inline_ext_used)
+            return 0;
         FxAllocationObserver observer = fx_platform_account_observer(s, "ui.controls");
         ext = memory.allocate(memory.context, bytes);
         if (!ext) return 0;
         memset(ext, 0, bytes);
+        ui->ui_inline_ext_used += bytes;
         fx_allocation_observe(observer, bytes, FX_ALLOC_REQUESTED);
         fx_allocation_observe(observer, bytes, FX_ALLOC_PUBLISHED);
     }
@@ -329,7 +335,7 @@ FxResult fxi_ui_put(FxPlatformOwner *s, const FxServiceRequest *q) {
     /* Pre-check ext allocation before mutating control_count so OOM leaves state untouched. */
     if (need_ext && (!existing || !(*ui_control_ext_slot(s, fxi_ui_control_index(s, existing->id))))) {
         if (!ui->ui_control_memory.allocate || !ui->ui_control_memory.release) return FX_BUDGET;
-        uint32_t cur_used = ui->ui_controls ? ui->ui_controls->used : 0u;
+        uint32_t cur_used = ui->ui_controls ? ui->ui_controls->used : ui->ui_inline_ext_used;
         if (cur_used > ui->ui_control_budget || sizeof(FxUiControlExt) > ui->ui_control_budget - cur_used)
             return FX_BUDGET;
     }
@@ -505,11 +511,64 @@ void fxi_ui_control_capacity(FxPlatformOwner *s, FxServiceReply *a) {
     FxUiControlCapacity info = {.abi = 1u, .bytes = sizeof(info), .slots = ui_controls_slots(s),
         .identities = ui->control_count, .live = live, .retired = ui->control_count - live,
         .native_window = FX_UI_CONTROLS, .flags = FX_UI_CONTROL_NATIVE_BOUNDED,
-        .used = ui->ui_controls ? ui->ui_controls->used : 0u,
-        .peak = ui->ui_controls ? ui->ui_controls->peak : 0u, .limit = ui->ui_control_budget};
+        .used = ui->ui_controls ? ui->ui_controls->used : ui->ui_inline_ext_used,
+        .peak = ui->ui_controls ? ui->ui_controls->peak : ui->ui_inline_ext_used,
+        .limit = ui->ui_control_budget};
     if (ui->ui_control_memory.allocate && ui->ui_control_memory.release) info.flags |= FX_UI_CONTROL_ALLOCATOR;
     memcpy(a->data, &info, sizeof(info));
     a->bytes = sizeof(info);
+}
+void fxi_ui_controls_teardown(FxPlatformOwner *s) {
+    FxOwnerUi *ui = fxi_owner_ui(s);
+    if (!ui) return;
+    int has_inline = 0;
+    for (uint32_t i = 0u; i < FX_UI_CONTROLS; ++i)
+        if (ui->ui_inline_ext[i]) { has_inline = 1; break; }
+    if (!ui->ui_controls && !has_inline) {
+        ui->ui_inline_ext_used = 0u;
+        return;
+    }
+    FxIndexMemory mem = ui->ui_controls ? ui->ui_controls->memory : ui->ui_control_memory;
+    FxAllocationObserver obs = ui->ui_controls
+        ? ui->ui_controls->observer
+        : fx_platform_account_observer(s, "ui.controls");
+    if (mem.release) {
+        for (uint32_t i = 0u; i < FX_UI_CONTROLS; ++i) {
+            if (ui->ui_inline_ext[i]) {
+                mem.release(mem.context, ui->ui_inline_ext[i]);
+                fx_allocation_observe(obs, (uint32_t)sizeof(FxUiControlExt), FX_ALLOC_FREE_PUBLISHED);
+                ui->ui_inline_ext[i] = 0;
+            }
+        }
+        FxUiControlStore *store = ui->ui_controls;
+        if (store) {
+            for (uint32_t b = 0u; b < store->blocks; ++b) {
+                UiControlBlock *blk = store->directory ? store->directory[b] : 0;
+                if (!blk) continue;
+                for (uint32_t j = 0u; j < UI_CONTROL_CHUNK; ++j)
+                    if (blk->nodes[j].ext) {
+                        mem.release(mem.context, blk->nodes[j].ext);
+                        fx_allocation_observe(obs, (uint32_t)sizeof(FxUiControlExt), FX_ALLOC_FREE_PUBLISHED);
+                    }
+                mem.release(mem.context, blk);
+                fx_allocation_observe(obs, (uint32_t)sizeof(*blk), FX_ALLOC_FREE_PUBLISHED);
+            }
+            if (store->directory) {
+                mem.release(mem.context, store->directory);
+                fx_allocation_observe(obs, store->directory_capacity * (uint32_t)sizeof(*store->directory),
+                                      FX_ALLOC_FREE_PUBLISHED);
+            }
+            if (store->buckets) {
+                mem.release(mem.context, store->buckets);
+                fx_allocation_observe(obs, store->bucket_count * (uint32_t)sizeof(*store->buckets),
+                                      FX_ALLOC_FREE_PUBLISHED);
+            }
+            mem.release(mem.context, store);
+            fx_allocation_observe(obs, (uint32_t)sizeof(*store), FX_ALLOC_FREE_PUBLISHED);
+        }
+    }
+    ui->ui_controls = 0;
+    ui->ui_inline_ext_used = 0u;
 }
 FxResult fxi_ui_hide(FxPlatformOwner *s, const FxServiceRequest *q, FxServiceReply *a) {
     FxOwnerUi *ui = fxi_owner_ui(s);

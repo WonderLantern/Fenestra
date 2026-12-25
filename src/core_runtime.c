@@ -215,7 +215,10 @@ FxPlatformOwner *fx_core_owner_create(const FxPlatform *platform, uint32_t owner
     return owner;
 }
 
-void fx_core_owner_destroy(FxPlatformOwner *owner) { rt_free(owner); }
+void fx_core_owner_destroy(FxPlatformOwner *owner) {
+    fx_platform_destroy_ui(owner);
+    rt_free(owner);
+}
 FxNvmVirtualStore *fx_core_nvm_create(void) { return (FxNvmVirtualStore *)rt_alloc_zero((uint32_t)sizeof(FxNvmVirtualStore)); }
 void fx_core_nvm_destroy(FxNvmVirtualStore *store) { rt_free(store); }
 FxNativeMenu *fx_core_menu_create(void) { return (FxNativeMenu *)rt_alloc_zero((uint32_t)sizeof(FxNativeMenu)); }

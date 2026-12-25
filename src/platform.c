@@ -1,38 +1,83 @@
 #include "internal/platform_internal.h"
+#include "fenestra_core_runtime.h"
 #include "fenestra_extensions.h"
 
 #if defined(__STDC_HOSTED__) && __STDC_HOSTED__ && !defined(FX_FREESTANDING)
 extern void *calloc(size_t, size_t);
+extern void free(void *);
 typedef struct FxHostUiNode {
     struct FxHostUiNode *next;
     FxOwnerUi ui;
 } FxHostUiNode;
-static _Atomic(FxHostUiNode *) fxi_host_ui_nodes;
+static FxHostUiNode *fxi_host_ui_nodes;
+static _Atomic uint32_t fxi_host_ui_lock;
 
-static FxOwnerUi *fxi_owner_ui_alloc(FxPlatformOwner *s) {
+static void host_ui_lock(void) {
+    uint32_t z = 0u;
+    while (!atomic_compare_exchange_weak_explicit(&fxi_host_ui_lock, &z, 1u,
+            memory_order_acquire, memory_order_relaxed))
+        z = 0u;
+}
+
+static void host_ui_unlock(void) {
+    atomic_store_explicit(&fxi_host_ui_lock, 0u, memory_order_release);
+}
+
+static FxOwnerUi *fxi_owner_ui_alloc(FxPlatformOwner *s, uint32_t *kind_out) {
     (void)s;
     FxHostUiNode *node = (FxHostUiNode *)calloc(1u, sizeof(*node));
     if (!node) return 0;
-    FxHostUiNode *head = atomic_load_explicit(&fxi_host_ui_nodes, memory_order_acquire);
-    do {
-        node->next = head;
-    } while (!atomic_compare_exchange_weak_explicit(&fxi_host_ui_nodes, &head, node,
-                                                    memory_order_release, memory_order_acquire));
+    host_ui_lock();
+    node->next = fxi_host_ui_nodes;
+    fxi_host_ui_nodes = node;
+    host_ui_unlock();
+    *kind_out = 1u;
     return &node->ui;
 }
+
+static void fxi_owner_ui_free(FxPlatformOwner *s, FxOwnerUi *ui, uint32_t kind) {
+    (void)s;
+    if (!ui || kind != 1u) return;
+    FxHostUiNode *target = (FxHostUiNode *)((uint8_t *)ui - offsetof(FxHostUiNode, ui));
+    int found = 0;
+    host_ui_lock();
+    FxHostUiNode **link = &fxi_host_ui_nodes;
+    while (*link) {
+        if (*link == target) {
+            *link = target->next;
+            found = 1;
+            break;
+        }
+        link = &(*link)->next;
+    }
+    host_ui_unlock();
+    if (found) free(target);
+}
 #else
-#include "fenestra_core_runtime.h"
-static FxOwnerUi *fxi_owner_ui_alloc(FxPlatformOwner *s) {
+static FxOwnerUi *fxi_owner_ui_alloc(FxPlatformOwner *s, uint32_t *kind_out) {
     FxOwnerUi *ui = 0;
-    if (s->bindings.memory.allocate) {
+    if (s->bindings.memory.allocate && s->bindings.memory.release) {
         ui = (FxOwnerUi *)s->bindings.memory.allocate(s->bindings.memory.context, (uint32_t)sizeof(*ui));
+        if (ui) *kind_out = 2u;
     } else {
         const FxPortServicesV3 *svc = fx_core_services();
-        if (svc && svc->callbacks.allocate)
+        if (svc && svc->callbacks.allocate && svc->callbacks.release) {
             ui = (FxOwnerUi *)svc->callbacks.allocate((uint32_t)sizeof(*ui), 0u);
+            if (ui) *kind_out = 3u;
+        }
     }
     if (ui) memset(ui, 0, sizeof(*ui));
     return ui;
+}
+
+static void fxi_owner_ui_free(FxPlatformOwner *s, FxOwnerUi *ui, uint32_t kind) {
+    if (!ui) return;
+    if (kind == 2u && s && s->bindings.memory.release) {
+        s->bindings.memory.release(s->bindings.memory.context, ui);
+    } else if (kind == 3u) {
+        const FxPortServicesV3 *svc = fx_core_services();
+        if (svc && svc->callbacks.release) svc->callbacks.release(ui);
+    }
 }
 #endif
 
@@ -223,22 +268,50 @@ FxResult fx_platform_init(FxPlatformOwner *s, const FxPlatform *p, uint32_t owne
     s->phase = FX_OWNER_RUNNING;
     fx_binding_store_init(&s->bindings, (FxIndexMemory){0});
     fxi_platform_binding_memory(s);
+    uint32_t alloc_kind = 0u;
     FxOwnerUi *ui = prebound;
     if (ui) {
         memset(ui, 0, sizeof(*ui));
     } else {
-        ui = fxi_owner_ui_alloc(s);
+        ui = fxi_owner_ui_alloc(s, &alloc_kind);
         if (!ui) {
-            s->platform = 0;
+            memset(s, 0, sizeof(*s));
+            s->ui = prebound;
             return FX_BUDGET;
         }
         s->ui = ui;
     }
+    ui->ui_alloc_kind = alloc_kind;
     ui->ui_event_memory = s->bindings.memory;
     ui->ui_control_memory = s->bindings.memory;
     ui->ui_control_budget = FX_UI_CONTROL_BUDGET;
     atomic_init(&ui->ui_event_capacity, FX_UI_EVENTS);
     return FX_OK;
+}
+void fx_platform_destroy_ui(FxPlatformOwner *s) {
+    if (!s) return;
+    FxOwnerUi *ui = s->ui;
+    uint32_t kind = ui ? ui->ui_alloc_kind : 0u;
+    if (ui) {
+        fxi_ui_controls_teardown(s);
+        if (ui->ui_event_buffer && ui->ui_event_memory.release) {
+            ui->ui_event_memory.release(ui->ui_event_memory.context, ui->ui_event_buffer);
+            fx_allocation_observe(ui->ui_event_observer, ui->ui_event_bytes, FX_ALLOC_FREE_PUBLISHED);
+            ui->ui_event_buffer = 0;
+            ui->ui_event_bytes = 0u;
+        }
+    }
+    FxIndexMemory bind_mem = s->bindings.memory;
+    if (s->bindings.bucket_count) {
+        s->bindings.active = 0u;
+        (void)fx_binding_store_destroy(&s->bindings);
+    }
+    s->bindings.memory = bind_mem;
+    if (ui) {
+        if (kind == 0u) memset(ui, 0, sizeof(*ui));
+        else { fxi_owner_ui_free(s, ui, kind); s->ui = 0; }
+    }
+    s->bindings.memory = (FxIndexMemory){0};
 }
 FxResult fx_platform_retain_context(FxPlatformOwner *s, FxProviderContext *node) {
     if (!s || !s->platform || !node || !node->context || !node->name || !fxi_platform_text(node->name, 64u, 0))
