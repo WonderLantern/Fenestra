@@ -18,6 +18,7 @@ for _p in (ROOT / "host", ROOT / "tests"):
 from _native_runner import (  # noqa: E402
     asan_exec_prefix,
     default_tmp_root,
+    ensure_qemu_ready,
     is_native_posix,
     run_cmd,
     to_runner_path,
@@ -52,7 +53,7 @@ def _compile_and_run_c(
     defs: list[str],
 ) -> str:
     """Compile and run on Linux/WSL with ASan+UBSan when available, plus host C compiler."""
-    runner_cc = "clang" if tool_available("clang") else ("gcc" if tool_available("gcc") else None)
+    runner_cc = "gcc" if tool_available("gcc") else ("clang" if tool_available("clang") else None)
     use_runner = runner_cc is not None
     if not use_runner and (
         os.environ.get("FENESTRA_REQUIRE_SANITIZERS") == "1"
@@ -1096,6 +1097,549 @@ int main(void) {
                     [],
                 )
                 self.assertIn("SETUP_TPL_ROW_OK", out)
+
+    def test_cold_xip_guarded_mmu_route_migration_qemu_el1(self) -> None:
+        """Production src/card_port_install.c (NO FX_PORT_INSTALL_TEST) on real AArch64 EL1 QEMU MMU (#123)."""
+        ensure_qemu_ready(self)
+        clang = _require_or_skip(self, shutil.which("clang"), "clang required for AArch64 QEMU EL1 build")
+        lld = _require_or_skip(self, shutil.which("ld.lld"), "ld.lld required for AArch64 QEMU EL1 build")
+        start_s = r"""
+.section .text.boot, "ax"
+.global _start
+.global el1_vectors
+.global gate_pop_unmap
+.global gate_pop_map
+.global gate_pop_protect
+.global gate_pop_normal
+_start:
+    ldr x1, =el1_vectors
+    msr vbar_el1, x1
+    isb
+    ldr x1, =__bss_start
+    ldr x2, =__bss_end
+1:  cmp x1, x2
+    b.hs 2f
+    str xzr, [x1], #8
+    b 1b
+2:  ldr x1, =stack_top
+    mov sp, x1
+    bl kernel_main
+3:  wfi
+    b 3b
+.section .bss.boot_stack, "aw", %nobits
+.balign 16
+    .space 32768
+stack_top:
+.section .text.boot, "ax"
+gate_pop_unmap:
+    ldp x16, x17, [sp], #16
+    adrp x16, fx_card_port_phase
+    ldr w16, [x16, :lo12:fx_card_port_phase]
+    cbz w16, 1f
+    mov x0, #0x101
+    ret
+1:  b emu_ctx_unmap
+gate_pop_map:
+    ldp x16, x17, [sp], #16
+    mov x0, #0x102
+    ret
+gate_pop_protect:
+    ldp x16, x17, [sp], #16
+    mov x0, #0x103
+    ret
+gate_pop_normal:
+    ldp x16, x17, [sp], #16
+    mov x0, #0x104
+    ret
+.balign 2048
+el1_vectors:
+.macro vec_e id
+.balign 128
+    mov x0, #\id
+    mrs x1, esr_el1
+    mrs x2, elr_el1
+    mrs x3, far_el1
+    b el1_abort_handler
+.endm
+.rept 16
+    vec_e 0
+.endr
+"""
+        profile_h = r"""
+#ifndef CARD_BOOT_PROFILE_H
+#define CARD_BOOT_PROFILE_H
+#include <stdint.h>
+#define FX_BOOT_DDR_MIN UINT64_C(0x42000000)
+#define FX_BOOT_DDR_MAX UINT64_C(0x48000000)
+#define FX_BOOT_CONTROL_ADDRESS 0x401ff000
+#define FX_BOOT_ALIAS_ADDRESS   0x70000000
+#define FX_BOOT_DRIVE           'A'
+#define FX_BOOT_TARGET          "P_QEMU"
+#define FX_BOOT_PAYLOAD_PATH    "A:\\FENESTRA\\BOOT.BIN"
+#define FX_BOOT_DELAY           0x40173800
+#define FX_BOOT_TASK_CREATE     0x40173800
+#define FX_BOOT_TASK_RESUME     0x40173800
+#define FX_BOOT_ALLOCATE        0x40173840
+#define FX_BOOT_FREE            0x40173880
+#define FX_BOOT_OPEN            0x40173800
+#define FX_BOOT_READ            0x40173800
+#define FX_BOOT_CLOSE           0x40173800
+#define FX_BOOT_DRIVE_INDEX     0x40173800
+#define FX_BOOT_DRIVE_STATUS    0x40173800
+#define FX_BOOT_MAP             0x4016eb68
+#define FX_BOOT_UNMAP           0x4016eba0
+#define FX_BOOT_ATTRIBUTES      0x4016f0f4
+#define FX_BOOT_INVALIDATE_ALL  0x4016f1d0
+#define FX_BOOT_CTX_UNMAP       0x40172380
+#define FX_BOOT_CTX_MAP         0x40172b88
+#define FX_BOOT_CTX_PROTECT     0x401731c0
+#define FX_BOOT_CTX_ATTRIBUTES  0x40173600
+#define FX_BOOT_MMU_CONTEXT     0x42400000
+static const uint8_t fx_boot_application_sha[32] = {0};
+#endif
+"""
+        routes_h = r"""
+extern const FxPortRoute fx_card_port_routes[4];
+"""
+        kernel_c = r"""
+#include "card_boot_profile.h"
+#include "card_boot_native.h"
+#include "fenestra_native_mmu.h"
+#include "fenestra_memory.h"
+#include "native_translation_impl.h"
+#include <stdatomic.h>
+#include <stdint.h>
+
+typedef struct { uint64_t gate; uint32_t site, before, link, reserved; } FxPortRoute;
+extern void gate_pop_unmap(void);
+extern void gate_pop_map(void);
+extern void gate_pop_protect(void);
+extern void gate_pop_normal(void);
+
+_Atomic uint32_t fx_card_port_phase = 0u;
+FxResult fx_card_port_install(const FxCardPayloadBoot *boot);
+FxResult fx_port_card_attach(void) { return FX_OK; }
+
+uint64_t fx_native_mmu_lock_enter(int32_t (*s)(void *), FxNativeMmuContext *a, FxNativeMmuContext *b) {
+    (void)s; (void)a; (void)b; return 1u;
+}
+int64_t fx_native_mmu_lock_leave(uint64_t t, int32_t (*s)(void *), FxNativeMmuContext *a, const FxNativeMmuContext *b) {
+    (void)t; (void)s; (void)a; (void)b; return 0;
+}
+
+static volatile uint32_t *const UART0 = (volatile uint32_t *)0x09000000u;
+static void uart_puts(const char *s) { while (*s) *UART0 = (uint32_t)(uint8_t)*s++; }
+static void uart_hex(uint64_t v) {
+    static const char hx[] = "0123456789abcdef";
+    uart_puts("0x");
+    for (int i = 60; i >= 0; i -= 4) *UART0 = (uint32_t)hx[(v >> i) & 0xfu];
+}
+static void shutdown_qemu(void) {
+    __asm__ volatile("ldr x0, =0x84000008\nhvc #0\n" ::: "x0");
+    for (;;) __asm__ volatile("wfi");
+}
+static void fail(const char *tag, uint64_t val) {
+    uart_puts("XIP_EL1_FAIL:"); uart_puts(tag); uart_puts("="); uart_hex(val); uart_puts("\n");
+    shutdown_qemu();
+}
+void el1_abort_handler(uint64_t id, uint64_t esr, uint64_t elr, uint64_t far) {
+    uart_puts("XIP_EL1_ABORT id="); uart_hex(id); uart_puts(" esr="); uart_hex(esr);
+    uart_puts(" elr="); uart_hex(elr); uart_puts(" far="); uart_hex(far); uart_puts("\n");
+    shutdown_qemu();
+}
+
+__attribute__((aligned(4096))) static uint64_t g_l1_a[512];
+__attribute__((aligned(4096))) static uint64_t g_l1_b[512];
+__attribute__((aligned(4096))) static uint64_t g_l2_a[512];
+__attribute__((aligned(4096))) static uint64_t g_l2_b[512];
+__attribute__((aligned(4096))) static uint64_t g_l3_rom_a[512];
+__attribute__((aligned(4096))) static uint64_t g_l3_rom_b[512];
+__attribute__((aligned(4096))) static uint64_t g_l3_alias_a[512];
+__attribute__((aligned(4096))) static uint64_t g_l3_alias_b[512];
+__attribute__((aligned(4096))) static uint8_t g_ctrl_ddr[4096];
+__attribute__((aligned(4096))) static uint8_t g_arena_ddr[4096];
+__attribute__((aligned(4096))) static uint8_t g_heap[64u * 4096u];
+static uint32_t g_heap_off = 0u;
+
+static void *ddr_alloc(uint32_t bytes, uint32_t flags) {
+    (void)flags;
+    uint32_t n = (bytes + 63u) & ~63u;
+    if (g_heap_off + n > sizeof(g_heap)) return 0;
+    void *p = &g_heap[g_heap_off];
+    g_heap_off += n;
+    return p;
+}
+static void ddr_free(void *p) { (void)p; }
+static void inv_all(void) { __asm__ volatile("dsb sy; tlbi vmalle1is; dsb sy; isb" ::: "memory"); }
+
+static uint64_t *l3_slot_for(uintptr_t root, uint64_t va) {
+    int is_b = (root == (uintptr_t)g_l1_b);
+    if (va >= 0x40000000u && va < 0x40200000u)
+        return &(is_b ? g_l3_rom_b : g_l3_rom_a)[(va - 0x40000000u) >> 12u];
+    if (va >= 0x70000000u && va < 0x70200000u)
+        return &(is_b ? g_l3_alias_b : g_l3_alias_a)[(va - 0x70000000u) >> 12u];
+    return 0;
+}
+static int32_t emu_ctx_attr(FxNativeMmuContext *v, uint64_t va, uint32_t *out, int32_t fl) {
+    (void)v; (void)fl;
+    if (!out) return -1;
+    if (va >= FX_BOOT_DDR_MIN && va < FX_BOOT_DDR_MAX) { *out = 0x100u; return 0; }
+    uint64_t *pte = l3_slot_for(v->root, va);
+    if (!pte || ((*pte) & 3u) != 3u) return -26;
+    uint32_t ro = ((*pte) & (UINT64_C(1) << 7u)) ? 1u : 0u;
+    uint32_t ex = ((*pte) & (UINT64_C(1) << 53u)) ? 0u : 2u;
+    *out = 0x100u | ro | ex;
+    return 0;
+}
+int32_t emu_ctx_unmap(FxNativeMmuContext *v, uint64_t va, uint64_t len, uint32_t f, int32_t fl) {
+    (void)f; (void)fl;
+    for (uint64_t off = 0u; off < len; off += 4096u) {
+        uint64_t *pte = l3_slot_for(v->root, va + off);
+        if (!pte) return -1;
+        fx_native_mmu_write_pte_locked(pte, 0u);
+    }
+    return 0;
+}
+static int32_t emu_ctx_map(FxNativeMmuContext *v, uint64_t va, uint64_t len, uint64_t pa,
+                           uint32_t mode, uint32_t dev, int32_t fl) {
+    (void)dev; (void)fl;
+    uint64_t attrs = (UINT64_C(0) << 2u) | (UINT64_C(3) << 8u) | (UINT64_C(1) << 10u) | (UINT64_C(1) << 54u);
+    if (mode & 1u) attrs |= (UINT64_C(1) << 7u);
+    if (!(mode & 2u)) attrs |= (UINT64_C(1) << 53u);
+    for (uint64_t off = 0u; off < len; off += 4096u) {
+        uint64_t *pte = l3_slot_for(v->root, va + off);
+        if (!pte) return -1;
+        fx_native_mmu_write_pte_locked(pte, ((pa + off) & FX_MMU_PA_MASK) | attrs | 3u);
+    }
+    return 0;
+}
+static int32_t emu_ctx_protect(FxNativeMmuContext *v, uint64_t va, uint64_t len,
+                               uint32_t mode, uint32_t u, int32_t fl) {
+    (void)v; (void)va; (void)len; (void)mode; (void)u; (void)fl;
+    return 0;
+}
+static FxResult copy_veneers(uint32_t off, const void *data, uint32_t bytes) {
+    if (off + bytes > sizeof(g_arena_ddr)) return FX_BOUNDS;
+    memcpy(g_arena_ddr + off, data, bytes);
+    fx_card_boot_clean((uintptr_t)(g_arena_ddr + off), bytes);
+    fx_card_boot_sync_instructions();
+    return FX_OK;
+}
+
+/* Emit a 4-word trampoline at XIP VA: nop (route->before); ldr x16, .+8; br x16; .quad target */
+static void emit_xip_tramp(uintptr_t site, void *target) {
+    uint32_t *w = (uint32_t *)site;
+    w[0] = UINT32_C(0xd503201f); /* nop (matches route->before) */
+    w[1] = UINT32_C(0x58000070); /* ldr x16, [pc, #12] -> w[4..5] */
+    w[2] = UINT32_C(0xd61f0200); /* br x16 */
+    w[3] = UINT32_C(0xd503201f); /* nop */
+    uint64_t tgt = (uint64_t)(uintptr_t)target;
+    w[4] = (uint32_t)(tgt & UINT32_C(0xffffffff));
+    w[5] = (uint32_t)(tgt >> 32u);
+}
+
+const FxPortRoute fx_card_port_routes[4] = {
+    { (uint64_t)(uintptr_t)gate_pop_unmap,   FX_BOOT_CTX_UNMAP,   UINT32_C(0xd503201f), 0u, 0u },
+    { (uint64_t)(uintptr_t)gate_pop_map,     FX_BOOT_CTX_MAP,     UINT32_C(0xd503201f), 0u, 0u },
+    { (uint64_t)(uintptr_t)gate_pop_protect, FX_BOOT_CTX_PROTECT, UINT32_C(0xd503201f), 0u, 0u },
+    { (uint64_t)(uintptr_t)gate_pop_normal,  0x40180100u,         UINT32_C(0xd503201f), 0u, 0u },
+};
+
+void kernel_main(void) {
+    /* Place real AArch64 stubs on XIP pages 0x4016f000, 0x40172000, 0x40173000, 0x40180000 BEFORE MMU on. */
+    emit_xip_tramp(FX_BOOT_INVALIDATE_ALL, (void *)(uintptr_t)inv_all);
+    emit_xip_tramp(FX_BOOT_CTX_UNMAP,      (void *)(uintptr_t)emu_ctx_unmap);
+    emit_xip_tramp(FX_BOOT_CTX_MAP,        (void *)(uintptr_t)emu_ctx_map);
+    emit_xip_tramp(FX_BOOT_CTX_PROTECT,    (void *)(uintptr_t)emu_ctx_protect);
+    emit_xip_tramp(FX_BOOT_CTX_ATTRIBUTES, (void *)(uintptr_t)emu_ctx_attr);
+    emit_xip_tramp(FX_BOOT_ALLOCATE,       (void *)(uintptr_t)ddr_alloc);
+    emit_xip_tramp(FX_BOOT_FREE,           (void *)(uintptr_t)ddr_free);
+    emit_xip_tramp(0x40180100u,            (void *)(uintptr_t)inv_all);
+
+    /* Build TWO distinct 39-bit L1->L2->L3 page-table roots (primary + private root) in DDR! */
+    uint64_t dev_attr  = (UINT64_C(1) << 2u) | (UINT64_C(1) << 10u) | (UINT64_C(3) << 53u);
+    uint64_t ddr_rw    = (UINT64_C(0) << 2u) | (UINT64_C(3) << 8u) | (UINT64_C(1) << 10u) | (UINT64_C(1) << 54u);
+    uint64_t xip_rx    = (UINT64_C(2) << 2u) | (UINT64_C(0) << 8u) | (UINT64_C(1) << 10u) | (UINT64_C(1) << 7u) | (UINT64_C(1) << 54u);
+    uint64_t ddr_rx    = (UINT64_C(0) << 2u) | (UINT64_C(3) << 8u) | (UINT64_C(1) << 10u) | (UINT64_C(1) << 7u) | (UINT64_C(1) << 54u);
+
+    g_l1_a[0] = dev_attr | 1u;
+    g_l1_b[0] = dev_attr | 1u;
+    g_l1_a[1] = ((uint64_t)(uintptr_t)g_l2_a) | 3u;
+    g_l1_b[1] = ((uint64_t)(uintptr_t)g_l2_b) | 3u;
+    for (uint32_t i = 0u; i < 512u; ++i) {
+        uint64_t pa = UINT64_C(0x40000000) + ((uint64_t)i << 21u);
+        g_l2_a[i] = ddr_rw | pa | 1u;
+        g_l2_b[i] = ddr_rw | pa | 1u;
+    }
+    /* L2[0] = [0x40000000, 0x40200000) split to 4 KiB L3 pages (exact post-Frozen-Loader state!). */
+    g_l2_a[0] = ((uint64_t)(uintptr_t)g_l3_rom_a) | 3u;
+    g_l2_b[0] = ((uint64_t)(uintptr_t)g_l3_rom_b) | 3u;
+    /* L2[0x180] = [0x70000000, 0x70200000) alias window, initially unmapped L3 entries! */
+    g_l2_a[0x180] = ((uint64_t)(uintptr_t)g_l3_alias_a) | 3u;
+    g_l2_b[0x180] = ((uint64_t)(uintptr_t)g_l3_alias_b) | 3u;
+    for (uint32_t p = 0u; p < 512u; ++p) {
+        uint64_t pa = UINT64_C(0x40000000) + ((uint64_t)p << 12u);
+        g_l3_rom_a[p] = xip_rx | pa | 3u;
+        g_l3_rom_b[p] = xip_rx | pa | 3u;
+        g_l3_alias_a[p] = 0u;
+        g_l3_alias_b[p] = 0u;
+    }
+    /* Map 0x401ff000 (control) and 0x401a0000 (arena) to DDR RO/RX, just as Frozen Loader does. */
+    g_l3_rom_a[(0x401ff000u - 0x40000000u) >> 12u] = ddr_rx | (uint64_t)(uintptr_t)g_ctrl_ddr | 3u;
+    g_l3_rom_b[(0x401ff000u - 0x40000000u) >> 12u] = ddr_rx | (uint64_t)(uintptr_t)g_ctrl_ddr | 3u;
+    g_l3_rom_a[(0x401a0000u - 0x40000000u) >> 12u] = ddr_rx | (uint64_t)(uintptr_t)g_arena_ddr | 3u;
+    g_l3_rom_b[(0x401a0000u - 0x40000000u) >> 12u] = ddr_rx | (uint64_t)(uintptr_t)g_arena_ddr | 3u;
+
+    /* Populate FxNativeMmuContext at FX_BOOT_MMU_CONTEXT with private_roots=1 (2 distinct roots!). */
+    FxNativeMmuContext *mmu = (FxNativeMmuContext *)(uintptr_t)FX_BOOT_MMU_CONTEXT;
+    memset(mmu, 0, sizeof(*mmu));
+    mmu->root = (uintptr_t)g_l1_a;
+    mmu->physical_root = (uint64_t)(uintptr_t)g_l1_a;
+    mmu->private_roots = 1u;
+    mmu->roots[0] = (uintptr_t)g_l1_b;
+    mmu->roots[1] = (uintptr_t)g_l1_b;
+    mmu->roots[2] = (uintptr_t)g_l1_a;
+
+    /* MAIR: idx0=0xff (WBWA DDR), idx1=0x04 (Device), idx2=0x44 (NC XIP). Enable EL1 MMU! */
+    uint64_t mair = UINT64_C(0x00000000004404ff);
+    uint64_t tcr  = UINT64_C(25) | (UINT64_C(1) << 8u) | (UINT64_C(1) << 10u) |
+                    (UINT64_C(3) << 12u) | (UINT64_C(1) << 23u) | (UINT64_C(2) << 32u);
+    __asm__ volatile(
+        "msr mair_el1, %0\n msr tcr_el1, %1\n msr ttbr0_el1, %2\n isb\n"
+        "tlbi vmalle1is\n dsb sy\n isb\n"
+        "mrs x9, sctlr_el1\n orr x9, x9, #(1 << 0)\n orr x9, x9, #(1 << 2)\n orr x9, x9, #(1 << 12)\n"
+        "msr sctlr_el1, x9\n isb\n"
+        :: "r"(mair), "r"(tcr), "r"((uint64_t)(uintptr_t)g_l1_a) : "x9", "memory");
+
+    /* Confirm pre-install state: 0x40172000 and 0x40173000 are genuinely cold XIP (< FX_BOOT_DDR_MIN)! */
+    uint64_t pre72 = fx_translation_probe(0x40172000u, FX_TRANSLATE_EL1_READ);
+    uint64_t pre73 = fx_translation_probe(0x40173000u, FX_TRANSLATE_EL1_READ);
+    if ((pre72 & 1u) || (pre72 & FX_MMU_PA_MASK) != 0x40172000u) fail("pre72", pre72);
+    if ((pre73 & 1u) || (pre73 & FX_MMU_PA_MASK) != 0x40173000u) fail("pre73", pre73);
+
+    /* Confirm raw fx_card_boot_ensure_ddr_copy STILL refuses 0x40172000 (proves frozen loader unchanged!). */
+    if (fx_card_boot_ensure_ddr_copy(0x40172000u, FX_BOOT_PAGE, 1u) != FX_CAPABILITY)
+        fail("expected_frozen_refusal", 1u);
+
+    /* Run UNMODIFIED production fx_card_port_install()! */
+    FxCardPayloadBoot boot = {0};
+    boot.abi = FX_CARD_PAYLOAD_ABI;
+    boot.bytes = sizeof(boot);
+    boot.capacity = sizeof(g_arena_ddr);
+    boot.copy = copy_veneers;
+    boot.arena_address = 0x401a0000u;
+    boot.control_address = FX_BOOT_CONTROL_ADDRESS;
+    boot.alias_address = FX_BOOT_ALIAS_ADDRESS;
+    FxResult rc = fx_card_port_install(&boot);
+    if (rc != FX_OK) fail("port_install_rc", (uint64_t)rc);
+
+    /* Verify ALL 3 XIP route pages (0x40172000, 0x40173000, 0x40180000) migrated to DDR RO+RX in BOTH roots! */
+    const uintptr_t pages[3] = { 0x40172000u, 0x40173000u, 0x40180000u };
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        uint64_t r = fx_translation_probe(pages[i], FX_TRANSLATE_EL1_READ);
+        uint64_t w = fx_translation_probe(pages[i], FX_TRANSLATE_EL1_WRITE);
+        uint64_t pa = r & FX_MMU_PA_MASK;
+        if ((r & 1u) || pa < FX_BOOT_DDR_MIN || pa >= FX_BOOT_DDR_MAX) fail("post_ddr_pa", pa);
+        if (!(w & 1u)) fail("post_ro_expected", pages[i]);
+        uint64_t pte_a = g_l3_rom_a[(pages[i] - 0x40000000u) >> 12u];
+        uint64_t pte_b = g_l3_rom_b[(pages[i] - 0x40000000u) >> 12u];
+        if ((pte_a & FX_MMU_PA_MASK) != pa || (pte_b & FX_MMU_PA_MASK) != pa) fail("root_b_sync", i);
+        /* Verify WBWA DDR AttrIndx (0) & ISH (3) replaced NC XIP AttrIndx (2)! */
+        if (((pte_a >> 2u) & 7u) != 0u || ((pte_a >> 8u) & 3u) != 3u) fail("ddr_attrs", pte_a);
+    }
+
+    /* Execute live patched stock route sites through 24-byte veneers -> PIE gates! */
+    typedef uint64_t (*GateCall)(void);
+    if (((GateCall)(uintptr_t)FX_BOOT_CTX_UNMAP)() != 0x101u)   fail("call_unmap_gate", 1u);
+    if (((GateCall)(uintptr_t)FX_BOOT_CTX_MAP)() != 0x102u)     fail("call_map_gate", 2u);
+    if (((GateCall)(uintptr_t)FX_BOOT_CTX_PROTECT)() != 0x103u) fail("call_prot_gate", 3u);
+    if (((GateCall)(uintptr_t)0x40180100u)() != 0x104u)         fail("call_norm_gate", 4u);
+
+    uart_puts("QEMU_COLD_XIP_ROUTE_MIGRATION_PASS\n");
+    shutdown_qemu();
+}
+"""
+        ld_script = r"""
+ENTRY(_start)
+SECTIONS {
+  . = 0x42000000;
+  .text : { KEEP(*(.text.boot)) *(.text*) }
+  .rodata : { *(.rodata*) }
+  .data : { *(.data*) }
+  .bss (NOLOAD) : {
+    __bss_start = .;
+    *(.bss*) *(COMMON)
+    __bss_end = .;
+  }
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="fx-qemu-xip-", dir=TMP_ROOT) as td:
+            d = Path(td)
+            (d / "start.S").write_text(start_s, encoding="ascii", newline="\n")
+            (d / "card_boot_profile.h").write_text(profile_h, encoding="ascii", newline="\n")
+            (d / "card_port_routes.h").write_text(routes_h, encoding="ascii", newline="\n")
+            (d / "kernel.c").write_text(kernel_c, encoding="ascii", newline="\n")
+            (d / "link.ld").write_text(ld_script, encoding="ascii", newline="\n")
+            cflags = [
+                "--target=aarch64-none-elf", "-std=c11", "-O2", "-ffreestanding", "-fno-builtin",
+                "-mgeneral-regs-only", "-mstrict-align", "-fno-stack-protector",
+                "-Wall", "-Wextra", "-Werror", "-DFX_FREESTANDING=1",
+                "-I", str(d), "-I", str(ROOT / "include"), "-I", str(ROOT / "src"),
+            ]
+            objs: list[Path] = []
+            s_obj = d / "start.o"
+            subprocess.run([clang, "--target=aarch64-none-elf", "-c", str(d / "start.S"), "-o", str(s_obj)], check=True, timeout=30)
+            objs.append(s_obj)
+            for idx, src in enumerate((
+                d / "kernel.c",
+                ROOT / "src/card_port_install.c",
+                ROOT / "src/card_boot_native.c",
+                ROOT / "src/native_mmu_engine.c",
+                ROOT / "src/mmu_geometry.c",
+                ROOT / "src/memory.c",
+            )):
+                obj = d / f"o{idx}.o"
+                comp = subprocess.run([clang, *cflags, "-c", str(src), "-o", str(obj)], capture_output=True, text=True, timeout=60)
+                self.assertEqual(comp.returncode, 0, f"compile {src.name} failed:\n{comp.stdout}\n{comp.stderr}")
+                objs.append(obj)
+            elf = d / "xip_el1.elf"
+            lnk = subprocess.run(
+                [lld, "-m", "aarch64elf", "-T", str(d / "link.ld"), "--no-undefined", *(str(o) for o in objs), "-o", str(elf)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(lnk.returncode, 0, f"link failed:\n{lnk.stdout}\n{lnk.stderr}")
+            qres = run_cmd(
+                [
+                    "timeout", "10",
+                    "qemu-system-aarch64", "-M", "virt", "-cpu", "cortex-a53", "-smp", "1", "-m", "256M",
+                    "-nic", "none", "-nographic", "-serial", "mon:stdio", "-monitor", "none",
+                    "-kernel", to_runner_path(elf),
+                ],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(qres.returncode, 0, f"qemu failed:\n{qres.stdout}\n{qres.stderr}")
+            self.assertIn("QEMU_COLD_XIP_ROUTE_MIGRATION_PASS", qres.stdout)
+
+    def test_native_linux_notify_fail_preserves_launch_possible(self) -> None:
+        """#129: enqueue()==0 + notify()!=0 must keep launch_possible=1 so shared DDR cannot be reclaimed."""
+        harness = r"""
+#include "fenestra_native_linux.h"
+#include "fenestra_native_display.h"
+#include "fenestra_ptp.h"
+#include "fenestra_port_services.h"
+#include "fenestra_memory.h"
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static FxLinuxBridge g_lin;
+static FxPtp g_ptp;
+static uint8_t g_pool[2 * 1024 * 1024] __attribute__((aligned(4096)));
+static uint32_t g_pool_off = 0u;
+static uint8_t g_ready = 1u;
+static uint64_t g_pool_addr_val = 0u;
+static uint32_t g_pool_sz_val = (uint32_t)sizeof(g_pool);
+static _Atomic uintptr_t g_cb_slot = 0u;
+static uintptr_t g_queue_slot = 0u;
+static uint64_t g_queue_hdr[4];
+static int g_notify_rc = 0, g_enq_rc = 0, g_rel_calls = 0;
+
+static FxLinuxBridge *p_state(void) { return &g_lin; }
+static FxPtp *p_ptp(void) { return &g_ptp; }
+static uint8_t *p_alloc(uint32_t bytes) {
+    uint32_t n = (bytes + 63u) & ~63u;
+    if (g_pool_off + n > sizeof(g_pool)) return NULL;
+    uint8_t *p = g_pool + g_pool_off;
+    g_pool_off += n;
+    return p;
+}
+static void p_free(void *p) { (void)p; ++g_rel_calls; }
+static int32_t p_off(const void *p) { return (int32_t)((const uint8_t *)p - g_pool); }
+static int32_t p_trylock(void *l) { (void)l; return 0; }
+static int32_t p_unlock(void *l) { (void)l; return 0; }
+static int32_t p_enq(uintptr_t q, const void *m, uint32_t w) { (void)q; (void)m; (void)w; return g_enq_rc; }
+static int32_t p_notify(uintptr_t q) { (void)q; return g_notify_rc; }
+static uint32_t p_recv(uint32_t op, const uint8_t *d) { (void)op; (void)d; return 0u; }
+
+static FxNativeDisplayProfile g_disp;
+static FxNativeLinuxProfile g_lprof;
+static FxPortServicesV3 g_svc;
+const FxPortServicesV3 *fx_core_services(void) { return &g_svc; }
+
+void fx_rtos_revoke(void) {}
+
+int main(void) {
+    memset(&g_lin, 0, sizeof(g_lin));
+    memset(&g_ptp, 0, sizeof(g_ptp));
+    g_pool_addr_val = (uint64_t)(uintptr_t)g_pool;
+    g_cb_slot = (uintptr_t)p_recv;
+    uint8_t *qblock = p_alloc(256u);
+    assert(qblock != NULL);
+    g_queue_hdr[1] = (uint64_t)(uintptr_t)qblock;
+    g_queue_slot = (uintptr_t)g_queue_hdr;
+    g_lprof = (FxNativeLinuxProfile){
+        .state = p_state, .ptp = p_ptp, .ready = &g_ready,
+        .pool_address = &g_pool_addr_val, .pool_size = &g_pool_sz_val,
+        .callback = &g_cb_slot, .queue = &g_queue_slot,
+        .pool = (uint64_t)(uintptr_t)g_pool, .pool_bytes = (uint32_t)sizeof(g_pool),
+        .queue_block_end = (uint64_t)(uintptr_t)(g_pool + sizeof(g_pool)),
+        .receive = p_recv, .allocate = p_alloc, .release = p_free, .offset = p_off,
+        .try_lock = p_trylock, .unlock = p_unlock, .enqueue = p_enq, .notify = p_notify,
+    };
+    g_disp.ram_begin = UINT64_C(0x1000);
+    g_disp.ram_end = (uint64_t)(UINTPTR_MAX - 0x1000u);
+    g_svc.abi = FX_PORT_SERVICES_ABI;
+    g_svc.bytes = sizeof(g_svc);
+    g_svc.display_ui.display = &g_disp;
+    g_svc.comm.linux_ipc = &g_lprof;
+    atomic_store(&g_ptp.enabled, 1u);
+    atomic_store(&g_ptp.backend_session, 1u);
+    atomic_store(&g_ptp.generation, 1u);
+
+    uint8_t in[64], out[128];
+    uint32_t n = 0u;
+    /* op=1: open shared session */
+    fx_ptp_put32(in, 1u); fx_ptp_put64(in + 4u, UINT64_C(0x1122334455667788));
+    assert(fx_linux_request(in, 12u, out, &n) == FX_PTP_OK);
+    assert(atomic_load(&g_lin.launch_possible) == 0u);
+    assert(fx_linux_quiesced() == 1);
+
+    /* Case A: enqueue() fails -> not queued -> launch_possible reverts to 0, input released once! */
+    g_enq_rc = -1; g_notify_rc = 0; g_rel_calls = 0;
+    fx_ptp_put32(in, 2u); memcpy(in + 4u, "echo hi", 7u);
+    assert(fx_linux_request(in, 11u, out, &n) == FX_PTP_BUSY);
+    assert(g_rel_calls == 1);
+    assert(atomic_load(&g_lin.launch_possible) == 0u);
+    assert(atomic_load(&g_lin.command_running) == 0u);
+    assert(fx_linux_quiesced() == 1);
+
+    /* Case B (#129): enqueue()==0 succeeds, notify()!=0 fails -> command IS queued ->
+     * input NOT double-freed (g_rel_calls == 0), command_running cleared, AND launch_possible STAYS 1! */
+    g_enq_rc = 0; g_notify_rc = -5; g_rel_calls = 0;
+    fx_ptp_put32(in, 2u); memcpy(in + 4u, "echo hi", 7u);
+    assert(fx_linux_request(in, 11u, out, &n) == FX_PTP_BUSY);
+    assert(g_rel_calls == 0);
+    assert(atomic_load(&g_lin.command_running) == 0u);
+    assert(atomic_load(&g_lin.launch_possible) == 1u);
+    assert(fx_linux_quiesced() == 0);
+
+    puts("LINUX_NOTIFY_FAIL_PASS");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="fx-v3-lin-", dir=TMP_ROOT) as td:
+            d = Path(td)
+            c_path = d / "lin.c"
+            c_path.write_text(harness, encoding="utf-8", newline="\n")
+            out = _compile_and_run_c(
+                self, d, "lin_notify", c_path,
+                ["src/native_linux.c", "src/ptp.c", "src/transfers.c", "src/accounting.c", "src/memory.c"],
+                [ROOT / "include", ROOT / "src"],
+                ["-DFX_UNIVERSAL_CORE=1"],
+            )
+            self.assertIn("LINUX_NOTIFY_FAIL_PASS", out)
 
 
 if __name__ == "__main__":

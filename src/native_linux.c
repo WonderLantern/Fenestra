@@ -255,9 +255,21 @@ static int send_command(const uint8_t *command,uint32_t bytes) {
     int32_t result=fx_native_linux_profile.enqueue(queue,message,0u);
     int32_t nrc=(result==0)?fx_native_linux_profile.notify(queue):0;
     (void)fx_native_linux_profile.unlock(lock);
-    if(result!=0){fx_native_linux_profile.release(input);if(s)fx_transfers_cancel(&s->transfers,&owned);}
-    /* Once queued, LaMainApp owns input and frees it through original op4. */
-    return result==0 && nrc==0;
+    if(result!=0){fx_native_linux_profile.release(input);if(s)fx_transfers_cancel(&s->transfers,&owned);return 0;}
+    /* Once queued, LaMainApp owns input and frees it through original op4;
+     * if notify fails (-1), the command remains queued so launch_possible must stay latched. */
+    return nrc==0?1:-1;
+}
+static uint32_t dispatch_command(FxLinuxBridge *s,const uint8_t *in,uint32_t bytes,uint32_t may_launch) {
+    uint32_t previous=atomic_load_explicit(&s->launch_possible,memory_order_seq_cst);
+    if(may_launch)atomic_store_explicit(&s->launch_possible,1u,memory_order_seq_cst);
+    int sent=send_command(in,bytes);
+    if(sent<=0) {
+        if(sent==0)atomic_store_explicit(&s->launch_possible,previous,memory_order_seq_cst);
+        atomic_store_explicit(&s->command_running,0u,memory_order_seq_cst);
+        return FX_PTP_BUSY;
+    }
+    return FX_PTP_OK;
 }
 static void reclaim_stage_if_quiesced(FxLinuxBridge *s);
 void fx_linux_tick(uint64_t session,uint32_t generation,int enabled) {
@@ -457,12 +469,8 @@ uint32_t fx_linux_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t
         }
         if(!take(s)){atomic_store_explicit(&s->command_running,0u,memory_order_seq_cst);return FX_PTP_BUSY;}
         s->log_end=0;atomic_store(&s->dropped,0u);give(s);
-        uint32_t previous=atomic_load_explicit(&s->launch_possible,memory_order_seq_cst);
-        if(may_launch)atomic_store_explicit(&s->launch_possible,1u,memory_order_seq_cst);
-        if(!send_command(in,bytes)){
-            atomic_store_explicit(&s->launch_possible,previous,memory_order_seq_cst);
-            atomic_store_explicit(&s->command_running,0u,memory_order_seq_cst);return FX_PTP_BUSY;
-        }
+        uint32_t drc=dispatch_command(s,in,bytes,may_launch);
+        if(drc!=FX_PTP_OK)return drc;
         *n=0;return FX_PTP_OK;
     }
     if(op==3u) {

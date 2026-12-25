@@ -19,6 +19,86 @@ enum { FX_VENEER_WORDS = 6u, FX_VENEER_BYTES = 24u };
 #define FX_ACTIVE_ALIAS() fx_card_boot_active_alias()
 #define FX_ROUTE_ALIASES_BASE(alias) ((alias) + UINT32_C(0x10000))
 #define ROUTE_COUNT (sizeof(fx_card_port_routes)/sizeof(fx_card_port_routes[0]))
+#include "fenestra_native_mmu.h"
+#include "fenestra_memory.h"
+#define FX_XIP_SWAP_ATTRS UINT64_C(0x31c)        /* AttrIndx[4:2] | SH[9:8] taken from the DDR leaf */
+#define FX_XIP_PTE_RO (UINT64_C(1) << 7)          /* AP[2] */
+#define FX_XIP_PTE_CONTIG (UINT64_C(1) << 52)
+#if defined(__aarch64__)
+static uint64_t xip_bbm_enter(void) { uint64_t d; __asm__ volatile("mrs %0,daif; msr daifset,#3" : "=r"(d) :: "memory"); return d; }
+static void xip_bbm_tlbi(void) { __asm__ volatile("dsb ishst; tlbi vmalle1is; dsb ish; isb" ::: "memory"); }
+static void xip_bbm_leave(uint64_t d) { __asm__ volatile("msr daif,%0" :: "r"(d) : "memory"); }
+#else
+static uint64_t xip_bbm_enter(void) { return 0u; }
+static void xip_bbm_tlbi(void) {}
+static void xip_bbm_leave(uint64_t d) { (void)d; }
+#endif
+
+static int xip_page_hosts_mmu_primitive(uintptr_t page) {
+    static const uintptr_t prims[] = {FX_BOOT_UNMAP, FX_BOOT_MAP, FX_BOOT_INVALIDATE_ALL,
+                                      FX_BOOT_CTX_MAP, FX_BOOT_CTX_UNMAP, FX_BOOT_CTX_PROTECT};
+    for (size_t g = 0u; g < sizeof(prims) / sizeof(prims[0]); ++g)
+        if ((prims[g] & ~(uintptr_t)(FX_BOOT_PAGE - 1u)) == page) return 1;
+    return 0;
+}
+
+/* #123: fx_card_boot_ensure_ddr_copy() refuses (FX_CAPABILITY) a cold-XIP page that hosts a
+ * native MMU primitive, because its unmap->map window would execute the very page being
+ * remapped. This Port already runs from PIE DDR, so copy the page into DDR and swap the L3
+ * output address in every active root with an IRQ/FIQ-masked break-before-make that never
+ * executes XIP code. PA->VA of each table comes from fx_native_mmu_walk_locked() (Nikon
+ * context root/pool). Fails closed with no PTE touched unless every root maps the page via a
+ * non-contiguous L3 entry to one physical page and the DDR copy is a writable leaf.
+ * New PTE = old PTE with output address and AttrIndx/SH replaced by the DDR leaf's (AP RO,
+ * AF, nG, PXN/UXN preserved), so the copy never aliases the heap with mismatched attributes. */
+static FxResult xip_swap_mmu_page(uintptr_t page) {
+    const FxNativeMmuContext *mmu = (const FxNativeMmuContext *)(uintptr_t)FX_BOOT_MMU_CONTEXT;
+    uint64_t roots[FX_NOR_CPU_MAX_ROOTS], olds[FX_NOR_CPU_MAX_ROOTS], news[FX_NOR_CPU_MAX_ROOTS];
+    uint64_t *ptes[FX_NOR_CPU_MAX_ROOTS];
+    uint32_t count = 0u, unique = 0u;
+    uint64_t xip_pa = 0u;
+    FxNativeMmuGeometry geo = {0};
+    if (fx_native_mmu_geometry(&geo) != FX_OK || fx_native_mmu_collect_roots_locked(mmu, roots, &count) != FX_OK)
+        return FX_CAPABILITY;
+    for (uint32_t i = 0u; i < count; ++i) {
+        uint64_t *pte = NULL, pa = 0u;
+        uint32_t level = 0u, k = 0u;
+        if (fx_native_mmu_walk_locked(mmu, NULL, &geo, roots[i], page, NULL, NULL, &pte, &pa, &level) != FX_OK ||
+            level != 3u || (*pte & FX_XIP_PTE_CONTIG) || (i && pa != xip_pa))
+            return FX_CAPABILITY;
+        xip_pa = pa;
+        while (k < unique && ptes[k] != pte) ++k;
+        if (k == unique) { ptes[unique] = pte; olds[unique] = *pte; ++unique; }
+    }
+    void *raw = fx_card_boot_allocate(0, 2u * FX_BOOT_PAGE - 1u);
+    if (!raw) return FX_BUDGET;
+    const uintptr_t ddr = ((uintptr_t)raw + (FX_BOOT_PAGE - 1u)) & ~(uintptr_t)(FX_BOOT_PAGE - 1u);
+    uint64_t *leaf = NULL, ddr_pa = 0u;
+    uint32_t leaf_level = 0u;
+    if (fx_native_mmu_walk_locked(mmu, NULL, &geo, roots[0], ddr, NULL, NULL, &leaf, &ddr_pa, &leaf_level) != FX_OK ||
+        (*leaf & FX_XIP_PTE_RO) || ddr_pa == xip_pa) {
+        fx_card_boot_release(0, raw);
+        return FX_CAPABILITY;
+    }
+    memcpy((void *)ddr, (const void *)page, FX_BOOT_PAGE);
+    fx_card_boot_clean(ddr, FX_BOOT_PAGE);
+    for (uint32_t k = 0u; k < unique; ++k)
+        news[k] = (olds[k] & ~(FX_MMU_PA_MASK | FX_XIP_SWAP_ATTRS)) | (ddr_pa & FX_MMU_PA_MASK) |
+                  (*leaf & FX_XIP_SWAP_ATTRS);
+    const uint64_t daif = xip_bbm_enter();
+    for (uint32_t k = 0u; k < unique; ++k) fx_native_mmu_write_pte_locked(ptes[k], 0u);
+    xip_bbm_tlbi();
+    for (uint32_t k = 0u; k < unique; ++k) fx_native_mmu_write_pte_locked(ptes[k], news[k]);
+    xip_bbm_tlbi();
+    fx_card_boot_sync_instructions();
+    xip_bbm_leave(daif);
+    return FX_OK; /* the DDR copy now backs live code and is never released */
+}
+
+static FxResult migrate_route_page(uintptr_t page) {
+    FxResult r = fx_card_boot_ensure_ddr_copy(page, FX_BOOT_PAGE, 1u);
+    return (r == FX_CAPABILITY && xip_page_hosts_mmu_primitive(page)) ? xip_swap_mmu_page(page) : r;
+}
 #else
 #include "card_port_install_test_defs.h"
 #ifndef FX_ACTIVE_ALIAS
@@ -130,7 +210,7 @@ FxResult fx_card_port_install(const FxCardPayloadBoot *boot) {
      * simultaneously unmapped during early boot (C-03). */
     if (result == FX_OK && unique_pages) {
         for (size_t i = 0u; i < unique_pages && result == FX_OK; ++i)
-            result = fx_card_boot_ensure_ddr_copy(page_va[i], FX_BOOT_PAGE, 1u);
+            result = migrate_route_page(page_va[i]);
     }
 #endif
 
