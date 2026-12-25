@@ -207,7 +207,7 @@ static inline int fx_about_reader_enabled(const FxAboutState *ab, uint32_t optio
     if (!ab->ready) return ab->retry && ab->pending == 1u && option == 1u;
     if (ab->pending) return 0;
     if (option == 0u) return ab->history_len > 0u;
-    return ab->next < ab->doc_bytes && ab->history_len < FX_ABOUT_HISTORY_MAX;
+    return ab->next < ab->doc_bytes;
 }
 
 static inline int fx_about_reader_step(FxAboutState *ab, uint32_t option) {
@@ -287,8 +287,14 @@ static inline FxResult fx_about_reader_refresh(FxAboutState *ab, const FxNativeU
     ab->measuring = 0u;
     (void)((uint32_t (*)(void *))(uintptr_t)profile->title.release_text)(object);
     if (r == FX_OK) {
-        if (ab->pending == 2u && ab->history_len < FX_ABOUT_HISTORY_MAX) {
-            ab->history[ab->history_len++] = ab->offset;
+        if (ab->pending == 2u) {
+            if (ab->history_len < FX_ABOUT_HISTORY_MAX) {
+                ab->history[ab->history_len++] = ab->offset;
+            } else {
+                memmove(ab->history, ab->history + 1u,
+                        (FX_ABOUT_HISTORY_MAX - 1u) * sizeof(ab->history[0]));
+                ab->history[FX_ABOUT_HISTORY_MAX - 1u] = ab->offset;
+            }
         } else if (ab->pending == 3u && ab->history_len > 0u) {
             --ab->history_len;
         }

@@ -253,11 +253,11 @@ static int send_command(const uint8_t *command,uint32_t bytes) {
     /* No reply requested: sequence is not entered in the native wait queue. */
     message[6]=3u;fx_ptp_put32(message+8,(uint32_t)offset);clean(input,alloc_len);
     int32_t result=fx_native_linux_profile.enqueue(queue,message,0u);
-    if(result==0)(void)fx_native_linux_profile.notify(queue);
+    int32_t nrc=(result==0)?fx_native_linux_profile.notify(queue):0;
     (void)fx_native_linux_profile.unlock(lock);
     if(result!=0){fx_native_linux_profile.release(input);if(s)fx_transfers_cancel(&s->transfers,&owned);}
     /* Once queued, LaMainApp owns input and frees it through original op4. */
-    return result==0;
+    return result==0 && nrc==0;
 }
 static void reclaim_stage_if_quiesced(FxLinuxBridge *s);
 void fx_linux_tick(uint64_t session,uint32_t generation,int enabled) {

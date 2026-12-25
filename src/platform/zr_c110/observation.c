@@ -112,7 +112,7 @@ static int start(FxC110Observation *s) {
     uint32_t zero=0;if(!atomic_compare_exchange_strong(&s->created,&zero,1u))return 0;
     Task task={0,0,(uintptr_t)s,(uintptr_t)worker,28,0,sizeof(s->stack),(uintptr_t)s->stack,1,UINT32_MAX};
     int32_t id=FN(FX_ZR_U64(FX_ZR_TASK_CREATE),int32_t (*)(const Task *))(&task);
-    if(id<=0)return 0;
+    if(id<=0){atomic_store_explicit(&s->created,0u,memory_order_release);return 0;}
     atomic_store_explicit(&s->task,id,memory_order_release);
     if(FN(FX_ZR_U64(FX_ZR_TASK_RESUME),int32_t (*)(int32_t))(id)<0){atomic_store(&s->task,-1);return 0;}
     return 1;

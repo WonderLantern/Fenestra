@@ -272,42 +272,42 @@ static int start_worker_module(FxPortState *s, uint32_t i, FxDiscoveredModule *e
         if (w) fx_port_release(w);
         if (session) fx_port_release(session);
         if (services) fx_port_release(services);
-        atomic_store_explicit(&s->modules, i + 1u, memory_order_release);
-        return 0;
+        atomic_store_explicit(&s->modules, i + 1u, memory_order_release); return 0;
     }
     memset(w, 0, bytes);
     uintptr_t sbase = ((uintptr_t)session + 4095u) & ~(uintptr_t)4095u;
     memset(session, 0, (size_t)(sbase - (uintptr_t)session) + (size_t)layout.image);
     memset(services, 0, sizeof(*services));
     uint32_t caps = (entry->required | entry->optional) & FX_SDK_CAPS;
-    s->owners[i] = &services->platform;
-    s->services[i] = services;
     FxIndexMemory mem = {0, fx_port_map_allocate, fx_port_map_release};
     mod_r = fx_runtime_accounts_init(&services->accounting, i + 1u, 1u, mem);
     if (mod_r == FX_OK) services->accounting.state.shared = &fx_port_core_accounts(s)->state;
-    if (mod_r == FX_OK) (void)fx_account_acquire(&services->accounting.allocation,
-        (uint64_t)bytes + session_bytes + sizeof(*services), 3u, 1u);
     if (mod_r == FX_OK) mod_r = fx_port_services_init(services, i + 1u, 1u, caps);
-    if (mod_r == FX_OK) services->platform.accounting = &services->accounting.state;
-    if (mod_r == FX_OK) services->platform.capacity = fx_port_core_capacity(s);
-    if (mod_r == FX_OK) fx_account_owner_bind(&services->platform);
-    if (mod_r == FX_OK) mod_r = fx_ui_dispatch_register(fx_port_core_ui_dispatch(s), &services->platform);
-    if (mod_r != FX_OK) {
-        atomic_store_explicit(&s->modules, i + 1u, memory_order_release);
-        fx_native_module_fault(&services->platform, mod_r);
-        return 0;
+    if (mod_r == FX_OK) {
+        services->platform.accounting = &services->accounting.state;
+        services->platform.capacity = fx_port_core_capacity(s);
+        fx_account_owner_bind(&services->platform);
+        mod_r = fx_ui_dispatch_register(fx_port_core_ui_dispatch(s), &services->platform);
     }
+    if (mod_r != FX_OK) {
+        fx_platform_destroy_ui(&services->platform); (void)fx_account_destroy(&services->accounting.state);
+        fx_port_release(services); fx_port_release(session); fx_port_release(w);
+        atomic_store_explicit(&s->modules, i + 1u, memory_order_release); return 0;
+    }
+    s->owners[i] = &services->platform; s->services[i] = services;
+    (void)fx_account_acquire(&services->accounting.allocation, (uint64_t)bytes + session_bytes + sizeof(*services), 3u, 1u);
     FxLoadTiming *lt = fx_port_core_load_timing(s);
     uint64_t t_st = fx_load_ticks_now();
     mod_r = fx_port_worker_start_wait(w, bytes, session, session_bytes, entry, i + 1u, 1u, caps,
         (FxServiceBackend){services, fx_port_service_call, fx_port_service_stop},
         fx_port_core_loader_wait(s), &s->workers[i]);
     lt->start_ticks += fx_load_ticks_now() - t_st;
-    atomic_store_explicit(&s->modules, i + 1u, memory_order_release);
-    if (mod_r != FX_OK) {
-        fx_native_module_fault(&services->platform, mod_r);
-        return 0;
+    if (mod_r != FX_OK && !s->workers[i]) {
+        (void)fx_account_release(&services->accounting.allocation, (uint64_t)bytes + session_bytes, 2u, 1u);
+        fx_port_release(session); fx_port_release(w);
     }
+    atomic_store_explicit(&s->modules, i + 1u, memory_order_release);
+    if (mod_r != FX_OK) { fx_native_module_fault(&services->platform, mod_r); return 0; }
     LoadWait wait = {s, s->workers[i], &services->platform, 0u};
     uint64_t t_wt = fx_load_ticks_now();
     mod_r = fx_load_sequence_wait((FxLoadSequence){&wait, load_poll, load_yield, load_cancelled});

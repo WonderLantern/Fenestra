@@ -240,7 +240,10 @@ FxSensorTrace *fx_c110_menu_sensor_trace_create(void) {
             memory_order_acquire, memory_order_relaxed))
         return 0;
     trace = fx_port_allocate((uint32_t)sizeof(*trace));
-    if (!trace) return 0;
+    if (!trace) {
+        atomic_store_explicit(&fs->sensor_trace_created, 0u, memory_order_release);
+        return 0;
+    }
     fx_sensor_trace_init(trace);
     atomic_store_explicit(&fs->sensor_trace, trace, memory_order_release);
     return trace;
@@ -268,7 +271,10 @@ FxEventTrace *fx_c110_menu_event_trace_create(void) {
             memory_order_acquire, memory_order_relaxed))
         return 0;
     trace = fx_port_allocate((uint32_t)sizeof(*trace));
-    if (!trace) return 0;
+    if (!trace) {
+        atomic_store_explicit(&fs->event_trace_created, 0u, memory_order_release);
+        return 0;
+    }
     fx_event_trace_init(trace);
     atomic_store_explicit(&fs->event_trace, trace, memory_order_release);
     return trace;

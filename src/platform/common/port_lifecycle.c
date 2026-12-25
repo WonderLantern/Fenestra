@@ -148,13 +148,17 @@ void fx_port_ensure_loader_started(FxPortState *s) {
             memory_order_acq_rel, memory_order_acquire))
         return;
     void *stack = fx_port_allocate(65536u + 16u);
-    atomic_store_explicit(&s->task_stack, stack, memory_order_release);
-    FxSharedAccounts *acc = fx_port_core_accounts(s);
-    if (stack && atomic_load_explicit(&acc->ready, memory_order_acquire))
-        fx_retained_account(fx_shared_loader_account(acc), &s->stack_accounted, 65536u + 16u);
     FxResult started = stack
         ? fx_port_task_start(&s->task, loader, s, (void *)(((uintptr_t)stack + 15u) & ~(uintptr_t)15u), 65536u)
         : FX_BUDGET;
+    if (stack && (started == FX_OK || s->task.id >= 1)) {
+        atomic_store_explicit(&s->task_stack, stack, memory_order_release);
+        FxSharedAccounts *acc = fx_port_core_accounts(s);
+        if (atomic_load_explicit(&acc->ready, memory_order_acquire))
+            fx_retained_account(fx_shared_loader_account(acc), &s->stack_accounted, 65536u + 16u);
+    } else if (stack) {
+        fx_port_release(stack);
+    }
     if (started != FX_OK) {
         FxStartupService *startup = fx_port_core_startup(s);
         atomic_store_explicit(&s->task_start_error, (uint32_t)started, memory_order_release);
