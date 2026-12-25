@@ -128,10 +128,6 @@
       "max_fn_lines": 128,
       "max_fn_cc": 123
     },
-    "linux/fenestra_file_overlay.c": {
-      "max_fn_lines": 163,
-      "max_fn_cc": 84
-    },
     "src/audio.c": {
       "max_fn_lines": 166,
       "max_fn_cc": 82
@@ -255,20 +251,6 @@
     "z9_c532__zr_c110": 0.0
   },
   "grandfathered_target_dict_files": [
-    "emulation/c110_menu_image.py",
-    "emulation/native_font_sites.py",
-    "emulation/native_ui_dispatch_sites.py",
-    "host/build_c110_menu.py",
-    "host/build_z9_core.py",
-    "host/displaced.py",
-    "host/inspect_c110_display_abi.py",
-    "host/inspect_c110_file_abi.py",
-    "host/inspect_card_format.py",
-    "host/inspect_nor_access.py",
-    "host/inspect_nor_cpu.py",
-    "host/inspect_nor_resource.py",
-    "host/inspect_nvm_guard.py",
-    "host/platform_profiles.py",
     "host/verify_architecture_boundaries.py"
   ],
   "grandfathered_core_source_list_files": [
