@@ -26,6 +26,9 @@ _Static_assert(sizeof(off_t) >= 8, "64-bit off_t required for FNR2 overlays");
 
 #define TMPFS_MAGIC 0x01021994L
 #define RAMFS_MAGIC 0x858458f6L
+#ifndef UMOUNT_NOFOLLOW
+#define UMOUNT_NOFOLLOW 0
+#endif
 
 typedef struct {
     int unmount;
@@ -165,7 +168,7 @@ static int detach_prior_overlays(const char *path,int *target_fd,struct stat *or
     for(int layer=0;*target_mounted>0;++layer) {
         if(layer>=64){errno=ELOOP;return -1;}
         *step="detach prior overlay";
-        if(umount2(path,MNT_DETACH))return -1;
+        if(umount2(path,MNT_DETACH|UMOUNT_NOFOLLOW))return -1;
         *detached=1;
         *step="reopen underlying original";
         int under=open_noatime_fallback(path,O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
@@ -219,7 +222,7 @@ static int run_unmount(const char *path) {
     struct stat st;
     if(lstat(path,&st))return fail("stat target");
     if(!S_ISREG(st.st_mode)){errno=EINVAL;return fail("target must be a regular file");}
-    if(umount2(path,MNT_DETACH))return fail("unmount target");
+    if(umount2(path,MNT_DETACH|UMOUNT_NOFOLLOW))return fail("unmount target");
     fputs("Unmounted RAM replacement in the current mount namespace.\n",stdout);
     return 0;
 }

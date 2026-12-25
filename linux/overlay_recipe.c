@@ -190,12 +190,15 @@ int fx_overlay_load_recipe_checked(int source, const struct stat *source_stat, c
                                    const uint8_t identity[32], uint64_t limit,
                                    uint8_t **recipe_out, uint64_t *recipe_bytes_out,
                                    FxOverlayRangeRegion64 *region_out) {
-    if (source_stat->st_size < (off_t)FX_RANGE_HEADER_BYTES ||
-        (uint64_t)source_stat->st_size > SIZE_MAX ||
-        (uint64_t)source_stat->st_size > limit) {
+    if (source_stat->st_size < (off_t)FX_RANGE_HEADER_BYTES) {
+        errno = EBADMSG;
+        return -1;
+    }
+    if ((uint64_t)source_stat->st_size > SIZE_MAX || (uint64_t)source_stat->st_size > limit) {
         errno = EFBIG;
         return -1;
     }
+    if (lseek(source, 0, SEEK_SET) < 0) return -1;
     uint64_t recipe_bytes = (uint64_t)source_stat->st_size;
     uint8_t *recipe = malloc((size_t)recipe_bytes);
     if (!recipe) return -1;
@@ -222,7 +225,11 @@ int fx_overlay_compose_ranges_loaded(const uint8_t *recipe, uint64_t recipe_byte
                                      const FxOverlayRangeRegion64 *region,
                                      int target, int stage, const struct stat *target_stat,
                                      const uint8_t identity[32], uint64_t limit) {
-    if (target_stat->st_size <= 0 || (uint64_t)target_stat->st_size > limit) {
+    if (target_stat->st_size <= 0) {
+        errno = EBADMSG;
+        return -1;
+    }
+    if ((uint64_t)target_stat->st_size > limit) {
         errno = EFBIG;
         return -1;
     }
@@ -231,6 +238,7 @@ int fx_overlay_compose_ranges_loaded(const uint8_t *recipe, uint64_t recipe_byte
         errno = EBADMSG;
         return -1;
     }
+    if (lseek(target, 0, SEEK_SET) < 0 || lseek(stage, 0, SEEK_SET) < 0) return -1;
     if (fx_overlay_copy_verified_fd(target, stage, NULL, limit)) return -1;
     struct stat after, copied;
     if (fstat(target, &after) || fstat(stage, &copied)) return -1;
