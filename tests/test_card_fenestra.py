@@ -12,9 +12,7 @@ class CorePortTests(unittest.TestCase):
     def test_port_header_identity_and_bounds(self):
         compiler = shutil.which('clang') or shutil.which('gcc')
         self.assertIsNotNone(compiler,'Clang or GCC is required for the Port ABI fixture')
-        build = ROOT/'build'
-        build.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='core-port-',dir=build) as temporary:
+        with tempfile.TemporaryDirectory(prefix='core-port-') as temporary:
             binary = Path(temporary)/'fixture.exe'
             command = [compiler,'-std=c11','-Wall','-Wextra','-Werror','-Wconversion','-Wshadow',
                        '-I','include','src/core_port.c','src/sha256.c','src/memory.c','tests/test_core_port.c','-o',str(binary)]

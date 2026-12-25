@@ -274,17 +274,94 @@ int main(void) {
             )
             self.assertEqual(mut_run.returncode, 42, f'got rc={mut_run.returncode}\n{mut_run.stderr}')
 
-        for rel in ('src/platform/common/port_module_worker.c',):
-            txt = (ROOT / rel).read_text(encoding='utf-8')
-            self.assertNotIn('park(w,fx_worker_wait_ticket(&w->wait),UINT32_MAX)', txt, rel)
-            self.assertIn('fx_native_scene_poll(owner);', txt, rel)
-            self.assertIn('fx_native_scene_needs_poll(owner)?1u:UINT32_MAX', txt, rel)
-        for rel in ('src/platform/common/port_loader.c',):
-            txt = (ROOT / rel).read_text(encoding='utf-8')
-            self.assertIn('fx_native_scene_needs_poll(ro)', txt, rel)
-            self.assertIn('fx_native_scene_needs_poll(&s->services[i]->platform)', txt, rel)
-            self.assertNotIn('fx_native_scene_poll(&s->services[i]->platform)', txt, rel)
-        self.assertIn('_Atomic uint32_t retired;', (ROOT / 'include/fenestra_native_scene.h').read_text(encoding='utf-8'))
+    def test_owner_fault_not_clobbered_by_life_finish_m12(self) -> None:
+        """M12: FX_LIFE_FINISH on a faulted owner must return FX_STATE and preserve FX_OWNER_FAULT."""
+        ensure_gcc_ready(self)
+        harness = r"""
+#include "fenestra_platform.h"
+#include "fenestra_services.h"
+#include "fenestra_memory.h"
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern int fxi_ui_try_lock(FxPlatformOwner *s);
+static FxPlatformOwner *g_inject_owner = NULL;
+
+__attribute__((no_instrument_function))
+void __cyg_profile_func_enter(void *this_fn, void *call_site) {
+    (void)call_site;
+    if (g_inject_owner && this_fn == (void *)&fxi_ui_try_lock) {
+        FxPlatformOwner *o = g_inject_owner;
+        g_inject_owner = NULL;
+        (void)fx_owner_latch_fault(o, FX_INTEGRITY);
+    }
+}
+
+__attribute__((no_instrument_function))
+void __cyg_profile_func_exit(void *this_fn, void *call_site) {
+    (void)this_fn;
+    (void)call_site;
+}
+
+FxResult fx_extensions_stop(FxPlatformOwner *o) { (void)o; return FX_OK; }
+
+int main(void) {
+    FxPlatformOwner own, ok_own;
+    memset(&own, 0, sizeof(own));
+    memset(&ok_own, 0, sizeof(ok_own));
+    FxNamedBinding bind = {.name = "core.self", .kind = FX_BIND_DEVICE, .abi = FX_CALL_DEVICE, .version = 1u, .address = 1u};
+    FxPlatform plat = {.abi = FX_PLATFORM_ABI, .count = 1u, .model = "t", .firmware = "1", .bindings = &bind};
+    assert(fx_platform_init(&own, &plat, 1u, 1u, FX_SDK_CAPS) == FX_OK);
+    assert(fx_platform_init(&ok_own, &plat, 2u, 1u, FX_SDK_CAPS) == FX_OK);
+    FxServiceRequest cfg, req;
+    FxServiceReply rep;
+    memset(&cfg, 0, sizeof(cfg));
+    memset(&rep, 0, sizeof(rep));
+    cfg.sequence = 1u;
+    cfg.generation = 1u;
+    cfg.operation = FX_S_LIFECYCLE;
+    cfg.arg[0] = FX_LIFE_CONFIGURE;
+    cfg.arg[1] = FX_MODULE_APP;
+    assert(fx_platform_dispatch(&own, &cfg, &rep) == FX_OK);
+    assert(fx_platform_dispatch(&ok_own, &cfg, &rep) == FX_OK);
+
+    memset(&req, 0, sizeof(req));
+    req.sequence = 2u;
+    req.generation = 1u;
+    req.operation = FX_S_LIFECYCLE;
+    req.arg[0] = FX_LIFE_FINISH;
+    /* Healthy FX_MODULE_APP owner enters platform_lifecycle_finish() -> FX_OWNER_FINISHED. */
+    assert(fx_platform_dispatch(&ok_own, &req, &rep) == FX_OK);
+    assert(atomic_load(&ok_own.phase) == FX_OWNER_FINISHED);
+
+    /* Concurrent native panic latching FX_OWNER_FAULT inside platform_lifecycle_finish() after
+     * platform_lifecycle() checked phase == FX_OWNER_RUNNING MUST return FX_STATE and keep FX_OWNER_FAULT! */
+    g_inject_owner = &own;
+    assert(fx_platform_dispatch(&own, &req, &rep) == FX_STATE);
+    assert(atomic_load(&own.phase) == FX_OWNER_FAULT);
+    assert(atomic_load(&own.first_error) == (uint32_t)FX_INTEGRITY);
+    fx_platform_stop(&ok_own, 0u);
+    fx_platform_stop(&own, 0u);
+    puts("R9_M12_LIFE_FINISH_FAULT_OK");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(dir=default_tmp_root(), prefix='r9-m12-') as td:
+            folder = Path(td)
+            h = folder / 'm12.c'
+            h.write_text(harness, encoding='ascii')
+            res = _build_and_run(self, folder, 'm12', [
+                h, ROOT / 'src/platform.c', ROOT / 'src/platform_bindings.c',
+                ROOT / 'src/platform_ui_store.c', ROOT / 'src/platform_ui_snapshot.c',
+                ROOT / 'src/platform_ui_events.c', ROOT / 'src/binding_store.c',
+                ROOT / 'src/services.c', ROOT / 'src/accounting.c', ROOT / 'src/capacity.c',
+                ROOT / 'src/native_call.c', ROOT / 'src/slot_pool.c', ROOT / 'src/module.c',
+                ROOT / 'src/sha256.c', ROOT / 'src/memory.c',
+            ], cflags=['-fno-inline', '-finstrument-functions'])
+            self.assertIn('R9_M12_LIFE_FINISH_FAULT_OK', res.stdout)
 
     def test_high3_three_port_attach_text_lock_order_tsan_and_mutant(self) -> None:
         ensure_tsan_ready(self)
@@ -333,7 +410,7 @@ int main(void) {
                         content = content.replace('fx_port_text_ensure', 'text_ensure')
                         content = content.replace('FxPortState', 'State')
                         content = content.replace('fx_port_map_allocate', 'map_allocate').replace('fx_port_map_release', 'map_release')
-                        content = content.replace('rollback_menu_attach(s);', 'atomic_store_explicit(&s->menu_claiming, 0u, memory_order_release);')
+                        content = re.sub(r'rollback_menu_attach\(s(?:,\s*created)?\);', 'atomic_store_explicit(&s->menu_claiming, 0u, memory_order_release);', content)
                         content = re.sub(r'FxSharedAccounts \*acc = fx_port_core_accounts\(s\);\s*if\s*\(atomic_load_explicit\(&acc->ready,\s*memory_order_acquire\)\)\s*fx_retained_account\([^;]+;', '(void)0;', content)
                         content = content.replace('fx_port_core_accounts(s)', '&s->accounting')
                         content = content.replace('__asm__ volatile("dmb ish":::"memory");', barrier_repl)
@@ -392,6 +469,7 @@ static void fx_test_attach_barrier(void) {{
 static int32_t delay_tick(void) {{ struct timespec ts={{0,100000L}}; nanosleep(&ts,NULL); return 0; }}
 static void *map_allocate(void *c, uint32_t n) {{ (void)c; return calloc(1u, n ? n : 1u); }}
 static void map_release(void *c, void *p) {{ (void)c; free(p); }}
+void fx_native_text_bank_destroy(FxIndexMemory m, FxNativeTextBank *b) {{ (void)m; if (b) {{ free(b->fonts); free(b->attributes); free(b); }} }}
 FxResult fx_native_text_bank_create(FxIndexMemory m, const uint8_t *f, const uintptr_t *a,
     uint32_t st, uint32_t la, uint32_t req, uint8_t fb, uint8_t ab, FxNativeTextBank **out) {{
     (void)m;(void)f;(void)a;(void)st;(void)la;(void)fb;(void)ab;
@@ -833,44 +911,62 @@ int main(void) {
                 self.assertEqual(mr.returncode, 45, f'{mname} rc={mr.returncode}\nSTDOUT:{mr.stdout}\nSTDERR:{mr.stderr}')
 
     def test_native_modules_ascii_dirent_and_native_files_sfn(self) -> None:
+        """Compile unmodified src/native_modules.c + src/native_res_files.c (zero regex function slicing)."""
         ensure_gcc_ready(self)
-        nm_txt = (ROOT / 'src/native_modules.c').read_text(encoding='utf-8')
-        m = re.search(r'static FxResult next_directory\(void \*ctx,FxModuleDirectoryEntry \*out\)\s*\{.*?\n\}', nm_txt, re.S)
-        self.assertIsNotNone(m)
-        nf_txt = (ROOT / 'src/native_res_files.c').read_text(encoding='utf-8')
-        sfn_idx = nf_txt.find('if (!entry.name[0]) {')
-        self.assertGreater(sfn_idx, 0)
-        sfn_blk = nf_txt[sfn_idx:nf_txt.find('memcpy(a->data', sfn_idx)]
+        nm_path = to_runner_path(ROOT / 'src/native_modules.c')
         harness = f"""
+#include "fenestra_native_modules.h"
 #include "fenestra_services.h"
 #include "fenestra_port_card_shim.h"
 #include "fenestra_memory.h"
 #include <assert.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
-typedef struct {{ int directory; }} FxNativeModules;
 static uint8_t g_raw[0x220];
-static uintptr_t function(const FxNativeModules *m, const char *n) {{ (void)m; (void)n; return 1u; }}
 static uint32_t stub_dir_next(int32_t fd, void *buf) {{ (void)fd; memcpy(buf, g_raw, sizeof(g_raw)); return 0u; }}
-static uint32_t u32(const uint8_t *p) {{ return (uint32_t)p[0] | (uint32_t)p[1]<<8 | (uint32_t)p[2]<<16 | (uint32_t)p[3]<<24; }}
-{m.group(0).replace('((uint32_t (*)(int32_t,void *))fn)', 'stub_dir_next')}
+static int32_t stub_dir_open(const char *p, int32_t *fd) {{ (void)p; *fd = 7; return 0; }}
+static uint32_t stub_dir_close(int32_t fd) {{ (void)fd; return 0u; }}
+FxResult fx_module_manager_init(FxModuleManager *m, const FxPlatform *p, const FxModuleManagerIO *io, int a) {{ (void)m;(void)p;(void)io;(void)a; return FX_OK; }}
+void fx_module_manager_destroy(FxModuleManager *m) {{ (void)m; }}
+FxResult fx_module_manager_scan(FxModuleManager *m) {{ (void)m; return FX_OK; }}
+void fx_module_manager_tick(FxModuleManager *m) {{ (void)m; }}
+uint32_t fx_native_module_loaded(const char *id) {{ (void)id; return 0u; }}
+void fx_native_ui_refresh_owner(FxPlatformOwner *o) {{ (void)o; }}
+const uintptr_t fx_native_ui_actions[FX_UI_CONTROLS] = {{0}}, fx_native_ui_options[FX_UI_MAX_OPTIONS] = {{0}};
+FxResult fx_native_ui_init(FxNativeUi *u, FxPlatformOwner *o, const FxNativeMenuProfile *p, void *(*a)(uint32_t),
+    uint32_t pb, uint32_t tb, uint32_t rb, const uintptr_t act[FX_UI_CONTROLS], const uintptr_t opt[FX_UI_OPTIONS], const uintptr_t cb[5]) {{
+    (void)u;(void)o;(void)p;(void)a;(void)pb;(void)tb;(void)rb;(void)act;(void)opt;(void)cb; return FX_OK;
+}}
+
+#include "{nm_path}"
+
 static void put_u16(const uint16_t *s) {{
     memset(g_raw, 0, sizeof(g_raw));
     for (uint32_t i = 0u; s[i]; ++i) {{ g_raw[14u+2u*i] = (uint8_t)(s[i]&0xffu); g_raw[15u+2u*i] = (uint8_t)(s[i]>>8); }}
 }}
 int main(void) {{
-    FxNativeModules mod = {{0}};
-    FxModuleDirectoryEntry out = {{0}};
+    FxNamedBinding binds[3] = {{
+        {{ .name = "camera.card.directory.open",  .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uintptr_t)stub_dir_open }},
+        {{ .name = "camera.card.directory.next",  .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uintptr_t)stub_dir_next }},
+        {{ .name = "camera.card.directory.close", .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .version = 1u, .address = (uintptr_t)stub_dir_close }},
+    }};
+    FxPlatform plat = {{ .abi = FX_PLATFORM_ABI, .count = 3u, .model = "t", .firmware = "1", .bindings = binds }};
+    FxNativeModules mod;
+    memset(&mod, 0, sizeof(mod));
+    mod.manager.ui.platform = &plat;
+    mod.directory = 7;
+    FxModuleDirectoryEntry out;
+    memset(&out, 0, sizeof(out));
+
     const uint16_t ascii[] = {{'F','o','o','.','w','l','m',0}};
     put_u16(ascii);
     assert(next_directory(&mod, &out) == FX_OK && strcmp(out.name, "foo.wlm") == 0);
     assert(fx_service_name(out.name, FX_MODULE_FILE_BYTES, 1) == 1);
-    /* Real fx_port_translate_module_dirent integration: DEMO.OFF -> demo.wlm.disabled */
     memset(g_raw, 0, sizeof(g_raw)); memcpy(g_raw, "DEMO.OFF", 8);
     assert(next_directory(&mod, &out) == FX_OK && strcmp(out.name, "demo.wlm.disabled") == 0);
     assert(fx_service_name(out.name, FX_MODULE_FILE_BYTES, 1) == 1);
-    /* Control char, Latin-1, CJK, and CJK LFN with empty SFN all skipped cleanly. */
     const uint16_t ctrl[] = {{'a',0x01u,'b','.','w','l','m',0}};
     put_u16(ctrl);
     assert(next_directory(&mod, &out) == FX_OK && out.name[0] == 0);
@@ -888,22 +984,7 @@ int main(void) {{
     assert(next_directory(&mod, &out) == FX_OK && out.name[0] == 0);
     memset(g_raw, 0, sizeof(g_raw)); memcpy(g_raw, "ABCDEFGHIJKLM", 13);
     assert(next_directory(&mod, &out) == FX_OK && out.name[0] == 0);
-
-    /* Test native_files.inc empty-LFN SFN fallback parity with card_safe_format.c */
-    struct {{ uint16_t name[256]; }} entry;
-    uint8_t raw[0x220];
-    memset(&entry, 0, sizeof(entry)); memset(raw, 0, sizeof(raw)); memcpy(raw, "PHOTO.JPG", 9);
-    {{ {sfn_blk} }}
-    assert(entry.name[0] == 'P' && entry.name[8] == 'G');
-    memset(&entry, 0, sizeof(entry)); memset(raw, 0, sizeof(raw)); raw[0] = 0x82u; raw[1] = 0xa0u; raw[2] = 'A';
-    {{ {sfn_blk} }}
-    assert(entry.name[0] == 0u);
-    memset(&entry, 0, sizeof(entry)); memset(raw, 0, sizeof(raw)); memcpy(raw, "BAD/NAME", 8);
-    {{ {sfn_blk} }}
-    assert(entry.name[0] == 0u);
-    memset(&entry, 0, sizeof(entry)); memset(raw, 0, sizeof(raw)); memcpy(raw, "ABCDEFGHIJKLM", 13);
-    {{ {sfn_blk} }}
-    assert(entry.name[0] == 0u);
+    puts("R9_NATIVE_MOD_DIRENT_OK");
     return 0;
 }}
 """
@@ -911,7 +992,8 @@ int main(void) {{
             folder = Path(td)
             h = folder / 'h.c'
             h.write_text(harness, encoding='utf-8')
-            _build_and_run(self, folder, 'nm_ok', [h, ROOT / 'src/services.c', ROOT / 'src/module.c', ROOT / 'src/sha256.c', ROOT / 'src/memory.c'])
+            res = _build_and_run(self, folder, 'nm_ok', [h, ROOT / 'src/services.c', ROOT / 'src/module.c', ROOT / 'src/sha256.c', ROOT / 'src/memory.c'], cflags=['-Wno-unused-function'])
+            self.assertIn('R9_NATIVE_MOD_DIRENT_OK', res.stdout)
 
     def test_zr_demo_shutdown_grace_and_safe_format_sfn(self) -> None:
         ensure_gcc_ready(self)

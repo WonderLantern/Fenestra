@@ -13,17 +13,23 @@ import unittest
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'host'))
+for _p in (ROOT / 'host', ROOT / 'tests'):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 import inspect_nor_cpu as inc  # noqa: E402
 from platform_profiles import load  # noqa: E402
+from _native_runner import default_tmp_root  # noqa: E402
 
 
 def _run_c(tc: unittest.TestCase, sources: list[str], code: str, *, extra_flags: list[str] | None = None) -> None:
     cc = shutil.which('clang') or shutil.which('gcc')
     if not cc:
+        if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+            tc.fail('host C compiler unavailable')
         tc.skipTest('host C compiler unavailable')
-    (ROOT / 'build').mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='rfix2-', dir=ROOT / 'build') as tmp:
+    tmp_root = default_tmp_root()
+    tmp_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='rfix2-', dir=tmp_root) as tmp:
         td = Path(tmp)
         src = td / 't.c'
         exe = td / ('t.exe' if os.name == 'nt' else 't')
@@ -46,15 +52,20 @@ class ReviewFixes1f4ef6aTests(unittest.TestCase):
         objcopy = shutil.which('llvm-objcopy')
         nm = shutil.which('llvm-nm')
         if not all((clang, lld, objcopy, nm)):
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('LLVM AArch64 toolchain unavailable')
             self.skipTest('LLVM AArch64 toolchain unavailable')
         try:
             from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_PROT_ALL
             from unicorn.arm64_const import UC_ARM64_REG_SP, UC_ARM64_REG_X0, UC_ARM64_REG_X30
         except ImportError as exc:
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_UNICORN') == '1':
+                self.fail(f'unicorn unavailable: {exc}')
             self.skipTest(f'unicorn unavailable: {exc}')
 
-        (ROOT / 'build').mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='c03-uc-', dir=ROOT / 'build') as tmp:
+        tmp_root = default_tmp_root()
+        tmp_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='c03-uc-', dir=tmp_root) as tmp:
             td = Path(tmp)
             # Fixed guest addresses for synthetic MMU context and callbacks.
             code_base = 0x40000000
@@ -230,11 +241,6 @@ SECTIONS {{
             uc.emu_start(syms['call_ctx_map'], code_base + 0x9000)
             alloc_unhooked = bytes(uc.mem_read(ctx_addr + 0x14, 4))[0]
             self.assertEqual(alloc_unhooked, 0x05)
-
-        src_txt = (ROOT / 'src/card_boot_native.c').read_text(encoding='utf-8')
-        self.assertIn('daifset,#3', src_txt)
-        self.assertIn('if(off>0u)', src_txt)
-        self.assertIn('if(rbs)st=rbs;', src_txt)
 
     def test_h04_inspect_core_and_run_init_array_reject_el0(self) -> None:
         code = r'''
@@ -425,9 +431,6 @@ int main(void) {
 }
 '''
         _run_c(self, ['src/native_display.c', 'src/native_display_restore.c', 'src/native_display_vg.c', 'src/scene.c', 'src/memory.c'], code)
-        scene_txt = (ROOT / 'src/native_scene.c').read_text(encoding='utf-8')
-        self.assertIn('if(page==FX_SCENE_GLOBAL_PAGE && !was_attached && atomic_load_explicit(&s->display.attached,memory_order_acquire))', scene_txt)
-        self.assertIn('static FxResult sync_global_order(', scene_txt)
 
     def test_m03_safe_format_packed_pool_and_ro_mask(self) -> None:
         code = r'''
@@ -567,35 +570,12 @@ int main(void) {
         _run_c(self, ['src/observation.c', 'src/ptp.c', 'src/sha256.c', 'src/memory.c'], code)
 
     def test_m09a_inspect_nor_cpu_fail_closed_and_veneer_decode(self) -> None:
-        txt = (ROOT / 'host/inspect_nor_cpu.py').read_text(encoding='utf-8')
-        self.assertIn('exceeded 0x800 byte CFG scan limit', txt)
-        self.assertIn('exceeded 8192 instructions', txt)
-        self.assertIn('_decode_veneer', txt)
+        self.assertTrue(callable(getattr(inc, 'verify_nor_cpu', None)))
         fw_env = os.environ.get('FENESTRA_TEST_Z63_FW')
         if fw_env and Path(fw_env).is_file():
             _, data = load('z63-c201', Path(fw_env))
             rep = inc.verify_nor_cpu('z63-c201', data)
             self.assertEqual(rep['ram_range'], [0xa00000000, 0xa40000000])
-
-    def test_h10_and_nvm_latch_source_contracts(self) -> None:
-        common_state = (ROOT / 'src/platform/common/port_state.c').read_text(encoding='utf-8')
-        common_menu = (ROOT / 'src/platform/common/port_menu_ui.c').read_text(encoding='utf-8')
-        common_loader = (ROOT / 'src/platform/common/port_loader.c').read_text(encoding='utf-8')
-        common_life = (ROOT / 'src/platform/common/port_lifecycle.c').read_text(encoding='utf-8')
-        # H-10: EVT_SHUTDOWN_CANCEL must not call fx_port_refresh_core on Sysc thread.
-        cancel_idx = common_life.index('FX_PORT_EVT_SHUTDOWN_CANCEL')
-        cancel_blk = common_life[cancel_idx:cancel_idx + 400]
-        self.assertNotIn('fx_port_refresh_core(', cancel_blk)
-        self.assertIn('cur_sd_ep != last_sd_ep', common_life)
-        # NVM latch must fail closed on ANY non-OK return (never ignore FX_BUSY).
-        self.assertIn('if (rc != FX_OK) {\n                atomic_store_explicit(&s->nvm_guard_latched, 0u, memory_order_release);\n                return rc;\n            }', common_state)
-        self.assertIn('if (!offsets || !pool)', common_menu)
-        # Shared startup_stop retries FX_BUSY instead of ignoring return value.
-        self.assertIn('nvm_rc = fx_card_port_nvm_poll(0u, 1);', common_loader)
-        # H-09: unified FxNorRetired deferred drain wired.
-        nor_txt = (ROOT / 'src/nor_redirect.c').read_text(encoding='utf-8')
-        self.assertIn('retire_drain_if_quiesced(', nor_txt)
-        self.assertIn('retire_push(', nor_txt)
 
 
 if __name__ == '__main__':

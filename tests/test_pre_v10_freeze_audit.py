@@ -18,7 +18,11 @@ from unittest.mock import patch
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+for _p in (ROOT / 'host', ROOT / 'tests'):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from _native_runner import default_tmp_root, ensure_gcc_ready, run_cmd, to_runner_path  # noqa: E402
 
 import export_sdk  # noqa: E402
 import file_io  # noqa: E402
@@ -34,15 +38,15 @@ def _compiler() -> str:
         found = shutil.which(name)
         if found:
             return found
+    if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+        raise AssertionError('no host C compiler on PATH')
     raise unittest.SkipTest('no host C compiler on PATH')
 
 
 def _compile_and_run(test_case: unittest.TestCase, name: str, sources: list[str], harness: str,
                      *, extra_flags: list[str] | None = None) -> None:
     cc = _compiler()
-    build = ROOT / 'build'
-    build.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=f'pre-v10-{name}-', dir=build) as tmp:
+    with tempfile.TemporaryDirectory(prefix=f'pre-v10-{name}-') as tmp:
         folder = Path(tmp)
         c_path = folder / f'{name}.c'
         exe = folder / (f'{name}.exe' if os.name == 'nt' else name)
@@ -611,11 +615,15 @@ int main(void) {
         except ImportError:
             unicorn = None
         if not (clang and lld and unicorn):
-            return
+            if (
+                os.environ.get('FENESTRA_STRICT_TESTS') == '1'
+                or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1'
+                or os.environ.get('FENESTRA_REQUIRE_UNICORN') == '1'
+            ):
+                self.fail('clang, ld.lld, and unicorn required for MEM-01 AArch64 check')
+            self.skipTest('clang, ld.lld, or unicorn unavailable for MEM-01 AArch64 check')
 
-        build = ROOT / 'build'
-        build.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='r10-mem01-uc-', dir=build) as tmp:
+        with tempfile.TemporaryDirectory(prefix='r10-mem01-uc-') as tmp:
             folder = Path(tmp)
             obj = folder / 'memory.o'
             elf = folder / 'memory.elf'
@@ -796,8 +804,44 @@ int main(void) {
         """R10-T07/T08/T13 + DOC-02: HUD same-revision touch gestures across telemetry updates,
         stale TOUCH_UP/TOUCH_CANCEL pressed cleanup, viewport/occlusion focus unification,
         START-06 full-I/O Saving lock & FX_BUSY overlap rejection, and DOC-02 wording."""
-        mm_src = (ROOT / 'src/module_manager.c').read_text(encoding='utf-8')
-        self.assertNotIn('On Activate', mm_src)
+        mm_doc02 = r'''
+#include "fenestra_module_manager.h"
+#include "fenestra_platform.h"
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+static void *mm_alloc(void *c, uint32_t n) { (void)c; return calloc(1u, n ? n : 1u); }
+static void mm_free(void *c, void *p) { (void)c; free(p); }
+static FxResult mm_open(void *c) { (void)c; return FX_EMPTY; }
+static FxResult mm_next(void *c, FxModuleDirectoryEntry *e) { (void)c;(void)e; return FX_EMPTY; }
+static FxResult mm_close(void *c) { (void)c; return FX_OK; }
+static FxResult mm_read(void *c, const char *n, uint8_t *b, uint32_t cap, uint32_t *g) { (void)c;(void)n;(void)b;(void)cap;*g=0;return FX_IO; }
+static FxResult mm_ren(void *c, const char *a, const char *b) { (void)c;(void)a;(void)b; return FX_OK; }
+FxResult fx_extensions_stop(FxPlatformOwner *o) { (void)o; return FX_OK; }
+int main(void) {
+    static FxModuleManager m;
+    FxNamedBinding binds[1] = {{.name="core.self",.kind=FX_BIND_DEVICE,.abi=FX_CALL_DEVICE,.version=1u,.address=1u}};
+    FxPlatform plat = {.abi=FX_PLATFORM_ABI,.bindings=binds,.count=1u};
+    FxModuleManagerIO io = {.directory={0,mm_open,mm_next,mm_close,mm_read},.memory={0,mm_alloc,mm_free},.rename=mm_ren};
+    assert(fx_module_manager_init(&m, &plat, &io, 0) == FX_OK);
+    static FxUiControl snap[32];
+    uint32_t count = 0u, rev = 0u;
+    assert(fx_ui_snapshot(&m.ui, snap, 32u, &count, &rev) == FX_OK && count > 0u);
+    for (uint32_t i = 0u; i < count; ++i) {
+        assert(strstr(snap[i].label, "On Activate") == NULL);
+        assert(strstr(snap[i].text, "On Activate") == NULL);
+    }
+    fx_module_manager_destroy(&m);
+    return 0;
+}
+'''
+        _compile_and_run(
+            self, 'doc02-mm',
+            ['src/module_manager.c', 'src/platform.c', 'src/platform_bindings.c', 'src/platform_ui_store.c',
+             'src/platform_ui_snapshot.c', 'src/platform_ui_events.c', 'src/binding_store.c',
+             'src/native_call.c', 'src/services.c', 'src/module.c', 'src/sha256.c', 'src/memory.c'],
+            mm_doc02,
+        )
 
         harness = r'''
 #include "fenestra_hud.h"
@@ -1183,12 +1227,40 @@ int main(void) {{
                     file_io.atomic_new(dest, b'must-not-overwrite')
             self.assertEqual(dest.read_bytes(), b'fenestra-atomic-fat')
 
-        # LINUX-01 & DOC-03: verify explicit exit codes in linux overlay source & field names in docs.
-        ov_src = (ROOT / 'linux/fenestra_file_overlay.c').read_text(encoding='utf-8')
-        self.assertIn('result=2;', ov_src)
-        self.assertIn('result=3;', ov_src)
-        self.assertIn('previous overlay was detached before failure', ov_src)
-        self.assertIn('replacement is active, but staging cleanup failed', ov_src)
+        # LINUX-01 & DOC-03: verify explicit exit codes 2 & 3 by compiling & executing linux/fenestra_file_overlay.c, plus docs.
+        ensure_gcc_ready(self)
+        with tempfile.TemporaryDirectory(prefix='pre-v10-linux01-', dir=default_tmp_root()) as ltd:
+            ld = Path(ltd)
+            ov_probe = ld / 'linux01_ov.c'
+            ov_probe.write_text(
+                '#define main fx_ov_main_real\n'
+                '#include "fenestra_file_overlay.c"\n'
+                '#undef main\n'
+                '#include <assert.h>\n'
+                'int main(void) {\n'
+                '    OverlayState s2 = {.source=-1,.target=-1,.root=-1,.directory=-1,.payload=-1,.detached=1,.published=0};\n'
+                '    assert(finalize_overlay(&s2, "fail_after_detach", 1) == 2);\n'
+                '    OverlayState s3 = {.source=-1,.target=-1,.root=-1,.directory=-1,.payload=-1,.published=1,.directory_mounted=1};\n'
+                '    strcpy(s3.directory_path, "/nonexistent_fx_ov_cleanup");\n'
+                '    assert(finalize_overlay(&s3, "cleanup_fail", 0) == 3);\n'
+                '    return 0;\n'
+                '}\n',
+                encoding='utf-8', newline='\n',
+            )
+            ov_exe = to_runner_path(ld / 'linux01_ov')
+            cb = run_cmd(
+                ['gcc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                 '-I', to_runner_path(ROOT / 'include'), '-I', to_runner_path(ROOT / 'linux'),
+                 to_runner_path(ov_probe), to_runner_path(ROOT / 'linux/overlay_recipe.c'),
+                 to_runner_path(ROOT / 'src/overlay_ranges.c'), to_runner_path(ROOT / 'src/sha256.c'),
+                 to_runner_path(ROOT / 'src/memory.c'), '-o', ov_exe],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(cb.returncode, 0, cb.stdout + cb.stderr)
+            rb = run_cmd([ov_exe], capture_output=True, text=True, timeout=30)
+            self.assertEqual(rb.returncode, 0, rb.stdout + rb.stderr)
+            self.assertIn('previous overlay was detached before failure', rb.stderr)
+            self.assertIn('replacement is active, but staging cleanup failed', rb.stderr)
         compat_doc = (ROOT / 'docs/compatibility.md').read_text(encoding='utf-8')
         self.assertIn('header_extra', compat_doc)
         self.assertIn('header_extra_bytes', compat_doc)

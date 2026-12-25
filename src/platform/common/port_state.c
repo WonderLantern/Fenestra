@@ -1,6 +1,15 @@
 #include "port_state.h"
 #include "fenestra_memory.h"
 #include "fenestra_nvm_guard.h"
+#if defined(__aarch64__)
+static inline void port_dmb_ish(void) { __asm__ volatile("dmb ish" ::: "memory"); }
+static inline uint64_t port_cntpct(void) { uint64_t t = 1u; __asm__ volatile("mrs %0,cntpct_el0" : "=r"(t)); return t; }
+static inline void port_cnt_now(uint64_t *t, uint64_t *f) { __asm__ volatile("isb; mrs %0, cntpct_el0; mrs %1, cntfrq_el0" : "=&r"(*t), "=r"(*f)); }
+#else
+static inline void port_dmb_ish(void) { __asm__ volatile("" ::: "memory"); }
+static inline uint64_t port_cntpct(void) { return 1u; }
+static inline void port_cnt_now(uint64_t *t, uint64_t *f) { *t = 0u; *f = 0u; }
+#endif
 #ifdef FX_CARD_PORT_INPUTS
 extern uintptr_t fx_card_port_state_get(void);
 extern uintptr_t fx_card_port_state_publish(uintptr_t);
@@ -63,7 +72,7 @@ FxPortState *fx_port_state(void) {
     uintptr_t a = p->descriptor;
     if ((a & 7u) || a < FX_PORT_DDR_MIN || a > FX_PORT_DDR_MAX - sizeof(FxPortState))
         return 0;
-    __asm__ volatile("dmb ish" ::: "memory");
+    port_dmb_ish();
     FxPortState *s = (FxPortState *)a;
     return s->magic == magic && atomic_load_explicit(&s->installed, memory_order_acquire) ? s : 0;
 }
@@ -144,8 +153,7 @@ FxObservation *fx_port_menu_observation(int create) {
         fx_port_release(fresh);
         return expected;
     }
-    uint64_t t = 1u;
-    __asm__ volatile("mrs %0,cntpct_el0" : "=r"(t));
+    uint64_t t = port_cntpct();
     atomic_store_explicit(&s->observation_boot, t ? t : 1u, memory_order_release);
     return fresh;
 }
@@ -182,7 +190,7 @@ int fx_port_nvm_guard_latch(void) {
                 atomic_store_explicit(&s->nvm_guard_latched, 0u, memory_order_release);
                 return rc;
             }
-            __asm__ volatile("dmb ish" ::: "memory");
+            port_dmb_ish();
             atomic_store_explicit(&s->nvm_guard_latched, 1u, memory_order_release);
             return FX_OK;
         }
@@ -387,7 +395,7 @@ static int32_t port_svc_delay_ms(uint32_t ms) {
 
 static uint64_t port_svc_now_ms(void) {
     uint64_t ticks = 0u, freq = 0u;
-    __asm__ volatile("isb; mrs %0, cntpct_el0; mrs %1, cntfrq_el0" : "=&r"(ticks), "=r"(freq));
+    port_cnt_now(&ticks, &freq);
     if (!freq || freq > UINT64_MAX / 1000u) return 0u;
     return (ticks / freq) * 1000u + ((ticks % freq) * 1000u) / freq;
 }

@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import shutil
 import struct
+import subprocess
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,16 +75,76 @@ class Z63PortContractTests(unittest.TestCase):
             '0x402e37e0', '0x402e38bc', '0x402e4d60', '0x880000000',
         )
         for p in files:
+            # test-quality: allow-static-contract (no banned Z9 C5.32 copy-paste tokens in z63_c201 port sources)
             text = p.read_text(encoding='utf-8')
             for token in banned:
                 self.assertNotIn(token, text, f'{token} found in {p.name}')
-        hal = (z6_dir / 'hal_profile.c').read_text(encoding='utf-8')
-        state_h = (ROOT / 'src' / 'platform' / 'common' / 'port_state.h').read_text(encoding='utf-8')
-        self.assertIn('FxNativeEvent navigation[18];', state_h)
-        self.assertIn('.nav_compact_prefix = 14u', hal)
-        self.assertIn('.nav_compact_terminal_index = 55u', hal)
-        self.assertIn('0x4040a4b0u', hal)
-        self.assertIn('0x404087acu', hal)
+
+        cc = shutil.which('clang') or shutil.which('gcc')
+        if not cc:
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('host C compiler required')
+            self.skipTest('host C compiler unavailable')
+        prof = PROFILES['z63-c201']
+        with tempfile.TemporaryDirectory(prefix='z63-hal-c-') as td:
+            d = Path(td)
+            hdr_lines = [
+                '#ifndef FX_PLATFORM_PORT_PROFILE_H',
+                '#define FX_PLATFORM_PORT_PROFILE_H',
+                f'#define FX_TARGET_MODEL "{prof["model"]}"',
+                f'#define FX_TARGET_VERSION "{prof["version"]}"',
+                '#define FX_TARGET_RECORD_IDENTITY 0x00020201u',
+                '#define FX_PORT_DDR_MIN UINT64_C(0xa00000000)',
+                '#define FX_PORT_DDR_MAX UINT64_C(0xa40000000)',
+                f'#define FX_PORT_CARD_RENAME UINT64_C({prof["functions"]["camera.card.rename"]:#x})',
+            ]
+            for k, v in sorted(prof['port'].items()):
+                hdr_lines.append(f'#define FX_PORT_{k} ' + (f'UINT64_C({v:#x})' if v >= 0x40000000 else f'{v}u'))
+            hdr_lines.append('#endif\n')
+            (d / 'platform_port_profile.h').write_text('\n'.join(hdr_lines), encoding='ascii')
+            (d / 'z63_debug_identity.h').write_text(
+                'static const uint8_t fx_z63_debug_application[32] = {1};\n'
+                'static const uint8_t fx_z63_debug_module[32] = {2};\n'
+                'static const uint8_t fx_z63_debug_build[32] = {3};\n',
+                encoding='ascii',
+            )
+            probe = d / 'z63_hal_probe.c'
+            probe.write_text(
+                '#include <assert.h>\n#include <stdio.h>\n#include "port_state.h"\n'
+                '#undef FX_PORT_DEFINE_TARGET_EXPORTS\n#define FX_PORT_DEFINE_TARGET_EXPORTS(p)\n'
+                'void *fx_z63_current_page(void) { return 0; }\n'
+                'uint64_t fx_z63_system_original(void *m, uint32_t s) { (void)m; (void)s; return 0; }\n'
+                'uint64_t fx_z63_navigate_original(uint32_t p) { (void)p; return 0; }\n'
+                'const FxNativePtpDescriptor *fx_z63_ptp_original_lookup(uint32_t o) { (void)o; return 0; }\n'
+                'void fx_z63_ptp_original_session(uint32_t s) { (void)s; }\n'
+                'uint32_t fx_z63_ptp_original_operations(uint8_t *o, uint32_t c, const uint8_t *p) { (void)o;(void)c;(void)p; return 0; }\n'
+                'FxPtp *fx_port_menu_ptp(void) { return 0; }\n'
+                'int fx_port_menu_ptp_active(void) { return 0; }\n'
+                'void fx_port_ptp_disconnect(void) {}\n'
+                'FxLinuxBridge *fx_port_menu_linux(void) { return 0; }\n'
+                '#include "hal_profile.c"\n'
+                'int main(void) {\n'
+                '    _Static_assert(sizeof(((FxPortState *)0)->navigation) == 18u * sizeof(FxNativeEvent), "18-slot nav");\n'
+                '    const FxPortHal *h = fx_port_hal();\n'
+                '    assert(h->menu.nav_compact_prefix == 14u);\n'
+                '    assert(h->menu.nav_compact_terminal_index == 55u);\n'
+                '    assert(h->ui.menu_draw.dirty == 0x4040a4b0u);\n'
+                '    assert(h->ui.menu_draw.rectangle == 0x404087acu);\n'
+                '    puts("Z63_HAL_OK");\n'
+                '    return 0;\n'
+                '}\n',
+                encoding='utf-8',
+            )
+            exe = d / ('z63_hal.exe' if os.name == 'nt' else 'z63_hal')
+            subprocess.run(
+                [cc, '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror',
+                 '-I', str(d), '-I', str(z6_dir), '-I', str(ROOT / 'src/platform/common'),
+                 '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
+                 str(probe), str(ROOT / 'src/memory.c'), '-o', str(exe)],
+                check=True, timeout=60,
+            )
+            ran = subprocess.run([str(exe)], capture_output=True, text=True, check=True, timeout=15)
+            self.assertIn('Z63_HAL_OK', ran.stdout)
 
     def test_inspectors_pass_and_reject_corrupted_z63_firmware(self) -> None:
         fw_path = _z63_fw_path()

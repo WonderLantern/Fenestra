@@ -15,11 +15,13 @@ class NativeExtensions(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.compiler=shutil.which('gcc') or shutil.which('clang') or shutil.which('cc')
-        if not cls.compiler:raise unittest.SkipTest('a C11 compiler is required')
-        (ROOT/'build').mkdir(exist_ok=True)
+        if not cls.compiler:
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                raise AssertionError('a C11 compiler is required')
+            raise unittest.SkipTest('a C11 compiler is required')
 
     def compile_run(self,name,sources,threads=False):
-        with tempfile.TemporaryDirectory(prefix='native-sdk-',dir=ROOT/'build') as temp:
+        with tempfile.TemporaryDirectory(prefix='native-sdk-') as temp:
             output=Path(temp)/('test.exe' if os.name=='nt' else 'test')
             command=[self.compiler,'-std=c11','-O2','-Wall','-Wextra','-Werror','-Wconversion','-Wshadow','-I',str(ROOT/'include')]
             if threads:command+=['-DFX_TEST_PTHREAD=1','-pthread']

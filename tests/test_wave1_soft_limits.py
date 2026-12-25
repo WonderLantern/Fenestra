@@ -1,3 +1,4 @@
+import os
 import shutil
 import struct
 import subprocess
@@ -20,15 +21,15 @@ import ptp_observe
 def _host_cc(test_case):
     cc = shutil.which('clang') or shutil.which('gcc')
     if not cc:
+        if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+            test_case.fail('Clang or GCC is required for host C proofs')
         test_case.skipTest('Clang or GCC is required for host C proofs')
     return cc
 
 
 def _compile_and_run_c(test_case, sources, code, extra_flags=(), include_dirs=(), timeout=120, args=()):
     cc = _host_cc(test_case)
-    build = ROOT / 'build'
-    build.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='w1-c-', dir=build) as tmp:
+    with tempfile.TemporaryDirectory(prefix='w1-c-') as tmp:
         folder = Path(tmp)
         harness = folder / 'harness.c'
         harness.write_text('#define _CRT_SECURE_NO_WARNINGS\n' + code, encoding='ascii')
@@ -89,16 +90,18 @@ class Wave1SoftLimitsTests(unittest.TestCase):
         clang = shutil.which('clang')
         lld = shutil.which('ld.lld')
         if not (clang and lld):
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('clang and ld.lld are required for AArch64 PIE execution proof')
             self.skipTest('clang and ld.lld are required for AArch64 PIE execution proof')
         try:
             import unicorn
             from unicorn import arm64_const as uc_arm64
         except ImportError as exc:
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_UNICORN') == '1':
+                self.fail(f'unicorn is required for AArch64 PIE execution proof: {exc}')
             self.skipTest(f'unicorn is required for AArch64 PIE execution proof: {exc}')
 
-        build = ROOT / 'build'
-        build.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='w1-pie-uc-', dir=build) as tmp:
+        with tempfile.TemporaryDirectory(prefix='w1-pie-uc-') as tmp:
             folder = Path(tmp)
             core_c = folder / 'core.c'
             core_c.write_text(
@@ -815,9 +818,7 @@ int main(void) {
         struct.pack_into('<I', fake_orig, site - platform_profiles.BASE, 0xA9BF7BFD)
         fake_orig[probe - platform_profiles.BASE:probe - platform_profiles.BASE + 4] = build_card_loader.branch(probe, lookup, True)
         fake_orig[probe + 16 - platform_profiles.BASE:probe + 20 - platform_profiles.BASE] = build_card_loader.branch(probe + 16, status_fn, True)
-        build_dir = ROOT / 'build'
-        build_dir.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='w1-slot0-', dir=build_dir) as tmp_s0:
+        with tempfile.TemporaryDirectory(prefix='w1-slot0-') as tmp_s0:
             with self.assertRaises(ValueError):
                 build_card_loader.native_inputs('zr-c110', bad_profile, bytes(fake_orig), Path(tmp_s0))
 
@@ -893,16 +894,19 @@ int main(void) {
 
         # 3. Multi-root MMU (private_roots != 0), misaligned-root fail-closed, partial-fail TLB inv, +0x10000 alias probe!
         native_code = r'''
-#include <assert.h>
 #include <stdatomic.h>
+#include <stddef.h>
 #include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
+#include "fenestra_memory.h"
 #include "fenestra_mmu_context.h"
 
+#define CHK(cond) do { if (!(cond)) { g_fail_line = __LINE__; return -1; } } while (0)
+static int g_fail_line = 0;
 static FxNativeMmuContext g_mmu;
 static uint8_t g_ctrl[4096] __attribute__((aligned(4096)));
 static uint8_t g_pie[8192] __attribute__((aligned(4096)));
+static uint8_t g_heap[16384] __attribute__((aligned(16)));
+static uint32_t g_heap_off = 0u;
 static uintptr_t g_seen_roots[16];
 static uint32_t g_seen_ops[16];
 static uint32_t g_seen_count = 0u;
@@ -918,10 +922,9 @@ static uint64_t mock_probe(uintptr_t va, uint64_t access) {
     if (va >= (uintptr_t)g_pie && va < (uintptr_t)g_pie + sizeof(g_pie))
         return UINT64_C(0xa20000000) + (uint64_t)(va - (uintptr_t)g_pie);
     if (g_all_aliases_occupied) return UINT64_C(0xa30000000);
-    /* Only +0x10000 (FX_ROUTE_ALIASES_BASE) occupied in window 0 -> select_alias MUST skip 0x70000000! */
     if (g_alias0_route_collision && va == UINT64_C(0x70010000))
         return UINT64_C(0xa30000000);
-    return 1u; /* unmapped fault */
+    return 1u;
 }
 static int32_t mock_ctx_attr(void *v, uint64_t va, uint32_t *out, int32_t core) {
     (void)v; (void)va; (void)core;
@@ -938,7 +941,7 @@ static int32_t mock_ctx_map(void *v, uint64_t va, uint64_t len, uint64_t pa, uin
 }
 static int32_t mock_ctx_unmap(void *v, uint64_t va, uint64_t len, uint32_t flags, int32_t core) {
     (void)va; (void)len; (void)core;
-    assert(flags == 1u);
+    if (flags != 1u) return -99;
     FxNativeMmuContext *ctx = (FxNativeMmuContext *)v;
     g_seen_roots[g_seen_count] = ctx->root;
     g_seen_ops[g_seen_count++] = 2u;
@@ -946,8 +949,7 @@ static int32_t mock_ctx_unmap(void *v, uint64_t va, uint64_t len, uint32_t flags
 }
 static int32_t mock_ctx_protect(void *v, uint64_t va, uint64_t len, uint32_t mode, uint32_t cache_flag, int32_t core) {
     (void)va; (void)len; (void)core;
-    assert(cache_flag == 0u);
-    assert((mode & 0x20u) == 0u);
+    if (cache_flag != 0u || (mode & 0x20u) != 0u) return -98;
     ++g_protect_calls;
     if (g_fail_protect_on_call == g_protect_calls) return -5;
     FxNativeMmuContext *ctx = (FxNativeMmuContext *)v;
@@ -961,8 +963,15 @@ static int32_t mock_open(const char *p, uint32_t f, uint32_t m) { (void)p; (void
 static uint32_t mock_drv_idx(const char *s) { return s[0] == 'A' ? 0u : 1u; }
 static uint32_t mock_drv_st(uint32_t d) { (void)d; return 0u; }
 static int32_t mock_delay(uint32_t t) { (void)t; return 0; }
-static void *mock_alloc(uint32_t n, uint32_t f) { (void)f; return malloc(n); }
-static void mock_free(void *p) { free(p); }
+static void *mock_alloc(uint32_t n, uint32_t f) {
+    (void)f;
+    uint32_t al = (n + 15u) & ~15u;
+    if (g_heap_off + al > sizeof(g_heap)) return 0;
+    void *p = g_heap + g_heap_off;
+    g_heap_off += al;
+    return p;
+}
+static void mock_free(void *p) { (void)p; }
 static uint32_t mock_read(int32_t fd, void *b, uint32_t n, uint32_t *a) { (void)fd; (void)b; (void)n; *a = 0u; return 0u; }
 static uint32_t mock_close(int32_t fd) { (void)fd; return 0u; }
 
@@ -987,19 +996,13 @@ static uint32_t mock_close(int32_t fd) { (void)fd; return 0u; }
 #define FX_BOOT_CONTROL_ADDRESS ((uintptr_t)g_ctrl)
 #define FX_BOOT_ALIAS_ADDRESS UINT64_C(0x70000000)
 
-#define FX_NATIVE_TRANSLATION_IMPL_H
-#define FX_TRANSLATE_EL1_READ 0u
-#define FX_TRANSLATE_EL1_WRITE 1u
+#include "fenestra_translation.h"
+#define FENESTRA_NATIVE_TRANSLATION_IMPL_H
 static inline uint64_t fx_translation_probe(uintptr_t va, uint64_t access) { return mock_probe(va, access); }
-#include "card_boot_native.h"
-void fx_card_boot_clean(uintptr_t a, uint32_t b) { (void)a; (void)b; }
-void fx_card_boot_sync_instructions(void) {}
-uint64_t fx_card_boot_clock_ms(void *unused) { (void)unused; return 0u; }
-#include "card_boot_native_host.c"
+#include "card_boot_native.c"
 
-int main(void) {
-    /* 1. Multi-root MMU (private_roots=1 with 3 unique roots + 1 dup). */
-    memset(&g_mmu, 0, sizeof(g_mmu));
+int run_native_checks(void) {
+    fx_memset(&g_mmu, 0, sizeof(g_mmu));
     g_mmu.root = 0x10000u;
     g_mmu.private_roots = 1u;
     g_mmu.roots[0] = 0x10000u;
@@ -1008,64 +1011,79 @@ int main(void) {
     g_mmu.pages = 32u;
     g_mmu.allocated[0] = 0x01u;
     g_seen_count = 0u; g_inv_calls = 0u; g_protect_calls = 0; g_fail_protect_on_call = -1;
-    assert(fx_card_boot_protect_rx((uintptr_t)g_pie, 4096u, 4096u) == FX_OK);
-    assert(g_seen_count == 6u);
-    assert(g_inv_calls == 1u);
-    assert(g_seen_roots[0] == 0x10000u && g_seen_roots[1] == 0x20000u && g_seen_roots[2] == 0x30000u);
-    assert(g_seen_roots[3] == 0x10000u && g_seen_roots[4] == 0x20000u && g_seen_roots[5] == 0x30000u);
-    assert(g_mmu.allocated[0] == 0x01u && g_mmu.allocated[1] == 0x80u);
+    CHK(fx_card_boot_protect_rx((uintptr_t)g_pie, 4096u, 4096u) == FX_OK);
+    CHK(g_seen_count == 6u);
+    CHK(g_inv_calls == 1u);
+    CHK(g_seen_roots[0] == 0x10000u && g_seen_roots[1] == 0x20000u && g_seen_roots[2] == 0x30000u);
+    CHK(g_seen_roots[3] == 0x10000u && g_seen_roots[4] == 0x20000u && g_seen_roots[5] == 0x30000u);
+    CHK(g_mmu.allocated[0] == 0x01u && g_mmu.allocated[1] == 0x80u);
 
-    /* 2. Partial protect failure MUST still invalidate TLB before returning FX_IO. */
     g_inv_calls = 0u; g_protect_calls = 0; g_fail_protect_on_call = 2;
-    assert(fx_card_boot_protect_rx((uintptr_t)g_pie, 4096u, 4096u) == FX_IO);
-    assert(g_inv_calls == 1u);
+    CHK(fx_card_boot_protect_rx((uintptr_t)g_pie, 4096u, 4096u) == FX_IO);
+    CHK(g_inv_calls == 1u);
 
-    /* 3. Non-zero misaligned private root MUST fail closed (rejected at mmu_attr_query -> FX_CAPABILITY). */
     g_fail_protect_on_call = -1; g_mmu.roots[1] = 0x20123u;
-    assert(fx_card_boot_protect_rx((uintptr_t)g_pie, 4096u, 4096u) == FX_CAPABILITY);
+    CHK(fx_card_boot_protect_rx((uintptr_t)g_pie, 4096u, 4096u) == FX_CAPABILITY);
     g_mmu.roots[1] = 0x20000u;
 
-    /* 4. Dynamic alias VA skips window 0 when +0x10000 route-alias page is occupied -> picks 0x72000000. */
     g_alias0_route_collision = 1; g_all_aliases_occupied = 0;
-    assert(fx_card_boot_select_alias() == UINT64_C(0x72000000));
+    CHK(fx_card_boot_select_alias() == UINT64_C(0x72000000));
     g_all_aliases_occupied = 1;
-    assert(fx_card_boot_select_alias() == 0u);
+    CHK(fx_card_boot_select_alias() == 0u);
 
-    /* 5. Slot-0 exclusive boot open rejects B: and accepts A:. */
-    assert(fx_card_boot_open(0, "B:\\FENESTRA\\BOOT.BIN", FX_TEXT_READ) == -1);
-    assert(fx_card_boot_open(0, "A:\\FENESTRA\\BOOT.BIN", FX_TEXT_READ) == 7);
-    return 0;
+    CHK(fx_card_boot_open(0, "B:\\FENESTRA\\BOOT.BIN", FX_TEXT_READ) == -1);
+    CHK(fx_card_boot_open(0, "A:\\FENESTRA\\BOOT.BIN", FX_TEXT_READ) == 7);
+    return g_fail_line;
 }
 '''
-        cc = _host_cc(self)
-        build = ROOT / 'build'
-        build.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='w1-native-', dir=build) as tmp:
+        clang_a64 = shutil.which('clang')
+        lld_a64 = shutil.which('ld.lld')
+        objcopy_a64 = shutil.which('llvm-objcopy')
+        if not (clang_a64 and lld_a64 and objcopy_a64):
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('clang, ld.lld, and llvm-objcopy required for unmodified card_boot_native.c Unicorn proof')
+            self.skipTest('clang, ld.lld, and llvm-objcopy required')
+        try:
+            import unicorn as uc_mod
+            from unicorn import arm64_const as uc_a64
+        except ImportError as exc:
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_UNICORN') == '1':
+                self.fail(f'unicorn required: {exc}')
+            self.skipTest(f'unicorn required: {exc}')
+        with tempfile.TemporaryDirectory(prefix='w1-native-uc-') as tmp:
             folder = Path(tmp)
-            (folder / 'card_boot_profile.h').write_text('/* host test stub */\n', encoding='ascii')
+            (folder / 'card_boot_profile.h').write_text('/* AArch64 Unicorn test stub */\n', encoding='ascii')
             (folder / 'native_translation_impl.h').write_text('/* overridden by harness */\n', encoding='ascii')
-            raw_native = (ROOT / 'src' / 'card_boot_native.c').read_text(encoding='utf-8')
-            cut_clock_start = raw_native.index('uint64_t fx_card_boot_clock_ms(')
-            cut_clock_end = raw_native.index('FxResult fx_card_boot_wait_ms(')
-            cut_clean = raw_native.index('void fx_card_boot_clean(')
-            host_native = raw_native[:cut_clock_start] + raw_native[cut_clock_end:cut_clean]
-            (folder / 'card_boot_native_host.c').write_text(host_native, encoding='utf-8')
             harness = folder / 'harness.c'
-            harness.write_text('#define _CRT_SECURE_NO_WARNINGS\n' + native_code, encoding='ascii')
-            binary = folder / 'harness.exe'
-            cmd = [
-                cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
-                '-Wno-unused-but-set-variable', '-Wno-unused-variable',
+            harness.write_text(native_code, encoding='ascii')
+            o1, o2 = folder / 'h.o', folder / 'm.o'
+            elf, raw = folder / 'h.elf', folder / 'h.bin'
+            cflags = [
+                clang_a64, '--target=aarch64-none-elf', '-std=c11', '-O1',
+                '-ffreestanding', '-fno-builtin', '-mgeneral-regs-only',
+                '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
                 '-I', str(folder), '-I', 'include', '-I', 'src',
-                'src/memory.c', str(harness), '-o', str(binary),
             ]
-            built = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=120)
-            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-            ran = subprocess.run([str(binary)], cwd=ROOT, capture_output=True, text=True, timeout=30)
-            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            subprocess.run([*cflags, '-c', str(harness), '-o', str(o1)], cwd=ROOT, check=True, timeout=60)
+            subprocess.run([*cflags, '-c', 'src/memory.c', '-o', str(o2)], cwd=ROOT, check=True, timeout=60)
+            subprocess.run([lld_a64, '-m', 'aarch64elf', '-Ttext=0x40000000', '-e', 'run_native_checks',
+                            str(o1), str(o2), '-o', str(elf)], cwd=ROOT, check=True, timeout=60)
+            subprocess.run([objcopy_a64, '-O', 'binary', str(elf), str(raw)], cwd=ROOT, check=True, timeout=60)
+            syms = _elf64_symbols(elf)
+            uc = uc_mod.Uc(uc_mod.UC_ARCH_ARM64, uc_mod.UC_MODE_ARM)
+            uc.mem_map(0x40000000, 0x100000)
+            uc.mem_map(0x50000000, 0x20000)
+            uc.mem_write(0x40000000, raw.read_bytes())
+            stop_pc = 0x400f0000
+            uc.mem_write(stop_pc, struct.pack('<I', 0xd503201f))
+            uc.reg_write(uc_a64.UC_ARM64_REG_SP, 0x5001e000)
+            uc.reg_write(uc_a64.UC_ARM64_REG_X30, stop_pc)
+            uc.emu_start(syms['run_native_checks'][0], stop_pc, count=500000)
+            self.assertEqual(int(uc.reg_read(uc_a64.UC_ARM64_REG_X0)), 0)
 
         # 4. Progress-lease barrier on real src/card_port_install.c (fx_card_port_wait_boot).
-        with tempfile.TemporaryDirectory(prefix='w1-wait-', dir=build) as tmp:
+        cc = _host_cc(self)
+        with tempfile.TemporaryDirectory(prefix='w1-wait-') as tmp:
             folder = Path(tmp)
             (folder / 'card_port_install_test_defs.h').write_text(
                 'extern uint8_t g_ctrl[4096];\n'
@@ -1345,6 +1363,7 @@ int main(void) {
     def test_sl22_dead_audio_removed_and_text_target_neutral(self):
         """SL-22: dead src/audio.c removed from Core/firmware builds; fenestra_text.h does not hardcode Nikon ZR C1.10."""
         self.assertNotIn('src/audio.c', build_card_fenestra.SHARED)
+        # test-quality: allow-static-contract (public SDK header target-neutral comment check)
         text_hdr = (ROOT / 'include' / 'fenestra_text.h').read_text(encoding='utf-8')
         self.assertNotIn('Target: Nikon ZR C1.10', text_hdr)
 

@@ -175,6 +175,8 @@ class Stage4PortCommonEl1UnicornTests(unittest.TestCase):
         objcopy = _find_tool('llvm-objcopy')
         nm = _find_tool('llvm-nm')
         if not all((clang, lld, objcopy, nm)):
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('LLVM AArch64 tools required')
             self.skipTest('LLVM AArch64 tools required')
         import unicorn as uc_mod
         import unicorn.arm64_const as a64
@@ -540,6 +542,8 @@ uint32_t drv_run_all(void) {
         objcopy = _find_tool('llvm-objcopy')
         nm = _find_tool('llvm-nm')
         if not all((clang, lld, objcopy, nm)):
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('LLVM AArch64 tools required')
             self.skipTest('LLVM AArch64 tools required')
         import unicorn as uc_mod
         import unicorn.arm64_const as a64

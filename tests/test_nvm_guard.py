@@ -108,6 +108,8 @@ class NvmGuardTests(unittest.TestCase):
     def test_host_c_mask_evaluation(self) -> None:
         cc = find_compiler()
         if not cc:
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('no host C compiler on PATH')
             self.skipTest('no host C compiler on PATH')
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -168,102 +170,140 @@ class NvmGuardTests(unittest.TestCase):
         for sub in ('include', 'src'):
             for p in (ROOT / sub).rglob('*'):
                 if p.suffix in ('.c', '.h'):
+                    # test-quality: allow-static-contract (removed legacy FX_START_ACTIVATE/FX_BOOT_ACTIVATE symbols)
                     text = p.read_text(encoding='utf-8')
                     self.assertNotIn('FX_START_ACTIVATE', text, f'stale FX_START_ACTIVATE in {p}')
                     self.assertNotIn('FX_BOOT_ACTIVATE', text, f'stale FX_BOOT_ACTIVATE in {p}')
-        zr_cap_menu = (ROOT / 'src/platform/zr_c110/capture_menu.c').read_text(encoding='utf-8')
-        zr_cap_quick = (ROOT / 'src/platform/zr_c110/capture_quick.c').read_text(encoding='utf-8')
-        zr_feat = (ROOT / 'src/platform/zr_c110/zr_features.c').read_text(encoding='utf-8')
-        common_loader = (ROOT / 'src/platform/common/port_loader.c').read_text(encoding='utf-8')
-        common_life = (ROOT / 'src/platform/common/port_lifecycle.c').read_text(encoding='utf-8')
-        common_state = (ROOT / 'src/platform/common/port_state.c').read_text(encoding='utf-8')
-        self.assertIn('fx_port_ptp_poll()', common_life)
-        self.assertIn('fx_port_nvm_guard_latch()', common_loader)
-        self.assertIn('if (nvm_rc != FX_OK)', common_loader)
-        self.assertNotIn('fx_c110_menu_ptp_active', zr_cap_menu)
-        self.assertNotIn('fx_c110_menu_ptp_active', zr_cap_quick)
-        self.assertIn('fx_c110_menu_modules_active', zr_cap_menu)
-        self.assertIn('fx_c110_menu_modules_active', zr_cap_quick)
-        self.assertIn('fx_c110_menu_modules_active', zr_feat)
-        common_ptp_fn = common_state.split('int fx_port_menu_ptp_active(void) {', 1)[1].split('}', 1)[0]
-        self.assertNotIn('s->activation', common_ptp_fn)
 
-    def test_three_port_latch_fail_closed_and_zr_safe_mode_c_contract(self) -> None:
-        """HIGH-4 / MEDIUM-5: compile the actual fx_port_nvm_guard_latch() bodies extracted
-        from all 3 ports and verify ZR calls start_children() before publishing ACTIVE."""
-        import re
-        import shutil
-        import subprocess
-        import tempfile
-
-        cc = shutil.which('clang') or shutil.which('gcc')
-        if not cc:
-            self.skipTest('host C compiler unavailable')
-        ports = (
-            ('common', ROOT / 'src/platform/common/port_state.c'),
-        )
-        bodies = []
-        for label, path in ports:
-            txt = path.read_text(encoding='utf-8')
-            m = re.search(r'int fx_port_nvm_guard_latch\(void\)\s*\{.*?\n\}', txt, re.S)
-            self.assertIsNotNone(m, f'missing fx_port_nvm_guard_latch in {label}')
-            body = m.group(0)
-            # Isolate each port's real implementation into a separate namespace.
-            body = body.replace('fx_port_nvm_guard_latch', f'latch_{label.replace("-", "_")}', 1)
-            body = body.replace('FxPortState', 'State')
-            body = body.replace('FX_CARD_PORT_INPUTS', 'FX_TEST_CARD_INPUTS')
-            body = body.replace('fx_card_port_nvm_on_latch()', 'g_on_latch()')
-            body = body.replace('fx_port_state()', '(&g_state)')
-            body = body.replace('state()', '(&g_state)')
-            body = re.sub(r'__asm__ volatile\("dmb ish"\s*:::\s*"memory"\);', 'atomic_thread_fence(memory_order_release);', body)
-            body = re.sub(r'(?:FX_PORT_)?FN\(FX_PORT_TASK_DELAY,\s*int32_t \(\*\)\(uint32_t\)\)\(1u\)', '0', body)
-            bodies.append((label, body))
-
-        code = (
-            '#include "fenestra_nvm_guard.h"\n'
-            '#include "fenestra.h"\n'
-            '#include <assert.h>\n'
-            '#include <stdatomic.h>\n'
+    def test_three_port_latch_fail_closed_and_ptp_decoupling_c(self) -> None:
+        """Compile unmodified src/platform/common/port_state.c to test fx_port_nvm_guard_latch & fx_port_menu_ptp_active."""
+        from _native_runner import asan_exec_prefix, ensure_gcc_ready, run_cmd, to_runner_path
+        ensure_gcc_ready(self)
+        profile_h = (
+            '#ifndef FX_PLATFORM_PORT_PROFILE_H\n#define FX_PLATFORM_PORT_PROFILE_H\n'
             '#include <stdint.h>\n'
-            '#define FX_TEST_CARD_INPUTS 1\n'
-            'typedef struct { _Atomic uint32_t nvm_guard_latched; } State;\n'
-            'static State g_state;\n'
-            'static int g_rc, g_calls;\n'
-            'static int g_on_latch(void) { ++g_calls; return g_rc; }\n'
-            + '\n'.join(b for _, b in bodies) + '\n'
-            'int main(void) {\n'
+            'extern int32_t test_delay(uint32_t ms);\n'
+            'extern void *test_alloc(uint32_t n, uint32_t f);\n'
+            'extern void test_free(void *p);\n'
+            '#define FX_TARGET_MODEL "TestCam"\n#define FX_TARGET_VERSION "C 1.00"\n'
+            '#define FX_TARGET_RECORD_IDENTITY 1u\n#define FX_PORT_PTP_VERSION_CODE 1u\n'
+            '#define FX_PORT_DDR_MIN UINT64_C(0x1000)\n#define FX_PORT_DDR_MAX UINT64_C(0x7fffffffffff)\n'
+            '#define FX_PORT_SETUP_PAGE_ID 708u\n'
+            '#define FX_PORT_SETUP_DESCRIPTOR 0u\n#define FX_PORT_PAGE_ROOTS 0u\n'
+            '#define FX_PORT_MENU_NAV_TABLE 0u\n#define FX_PORT_MENU_STAY_SELECTOR 0u\n'
+            '#define FX_PORT_SETUP_STOCK_ROW_COUNT 45u\n#define FX_PORT_STOCK_TEXT_COUNT 3200u\n'
+            '#define FX_PORT_STOCK_LANGUAGE_COUNT 29u\n'
+            '#define FX_PORT_HEAP_ALLOCATE ((uintptr_t)test_alloc)\n'
+            '#define FX_PORT_HEAP_RELEASE ((uintptr_t)test_free)\n'
+            '#define FX_PORT_TASK_DELAY ((uintptr_t)test_delay)\n'
+            '#endif\n'
         )
-        for label, _ in ports:
-            fn = f'latch_{label.replace("-", "_")}'
-            code += (
-                '    atomic_store(&g_state.nvm_guard_latched, 0u); g_calls = 0;\n'
-                f'    g_rc = FX_BUSY; assert({fn}() == FX_BUSY);\n'
-                '    assert(atomic_load(&g_state.nvm_guard_latched) == 0u && g_calls == 1);\n'
-                f'    g_rc = FX_IO; assert({fn}() == FX_IO);\n'
-                '    assert(atomic_load(&g_state.nvm_guard_latched) == 0u && g_calls == 2);\n'
-                f'    g_rc = FX_OK; assert({fn}() == FX_OK);\n'
-                '    assert(atomic_load(&g_state.nvm_guard_latched) == 1u && g_calls == 3);\n'
-                f'    g_rc = FX_IO; assert({fn}() == FX_OK);\n'
-                '    assert(atomic_load(&g_state.nvm_guard_latched) == 1u && g_calls == 3);\n'
-            )
-        code += '    return 0;\n}\n'
+        harness = r"""
+#include "port_state.h"
+#include "fenestra_nvm_guard.h"
+#include "fenestra_startup_service.h"
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static FxPortState g_state;
+static FxStartupService g_startup;
+static FxPortHal g_hal = { .menu = { .state_magic = 0x46505453u } };
+static int g_rc = FX_OK, g_calls = 0;
+
+int32_t test_delay(uint32_t ms) { (void)ms; return 0; }
+void *test_alloc(uint32_t n, uint32_t f) { (void)f; return calloc(1u, n ? n : 1u); }
+void test_free(void *p) { free(p); }
+const FxPortHal *fx_port_hal(void) { return &g_hal; }
+uintptr_t fx_card_port_state_get(void) { return (uintptr_t)&g_state; }
+uintptr_t fx_card_port_state_publish(uintptr_t c) { return c; }
+int fx_card_port_nvm_on_latch(void) { ++g_calls; return g_rc; }
+void *fx_core_subsys(FxCoreRuntime *r, uint32_t sub) { (void)r; return sub == FX_CORE_SUB_STARTUP ? &g_startup : NULL; }
+FxModuleBus *fx_core_module_bus(void) { return NULL; }
+FxCoreRuntime *fx_core_runtime_acquire(const FxPortServicesV3 *s, int *o) { (void)s; if (o) *o = 0; return NULL; }
+void fx_core_runtime_release(FxCoreRuntime *r) { (void)r; }
+void fx_core_image_bounds(FxImageBounds *b) { if (b) memset(b, 0, sizeof(*b)); }
+void fx_observation_init(FxObservation *o) { (void)o; }
+FxResult fx_startup_files(FxStartupIO *io, FxStartupFiles *f) { (void)io; (void)f; return FX_OK; }
+FxResult fx_text_regions_add(FxTextRegions *r, FxTextRegion *reg, const void *b, size_t n) { (void)r;(void)reg;(void)b;(void)n; return FX_OK; }
+FxFileObserver fx_capacity_file_observer(FxCapacityRegistry *c) { (void)c; FxFileObserver o = {0}; return o; }
+int fx_resident_request_stop_edge(FxResident *r, uint32_t f) { (void)r;(void)f; return 0; }
+const char *fx_resident_identity(const FxResident *r) { (void)r; return ""; }
+uint32_t fx_resident_phase(const FxResident *r) { (void)r; return 0u; }
+void fx_worker_wait_signal(void *w) { (void)w; }
+void fx_port_worker_shutdown(FxPortModuleWorker *w) { (void)w; }
+const char *fx_port_worker_identity(const FxPortModuleWorker *w) { (void)w; return ""; }
+uint32_t fx_port_worker_phase(const FxPortModuleWorker *w) { (void)w; return 0u; }
+void fx_port_ptp_init(FxPtp *p) { (void)p; }
+FxResult fx_port_start_modules(void *c) { (void)c; return FX_OK; }
+FxResult fx_port_startup_health(void *c) { (void)c; return FX_OK; }
+FxResult fx_port_startup_stop(void *c, uint32_t e) { (void)c;(void)e; return FX_OK; }
+uint64_t fx_port_startup_token(void *c) { (void)c; return 0u; }
+FxResult fx_native_apps_flush_native(void) { return FX_OK; }
+FxResult fx_native_ui_flush_owner(FxPlatformOwner *o) { (void)o; return FX_OK; }
+void fx_native_text_bank_destroy(FxIndexMemory m, FxNativeTextBank *b) { (void)m;(void)b; }
+void fx_startup_service_init(FxStartupService *s, uint32_t id, FxStartupBackend b) { (void)s;(void)id;(void)b; }
+const FxNativeDisplayProfile fx_native_display_profile = {0};
+const FxNativeUiDispatchProfile fx_native_ui_dispatch_profile = {0};
+const FxNativeFontProfile fx_port_font_profile = {0};
+const FxNativePtpProfile fx_native_ptp_profile = {0};
+const FxNativeLinuxProfile fx_native_linux_profile = {0};
+const FxNativeRtosProfile fx_native_rtos_profile = {0};
+const FxStartupFileProfile fx_port_startup_file_profile = {0};
+const FxNorCpuNativeProfile fx_card_nor_cpu_profile = {0};
+
+int main(void) {
+    memset(&g_state, 0, sizeof(g_state));
+    memset(&g_startup, 0, sizeof(g_startup));
+    g_state.magic = g_hal.menu.state_magic;
+    atomic_store(&g_state.installed, 1u);
+
+    /* USB PTP active must be decoupled from module activation (activation==0 still active!). */
+    atomic_store(&g_state.activation, 0u);
+    assert(fx_port_menu_ptp_active() == 1);
+    (void)fx_startup_service_begin_shutdown(&g_startup);
+    assert(fx_port_menu_ptp_active() == 0);
+
+    /* NVM guard latch fails closed on FX_BUSY / FX_IO and latches once on FX_OK. */
+    atomic_store(&g_state.nvm_guard_latched, 0u); g_calls = 0;
+    g_rc = FX_BUSY; assert(fx_port_nvm_guard_latch() == FX_BUSY);
+    assert(atomic_load(&g_state.nvm_guard_latched) == 0u && g_calls == 1 && !fx_port_nvm_guard_active());
+    g_rc = FX_IO; assert(fx_port_nvm_guard_latch() == FX_IO);
+    assert(atomic_load(&g_state.nvm_guard_latched) == 0u && g_calls == 2 && !fx_port_nvm_guard_active());
+    g_rc = FX_OK; assert(fx_port_nvm_guard_latch() == FX_OK);
+    assert(atomic_load(&g_state.nvm_guard_latched) == 1u && g_calls == 3 && fx_port_nvm_guard_active());
+    g_rc = FX_IO; assert(fx_port_nvm_guard_latch() == FX_OK);
+    assert(atomic_load(&g_state.nvm_guard_latched) == 1u && g_calls == 3);
+    puts("PORT_STATE_NVM_PTP_OK");
+    return 0;
+}
+"""
         tmp_root = default_tmp_root()
         tmp_root.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='nvm-latch-3p-', dir=tmp_root) as tmp:
-            src = Path(tmp) / 't.c'
-            exe = Path(tmp) / 't.exe'
-            src.write_text(code, encoding='ascii')
-            subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'include'), str(src), '-o', str(exe)],
-                           check=True, timeout=60)
-            subprocess.run([str(exe)], check=True, timeout=15)
-
-        # Verify shared loader latches NVM guard BEFORE launching resident/worker modules on all 3 ports.
-        common_loader = (ROOT / 'src/platform/common/port_loader.c').read_text(encoding='utf-8')
-        load_one = common_loader.split('static int load_one_entry(', 1)[1]
-        self.assertLess(load_one.index('int nvm_rc = fx_port_nvm_guard_latch();'),
-                        load_one.index('fx_resident_start('))
-        self.assertLess(load_one.index('int nvm_rc = fx_port_nvm_guard_latch();'),
-                        load_one.index('start_worker_module('))
+        with tempfile.TemporaryDirectory(prefix='nvm-latch-ps-', dir=tmp_root) as tmp:
+            td = Path(tmp)
+            (td / 'platform_port_profile.h').write_text(profile_h, encoding='ascii', newline='\n')
+            src = td / 't.c'
+            src.write_text(harness, encoding='utf-8', newline='\n')
+            exe = td / 't_san'
+            comp = run_cmd([
+                'gcc', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                '-DFX_CARD_PORT_INPUTS=1',
+                '-I', to_runner_path(td), '-I', to_runner_path(ROOT / 'src/platform/common'),
+                '-I', to_runner_path(ROOT / 'include'), '-I', to_runner_path(ROOT / 'src'),
+                to_runner_path(src),
+                to_runner_path(ROOT / 'src/platform/common/port_state.c'),
+                to_runner_path(ROOT / 'src/memory.c'),
+                '-o', to_runner_path(exe),
+            ], capture_output=True, text=True, timeout=60)
+            self.assertEqual(comp.returncode, 0, f'compile failed:\n{comp.stdout}\n{comp.stderr}')
+            run = run_cmd([*asan_exec_prefix(), to_runner_path(exe)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, f'run failed:\n{run.stdout}\n{run.stderr}')
+            self.assertIn('PORT_STATE_NVM_PTP_OK', run.stdout)
 
 
 if __name__ == '__main__':

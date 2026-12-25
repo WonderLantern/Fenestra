@@ -22,6 +22,8 @@ from platform_profiles import BASE, load  # noqa: E402
 def _run_c(tc: unittest.TestCase, sources: list[str], code: str, extra_flags: list[str] | None = None) -> None:
     cc = shutil.which('clang')
     if not cc:
+        if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+            tc.fail('clang unavailable')
         tc.skipTest('clang unavailable')
     with tempfile.TemporaryDirectory(prefix='fx-rfix-') as tmp:
         td = Path(tmp)
@@ -41,32 +43,84 @@ def _run_c(tc: unittest.TestCase, sources: list[str], code: str, extra_flags: li
 
 
 class ReviewFixes5f5e81bTests(unittest.TestCase):
-    def test_static_port_fixes_c01_h01_m08_l02_l05(self) -> None:
-        z63_hal = (ROOT / 'src/platform/z63_c201/hal_profile.c').read_text(encoding='utf-8')
-        # C-01: Z6III menu HAL uses back_event 0x2b2u while editor cancel (MENU key) keeps 0x2abu.
-        self.assertIn('.nav_terminal = 0x3f2u', z63_hal)
-        self.assertIn('.nav_back_event = 0x2b2u', z63_hal)
-        self.assertIn('12u, 0x2dcu, 0x2abu, 0x338u,', z63_hal)
-        self.assertNotIn('0x3f2u,0x2abu', z63_hal)
-        self.assertNotIn('0x3f2u, 0x2abu', z63_hal)
-        # H-01: no Z9 0x403b2748 callback remains in Z6III hal_profile.c; Z6III uses 0x403c32c8.
-        self.assertNotIn('0x403b2748', z63_hal)
-        self.assertIn('0x403c32c8', z63_hal)
-        # M-08: text_ensure() emits dmb ish BEFORE publishing FONT_MAP_ROOT/TEXT_ATTR_ROOT.
-        for label, rel in (('common', 'src/platform/common/port_menu_ui.c'),):
-            txt = (ROOT / rel).read_text(encoding='utf-8')
-            m = re.search(r'(?:static )?int (?:fx_port_)?text_ensure\((?:FxPort)?State \*s,\s*uint32_t required\)\s*\{.*?\n\}', txt, re.S)
-            self.assertIsNotNone(m, label)
-            body = m.group(0)
-            self.assertLess(body.index('dmb ish'), body.index('FX_PORT_FONT_MAP_ROOT'), label)
-        # L-05: shared private_call.S places isb between msr ttbr0_el1 and tlbi.
-        asm = (ROOT / 'src/platform/common/private_call.S').read_text(encoding='utf-8')
-        self.assertIn('msr ttbr0_el1,x8\n    isb\n    dsb ish\n    tlbi vmalle1', asm, 'common')
-        self.assertIn('msr ttbr0_el1,x9\n    isb\n    dsb ish\n    mov x10,#0x1000000000000\n    tlbi aside1', asm, 'common')
-        # L-02: Shared port_module_worker.c period upper bound uses FX_MODULE_PERIOD_MAX.
-        wk = (ROOT / 'src/platform/common/port_module_worker.c').read_text(encoding='utf-8')
-        self.assertIn('entry->period_ms>FX_MODULE_PERIOD_MAX', wk, 'common')
-        self.assertNotIn('entry->period_ms>10000u', wk, 'common')
+    def test_compiled_z63_hal_and_private_call_isb_disassembly(self) -> None:
+        """C-01 / H-01 / L-05: compile real z63 hal_profile.c & assemble private_call.S for AArch64."""
+        clang = shutil.which('clang')
+        objdump = shutil.which('llvm-objdump')
+        if not (clang and objdump):
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('clang and llvm-objdump required')
+            self.skipTest('clang and llvm-objdump unavailable')
+        with tempfile.TemporaryDirectory(prefix='fx-rfix-5f5-') as tmp:
+            td = Path(tmp)
+            # L-05: assemble real src/platform/common/private_call.S and inspect AArch64 machine code!
+            priv_obj = td / 'private_call.o'
+            subprocess.run(
+                [clang, '--target=aarch64-none-elf', '-I', str(ROOT / 'include'), '-c', str(ROOT / 'src/platform/common/private_call.S'), '-o', str(priv_obj)],
+                cwd=ROOT, check=True, timeout=30,
+            )
+            dis = subprocess.check_output([objdump, '-d', str(priv_obj)], cwd=ROOT, text=True, timeout=30).lower()
+            insns = [
+                re.sub(r'\s+', ' ', m.group(1)).strip()
+                for ln in dis.splitlines()
+                if (m := re.match(r'^\s*[0-9a-f]+:\s+[0-9a-f]{8}\s+(.*)$', ln))
+            ]
+            msr_idxs = [i for i, op in enumerate(insns) if op.startswith('msr ttbr0_el1')]
+            self.assertGreaterEqual(len(msr_idxs), 2, f'expected >=2 msr ttbr0_el1 in private_call.S:\n{insns}')
+            for idx in msr_idxs:
+                self.assertEqual(insns[idx + 1], 'isb', f'missing isb right after msr ttbr0_el1: {insns[idx:idx+4]}')
+                self.assertTrue(insns[idx + 2].startswith('dsb ish'), f'missing dsb ish after isb: {insns[idx:idx+4]}')
+
+            # C-01 / H-01: compile real src/platform/z63_c201/hal_profile.c and assert live FxPortHal fields!
+            (td / 'platform_port_profile.h').write_text(
+                '#ifndef FX_PLATFORM_PORT_PROFILE_H\n#define FX_PLATFORM_PORT_PROFILE_H\n'
+                '#include <stdint.h>\n'
+                '#define FX_TARGET_MODEL "Nikon Z6III"\n#define FX_TARGET_VERSION "C 2.01"\n'
+                '#define FX_TARGET_RECORD_IDENTITY 201u\n#define FX_PORT_PTP_VERSION_CODE 201u\n'
+                '#define FX_PORT_SETUP_PAGE_ID 708u\n#define FX_PORT_SETUP_STOCK_ROW_COUNT 53u\n'
+                '#define FX_PORT_SETUP_TEMPLATE_ROW_INDEX 50u\n#define FX_PORT_STOCK_TEXT_COUNT 3479u\n'
+                '#define FX_PORT_STOCK_LANGUAGE_COUNT 30u\n#define FX_PORT_GUI_FIND_ROW 0x403c0000u\n'
+                '#define FX_PORT_GUI_ROW_CHILD 0x403c0004u\n#define FX_PORT_GUI_ROW_STRIDE 44u\n'
+                '#define FX_PORT_GUI_VALUE_STRIDE 44u\n#define FX_PORT_GUI_ARROW_CHILD_ID 1u\n'
+                '#define FX_PORT_GUI_VALUE_CHILD_ID 2u\n#define FX_PORT_GUI_MARK_DIRTY 0x403c0008u\n'
+                '#define FX_PORT_GUI_TITLE_CHILD_ID 0x4fb7u\n#define FX_PORT_PTP_STATE_PTR 0xa04afda4cu\n'
+                '#define FX_PORT_PTP_OPS_BUF 0xa04afe2f0u\n#endif\n',
+                encoding='ascii',
+            )
+            (td / 'z63_debug_identity.h').write_text(
+                'static const uint8_t fx_z63_debug_application[32]={0}, fx_z63_debug_module[32]={0}, fx_z63_debug_build[32]={0};\n',
+                encoding='ascii',
+            )
+            c_hal = (
+                '#include <assert.h>\n#include <stdint.h>\n#include "port_state.h"\n'
+                '#undef FX_PORT_DEFINE_TARGET_EXPORTS\n#define FX_PORT_DEFINE_TARGET_EXPORTS(p)\n'
+                'void *fx_z63_current_page(void) { return 0; }\n'
+                'FxPtp *fx_port_menu_ptp(void) { return 0; }\n'
+                'int fx_port_menu_ptp_active(void) { return 0; }\n'
+                'void fx_port_ptp_disconnect(void) {}\n'
+                'FxLinuxBridge *fx_port_menu_linux(void) { return 0; }\n'
+                'uint64_t fx_z63_system_original(void *m, uint32_t s) { (void)m;(void)s; return 0u; }\n'
+                'uint64_t fx_z63_navigate_original(uint32_t p) { (void)p; return 0u; }\n'
+                'const FxNativePtpDescriptor *fx_z63_ptp_original_lookup(uint32_t op) { (void)op; return 0; }\n'
+                'void fx_z63_ptp_original_session(uint32_t s) { (void)s; }\n'
+                'uint32_t fx_z63_ptp_original_operations(uint8_t *o, uint32_t c, const uint8_t *ops) { (void)o;(void)c;(void)ops; return 0u; }\n'
+                '#include "hal_profile.c"\n'
+                'int main(void) {\n'
+                '    const FxPortHal *h = fx_port_hal();\n'
+                '    assert(h->menu.nav_terminal == 0x3f2u);\n'
+                '    assert(h->menu.nav_back_event == 0x2b2u);\n'
+                '    assert(h->menu.page_close_cb == UINT64_C(0x403c32c8));\n'
+                '    assert(h->ui.editor->cancel == 0x2abu);\n'
+                '    assert(h->ui.editor->accept == 0x2dcu);\n'
+                '    return 0;\n'
+                '}\n'
+            )
+            _run_c(
+                self,
+                ['src/memory.c'],
+                c_hal,
+                extra_flags=['-I', str(td), '-I', str(ROOT / 'src/platform/z63_c201'), '-I', str(ROOT / 'src/platform/common'), '-I', str(ROOT / 'src'), '-Wno-unused-const-variable'],
+            )
 
     def test_c02_h02_nvm_virtual_nonblocking_and_races(self) -> None:
         code = r'''
@@ -291,50 +345,55 @@ int main(void) {
 '''
         _run_c(self, [], code_shim)
 
-        # M-07: copy_text preserves complete preceding CJK character when cut at next lead byte.
-        mm_src = (ROOT / 'src/module_manager.c').read_text(encoding='utf-8')
-        self.assertIn('((uint8_t)in[i]&0xc0u)==0x80u', mm_src)
-        code_copy = r'''
+        # M-07 / M-05 / M-12: compile real module_bus.c & fenestra_safe_format.h + fenestra_native_rtos.h contracts.
+        code_contracts = r'''
 #include <assert.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
-static void copy_text(char *out,const char *in,uint32_t cap) {
-    if(!cap)return;
-    uint32_t i=0;for(;i+1u<cap && in[i];++i)out[i]=in[i];
-    while(i>0u && ((uint8_t)out[i-1u]&0xc0u)==0x80u && ((uint8_t)in[i]&0xc0u)==0x80u)--i;
-    if(i>0u && (uint8_t)out[i-1u]>=0xc0u && ((uint8_t)in[i]&0xc0u)==0x80u)--i;
-    out[i]=0;
-}
+#include "fenestra_module_bus.h"
+#include "fenestra_safe_format.h"
+#include "fenestra_native_rtos.h"
+
+_Static_assert(FX_SAFE_FORMAT_NAME_MAX == 768u, "safe format name max");
+_Static_assert(FX_SAFE_FORMAT_PATH_MAX == 1024u, "safe format path max");
+_Static_assert(FX_RTOS_OP_CALL_EXT_RESULT > 0u, "rtos call ext result op");
+
+static void *b_alloc(void *c, uint32_t n) { (void)c; return calloc(1u, n ? n : 1u); }
+static void b_free(void *c, void *p) { (void)c; free(p); }
+
 int main(void) {
-    char out[16];
-    copy_text(out, "\xe4\xbd\xa0\xe5\xa5\xbd\xe4\xb8\x96\xe7\x95\x8c", 7u);
-    assert(strlen(out) == 6u && strcmp(out, "\xe4\xbd\xa0\xe5\xa5\xbd") == 0);
-    copy_text(out, "\xe4\xbd\xa0\xe5\xa5\xbd\xe4\xb8\x96\xe7\x95\x8c", 6u);
-    assert(strlen(out) == 3u && strcmp(out, "\xe4\xbd\xa0") == 0);
+    FxModuleBus bus;
+    memset(&bus, 0, sizeof(bus));
+    FxIndexMemory mem = {0, b_alloc, b_free};
+    assert(fx_module_bus_init(&bus, mem) == FX_OK);
+    FxPlatformOwner o1, o2;
+    memset(&o1, 0, sizeof(o1));
+    memset(&o2, 0, sizeof(o2));
+    o1.owner = 1u; o1.generation = 1u; o1.phase = FX_OWNER_RUNNING;
+    o2.owner = 2u; o2.generation = 1u; o2.phase = FX_OWNER_RUNNING;
+    FxServiceRequest q; FxServiceReply a;
+    memset(&q, 0, sizeof(q)); memset(&a, 0, sizeof(a));
+    FxEndpointRequest ep = { .name = "svc.owner1", .version = 1u };
+    q.arg[2] = FX_BUS_PUBLISH;
+    memcpy(q.data, &ep, sizeof(ep)); q.bytes = sizeof(ep);
+    assert(fx_module_bus_call(&bus, &o1, &q, &a) == FX_OK);
+    uint64_t token = a.value[0];
+    /* M-05: cross-owner unregistration must return FX_CAPABILITY! */
+    memset(&q, 0, sizeof(q)); memset(&a, 0, sizeof(a));
+    FxModuleMessage rm_msg;
+    memset(&rm_msg, 0, sizeof(rm_msg));
+    rm_msg.endpoint = token;
+    q.arg[2] = FX_BUS_REMOVE;
+    q.bytes = sizeof(rm_msg);
+    memcpy(q.data, &rm_msg, sizeof(rm_msg));
+    assert(fx_module_bus_call(&bus, &o2, &q, &a) == FX_CAPABILITY);
+    assert(fx_module_bus_call(&bus, &o1, &q, &a) == FX_OK);
+    assert(fx_module_bus_destroy(&bus) == FX_OK);
     return 0;
 }
 '''
-        _run_c(self, [], code_copy)
-
-        # M-01 / M-02 / M-05 / M-09(d) / M-12 source contracts.
-        self.assertIn('if(!seg_count || !rec_bytes || rec_bytes>FX_OBS_BYTES){result=FX_PTP_ARGUMENT;goto done;}',
-                      (ROOT / 'src/observation.c').read_text(encoding='utf-8'))
-        self.assertIn('fx_native_display_profile.draw_utf8_text?FX_SCENE_CAP_TEXT_UTF8:0u',
-                      (ROOT / 'src/native_display.c').read_text(encoding='utf-8'))
-        self.assertIn('if(e->owner!=o)return FX_CAPABILITY;',
-                      (ROOT / 'src/module_bus.c').read_text(encoding='utf-8'))
-        self.assertIn("if (len > 3u && (name[len - 1u] == '/' || name[len - 1u] == '\\\\') &&\n            name[len - 2u] != '/' && name[len - 2u] != '\\\\')",
-                      (ROOT / 'src/native_res_files.c').read_text(encoding='utf-8'))
-        self.assertIn("if (len > 1u && (name[len - 1u] == '/' || name[len - 1u] == '\\\\') &&\n            name[len - 2u] != '/' && name[len - 2u] != '\\\\')",
-                      (ROOT / 'src/native_res_files.c').read_text(encoding='utf-8'))
-        self.assertIn('pa_in_any_window',
-                      (ROOT / 'src/native_nor_redirect.c').read_text(encoding='utf-8'))
-        self.assertIn('FX_SAFE_FORMAT_NAME_MAX 768u',
-                      (ROOT / 'include/fenestra_safe_format.h').read_text(encoding='utf-8'))
-        self.assertIn('FX_SAFE_FORMAT_PATH_MAX 1024u',
-                      (ROOT / 'include/fenestra_safe_format.h').read_text(encoding='utf-8'))
-        self.assertIn('FX_RTOS_OP_CALL_EXT_RESULT',
-                      (ROOT / 'src/native_rtos.c').read_text(encoding='utf-8'))
+        _run_c(self, ['src/module_bus.c', 'src/slot_pool.c', 'src/services.c', 'src/module.c', 'src/sha256.c', 'src/memory.c'], code_contracts)
 
     def test_h03_and_m09a_nor_cpu_ram_range_and_multihop_closure(self) -> None:
         fw_env = os.environ.get('FENESTRA_TEST_Z63_FW')

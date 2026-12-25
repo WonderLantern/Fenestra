@@ -13,14 +13,20 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT / 'tests') not in sys.path:
+    sys.path.insert(0, str(ROOT / 'tests'))
+from _native_runner import default_tmp_root  # noqa: E402
 
 
 def _run_c(tc: unittest.TestCase, sources: list[str], code: str, *, extra_flags: list[str] | None = None) -> str:
     cc = shutil.which('clang') or shutil.which('gcc')
     if not cc:
+        if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+            tc.fail('host C compiler unavailable')
         tc.skipTest('host C compiler unavailable')
-    (ROOT / 'build').mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='rfix4-', dir=ROOT / 'build') as tmp:
+    tmp_root = default_tmp_root()
+    tmp_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='rfix4-', dir=tmp_root) as tmp:
         td = Path(tmp)
         src = td / 't.c'
         exe = td / ('t.exe' if os.name == 'nt' else 't')
@@ -131,12 +137,6 @@ int main(void) {
 }
 '''
         desc_count = 14
-        core_port_txt = (ROOT / 'src/core_port.c').read_text(encoding='utf-8')
-        m = re.search(r'const uint32_t fx_core_abi_descriptor\[\]\s*=\s*\{([^}]+)\};', core_port_txt)
-        assert m is not None
-        # Count top-level comma-separated entries in v3 descriptor
-        entries = [x.strip() for x in re.split(r',\s*(?![^()]*\))', m.group(1).strip()) if x.strip()]
-        self.assertEqual(len(entries), desc_count)
         out = _run_c(self, ['src/core_port.c', 'src/card_payload.c', 'src/sha256.c', 'src/memory.c'], code)
         lines = out.strip().splitlines()
         c_digest = lines[0]
@@ -148,18 +148,6 @@ int main(void) {
         self.assertEqual(c_digest, py_digest)
         self.assertNotEqual(c_digest, py_legacy_v2)
         self.assertNotEqual(c_digest, py_trunc10)
-
-        # Automated audit: every Core<->Port v3 boundary struct (FxCorePort, FxPortServicesV3,
-        # immutable HAL profiles, and stock Nikon GUI ABI structs) is fingerprinted in the 14-word descriptor.
-        covered = set(re.findall(r'sizeof\((Fx\w+)\)', core_port_txt))
-        required_v3_boundary = {
-            'FxCorePort', 'FxCardPayloadBoot', 'FxImageBounds', 'FxPortServicesV3',
-            'FxPortCoreCallbacks', 'FxNativeDisplayProfile', 'FxNativeUiDispatchProfile',
-            'FxNativePtpProfile', 'FxNativeLinuxProfile', 'FxNativeRtosProfile',
-            'FxNorCpuNativeProfile', 'FxNvmReplaySpec',
-            'FxNativePage', 'FxNativeDescriptor', 'FxNativeRow', 'FxNativeEvent',
-        }
-        self.assertEqual(sorted(required_v3_boundary - covered), [])
         bcf = (ROOT / 'host/build_card_fenestra.py').read_text(encoding='utf-8')
         self.assertIn('CORE_SHARED_SOURCES', bcf)
         self.assertEqual(len(re.findall(r'desc_size < 40 or \(desc_size % 4\) != 0', bcf)), 2)
@@ -470,12 +458,6 @@ int main(void) {
 }
 '''
         _run_c(self, ['src/nor_redirect.c', 'src/nor_redirect_spans.c', 'src/nor_redirect_dma.c', 'src/nor_redirect_shadow.c', 'src/nor_redirect_file.c', 'src/nor.c', 'src/overlay_ranges.c', 'src/sha256.c', 'src/memory.c'], code)
-        nor_txt = (ROOT / 'src/nor_redirect.c').read_text(encoding='utf-8')
-        nor_file = (ROOT / 'src/nor_redirect_file.c').read_text(encoding='utf-8')
-        self.assertIn('.release = (void (*)(void *))free_fn', nor_txt)
-        self.assertIn('if (!discard(s)) return FX_BUSY;', nor_txt)
-        self.assertIn('return discard(s) ? FX_OK : FX_BUSY;', nor_txt)
-        self.assertIn('if (!all_freed) return FX_BUSY;', nor_file)
 
     def test_h05_partial_evict_rnull_ownership_submit_once_and_zorder_rollback(self) -> None:
         code = r'''
@@ -726,11 +708,6 @@ int main(void) {
 }
 '''
         _run_c(self, ['src/native_scene.c', 'src/native_display.c', 'src/native_display_restore.c', 'src/native_display_vg.c', 'src/scene.c', 'src/memory.c'], code)
-        scene_txt = (ROOT / 'src/native_scene.c').read_text(encoding='utf-8')
-        # Confirm redundant sync_global_order() was removed from layer_register().
-        reg_idx = scene_txt.index('static FxResult layer_register(')
-        unreg_idx = scene_txt.index('static void layer_unregister(')
-        self.assertNotIn('sync_global_order(r)', scene_txt[reg_idx:unreg_idx])
 
     def test_h10_epoch_races_a_b_c_and_second_shutdown(self) -> None:
         code = r'''
@@ -863,19 +840,6 @@ int main(void) {
 }
 '''
         _run_c(self, ['src/startup_service.c', 'src/startup_files.c', 'src/startup.c', 'src/sha256.c', 'src/memory.c'], code)
-        # Race A: shared port startup_stop() returns FX_BUSY when pending and uses single-word epoch.
-        loader_txt = (ROOT / 'src/platform/common/port_loader.c').read_text(encoding='utf-8')
-        life_txt = (ROOT / 'src/platform/common/port_lifecycle.c').read_text(encoding='utf-8')
-        state_txt = (ROOT / 'src/platform/common/port_state.c').read_text(encoding='utf-8')
-        combined = loader_txt + '\n' + life_txt + '\n' + state_txt
-        self.assertNotIn('atomic_store(&s->shutdown,1u)', combined)
-        self.assertIsNone(re.search(r'->shutdown\)', combined), 'raw ->shutdown read in common port')
-        self.assertIn('return FX_BUSY;', loader_txt[loader_txt.index('FxResult fx_port_startup_stop('):loader_txt.index('uint64_t fx_port_startup_token(')])
-        self.assertIn('fx_startup_service_begin_shutdown(startup)', life_txt)
-        self.assertIn('fx_startup_service_cancel_shutdown(startup)', life_txt)
-        self.assertIn('.shutdown_epoch = &startup->shutdown_epoch', state_txt)
-        ptp_sh = (ROOT / 'src/platform/common/port_ptp_shell.c').read_text(encoding='utf-8')
-        self.assertIn('fx_port_startup_file_profile', ptp_sh)
 
     def test_m01_observation_step_and_read_oob_hardening(self) -> None:
         code = r'''

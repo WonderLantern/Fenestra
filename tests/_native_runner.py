@@ -76,8 +76,16 @@ def is_native_posix() -> bool:
     return os.name != 'nt'
 
 
+def strict_tests_enabled() -> bool:
+    return os.environ.get('FENESTRA_STRICT_TESTS') == '1'
+
+
 def require_sanitizers() -> bool:
-    return os.environ.get('FENESTRA_REQUIRE_SANITIZERS') == '1'
+    return os.environ.get('FENESTRA_REQUIRE_SANITIZERS') == '1' or strict_tests_enabled()
+
+
+def require_qemu() -> bool:
+    return os.environ.get('FENESTRA_REQUIRE_QEMU') == '1' or strict_tests_enabled()
 
 
 def require_explicit_wsl_distro() -> bool:
@@ -541,4 +549,6 @@ def ensure_clang_ready(testcase) -> None:
 def ensure_qemu_ready(testcase) -> None:
     if tool_available('qemu-system-aarch64'):
         return
+    if require_qemu():
+        testcase.fail('qemu-system-aarch64 required (FENESTRA_REQUIRE_QEMU=1 / FENESTRA_STRICT_TESTS=1)')
     testcase.skipTest('qemu-system-aarch64 runner unavailable')

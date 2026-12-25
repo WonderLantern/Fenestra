@@ -17,8 +17,7 @@ class RangeSubstitutionTests(unittest.TestCase):
     def test_multiple_firmware_layouts_and_native_reads(self):
         compiler = shutil.which('clang') or shutil.which('gcc')
         self.assertIsNotNone(compiler)
-        (ROOT / 'build').mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=ROOT / 'build', prefix='ranges-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='ranges-') as tmp:
             directory = Path(tmp)
             original = bytes((i * 31) % 256 for i in range(81920))
             (directory / 'original.bin').write_bytes(original)
@@ -75,8 +74,7 @@ class RangeSubstitutionTests(unittest.TestCase):
         # A small original component can describe a window far into a source.
         # Packing must seek relative to the component, while FNR1 retains the
         # provider's full-width offsets. No padded full-chip copy is required.
-        (ROOT / 'build').mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=ROOT / 'build', prefix='ranges-base-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='ranges-base-') as tmp:
             directory = Path(tmp)
             original = bytes(range(256))
             (directory / 'component.bin').write_bytes(original)

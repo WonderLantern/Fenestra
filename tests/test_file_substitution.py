@@ -12,9 +12,7 @@ class FileSubstitutionTests(unittest.TestCase):
     def test_staging_publication_and_open_lifetimes(self):
         compiler = shutil.which('clang') or shutil.which('gcc')
         self.assertIsNotNone(compiler, 'Clang or GCC is required')
-        build = ROOT / 'build'
-        build.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=build, prefix='overlay-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='overlay-') as tmp:
             binary = Path(tmp) / 'fixture.exe'
             built = subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror',
                                     '-Wconversion', '-Wshadow', '-I', 'include',

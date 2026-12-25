@@ -12,9 +12,7 @@ class StartupJournalTests(unittest.TestCase):
     def test_startup_journal_and_service_semantics(self):
         compiler = shutil.which('clang') or shutil.which('gcc')
         self.assertIsNotNone(compiler, 'Clang or GCC is required for the startup journal fixture')
-        build = ROOT / 'build'
-        build.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='startup-journal-', dir=build) as temporary:
+        with tempfile.TemporaryDirectory(prefix='startup-journal-') as temporary:
             binary = Path(temporary) / 'fixture.exe'
             command = [
                 compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',

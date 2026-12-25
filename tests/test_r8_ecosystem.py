@@ -635,6 +635,7 @@ int main(void) {
 
     def test_sdk04_version_macros_and_manifest_c_abi(self):
         """SDK-04 + ROAD-01: ABI macros in fenestra_version.h, compatibility.md, and fenestra_manifest.h layout."""
+        # test-quality: allow-static-contract (fenestra_version.h ABI macro presence matches docs/compatibility.md)
         ver_h = (ROOT / 'include/fenestra_version.h').read_text(encoding='utf-8')
         compat_md = (ROOT / 'docs/compatibility.md').read_text(encoding='utf-8')
         for macro in (
@@ -688,8 +689,8 @@ int main(void) {
             import shutil as _shutil
             host_clang = _os.environ.get('FENESTRA_CLANG') or _shutil.which('clang')
             if not host_clang:
-                if require_sanitizers():
-                    self.fail('clang required for SDK export compile closure (FENESTRA_REQUIRE_SANITIZERS=1)')
+                if require_sanitizers() or _os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                    self.fail('clang required for SDK export compile closure')
                 self.skipTest('host clang unavailable for SDK export compile closure')
             sdk_objs = tmp_path / 'sdk-objs'
             sdk_objs.mkdir()

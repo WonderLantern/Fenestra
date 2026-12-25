@@ -306,10 +306,14 @@ def _run_r203_unicorn() -> tuple[int, int]:
 class R544CriticalFixesTests(unittest.TestCase):
     def test_r203_zr_quick_selector_never_overlaps_control_0x228(self) -> None:
         if not (_find_tool('clang') and _find_tool('ld.lld') and _find_tool('llvm-objcopy') and _find_tool('llvm-nm')):
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('AArch64 clang/lld toolchain required')
             self.skipTest('AArch64 clang/lld toolchain required')
         try:
             import unicorn  # noqa: F401
         except ImportError:
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_UNICORN') == '1':
+                self.fail('unicorn not installed')
             self.skipTest('unicorn not installed')
 
         rc, alloc_calls = _run_r203_unicorn()
@@ -320,6 +324,8 @@ class R544CriticalFixesTests(unittest.TestCase):
         """Wave 1B (R214 Core): prior FX_S_LOG stack bytes must never leak into q->data[q->bytes..]; R353 preserved."""
         clang = _find_tool('clang')
         if not clang:
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('clang required for host UBSan R214 test')
             self.skipTest('clang required for host UBSan R214 test')
 
         host_c = r'''
@@ -432,11 +438,15 @@ int main(void) {
     def test_r214_zr_services_native_strlen_unicorn_after_dirty_log(self) -> None:
         """Wave 1B (R214 AArch64): real src/services.c + port_services.c LOG->PLATFORM dispatch zero-tails req.data."""
         if not (_find_tool('clang') and _find_tool('ld.lld') and _find_tool('llvm-objcopy') and _find_tool('llvm-nm')):
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('AArch64 clang/lld toolchain required')
             self.skipTest('AArch64 clang/lld toolchain required')
         try:
             import unicorn as uc_mod
             import unicorn.arm64_const as uc_arm64
         except ImportError:
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_UNICORN') == '1':
+                self.fail('unicorn not installed')
             self.skipTest('unicorn not installed')
 
         r214_driver_c = r'''

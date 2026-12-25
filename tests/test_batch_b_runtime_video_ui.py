@@ -1,3 +1,4 @@
+import os
 import shutil
 import struct
 import subprocess
@@ -18,6 +19,8 @@ import platform_profiles
 def _host_cc(test_case: unittest.TestCase) -> str:
     cc = shutil.which('clang') or shutil.which('gcc')
     if not cc:
+        if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+            test_case.fail('Clang or GCC is required for host C proofs')
         test_case.skipTest('Clang or GCC is required for host C proofs')
     return cc
 
@@ -32,9 +35,7 @@ def _compile_and_run_c(
     args: tuple[str, ...] = (),
 ) -> str:
     cc = _host_cc(test_case)
-    build = ROOT / 'build'
-    build.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='batch-b-', dir=build) as tmp:
+    with tempfile.TemporaryDirectory(prefix='batch-b-') as tmp:
         folder = Path(tmp)
         harness = folder / 'harness.c'
         harness.write_text('#define _CRT_SECURE_NO_WARNINGS\n' + code, encoding='utf-8')

@@ -56,6 +56,7 @@ class CardPayloadTests(unittest.TestCase):
         for size in (3,CAPACITY+1):
             with self.assertRaises(ValueError):
                 pack(bytes(size),0)
+        # test-quality: allow-static-contract (C header macro values match host/card_payload.py constants)
         header = (ROOT/'include/fenestra_card_payload.h').read_text(encoding='ascii')
         self.assertIn(f'FX_CARD_PAYLOAD_ADDRESS {ADDRESS:#x}',header)
         self.assertIn(f'FX_CARD_PAYLOAD_CAPACITY {CAPACITY:#x}',header)
@@ -66,9 +67,7 @@ class CardPayloadTests(unittest.TestCase):
         compiler = shutil.which('clang') or shutil.which('gcc')
         if not compiler:
             self.fail('Clang or GCC is required for the card reader fixture')
-        build = ROOT/'build'
-        build.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='card-payload-',dir=build) as tmp:
+        with tempfile.TemporaryDirectory(prefix='card-payload-') as tmp:
             folder = Path(tmp)
             binary = folder/'fixture.exe'
             compiled = subprocess.run([compiler,'-std=c11','-Wall','-Wextra','-Werror','-Wconversion',
@@ -94,9 +93,7 @@ class CardPayloadTests(unittest.TestCase):
         compiler = shutil.which('clang') or shutil.which('gcc')
         if not compiler:
             self.fail('Clang or GCC is required for the port install fixture')
-        build = ROOT/'build'
-        build.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='port-install-',dir=build) as tmp:
+        with tempfile.TemporaryDirectory(prefix='port-install-') as tmp:
             folder = Path(tmp)
             (folder/'card_port_install_test_defs.h').write_text(
                 'extern uint8_t g_test_control[4096];\n'
@@ -283,9 +280,7 @@ class CardPayloadTests(unittest.TestCase):
         compiler = shutil.which('clang') or shutil.which('gcc')
         if not compiler:
             self.fail('Clang or GCC is required for the boot entry fixture')
-        build = ROOT/'build'
-        build.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='boot-entry-',dir=build) as tmp:
+        with tempfile.TemporaryDirectory(prefix='boot-entry-') as tmp:
             folder = Path(tmp)
             (folder/'card_boot_profile.h').write_text(
                 'extern uint8_t g_ctrl[4096];\n'

@@ -27,11 +27,15 @@ def _require_aarch64_unicorn(tc: unittest.TestCase):
     nm = shutil.which('llvm-nm')
     objcopy = shutil.which('llvm-objcopy')
     if not all((clang, lld, nm, objcopy)):
+        if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+            tc.fail('LLVM clang/ld.lld/llvm-nm/llvm-objcopy required for AArch64 Unicorn test')
         tc.skipTest('LLVM clang/ld.lld/llvm-nm/llvm-objcopy required for AArch64 Unicorn test')
     try:
         import unicorn
         from unicorn import arm64_const
     except ImportError as exc:
+        if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_UNICORN') == '1':
+            tc.fail(f'unicorn required for AArch64 execution test: {exc}')
         tc.skipTest(f'unicorn required for AArch64 execution test: {exc}')
     return clang, lld, nm, objcopy, unicorn, arm64_const
 
@@ -50,9 +54,7 @@ class LoaderLifecycleTests(unittest.TestCase):
     def test_card_boot_mount_pending_0x80001005_aarch64(self):
         """Real src/card_boot_native.c in Unicorn: 0x80001005 -> PENDING, unknown -> FAILED, 0 -> READY."""
         clang, lld, nm, objcopy, uc_mod, uc_arm64 = _require_aarch64_unicorn(self)
-        build_dir = ROOT / 'build'
-        build_dir.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='mount-state-uc-', dir=build_dir) as tmp:
+        with tempfile.TemporaryDirectory(prefix='mount-state-uc-') as tmp:
             folder = Path(tmp)
             profile_h = folder / 'card_boot_profile.h'
             profile_h.write_text(
@@ -166,10 +168,10 @@ class LoaderLifecycleTests(unittest.TestCase):
         """Real src/card_payload.c: <=2 clock/chunk, mount every 8 chunks, immediate read error & final check."""
         compiler = _find_c_compiler()
         if not compiler:
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('no host C compiler on PATH')
             self.skipTest('no host C compiler on PATH')
-        build_dir = ROOT / 'build'
-        build_dir.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='payload-throttle-', dir=build_dir) as tmp:
+        with tempfile.TemporaryDirectory(prefix='payload-throttle-') as tmp:
             folder = Path(tmp)
             harness = folder / 'harness.c'
             harness.write_text(
@@ -277,9 +279,7 @@ class LoaderLifecycleTests(unittest.TestCase):
     def test_zr_startup_shutdown_cancel_lifecycle_aarch64(self):
         """Real src/platform/common/port_lifecycle.c + src/startup_service.c in Unicorn (Z9/Z6III/ZR): shutdown, cancel+resume (R96-97), 2nd shutdown, wait_boot_ready (R95)."""
         clang, lld, nm, objcopy, uc_mod, uc_arm64 = _require_aarch64_unicorn(self)
-        build_dir = ROOT / 'build'
-        build_dir.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='startup-uc-', dir=build_dir) as tmp:
+        with tempfile.TemporaryDirectory(prefix='startup-uc-') as tmp:
             folder = Path(tmp)
             port_h = folder / 'platform_port_profile.h'
             port_h.write_text(
@@ -435,19 +435,74 @@ class LoaderLifecycleTests(unittest.TestCase):
         self.assertEqual(PROFILES['zr-c110']['port']['EVT_SHUTDOWN_CANCEL'], 9)
         self.assertEqual(PROFILES['z9-c532']['port']['EVT_SHUTDOWN'], 7)
         self.assertEqual(PROFILES['z9-c532']['port']['EVT_SHUTDOWN_CANCEL'], 8)
-        install_text = (ROOT / 'src/card_port_install.c').read_text(encoding='utf-8')
-        notify_fn = install_text.split('void fx_card_port_notify_shutdown(void)', 1)[1].split('\n}', 1)[0]
-        self.assertIn('fx_card_boot_alias_live', notify_fn)
-        self.assertNotIn('fx_card_boot_ensure_alias', notify_fn)
+        compiler = _find_c_compiler()
+        if not compiler:
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('no host C compiler on PATH')
+            self.skipTest('no host C compiler on PATH')
+        with tempfile.TemporaryDirectory(prefix='notify-sd-c-') as tmp:
+            folder = Path(tmp)
+            (folder / 'card_port_install_test_defs.h').write_text(
+                'extern uint8_t g_ctrl[4096];\n'
+                'extern const FxPortRoute fx_card_port_routes[1];\n'
+                '#define FX_ROUTE_SITE_PTR(s) ((uintptr_t)(s))\n'
+                '#define FX_ROUTE_ALIAS_PTR(b, i) ((uintptr_t)(b) + (i) * 4096u)\n'
+                '#define FX_ROUTE_WRITE_PTR(a, o) ((uintptr_t)(a) + (o))\n'
+                '#define FX_ROUTE_ALIASES_ADDR ((uintptr_t)0x70061000u)\n'
+                '#define ROUTE_COUNT 1u\n',
+                encoding='ascii',
+            )
+            c_src = folder / 'notify.c'
+            c_src.write_text(
+                '#include <assert.h>\n#include <stdatomic.h>\n#include <stdint.h>\n#include <string.h>\n'
+                'uint8_t g_ctrl[4096] __attribute__((aligned(4096)));\n'
+                '_Atomic uint32_t fx_card_port_phase = 1u;\n'
+                '#define FX_BOOT_CONTROL_ADDRESS ((uintptr_t)g_ctrl)\n'
+                '#define FX_BOOT_ALIAS_ADDRESS ((uintptr_t)g_ctrl)\n'
+                '#define FX_PORT_INSTALL_TEST 1\n'
+                '#include "card_boot_native.h"\n'
+                'static int g_ensure_calls = 0, g_alias_live_calls = 0, g_alias_is_live = 1;\n'
+                'FxResult fx_card_boot_ensure_alias(uintptr_t a, uintptr_t b) { (void)a;(void)b; ++g_ensure_calls; return FX_OK; }\n'
+                'int fx_card_boot_alias_live(uintptr_t a, uintptr_t b) { (void)a;(void)b; ++g_alias_live_calls; return g_alias_is_live; }\n'
+                'FxResult fx_card_boot_map_alias(uintptr_t a, uintptr_t b) { (void)a;(void)b; return FX_OK; }\n'
+                'FxResult fx_card_boot_unmap_alias(uintptr_t a) { (void)a; return FX_OK; }\n'
+                'void fx_card_boot_clean(uintptr_t a, uint32_t b) { (void)a;(void)b; }\n'
+                'void fx_card_boot_sync_instructions(void) {}\n'
+                'FxCardMountState fx_card_boot_mount_state(void *c) { (void)c; return FX_CARD_MOUNT_READY; }\n'
+                'uint64_t fx_card_boot_clock_ms(void *c) { (void)c; return 0u; }\n'
+                'FxResult fx_card_boot_wait_ms(void *u, uint32_t ms) { (void)u;(void)ms; return FX_OK; }\n'
+                '#include "card_port_install.c"\n'
+                'const FxPortRoute fx_card_port_routes[1] = {{0u, 0u, 0u, 0u, 0u}};\n'
+                'int main(void) {\n'
+                '    memset(g_ctrl, 0, sizeof(g_ctrl));\n'
+                '    atomic_store((_Atomic uint32_t *)g_ctrl, 1u);\n'
+                '    fx_card_port_notify_shutdown();\n'
+                '    assert(g_ensure_calls == 0 && g_alias_live_calls == 1);\n'
+                '    assert(fx_card_port_boot_aborted() == 1);\n'
+                '    assert((atomic_load((_Atomic uint32_t *)(g_ctrl + 4u)) & FX_BOOT_GATE_ABORT) != 0u);\n'
+                '    fx_card_port_cancel_shutdown();\n'
+                '    assert(g_ensure_calls == 0 && g_alias_live_calls == 2);\n'
+                '    assert((atomic_load((_Atomic uint32_t *)(g_ctrl + 4u)) & FX_BOOT_GATE_ABORT) == 0u);\n'
+                '    return 0;\n'
+                '}\n',
+                encoding='ascii',
+            )
+            exe = folder / ('notify.exe' if os.name == 'nt' else 'notify')
+            subprocess.run(
+                [compiler, '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
+                 '-I', str(folder), '-I', 'include', '-I', 'src', 'src/memory.c', str(c_src), '-o', str(exe)],
+                cwd=ROOT, check=True, timeout=60,
+            )
+            subprocess.run([str(exe)], cwd=ROOT, check=True, timeout=15)
 
     def test_nvm_virtual_io_lock_serialization_and_active_bit(self):
         """Real src/nvm_virtual.c: concurrent poll_flush(0) returns FX_BUSY; hooks stay active under IO lock."""
         compiler = _find_c_compiler()
         if not compiler:
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('no host C compiler on PATH')
             self.skipTest('no host C compiler on PATH')
-        build_dir = ROOT / 'build'
-        build_dir.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='nvm-iolock-', dir=build_dir) as tmp:
+        with tempfile.TemporaryDirectory(prefix='nvm-iolock-') as tmp:
             folder = Path(tmp)
             harness = folder / 'harness.c'
             harness.write_text(

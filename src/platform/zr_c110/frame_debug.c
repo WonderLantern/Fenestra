@@ -13,8 +13,13 @@
 static FxFrameSample *state(void){FxEventTrace *s=fx_c110_menu_event_trace();return s?&s->frame:0;}
 static int take(FxFrameSample *s){uint32_t z=0;return atomic_compare_exchange_strong(&s->lock,&z,1u);}
 static void give(FxFrameSample *s){atomic_store_explicit(&s->lock,0u,memory_order_release);}
+#if defined(__aarch64__)
 static uint64_t clock_now(void){uint64_t t;__asm__ volatile("mrs %0,cntpct_el0":"=r"(t));return t;}
 static uint64_t frequency(void){uint64_t t;__asm__ volatile("mrs %0,cntfrq_el0":"=r"(t));return t;}
+#else
+static uint64_t clock_now(void){return 1u;}
+static uint64_t frequency(void){return 1000000u;}
+#endif
 static int read(uint64_t a,uint32_t n,uint8_t *out){uint64_t par;return fx_c110_rtos_read_native(a,n,out,&par);}
 static void observe(FxFrameSample *s,FxSensorTraceFrame *f,uint64_t pc) {
     if(pc==UINT64_C(0x40f73370)){s->rec_ticks=clock_now();atomic_store(&s->rec_started,1u);return;}

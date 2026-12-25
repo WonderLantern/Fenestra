@@ -1,5 +1,6 @@
 """Verify per-firmware multi-camera card file naming, portable EL0 .wlm modules, and foreign .wlm coexistence."""
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -81,6 +82,8 @@ class MultiCameraCardTests(unittest.TestCase):
 
     def test_portable_sdk_module_build_and_privilege_rejection(self):
         if not shutil.which('clang') or not shutil.which('ld.lld'):
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('LLVM clang + ld.lld required')
             self.skipTest('LLVM clang + ld.lld required')
         with tempfile.TemporaryDirectory(prefix='fenestra-portable-sdk-') as tmp:
             root = Path(tmp)
@@ -131,8 +134,7 @@ class MultiCameraCardTests(unittest.TestCase):
     def test_shared_card_discovery_coexistence_and_fail_closed(self):
         compiler = shutil.which('clang') or shutil.which('gcc')
         self.assertIsNotNone(compiler)
-        (ROOT / 'build').mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=ROOT / 'build', prefix='multi-cam-card-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='multi-cam-card-') as tmp:
             d = Path(tmp)
             zr_hex = PROFILES['zr-c110']['module_identity']
             z9_hex = PROFILES['z9-c532']['module_identity']
@@ -179,8 +181,7 @@ class MultiCameraCardTests(unittest.TestCase):
     def test_port_card_shim_drive_and_fat32_83_translation(self):
         compiler = shutil.which('clang') or shutil.which('gcc')
         self.assertIsNotNone(compiler)
-        (ROOT / 'build').mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=ROOT / 'build', prefix='port-card-shim-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='port-card-shim-') as tmp:
             d = Path(tmp)
             src = d / 'shim_test.c'
             src.write_text(

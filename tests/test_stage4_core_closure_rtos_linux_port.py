@@ -148,6 +148,12 @@ static uint64_t sample_ext_fn(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3
                               uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     return a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7;
 }
+static uint64_t revoke_mid_flight_fn(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
+                                     uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6; (void)a7;
+    fx_rtos_revoke();
+    return 0x55u;
+}
 
 int main(void) {
     memset(&g_rtos, 0, sizeof(g_rtos));
@@ -264,6 +270,21 @@ int main(void) {
     atomic_store(&g_rtos.phase, FX_RTOS_EXPIRED);
     fx_rtos_revoke();
     assert(atomic_load(&g_rtos.phase) == FX_RTOS_EXPIRED);
+    assert(atomic_load(&g_rtos.closed) == 1u);
+
+    /* 11. M19: fx_rtos_revoke() invoked mid-flight while worker executes callback must NOT be
+     * clobbered back to FX_RTOS_DONE by completion store! */
+    fx_ptp_put32(in, FX_RTOS_OP_RECOVER);
+    assert(fx_rtos_request(in, 4u, out, &n) == FX_PTP_OK);
+    memset(&frame, 0, sizeof(frame));
+    frame.abi = 1u; frame.bytes = sizeof(frame);
+    fx_ptp_put32(in, FX_RTOS_OP_CALL_EXT);
+    fx_ptp_put64(in + 4u, (uint64_t)(uintptr_t)revoke_mid_flight_fn);
+    fx_ptp_put32(in + 12u, 100u);
+    memcpy(in + 16u, &frame, sizeof(frame));
+    assert(fx_rtos_request(in, 16u + (uint32_t)sizeof(frame), out, &n) == FX_PTP_OK);
+    fx_rtos_worker_step(&g_rtos);
+    assert(atomic_load(&g_rtos.phase) == FX_RTOS_REVOKED);
     assert(atomic_load(&g_rtos.closed) == 1u);
 
     puts("RTOS_CLOSURE_PASS");
@@ -650,6 +671,95 @@ int main(void) {
                 extra_inc=[td],
             )
             self.assertIn('PORT_SAFE_FORMAT_CLOSURE_PASS', out)
+
+    def test_core_runtime_init_rejects_wrong_services_abi_m02(self) -> None:
+        ensure_gcc_ready(self)
+        harness = r'''
+#include "fenestra_core_runtime.h"
+#include "fenestra_port_services.h"
+#include "fenestra_extensions.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) { (void)o; return 0; }
+
+static void *t_alloc(uint32_t n, uint32_t f) { (void)f; return calloc(1u, n ? n : 1u); }
+static void t_free(void *p) { free(p); }
+static void t_fault(FxPlatformOwner *o, FxResult e) { (void)o; (void)e; }
+static uint32_t t_loaded(const char *id) { (void)id; return 0u; }
+static FxResult t_apps(void) { return FX_OK; }
+static FxResult t_ui(FxPlatformOwner *o) { (void)o; return FX_OK; }
+static FxPortServicesV3 make_svc(uint32_t abi) {
+    FxPortServicesV3 s;
+    memset(&s, 0, sizeof(s));
+    s.abi = abi;
+    s.bytes = (uint32_t)sizeof(s);
+    s.callbacks.allocate = t_alloc;
+    s.callbacks.release = t_free;
+    s.callbacks.module_fault = t_fault;
+    s.callbacks.module_loaded = t_loaded;
+    s.callbacks.apps_flush_native = t_apps;
+    s.callbacks.ui_flush_owner = t_ui;
+    return s;
+}
+int main(void) {
+    FxPortServicesV3 bad1 = make_svc(1u);
+    FxPortServicesV3 bad2 = make_svc(FX_PORT_SERVICES_ABI + 1u);
+    FxPortServicesV3 good = make_svc(FX_PORT_SERVICES_ABI);
+    assert(fx_core_runtime_init(&bad1) == FX_ARGUMENT);
+    assert(fx_core_runtime_init(&bad2) == FX_ARGUMENT);
+    assert(fx_core_runtime_init(&good) == FX_OK);
+    FxCoreRuntime *rt = fx_core_runtime_ensure(&good);
+    assert(rt != NULL);
+    fx_core_runtime_release(rt);
+    puts("CORE_RUNTIME_ABI_M02_PASS");
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='fx_s4_m02_', dir=TMP_ROOT) as td_str:
+            out = _build_and_run(
+                Path(td_str),
+                'core_rt_m02',
+                [
+                    ROOT / 'src' / 'core_runtime.c',
+                    ROOT / 'src' / 'platform.c',
+                    ROOT / 'src' / 'platform_bindings.c',
+                    ROOT / 'src' / 'platform_ui_store.c',
+                    ROOT / 'src' / 'platform_ui_snapshot.c',
+                    ROOT / 'src' / 'platform_ui_events.c',
+                    ROOT / 'src' / 'binding_store.c',
+                    ROOT / 'src' / 'module_bus.c',
+                    ROOT / 'src' / 'module_manager.c',
+                    ROOT / 'src' / 'services.c',
+                    ROOT / 'src' / 'text_regions.c',
+                    ROOT / 'src' / 'ui_document.c',
+                    ROOT / 'src' / 'module.c',
+                    ROOT / 'src' / 'runtime.c',
+                    ROOT / 'src' / 'slot_pool.c',
+                    ROOT / 'src' / 'extensions.c',
+                    ROOT / 'src' / 'extensions_providers.c',
+                    ROOT / 'src' / 'extensions_streams.c',
+                    ROOT / 'src' / 'accounting.c',
+                    ROOT / 'src' / 'observation.c',
+                    ROOT / 'src' / 'ptp.c',
+                    ROOT / 'src' / 'native_call.c',
+                    ROOT / 'src' / 'stream.c',
+                    ROOT / 'src' / 'frame_broker.c',
+                    ROOT / 'src' / 'overlay_service.c',
+                    ROOT / 'src' / 'overlay_file.c',
+                    ROOT / 'src' / 'overlay_bulk.c',
+                    ROOT / 'src' / 'overlay_ranges.c',
+                    ROOT / 'src' / 'overlay.c',
+                    ROOT / 'src' / 'hud.c',
+                    ROOT / 'src' / 'sha256.c',
+                    ROOT / 'src' / 'memory.c',
+                ],
+                harness,
+                mode='asan',
+            )
+            self.assertIn('CORE_RUNTIME_ABI_M02_PASS', out)
 
 
 if __name__ == '__main__':

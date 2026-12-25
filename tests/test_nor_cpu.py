@@ -12,8 +12,7 @@ class NorCpuTests(unittest.TestCase):
     def test_nor_cpu_xip_transactions(self):
         compiler = shutil.which('clang') or shutil.which('gcc')
         self.assertIsNotNone(compiler)
-        (ROOT/'build').mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=ROOT/'build', prefix='nor-cpu-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='nor-cpu-') as tmp:
             output = Path(tmp)/'fixture.exe'
             command = [compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
                        '-I', 'include', 'src/nor_cpu.c', 'src/sha256.c', 'src/memory.c',

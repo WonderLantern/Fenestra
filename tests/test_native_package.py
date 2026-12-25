@@ -1,4 +1,5 @@
 """Compile and execute a real native .wlm against explicit synthetic API stubs."""
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -15,11 +16,17 @@ from export_sdk import export
 
 class NativePackage(unittest.TestCase):
     def test_external_sdk_and_compiled_native_entry_on_both_profiles(self):
-        if not shutil.which('clang') or not shutil.which('ld.lld'):self.skipTest('LLVM required')
+        if not shutil.which('clang') or not shutil.which('ld.lld'):
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('LLVM required')
+            self.skipTest('LLVM required')
         try:
             from unicorn import Uc,UC_ARCH_ARM64,UC_MODE_ARM,UC_HOOK_CODE,UC_PROT_READ,UC_PROT_WRITE,UC_PROT_EXEC
             from unicorn.arm64_const import UC_ARM64_REG_X0,UC_ARM64_REG_X1,UC_ARM64_REG_X2,UC_ARM64_REG_X3,UC_ARM64_REG_X4,UC_ARM64_REG_X5,UC_ARM64_REG_X30,UC_ARM64_REG_SP,UC_ARM64_REG_PSTATE
-        except ImportError:self.skipTest('Unicorn required')
+        except ImportError:
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_UNICORN') == '1':
+                self.fail('Unicorn required')
+            self.skipTest('Unicorn required')
         with tempfile.TemporaryDirectory(prefix='fenestra-external-sdk-') as temporary:
             root=Path(temporary);sdk=root/'sdk';export(sdk)
             source=root/'project/module.c';source.parent.mkdir()

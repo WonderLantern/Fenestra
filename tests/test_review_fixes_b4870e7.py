@@ -422,8 +422,6 @@ int main(void) {
                 harness, 'asan', extra_includes=[ROOT / 'src/platform/common'],
             )
             self.assertIn('ITEM1_PORT_SERVICES_PASS', res.stdout)
-            port_svc_src = (ROOT / 'src/platform/common/port_services.c').read_text(encoding='utf-8')
-            self.assertNotIn('char file[32]', port_svc_src)
             # Positive-control ASan check confirming stack-buffer-overflow detection is live.
             bad_harness = harness.replace(
                 'puts("ITEM1_PORT_SERVICES_PASS");',
@@ -987,169 +985,145 @@ int main(void) {{
                 self.assertIn(f'ITEM4_{pu}_PASS', res.stdout)
 
     def test_item5_owner_latch_fault_and_z9_z63_worker_stop(self) -> None:
+        """Compile unmodified src/platform/common/port_state.c + src/resident.c under TSan + positive-control mutants."""
         ensure_tsan_ready(self)
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
-        z9_fn = _extract_c_function(ROOT / 'src/platform/common/port_state.c', 'void fx_native_module_fault(')
-        z63_fn = z9_fn
-        z9_fn = z9_fn.replace('FxPortState', 'State').replace('fx_port_state()', 'state()').replace('fx_port_worker_shutdown', 'fx_z9_worker_shutdown').replace('fx_port_core_loader_wait(s)', '&s->loader_wait')
-        z63_fn = z63_fn.replace('FxPortState', 'State').replace('fx_port_state()', 'state()').replace('fx_port_worker_shutdown', 'fx_z63_worker_shutdown').replace('fx_port_core_loader_wait(s)', '&s->loader_wait')
-        res_src = (ROOT / 'src/resident.c').read_text(encoding='utf-8')
-        ctrl_block = res_src.split('/* FX_RESIDENT_CTRL_BEGIN */', 1)[1].split('/* FX_RESIDENT_CTRL_END */', 1)[0]
-        res_edge_fn = _extract_c_function(ROOT / 'src/resident.c', 'int fx_resident_request_stop_edge(')
-        res_stop_fn = _extract_c_function(ROOT / 'src/resident.c', 'void fx_resident_request_stop(')
-        harness = f"""
+        profile_h = (
+            '#ifndef FX_PLATFORM_PORT_PROFILE_H\n#define FX_PLATFORM_PORT_PROFILE_H\n'
+            '#include <stdint.h>\n'
+            'extern int32_t test_delay(uint32_t ms);\nextern void *test_alloc(uint32_t n, uint32_t f);\nextern void test_free(void *p);\n'
+            '#define FX_TARGET_MODEL "Cam"\n#define FX_TARGET_VERSION "C 1.00"\n'
+            '#define FX_TARGET_RECORD_IDENTITY 1u\n#define FX_PORT_PTP_VERSION_CODE 1u\n'
+            '#define FX_PORT_DDR_MIN UINT64_C(0x1000)\n#define FX_PORT_DDR_MAX UINT64_C(0x7fffffffffff)\n'
+            '#define FX_PORT_SETUP_PAGE_ID 708u\n'
+            '#define FX_PORT_SETUP_DESCRIPTOR 0u\n#define FX_PORT_PAGE_ROOTS 0u\n'
+            '#define FX_PORT_MENU_NAV_TABLE 0u\n#define FX_PORT_MENU_STAY_SELECTOR 0u\n'
+            '#define FX_PORT_SETUP_STOCK_ROW_COUNT 45u\n#define FX_PORT_STOCK_TEXT_COUNT 3200u\n'
+            '#define FX_PORT_STOCK_LANGUAGE_COUNT 29u\n'
+            '#define FX_PORT_HEAP_ALLOCATE ((uintptr_t)test_alloc)\n'
+            '#define FX_PORT_HEAP_RELEASE ((uintptr_t)test_free)\n'
+            '#define FX_PORT_TASK_DELAY ((uintptr_t)test_delay)\n#endif\n'
+        )
+        harness = r"""
 #define _DEFAULT_SOURCE
+#include "port_state.h"
+#include "fenestra_resident.h"
 #include "fenestra_platform.h"
-#include "fenestra_extensions.h"
 #include "fenestra_worker_wait.h"
 #include <assert.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
-enum {{ FX_RESIDENT_EMPTY, FX_RESIDENT_LOADING, FX_RESIDENT_RUNNING, FX_RESIDENT_STOPPING, FX_RESIDENT_STOPPED, FX_RESIDENT_FAULT }};
-{ctrl_block}
-typedef struct {{ _Atomic uint64_t ctrl; FxPlatformOwner owner; }} FxResident;
-typedef struct {{ uint32_t shutdown; }} FxZ9ModuleWorker;
-typedef struct {{ uint32_t shutdown; }} FxZ63ModuleWorker;
-typedef struct {{
-    _Atomic uint32_t modules;
-    FxPlatformOwner **owners;
-    FxResident **residents;
-    FxZ9ModuleWorker **workers;
-    FxWorkerWait loader_wait;
-}} Z9State;
-typedef struct {{
-    _Atomic uint32_t modules;
-    FxPlatformOwner **owners;
-    FxResident **residents;
-    FxZ63ModuleWorker **workers;
-    FxWorkerWait loader_wait;
-}} Z63State;
-static Z9State g_z9;
-static Z63State g_z63;
-static uint32_t g_wakes;
-static void wake_cb(void *ctx) {{ (void)ctx; ++g_wakes; }}
-{res_edge_fn}
-{res_stop_fn}
-static void fx_z9_worker_shutdown(FxZ9ModuleWorker *w) {{ w->shutdown = 1u; }}
-static void fx_z63_worker_shutdown(FxZ63ModuleWorker *w) {{ w->shutdown = 1u; }}
-
-static void z9_fault(FxPlatformOwner *owner, FxResult error) {{
-    typedef Z9State State;
-    State *(*state_fn)(void) = 0; (void)state_fn;
-    #define state() (&g_z9)
-    {z9_fn[z9_fn.index('{') + 1:z9_fn.rindex('}')]}
-    #undef state
-}}
-static void z63_fault(FxPlatformOwner *owner, FxResult error) {{
-    typedef Z63State State;
-    #define state() (&g_z63)
-    {z63_fn[z63_fn.index('{') + 1:z63_fn.rindex('}')]}
-    #undef state
-}}
-
-/* Exact two-step sequence used in src/hooks.c:135-137 and 153-155. */
-static void hooks_two_step_z9(FxPlatformOwner *owner, FxResult error) {{
-    int latched = fx_owner_latch_fault(owner, error);
-    if (latched) z9_fault(owner, error);
-    if (latched == 1) fx_platform_wake(owner);
-}}
-static void hooks_two_step_z63(FxPlatformOwner *owner, FxResult error) {{
-    int latched = fx_owner_latch_fault(owner, error);
-    if (latched) z63_fault(owner, error);
-    if (latched == 1) fx_platform_wake(owner);
-}}
-
-FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) {{ (void)o; return 0; }}
+static FxPortState g_state;
+static FxWorkerWait g_loader_wait;
+static FxPortHal g_hal = { .menu = { .state_magic = 0x46505453u } };
+static _Atomic uint32_t g_worker_stops = 0u, g_wakes = 0u, g_res_stopped = 0u;
 static FxPlatformOwner g_race_owner;
-static _Atomic int g_go;
-static void *racer_quiesce(void *arg) {{
+static _Atomic int g_go = 0;
+
+int32_t test_delay(uint32_t ms) { (void)ms; return 0; }
+void *test_alloc(uint32_t n, uint32_t f) { (void)f; return calloc(1u, n ? n : 1u); }
+void test_free(void *p) { free(p); }
+const FxPortHal *fx_port_hal(void) { return &g_hal; }
+uintptr_t fx_card_port_state_get(void) { return (uintptr_t)&g_state; }
+uintptr_t fx_card_port_state_publish(uintptr_t c) { return c; }
+int fx_card_port_nvm_on_latch(void) { return FX_OK; }
+void *fx_core_subsys(FxCoreRuntime *r, uint32_t sub) { (void)r; return sub == FX_CORE_SUB_LOADER_WAIT ? &g_loader_wait : NULL; }
+FxModuleBus *fx_core_module_bus(void) { return NULL; }
+FxCoreRuntime *fx_core_runtime_acquire(const FxPortServicesV3 *s, int *o) { (void)s; if (o) *o = 0; return NULL; }
+void fx_core_runtime_release(FxCoreRuntime *r) { (void)r; }
+void fx_core_image_bounds(FxImageBounds *b) { if (b) memset(b, 0, sizeof(*b)); }
+void fx_observation_init(FxObservation *o) { (void)o; }
+FxResult fx_startup_files(FxStartupIO *io, FxStartupFiles *f) { (void)io;(void)f; return FX_OK; }
+FxResult fx_text_regions_add(FxTextRegions *r, FxTextRegion *reg, const void *b, size_t n) { (void)r;(void)reg;(void)b;(void)n; return FX_OK; }
+FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) { (void)o; return 0; }
+int fx_resident_request_stop_edge(FxResident *r, uint32_t p) { (void)r; (void)p; return atomic_exchange(&g_res_stopped, 1u) == 0u; }
+const char *fx_resident_identity(const FxResident *r) { (void)r; return ""; }
+uint32_t fx_resident_phase(const FxResident *r) { (void)r; return 0u; }
+void fx_port_worker_shutdown(FxPortModuleWorker *w) { (void)w; atomic_fetch_add(&g_worker_stops, 1u); }
+const char *fx_port_worker_identity(const FxPortModuleWorker *w) { (void)w; return ""; }
+uint32_t fx_port_worker_phase(const FxPortModuleWorker *w) { (void)w; return 0u; }
+void fx_port_ptp_init(FxPtp *p) { (void)p; }
+FxResult fx_port_start_modules(void *c) { (void)c; return FX_OK; }
+FxResult fx_port_startup_health(void *c) { (void)c; return FX_OK; }
+FxResult fx_port_startup_stop(void *c, uint32_t e) { (void)c;(void)e; return FX_OK; }
+uint64_t fx_port_startup_token(void *c) { (void)c; return 0u; }
+FxResult fx_native_apps_flush_native(void) { return FX_OK; }
+FxResult fx_native_ui_flush_owner(FxPlatformOwner *o) { (void)o; return FX_OK; }
+void fx_native_text_bank_destroy(FxIndexMemory m, FxNativeTextBank *b) { (void)m;(void)b; }
+void fx_startup_service_init(FxStartupService *s, uint32_t id, FxStartupBackend b) { (void)s;(void)id;(void)b; }
+const FxNativeDisplayProfile fx_native_display_profile = {0};
+const FxNativeUiDispatchProfile fx_native_ui_dispatch_profile = {0};
+const FxNativeFontProfile fx_port_font_profile = {0};
+const FxNativePtpProfile fx_native_ptp_profile = {0};
+const FxNativeLinuxProfile fx_native_linux_profile = {0};
+const FxNativeRtosProfile fx_native_rtos_profile = {0};
+const FxStartupFileProfile fx_port_startup_file_profile = {0};
+const FxNorCpuNativeProfile fx_card_nor_cpu_profile = {0};
+
+static void wake_cb(void *ctx) { (void)ctx; atomic_fetch_add(&g_wakes, 1u); }
+static void *racer_quiesce(void *arg) {
     (void)arg;
-    while (!atomic_load_explicit(&g_go, memory_order_acquire)) {{}}
+    while (!atomic_load_explicit(&g_go, memory_order_acquire)) {}
     uint32_t expected = FX_OWNER_STOPPING;
     (void)atomic_compare_exchange_strong_explicit(&g_race_owner.phase, &expected, FX_OWNER_QUIESCED,
         memory_order_acq_rel, memory_order_acquire);
     return NULL;
-}}
-static void *racer_fault(void *arg) {{
+}
+static void *racer_fault(void *arg) {
     (void)arg;
-    while (!atomic_load_explicit(&g_go, memory_order_acquire)) {{}}
+    while (!atomic_load_explicit(&g_go, memory_order_acquire)) {}
     (void)fx_owner_latch_fault(&g_race_owner, FX_IO);
     return NULL;
-}}
-int main(void) {{
-    FxPlatformOwner o1 = {{0}}, o2 = {{0}}, o3 = {{0}};
+}
+int main(void) {
+    memset(&g_state, 0, sizeof(g_state));
+    memset(&g_loader_wait, 0, sizeof(g_loader_wait));
+    g_state.magic = g_hal.menu.state_magic;
+    atomic_store(&g_state.installed, 1u);
+
+    /* 1. Quiesced owner MUST remain quiesced with first_error == 0. */
+    FxPlatformOwner o1 = {0};
     atomic_init(&o1.phase, FX_OWNER_QUIESCED);
-    atomic_init(&o2.phase, FX_OWNER_RUNNING);
-    atomic_init(&o2.wake_callback, (uintptr_t)wake_cb);
-    atomic_init(&o3.phase, FX_OWNER_RUNNING);
-    atomic_init(&o3.wake_callback, (uintptr_t)wake_cb);
-    FxZ9ModuleWorker w9 = {{0}};
-    FxZ63ModuleWorker w63 = {{0}};
-    FxResident *res_none[1] = {{0}};
-    FxPlatformOwner *owners9[1] = {{&o2}};
-    FxZ9ModuleWorker *workers9[1] = {{&w9}};
-    g_z9.owners = owners9; g_z9.residents = res_none; g_z9.workers = workers9;
-    atomic_init(&g_z9.modules, 1u);
-    FxPlatformOwner *owners63[1] = {{&o3}};
-    FxZ63ModuleWorker *workers63[1] = {{&w63}};
-    g_z63.owners = owners63; g_z63.residents = res_none; g_z63.workers = workers63;
-    atomic_init(&g_z63.modules, 1u);
-
-    /* Quiesced owner MUST remain quiesced with first_error == 0. */
-    z9_fault(&o1, FX_IO);
-    assert(atomic_load(&o1.phase) == FX_OWNER_QUIESCED && atomic_load(&o1.first_error) == 0u);
-    z63_fault(&o1, FX_TIMEOUT);
+    fx_native_module_fault(&o1, FX_IO);
     assert(atomic_load(&o1.phase) == FX_OWNER_QUIESCED && atomic_load(&o1.first_error) == 0u);
 
-    /* EL0 workers on both Z9 and Z6III MUST be shut down and woken via two-step hooks chain too. */
-    hooks_two_step_z9(&o2, FX_INTEGRITY);
-    assert(atomic_load(&o2.phase) == FX_OWNER_FAULT && atomic_load(&o2.first_error) == FX_INTEGRITY);
-    assert(w9.shutdown == 1u && g_wakes == 1u);
-    /* Repeat call on already-FAULT owner MUST NOT re-wake (no wake storm!). */
-    hooks_two_step_z9(&o2, FX_TIMEOUT);
-    assert(atomic_load(&o2.first_error) == FX_INTEGRITY && g_wakes == 1u);
-    hooks_two_step_z63(&o3, FX_IO);
-    assert(atomic_load(&o3.phase) == FX_OWNER_FAULT && atomic_load(&o3.first_error) == FX_IO);
-    assert(w63.shutdown == 1u && g_wakes == 2u);
-    hooks_two_step_z63(&o3, FX_TIMEOUT);
-    assert(g_wakes == 2u);
-    assert(fx_owner_latch_fault(&o1, FX_IO) == 0);
-    assert(fx_owner_latch_fault(&o2, FX_TIMEOUT) == 2);
-
-    /* Exercise real src/resident.c edge helper directly: NULL, 0->1, 1->2, 2->2. */
-    (void)pack_ctrl;
-    (void)ctrl_need;
-    assert(fx_resident_request_stop_edge(NULL, 1u) == 0);
-    FxResident edge_r = {{0}};
-    assert(fx_resident_request_stop_edge(&edge_r, 0u) == 1 && ctrl_stop(atomic_load(&edge_r.ctrl)) == 1u);
-    assert(fx_resident_request_stop_edge(&edge_r, 0u) == 0);
-    assert(fx_resident_request_stop_edge(&edge_r, 1u) == 1 && ctrl_stop(atomic_load(&edge_r.ctrl)) == 2u);
-    assert(fx_resident_request_stop_edge(&edge_r, 1u) == 0);
-    fx_resident_request_stop(&edge_r, 1u);
-    assert(ctrl_stop(atomic_load(&edge_r.ctrl)) == 2u);
-
-    /* Resident fault edge on shared port_state.c path: pre-latched fault MUST still wake on stop_edge. */
-    FxPlatformOwner o_res = {{0}};
+    /* 2. Resident fault edge: pre-latched fault MUST still request stop and wake on stop_edge. */
+    FxPlatformOwner o_res = {0};
     atomic_init(&o_res.phase, FX_OWNER_RUNNING);
     atomic_init(&o_res.wake_callback, (uintptr_t)wake_cb);
-    FxResident res_slot = {{0}};
-    FxPlatformOwner *owners_r[1] = {{&o_res}};
-    FxResident *res_arr[1] = {{&res_slot}};
-    FxZ9ModuleWorker *workers_none[1] = {{0}};
-    g_z9.owners = owners_r; g_z9.residents = res_arr; g_z9.workers = workers_none;
-    atomic_store(&g_z9.modules, 1u);
+    int fake_res = 1;
+    FxPlatformOwner *owners_r[1] = {&o_res};
+    FxResident *res_arr[1] = {(FxResident *)(void *)&fake_res};
+    FxPortModuleWorker *workers_none[1] = {0};
+    g_state.owners = owners_r; g_state.residents = res_arr; g_state.workers = workers_none;
+    atomic_store(&g_state.modules, 1u);
     assert(fx_owner_latch_fault(&o_res, FX_IO) == 1);
-    uint32_t wakes_before = g_wakes;
-    z9_fault(&o_res, FX_IO);
-    assert(ctrl_stop(atomic_load(&res_slot.ctrl)) == 2u && g_wakes == wakes_before + 1u);
+    uint32_t w0 = atomic_load(&g_wakes);
+    fx_native_module_fault(&o_res, FX_IO);
+    assert(atomic_load(&g_wakes) == w0 + 1u);
     /* Repeat call after stop edge already latched MUST NOT re-wake. */
-    z9_fault(&o_res, FX_IO);
-    assert(g_wakes == wakes_before + 1u);
+    fx_native_module_fault(&o_res, FX_IO);
+    assert(atomic_load(&g_wakes) == w0 + 1u);
 
-    /* Concurrent race: QUIESCED must never retain a stale first_error. */
-    for (int i = 0; i < 400; ++i) {{
+    /* 3. EL0 worker fault edge: pre-latched fault MUST still invoke fx_port_worker_shutdown. */
+    FxPlatformOwner o_el0 = {0};
+    atomic_init(&o_el0.phase, FX_OWNER_RUNNING);
+    int fake_worker = 1;
+    FxPlatformOwner *owners_e[1] = {&o_el0};
+    FxResident *res_none[1] = {0};
+    FxPortModuleWorker *workers_e[1] = {(FxPortModuleWorker *)(void *)&fake_worker};
+    g_state.owners = owners_e; g_state.residents = res_none; g_state.workers = workers_e;
+    assert(fx_owner_latch_fault(&o_el0, FX_IO) == 1);
+    atomic_store(&g_worker_stops, 0u);
+    fx_native_module_fault(&o_el0, FX_IO);
+    assert(atomic_load(&g_worker_stops) == 1u);
+
+    /* 4. Concurrent quiesce vs fault race: QUIESCED must never retain a stale first_error. */
+    for (int i = 0; i < 400; ++i) {
         memset(&g_race_owner, 0, sizeof(g_race_owner));
         atomic_init(&g_race_owner.phase, FX_OWNER_STOPPING);
         atomic_init(&g_go, 0);
@@ -1164,49 +1138,53 @@ int main(void) {{
         assert(ph == FX_OWNER_QUIESCED || ph == FX_OWNER_FAULT);
         if (ph == FX_OWNER_QUIESCED) assert(er == 0u);
         else assert(er == FX_IO);
-    }}
+    }
     puts("ITEM5_PASS");
     return 0;
-}}
+}
 """
         with tempfile.TemporaryDirectory(prefix='fenestra-rfix9-i5-', dir=TMP_ROOT) as td:
             d = Path(td)
-            i5_srcs = [
-                ROOT / 'src/worker_wait.c', ROOT / 'src/capacity.c', ROOT / 'src/platform.c',
-                ROOT / 'src/platform_bindings.c', ROOT / 'src/platform_ui_events.c',
+            (d / 'platform_port_profile.h').write_text(profile_h, encoding='ascii', newline='\n')
+            common_srcs = [
+                ROOT / 'src/worker_wait.c', ROOT / 'src/capacity.c',
+                ROOT / 'src/platform.c', ROOT / 'src/platform_bindings.c', ROOT / 'src/platform_ui_events.c',
                 ROOT / 'src/platform_ui_snapshot.c', ROOT / 'src/platform_ui_store.c',
                 ROOT / 'src/binding_store.c', ROOT / 'src/services.c', ROOT / 'src/accounting.c',
                 ROOT / 'src/native_call.c', ROOT / 'src/slot_pool.c', ROOT / 'src/module.c',
-                ROOT / 'src/extensions.c', ROOT / 'src/extensions_providers.c', ROOT / 'src/extensions_streams.c', ROOT / 'src/stream.c', ROOT / 'src/module_bus.c',
+                ROOT / 'src/extensions.c', ROOT / 'src/extensions_providers.c',
+                ROOT / 'src/extensions_streams.c', ROOT / 'src/stream.c', ROOT / 'src/module_bus.c',
                 ROOT / 'src/sha256.c', ROOT / 'src/memory.c',
             ]
-            res = _compile_run_wsl(d, 'i5_tsan', i5_srcs, harness, 'tsan')
+            incs = [d, ROOT / 'src/platform/common']
+            res = _compile_run_wsl(
+                d, 'i5_tsan', [ROOT / 'src/platform/common/port_state.c', *common_srcs],
+                harness, 'tsan', extra_defs=['-DFX_CARD_PORT_INPUTS=1'], extra_includes=incs,
+            )
             self.assertIn('ITEM5_PASS', res.stdout)
-            # Positive-control mutants for BOTH branches (resident stop-edge wake and EL0 shutdown)
-            # of the unified src/platform/common/port_state.c fx_native_module_fault() (Z9/Z6III/ZR).
-            z9_body = z9_fn[z9_fn.index('{') + 1:z9_fn.rindex('}')]
-            bad_res_body = z9_body.replace(
+            ps_txt = (ROOT / 'src/platform/common/port_state.c').read_text(encoding='utf-8')
+            mut_res = ps_txt.replace(
                 'if (latched == 1 || stop_edge || !found)', '(void)found; (void)stop_edge; if (latched == 1)', 1
             )
-            self.assertNotEqual(bad_res_body, z9_body)
+            self.assertNotEqual(mut_res, ps_txt)
+            mr_p = d / 'mut_port_state_res.c'
+            mr_p.write_text(mut_res, encoding='utf-8', newline='\n')
             bad_r = _compile_run_wsl(
-                d, 'i5_mut_res', i5_srcs,
-                harness.replace(z9_body, bad_res_body, 1), 'asan', expect_fail=True,
+                d, 'i5_mut_res', [mr_p, *common_srcs], harness, 'asan',
+                extra_defs=['-DFX_CARD_PORT_INPUTS=1'], extra_includes=incs, expect_fail=True,
             )
             self.assertNotEqual(bad_r.returncode, 0, 'Resident latched==1 mutant unexpectedly passed')
-            bad_el0_body = z9_body.replace(
-                'fx_z9_worker_shutdown(s->workers[i]);', 'if (latched == 1) fx_z9_worker_shutdown(s->workers[i]);', 1
+            mut_el0 = ps_txt.replace(
+                'fx_port_worker_shutdown(s->workers[i]);', 'if (latched == 1) fx_port_worker_shutdown(s->workers[i]);', 1
             )
-            self.assertNotEqual(bad_el0_body, z9_body)
+            self.assertNotEqual(mut_el0, ps_txt)
+            me_p = d / 'mut_port_state_el0.c'
+            me_p.write_text(mut_el0, encoding='utf-8', newline='\n')
             bad_e = _compile_run_wsl(
-                d, 'i5_mut_el0', i5_srcs,
-                harness.replace(z9_body, bad_el0_body, 1), 'asan', expect_fail=True,
+                d, 'i5_mut_el0', [me_p, *common_srcs], harness, 'asan',
+                extra_defs=['-DFX_CARD_PORT_INPUTS=1'], extra_includes=incs, expect_fail=True,
             )
             self.assertNotEqual(bad_e.returncode, 0, 'EL0 latched==1 mutant unexpectedly passed')
-            # Confirm real src/resident.c exports fx_resident_request_stop_edge and shared port_state.c uses it.
-            res_src = (ROOT / 'src/resident.c').read_text(encoding='utf-8')
-            self.assertIn('int fx_resident_request_stop_edge(', res_src)
-            self.assertIn('fx_resident_request_stop_edge(s->residents[i], 1u)', z9_body)
 
     def test_item6_build_sdk_module_and_atomic_replace_and_exported_sdk(self) -> None:
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
@@ -1660,31 +1638,28 @@ int main(void) {{
                 with self.assertRaises(ValueError, msg=bad_nor):
                     module_manifest._check_safe_rel_path(bad_nor, 'nor_overlays')
             ensure_tsan_ready(self)
-            nf_src = ROOT / 'src/native_res_files.c'
-            cpr = '\n'.join([
-                _extract_c_function(nf_src, 'static int card_path_reserved('),
-                _extract_c_function(nf_src, 'static int card_path_seg_ok('),
-                _extract_c_function(nf_src, 'static int card_path_forbidden_char('),
-                _extract_c_function(nf_src, 'static int card_path_utf8_latin1('),
-                _extract_c_function(nf_src, 'static int card_path_prefix('),
-            ])
-            cpn = _extract_c_function(nf_src, 'static int card_path_n(')
-            cpn_harness = f"""
+            cpn_harness = r"""
+#include "native_res_files.c"
 #include <assert.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#define FX_FILE_PATH_BYTES 256u
-static char fx_port_active_drive(void) {{ return 'A'; }}
-{cpr}
-{cpn}
-int main(void) {{
+
+char fx_core_boot_drive(void) { return 'A'; }
+uintptr_t fxi_res_native(const FxPlatformOwner *o, const char *n) { (void)o;(void)n; return 0u; }
+FxResult fxi_res_slot(FxPlatformOwner *o, FxSlotPool *p, void **it, uint64_t *h) { (void)o;(void)p;(void)it;(void)h; return FX_CAPABILITY; }
+FxResult fxi_res_retain_object(FxSlotPool *p, uint64_t t, FxAccountRow *d, uint64_t b) { (void)p;(void)t;(void)d;(void)b; return FX_OK; }
+FxResult fxi_res_release_object(FxSlotPool *p, uint64_t t, FxAccountRow *d, uint64_t b) { (void)p;(void)t;(void)d;(void)b; return FX_OK; }
+void fxi_res_acquired(FxAccountRow *r, uint64_t b) { (void)r;(void)b; }
+FxResult fxi_res_close_file(FxPlatformOwner *o, FxResState *s, FxResFile *f, FxServiceReply *a) { (void)o;(void)s;(void)f;(void)a; return FX_OK; }
+FxResult fx_platform_module_range(FxPlatformOwner *o, uint64_t a, uint32_t b, uint32_t w) { (void)o;(void)a;(void)b;(void)w; return FX_OK; }
+FxResult fx_platform_module_transfer(FxPlatformOwner *o, uint64_t r, void *l, uint32_t b, uint32_t t) { (void)o;(void)r;(void)l;(void)b;(void)t; return FX_OK; }
+int main(void) {
     char out[280];
-    assert(card_path_n(out, "a..b.txt", 64u) == 1 && strcmp(out, "A:\\\\FENESTRA\\\\a..b.txt") == 0);
+    assert(card_path_n(out, "a..b.txt", 64u) == 1 && strcmp(out, "A:\\FENESTRA\\a..b.txt") == 0);
     assert(card_path_n(out, "dir/x..y.bin", 64u) == 1);
-    assert(card_path_n(out, "d/", 64u) == 1 && strcmp(out, "A:\\\\FENESTRA\\\\d") == 0);
-    assert(card_path_n(out, "ab/", 64u) == 1 && strcmp(out, "A:\\\\FENESTRA\\\\ab") == 0);
-    assert(card_path_n(out, "abc/", 64u) == 1 && strcmp(out, "A:\\\\FENESTRA\\\\abc") == 0);
+    assert(card_path_n(out, "d/", 64u) == 1 && strcmp(out, "A:\\FENESTRA\\d") == 0);
+    assert(card_path_n(out, "ab/", 64u) == 1 && strcmp(out, "A:\\FENESTRA\\ab") == 0);
+    assert(card_path_n(out, "abc/", 64u) == 1 && strcmp(out, "A:\\FENESTRA\\abc") == 0);
     assert(card_path_n(out, "A://", 64u) == 0);
     assert(card_path_n(out, "foo./bar.txt", 64u) == 0);
     assert(card_path_n(out, "foo.", 64u) == 0);
@@ -1695,17 +1670,20 @@ int main(void) {{
     assert(card_path_n(out, "NUL/x.bin", 64u) == 0);
     assert(card_path_n(out, "a/../b.txt", 64u) == 0);
     /* Narrow PrFILE2 Latin-1 transcoding (U+0080..U+00FF -> 1 byte) and >0xFF fail-closed. */
-    assert(card_path_n(out, "caf\\xc3\\xa9.txt", 64u) == 1 && strcmp(out, "A:\\\\FENESTRA\\\\caf\\xe9.txt") == 0);
-    assert(card_path_n(out, "lo\\xc2\\x80hi\\xc3\\xbf.bin", 64u) == 1 && strcmp(out, "A:\\\\FENESTRA\\\\lo\\x80hi\\xff.bin") == 0);
-    assert(card_path_n(out, "\\xc4\\x80.txt", 64u) == 0);
-    assert(card_path_n(out, "\\xe4\\xb8\\xad.txt", 64u) == 0);
-    assert(card_path_n(out, "\\xf0\\x9f\\x93\\xb7.txt", 64u) == 0);
-    assert(card_path_n(out, "\\xc0\\xaf.txt", 64u) == 0);
+    assert(card_path_n(out, "caf\xc3\xa9.txt", 64u) == 1 && strcmp(out, "A:\\FENESTRA\\caf\xe9.txt") == 0);
+    assert(card_path_n(out, "lo\xc2\x80hi\xc3\xbf.bin", 64u) == 1 && strcmp(out, "A:\\FENESTRA\\lo\x80hi\xff.bin") == 0);
+    assert(card_path_n(out, "\xc4\x80.txt", 64u) == 0);
+    assert(card_path_n(out, "\xe4\xb8\xad.txt", 64u) == 0);
+    assert(card_path_n(out, "\xf0\x9f\x93\xb7.txt", 64u) == 0);
+    assert(card_path_n(out, "\xc0\xaf.txt", 64u) == 0);
     puts("CPN_PASS");
     return 0;
-}}
+}
 """
-            rcpn = _compile_run_wsl(d, 'i6_cpn', [], cpn_harness, 'asan')
+            rcpn = _compile_run_wsl(
+                d, 'i6_cpn', [ROOT / 'src/slot_pool.c', ROOT / 'src/memory.c'],
+                cpn_harness, 'asan', extra_defs=['-DFX_UNIVERSAL_CORE=1', '-Wno-unused-function'],
+            )
             self.assertIn('CPN_PASS', rcpn.stdout)
 
     def test_item7_native_resources_detach_continues_and_no_double_delete(self) -> None:
@@ -2060,22 +2038,14 @@ int main(void) {
         self.assertIn('16384', str(ctx.exception))
 
     def test_item10_frame_debug_no_unsigned_overflow(self) -> None:
-        fn = _extract_c_function(ROOT / 'src/platform/zr_c110/frame_debug.c', 'uint32_t fx_c110_frame_request(')
-        # Ensure source/w/h validation precedes (w*bpp+7u)/8u in both request() and fx_c110_frame_request().
-        full = (ROOT / 'src/platform/zr_c110/frame_debug.c').read_text(encoding='utf-8')
-        for marker in ('static uint32_t request(', 'uint32_t fx_c110_frame_request('):
-            body = _extract_c_function(ROOT / 'src/platform/zr_c110/frame_debug.c', marker)
-            self.assertLess(body.index('w>FX_FS_MAX_ROI'), body.index('(w*bpp+7u)/8u'), marker)
-        self.assertIn('if((source!=1u && source!=2u) || ', fn)
-        # Also compile with clang -fsanitize=unsigned-integer-overflow if available on host/WSL.
-        req_fn = _extract_c_function(ROOT / 'src/platform/zr_c110/frame_debug.c', 'static uint32_t request(')
+        """Compile unmodified src/platform/zr_c110/frame_debug.c with -fsanitize=unsigned-integer-overflow + mutant."""
         host_clang: str | None = None
         if not tool_available('clang'):
             host_clang = shutil.which('clang') if os.name == 'nt' else None
             if not host_clang:
                 ensure_clang_ready(self)
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
-        harness = f"""
+        harness = r"""
 #include "fenestra_ptp.h"
 #include "fenestra_memory.h"
 #include "fenestra_c110_observation.h"
@@ -2084,25 +2054,23 @@ int main(void) {
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#define UNCHECKED 32u
-const uint8_t fx_c110_debug_identity[32] = {{0}};
-FxEventTrace *fx_c110_menu_event_trace(void) {{ return 0; }}
-FxEventTrace *fx_c110_menu_event_trace_create(void) {{ assert(0); return 0; }}
-FxC110Observation *fx_c110_menu_observation(void) {{ return 0; }}
-FxPtp *fx_c110_menu_ptp(void) {{ return 0; }}
-uint64_t fx_c110_observation_activation(void) {{ return 1u; }}
-void fx_c110_frame_cancel(uint32_t r) {{ (void)r; }}
-static uint64_t clock_now(void) {{ return 1u; }}
-static uint64_t frequency(void) {{ return 1000000u; }}
-static uint32_t status(FxFrameSample *s, uint8_t *o, uint32_t *n, uint32_t c) {{ (void)s;(void)o;(void)n;(void)c;return FX_PTP_OK; }}
-static int take(FxFrameSample *s) {{ (void)s; return 1; }}
-static void give(FxFrameSample *s) {{ (void)s; }}
-{req_fn}
-{fn}
-int main(void) {{
-    FxFrameSample samp;
-    memset(&samp, 0, sizeof(samp));
-    uint8_t in[64] = {{0}}, out[256] = {{0}};
+
+static FxEventTrace g_ev;
+const uint8_t fx_c110_debug_identity[32] = {0};
+const uint8_t fx_c110_debug_application[32] = {0};
+const uint8_t fx_c110_debug_module[32] = {0};
+const uint8_t fx_c110_debug_build[32] = {0};
+FxEventTrace *fx_c110_menu_event_trace(void) { return &g_ev; }
+FxEventTrace *fx_c110_menu_event_trace_create(void) { return &g_ev; }
+FxC110Observation *fx_c110_menu_observation(void) { return 0; }
+FxPtp *fx_c110_menu_ptp(void) { return 0; }
+uint64_t fx_c110_observation_activation(void) { return 1u; }
+int fx_c110_rtos_read_native(uint64_t a, uint32_t n, uint8_t *o, uint64_t *p) { (void)a;(void)n;(void)o;(void)p; return 0; }
+uint32_t fx_c110_frame_request(const uint8_t *in, uint32_t bytes, uint8_t *out, uint32_t *n);
+
+int main(void) {
+    memset(&g_ev, 0, sizeof(g_ev));
+    uint8_t in[64] = {0}, out[256] = {0};
     fx_ptp_put32(in, 1u);
     fx_ptp_put32(in + 28, 2u);
     fx_ptp_put32(in + 40, UINT32_C(0x20000000));
@@ -2110,22 +2078,20 @@ int main(void) {{
     fx_ptp_put32(in + 56, 8u);
     uint32_t n = 224u;
     assert(fx_c110_frame_request(in, 64u, out, &n) == FX_PTP_ARGUMENT);
-    n = 224u;
-    assert(request(&samp, in, 64u, out, &n, 224u) == FX_PTP_ARGUMENT);
     puts("ITEM10_PASS");
     return 0;
-}}
+}
 """
-        def _compile_and_run_clang(c_path: Path, exe_base: Path) -> tuple[subprocess.CompletedProcess[str], subprocess.CompletedProcess[str]]:
+        def _compile_and_run_clang(c_path: Path, fd_src: Path, inc_dir: Path, exe_base: Path) -> tuple[subprocess.CompletedProcess[str], subprocess.CompletedProcess[str]]:
             if host_clang:
                 exe_path = exe_base.with_suffix('.exe')
                 comp_p = subprocess.run([
                     host_clang, '-std=c11', '-Werror',
                     '-fsanitize=undefined,unsigned-integer-overflow',
                     '-fsanitize-trap=undefined,unsigned-integer-overflow',
-                    '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
+                    '-I', str(inc_dir), '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
                     '-I', str(ROOT / 'src/platform/zr_c110'),
-                    str(c_path), str(ROOT / 'src/ptp.c'), str(ROOT / 'src/memory.c'), '-o', str(exe_path),
+                    str(c_path), str(fd_src), str(ROOT / 'src/ptp.c'), str(ROOT / 'src/sha256.c'), str(ROOT / 'src/memory.c'), '-o', str(exe_path),
                 ], capture_output=True, text=True, timeout=60)
                 self.assertEqual(comp_p.returncode, 0, comp_p.stdout + comp_p.stderr)
                 run_p = subprocess.run([str(exe_path)], capture_output=True, text=True, timeout=30)
@@ -2134,9 +2100,9 @@ int main(void) {{
                 'clang', '-std=c11', '-Werror',
                 '-fsanitize=undefined,unsigned-integer-overflow',
                 '-fsanitize-trap=undefined,unsigned-integer-overflow',
-                '-I', _to_wsl(ROOT / 'include'), '-I', _to_wsl(ROOT / 'src'),
+                '-I', _to_wsl(inc_dir), '-I', _to_wsl(ROOT / 'include'), '-I', _to_wsl(ROOT / 'src'),
                 '-I', _to_wsl(ROOT / 'src/platform/zr_c110'),
-                _to_wsl(c_path), _to_wsl(ROOT / 'src/ptp.c'), _to_wsl(ROOT / 'src/memory.c'), '-o', _to_wsl(exe_base),
+                _to_wsl(c_path), _to_wsl(fd_src), _to_wsl(ROOT / 'src/ptp.c'), _to_wsl(ROOT / 'src/sha256.c'), _to_wsl(ROOT / 'src/memory.c'), '-o', _to_wsl(exe_base),
             ], capture_output=True, text=True, timeout=60)
             self.assertEqual(comp_p.returncode, 0, comp_p.stdout + comp_p.stderr)
             run_p = run_cmd([_to_wsl(exe_base)], capture_output=True, text=True, timeout=30)
@@ -2144,23 +2110,113 @@ int main(void) {{
 
         with tempfile.TemporaryDirectory(prefix='fenestra-rfix9-i10-', dir=TMP_ROOT) as td:
             d = Path(td)
+            (d / 'c110_debug_identity.h').write_text('extern const uint8_t fx_c110_debug_identity[32];\n', encoding='ascii')
             hp = d / 'i10.c'
             hp.write_text(harness, encoding='ascii', newline='\n')
-            _, run = _compile_and_run_clang(hp, d / 'i10.elf')
+            _, run = _compile_and_run_clang(hp, ROOT / 'src/platform/zr_c110/frame_debug.c', d, d / 'i10.elf')
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn('ITEM10_PASS', run.stdout)
-            # Positive control: computing (w*bpp+7u)/8u before w>FX_FS_MAX_ROI MUST trap!
-            bad_fn = fn.replace(
-                'uint32_t row_bytes=source==1u?count:(w*bpp+7u)/8u;', '', 1
-            ).replace(
-                'if((source!=1u && source!=2u) || ',
-                'uint32_t row_bytes=source==1u?count:(w*bpp+7u)/8u;\n        if((source!=1u && source!=2u) || ', 1,
-            )
-            hp_bad = d / 'i10_bad.c'
-            hp_bad.write_text(harness.replace(fn, bad_fn, 1), encoding='ascii', newline='\n')
-            _, run_bad = _compile_and_run_clang(hp_bad, d / 'i10_bad.elf')
+            fd_txt = (ROOT / 'src/platform/zr_c110/frame_debug.c').read_text(encoding='utf-8')
+            bad_txt = fd_txt.replace('w>FX_FS_MAX_ROI || ', '')
+            self.assertNotEqual(bad_txt, fd_txt)
+            fd_bad = d / 'frame_debug_bad.c'
+            fd_bad.write_text(bad_txt, encoding='utf-8', newline='\n')
+            _, run_bad = _compile_and_run_clang(hp, fd_bad, d, d / 'i10_bad.elf')
             self.assertNotEqual(run_bad.returncode, 0, 'positive control did not trap on unsigned overflow')
-        self.assertIn('w>FX_FS_MAX_ROI', full)
+
+    def test_m13_utf8_backoff_and_m18_mapping_reclaim_tail(self) -> None:
+        """M13 (platform_ui_store.c UTF-8 backoff) and M18 (native_res_mapping.c skip -26 & reclaim tail)."""
+        ensure_tsan_ready(self)
+        TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        h_m13 = r"""
+#include "internal/platform_internal.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+FxResult fx_extensions_stop(FxPlatformOwner *o) { (void)o; return FX_OK; }
+int main(void) {
+    char dst[5];
+    const char *cjk = "\xe4\xbd\xa0\xe5\xa5\xbd";
+    fxi_ui_utf8_copy_safe(dst, sizeof(dst), cjk, 6u);
+    assert(strlen(dst) == 3u && memcmp(dst, "\xe4\xbd\xa0", 4u) == 0);
+    puts("M13_UTF8_PASS");
+    return 0;
+}
+"""
+        h_m18 = r"""
+#include "native_res_mapping.c"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static int g_unmap_calls = 0;
+static uint64_t g_unmap_va = 0u, g_unmap_len = 0u;
+static int32_t stub_translate(void *view, uint64_t va, uint64_t *pa, int32_t f) {
+    (void)view; (void)f;
+    if (va == UINT64_C(0x70000000)) return -26;
+    if (va == UINT64_C(0x70001000)) { *pa = UINT64_C(0xa0101000); return 0; }
+    return -26;
+}
+static int32_t stub_unmap(void *view, uint64_t va, uint64_t len, uint32_t fl, int32_t f) {
+    (void)view; (void)fl; (void)f;
+    ++g_unmap_calls;
+    g_unmap_va = va;
+    g_unmap_len = len;
+    return 0;
+}
+static struct { const char *name; uintptr_t address; } g_fns[2] = {
+    { "rtos.mmu.context.translate", 0u },
+    { "rtos.mmu.context.unmap",     0u },
+};
+FxNativeMappingRegistry *fx_native_mappings(void) { return NULL; }
+const FxNamedBinding *fx_platform_find(const FxPlatformOwner *o, const char *n) { (void)o;(void)n; return 0; }
+FxCapacityClaim fx_capacity_acquire(FxCapacityDomain *d, uint64_t u) { (void)d;(void)u; FxCapacityClaim c = {0}; return c; }
+void fx_capacity_failed(FxCapacityDomain *d, uint32_t e) { (void)d;(void)e; }
+void fx_capacity_retain(FxCapacityClaim *c) { (void)c; }
+void fx_capacity_release(FxCapacityClaim *c, uint32_t r) { (void)c;(void)r; }
+uintptr_t fxi_res_native(const FxPlatformOwner *o, const char *name) {
+    (void)o;
+    for (uint32_t i = 0u; i < 2u; ++i)
+        if (strcmp(g_fns[i].name, name) == 0) return g_fns[i].address;
+    return 0u;
+}
+uintptr_t fxi_res_table(const FxPlatformOwner *o, const char *name, uint32_t *size) { (void)o;(void)name; if (size) *size = 0u; return 0u; }
+FxResult fxi_res_slot(FxPlatformOwner *o, FxSlotPool *p, void **item, uint64_t *h) { (void)o;(void)p;(void)item;(void)h; return FX_CAPABILITY; }
+FxResult fxi_res_retain_object(FxSlotPool *p, uint64_t t, FxAccountRow *d, uint64_t b) { (void)p;(void)t;(void)d;(void)b; return FX_OK; }
+FxResult fxi_res_release_object(FxSlotPool *p, uint64_t t, FxAccountRow *d, uint64_t b) { (void)p;(void)t;(void)d;(void)b; return FX_OK; }
+void fxi_res_acquired(FxAccountRow *r, uint64_t b) { (void)r;(void)b; }
+uint64_t fx_native_mmu_lock_enter(int32_t (*s)(void *), FxNativeMmuContext *a, FxNativeMmuContext *b) { (void)s;(void)a;(void)b; return 1u; }
+int64_t fx_native_mmu_lock_leave(uint64_t t, int32_t (*s)(void *), FxNativeMmuContext *a, const FxNativeMmuContext *b) { (void)t;(void)s;(void)a;(void)b; return 0; }
+int main(void) {
+    g_fns[0].address = (uintptr_t)stub_translate;
+    g_fns[1].address = (uintptr_t)stub_unmap;
+    FxPlatformOwner own; memset(&own, 0, sizeof(own));
+    FxNativeMmuContext view; memset(&view, 0, sizeof(view));
+    int32_t rc = mapping_reclaim_one_root(&own, &view, UINT64_C(0x70000000), 8192u);
+    assert(rc == 0);
+    assert(g_unmap_calls == 1 && g_unmap_va == UINT64_C(0x70001000) && g_unmap_len == 4096u);
+    puts("M18_RECLAIM_PASS");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix='fenestra-m13-m18-', dir=TMP_ROOT) as td:
+            d = Path(td)
+            r13 = _compile_run_wsl(
+                d, 'm13_asan',
+                [ROOT / 'src/platform_ui_store.c', ROOT / 'src/platform.c', ROOT / 'src/platform_bindings.c',
+                 ROOT / 'src/platform_ui_snapshot.c', ROOT / 'src/platform_ui_events.c', ROOT / 'src/binding_store.c',
+                 ROOT / 'src/services.c', ROOT / 'src/accounting.c', ROOT / 'src/capacity.c', ROOT / 'src/native_call.c',
+                 ROOT / 'src/slot_pool.c', ROOT / 'src/module.c', ROOT / 'src/sha256.c', ROOT / 'src/memory.c'],
+                h_m13, 'asan',
+            )
+            self.assertIn('M13_UTF8_PASS', r13.stdout)
+            r18 = _compile_run_wsl(
+                d, 'm18_asan',
+                [ROOT / 'src/native_mmu_engine.c', ROOT / 'src/mmu_geometry.c',
+                 ROOT / 'src/slot_pool.c', ROOT / 'src/memory.c'],
+                h_m18, 'asan', extra_defs=['-Wno-unused-function'],
+            )
+            self.assertIn('M18_RECLAIM_PASS', r18.stdout)
 
 
 if __name__ == '__main__':

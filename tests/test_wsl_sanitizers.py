@@ -902,6 +902,7 @@ def _extract_real_port_latches(fail_open_zr: bool = False) -> tuple[str, str]:
         body = body.replace('fx_port_state()', '(&g_state)')
         body = body.replace('state()', '(&g_state)')
         body = re.sub(r'__asm__ volatile\("dmb ish"\s*:::\s*"memory"\);', 'atomic_thread_fence(memory_order_release);', body)
+        body = body.replace('port_dmb_ish();', '(void)0;')
         body = re.sub(r'(?:FX_PORT_)?FN\(FX_PORT_TASK_DELAY,\s*int32_t \(\*\)\(uint32_t\)\)\(1u\)', '0', body)
         if fail_open_zr and label == 'common':
             fail_closed = ('if (rc != FX_OK) {\n'

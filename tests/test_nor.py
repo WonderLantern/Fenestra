@@ -19,8 +19,7 @@ class NorTests(unittest.TestCase):
     def test_concurrent_snapshot_ownership(self):
         compiler = shutil.which('clang') or shutil.which('gcc')
         self.assertIsNotNone(compiler)
-        (ROOT / 'build').mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=ROOT / 'build', prefix='nor-race-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='nor-race-') as tmp:
             binary = Path(tmp) / 'race.exe'
             command = [compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-I', 'include',
                        'src/nor.c', 'src/overlay_ranges.c', 'src/sha256.c', 'src/memory.c',
@@ -35,8 +34,7 @@ class NorTests(unittest.TestCase):
     def test_shared_nor_reader_and_multiple_modules(self):
         compiler = shutil.which('clang') or shutil.which('gcc')
         self.assertIsNotNone(compiler)
-        (ROOT / 'build').mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=ROOT / 'build', prefix='nor-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='nor-') as tmp:
             directory = Path(tmp)
             original = bytes((i * 31) % 256 for i in range(81920))
             (directory / 'original').write_bytes(original)

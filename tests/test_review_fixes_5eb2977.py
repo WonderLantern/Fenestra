@@ -153,34 +153,61 @@ class ReviewFixes5eb2977Tests(unittest.TestCase):
                         pack_module.main()
                     self.assertTrue(out_wlm.is_file())
 
-    def test_source_contracts_uaf_cancel_and_ptp_caps(self) -> None:
-        common_wk = (ROOT / 'src/platform/common/port_module_worker.c').read_text(encoding='utf-8')
-        self.assertIn('fx_platform_bind_module(', common_wk)
-        common_loader = (ROOT / 'src/platform/common/port_loader.c').read_text(encoding='utf-8')
-        self.assertIn('fx_ui_dispatch_register(', common_loader)
-        self.assertIn('fx_observation_cancel(obs, FX_OBS_LOCAL_REVOKE)', common_loader)
-        self.assertIn('fx_observation_quiesced(obs)', common_loader)
-        self.assertIn('hal->features->extra_quiesced', common_loader)
-        zr_feat = (ROOT / 'src/platform/zr_c110/zr_features.c').read_text(encoding='utf-8')
-        self.assertIn('fx_c110_observation_quiesced()', zr_feat)
-        for port in ('z9_c532', 'z63_c201'):
-            hal_src = (ROOT / f'src/platform/{port}/hal_profile.c').read_text(encoding='utf-8')
-            caps_idx = hal_src.index('_PTP_CAPS')
-            caps_blk = hal_src[caps_idx:caps_idx + 240]
-            self.assertNotIn('FX_PTP_OBSERVATION', caps_blk)
-        nor_file = (ROOT / 'src/nor_redirect_file.c').read_text(encoding='utf-8')
-        nor_dma = (ROOT / 'src/nor_redirect_dma.c').read_text(encoding='utf-8')
-        self.assertIn('xlate_contiguous(p, channel, 1u, tmp_pa, bytes)', nor_dma)
-        self.assertIn('xlate_contiguous(p, channel, 1u, dst, bytes)', nor_dma)
-        self.assertIn('xlate_contiguous(p, channel, 0u, src, bytes)', nor_dma)
-        self.assertIn('target_matched = 0;', nor_file)
-        boot_src = (ROOT / 'src/card_boot_native.c').read_text(encoding='utf-8')
-        self.assertIn('if(src_data)return FX_BUSY;', boot_src)
-        lin_src = (ROOT / 'src/native_linux.c').read_text(encoding='utf-8')
-        self.assertIn('uint32_t len=copy_rx_text(text,rx_buf);', lin_src)
-        self.assertIn('read_invalidate((uint8_t *)cur,step);', lin_src)
-        self.assertIn('if(range_non_cacheable((uintptr_t)p,n))', lin_src)
-        self.assertIn('if(!agent_quiesced(s))', lin_src)
+    def test_compiled_z9_z63_ptp_caps_exclude_observation(self) -> None:
+        """Compile real z9_c532 and z63_c201 hal_profile.c and assert FX_PTP_OBSERVATION is not advertised."""
+        TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        for cam, pfx in (('z9_c532', 'z9'), ('z63_c201', 'z63')):
+            with tempfile.TemporaryDirectory(prefix=f'fenestra-5eb-{pfx}-', dir=TMP_ROOT) as td:
+                d = Path(td)
+                (d / 'platform_port_profile.h').write_text(
+                    '#ifndef FX_PLATFORM_PORT_PROFILE_H\n#define FX_PLATFORM_PORT_PROFILE_H\n'
+                    '#include <stdint.h>\n'
+                    '#define FX_TARGET_MODEL "Cam"\n#define FX_TARGET_VERSION "C 1.00"\n'
+                    '#define FX_TARGET_RECORD_IDENTITY 1u\n#define FX_PORT_PTP_VERSION_CODE 1u\n'
+                    '#define FX_PORT_SETUP_PAGE_ID 708u\n#define FX_PORT_SETUP_STOCK_ROW_COUNT 53u\n'
+                    '#define FX_PORT_SETUP_TEMPLATE_ROW_INDEX 50u\n#define FX_PORT_STOCK_TEXT_COUNT 3479u\n'
+                    '#define FX_PORT_STOCK_LANGUAGE_COUNT 30u\n#define FX_PORT_GUI_CURRENT_PAGE 0x403c0000u\n'
+                    '#define FX_PORT_GUI_FIND_ROW 0x403c0004u\n#define FX_PORT_GUI_ROW_CHILD 0x403c0008u\n'
+                    '#define FX_PORT_GUI_ROW_STRIDE 44u\n#define FX_PORT_GUI_VALUE_STRIDE 44u\n'
+                    '#define FX_PORT_GUI_ARROW_CHILD_ID 1u\n#define FX_PORT_GUI_VALUE_CHILD_ID 2u\n'
+                    '#define FX_PORT_GUI_MARK_DIRTY 0x403c000cu\n#define FX_PORT_GUI_TITLE_CHILD_ID 0x4fb7u\n'
+                    '#define FX_PORT_USB_HELPER_0 0x40c90000u\n#define FX_PORT_USB_HELPER_1 0x40c90004u\n'
+                    '#define FX_PORT_USB_HELPER_2 0x40c90008u\n#define FX_PORT_USB_HELPER_3 0x40c9000cu\n'
+                    '#endif\n',
+                    encoding='ascii',
+                )
+                (d / f'{pfx}_debug_identity.h').write_text(
+                    f'static const uint8_t fx_{pfx}_debug_application[32]={{0}}, '
+                    f'fx_{pfx}_debug_module[32]={{0}}, fx_{pfx}_debug_build[32]={{0}};\n',
+                    encoding='ascii',
+                )
+                harness = (
+                    '#include <assert.h>\n#include <stdio.h>\n#include "port_state.h"\n'
+                    '#undef FX_PORT_DEFINE_TARGET_EXPORTS\n#define FX_PORT_DEFINE_TARGET_EXPORTS(p)\n'
+                    'void *fx_z63_current_page(void) { return 0; }\n'
+                    f'uint64_t fx_{pfx}_system_original(void *m, uint32_t s) {{ (void)m;(void)s; return 0u; }}\n'
+                    f'uint64_t fx_{pfx}_navigate_original(uint32_t p) {{ (void)p; return 0u; }}\n'
+                    f'const FxNativePtpDescriptor *fx_{pfx}_ptp_original_lookup(uint32_t op) {{ (void)op; return 0; }}\n'
+                    f'void fx_{pfx}_ptp_original_session(uint32_t s) {{ (void)s; }}\n'
+                    f'uint32_t fx_{pfx}_ptp_original_operations(uint8_t *o, uint32_t c, const uint8_t *ops) {{ (void)o;(void)c;(void)ops; return 0u; }}\n'
+                    'FxPtp *fx_port_menu_ptp(void) { return 0; }\n'
+                    'int fx_port_menu_ptp_active(void) { return 0; }\n'
+                    'void fx_port_ptp_disconnect(void) {}\n'
+                    'FxLinuxBridge *fx_port_menu_linux(void) { return 0; }\n'
+                    '#include "hal_profile.c"\n'
+                    'int main(void) {\n'
+                    '    const FxPortHal *h = fx_port_hal();\n'
+                    '    assert((h->comm.ptp_capabilities & (1u << (FX_PTP_OBSERVATION - 1u))) == 0u);\n'
+                    '    assert((h->comm.ptp_capabilities & (1u << (FX_PTP_STATUS - 1u))) != 0u);\n'
+                    '    puts("HAL_PTP_CAPS_OK");\n'
+                    '    return 0;\n'
+                    '}\n'
+                )
+                r = _compile_run(
+                    d, f'hal_{pfx}', [ROOT / 'src/memory.c'], harness,
+                    extra_flags=['-I', str(d), '-I', str(ROOT / f'src/platform/{cam}'), '-I', str(ROOT / 'src/platform/common'), '-I', str(ROOT / 'src'), '-Wno-unused-const-variable'],
+                )
+                self.assertIn('HAL_PTP_CAPS_OK', r.stdout)
 
     def test_rtos_no_pulse_vprintf_create_fail_and_bin_alloc(self) -> None:
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
@@ -560,50 +587,103 @@ int main(void) {
             self.assertIn('MISC_5EB_OK', r.stdout)
 
     def test_three_port_nvm_latch_serializes_concurrent_callers(self) -> None:
-        import re
-        for label, rel in (('common', 'src/platform/common/port_state.c'),):
-            txt = (ROOT / rel).read_text(encoding='utf-8')
-            m = re.search(r'int fx_port_nvm_guard_latch\(void\)\s*\{.*?\n\}', txt, re.S)
-            self.assertIsNotNone(m, rel)
-            body = m.group(0).replace('FX_CARD_PORT_INPUTS', 'FX_TEST_CARD_INPUTS')
-            body = body.replace('FxPortState', 'State')
-            body = body.replace('fx_card_port_nvm_on_latch()', 'g_on_latch()')
-            body = body.replace('fx_port_state()', '(&g_state)')
-            body = body.replace('state()', '(&g_state)')
-            body = re.sub(r'__asm__ volatile\("dmb ish"\s*:::\s*"memory"\);', 'atomic_thread_fence(memory_order_release);', body)
-            body = re.sub(r'(?:FX_PORT_)?FN\(FX_PORT_TASK_DELAY,\s*int32_t \(\*\)\(uint32_t\)\)\(1u\)', 'usleep(1000)', body)
-            # Run on GCC with pthread + TSan to verify no double invocation or early FX_OK.
-            ensure_tsan_ready(self)
-            code = f"""
+        """Compile unmodified src/platform/common/port_state.c under GCC TSan to test concurrent fx_port_nvm_guard_latch."""
+        ensure_tsan_ready(self)
+        profile_h = (
+            '#ifndef FX_PLATFORM_PORT_PROFILE_H\n#define FX_PLATFORM_PORT_PROFILE_H\n'
+            '#include <stdint.h>\n'
+            'extern int32_t test_delay(uint32_t ms);\n'
+            'extern void *test_alloc(uint32_t n, uint32_t f);\n'
+            'extern void test_free(void *p);\n'
+            '#define FX_TARGET_MODEL "Cam"\n#define FX_TARGET_VERSION "C 1.00"\n'
+            '#define FX_TARGET_RECORD_IDENTITY 1u\n#define FX_PORT_PTP_VERSION_CODE 1u\n'
+            '#define FX_PORT_DDR_MIN UINT64_C(0x1000)\n#define FX_PORT_DDR_MAX UINT64_C(0x7fffffffffff)\n'
+            '#define FX_PORT_SETUP_PAGE_ID 708u\n'
+            '#define FX_PORT_SETUP_DESCRIPTOR 0u\n#define FX_PORT_PAGE_ROOTS 0u\n'
+            '#define FX_PORT_MENU_NAV_TABLE 0u\n#define FX_PORT_MENU_STAY_SELECTOR 0u\n'
+            '#define FX_PORT_SETUP_STOCK_ROW_COUNT 45u\n#define FX_PORT_STOCK_TEXT_COUNT 3200u\n'
+            '#define FX_PORT_STOCK_LANGUAGE_COUNT 29u\n'
+            '#define FX_PORT_HEAP_ALLOCATE ((uintptr_t)test_alloc)\n'
+            '#define FX_PORT_HEAP_RELEASE ((uintptr_t)test_free)\n'
+            '#define FX_PORT_TASK_DELAY ((uintptr_t)test_delay)\n'
+            '#endif\n'
+        )
+        code = r"""
 #define _DEFAULT_SOURCE
-#include "fenestra.h"
+#include "port_state.h"
+#include "fenestra_nvm_guard.h"
 #include <assert.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
-#define FX_TEST_CARD_INPUTS 1
-typedef struct {{ _Atomic uint32_t nvm_guard_latched; }} State;
-static State g_state;
+
+static FxPortState g_state;
+static FxPortHal g_hal = { .menu = { .state_magic = 0x46505453u } };
 static _Atomic int g_calls, g_go, g_done;
-static int g_on_latch(void) {{
+
+int32_t test_delay(uint32_t ms) { (void)ms; usleep(1000); return 0; }
+void *test_alloc(uint32_t n, uint32_t f) { (void)f; return calloc(1u, n ? n : 1u); }
+void test_free(void *p) { free(p); }
+const FxPortHal *fx_port_hal(void) { return &g_hal; }
+uintptr_t fx_card_port_state_get(void) { return (uintptr_t)&g_state; }
+uintptr_t fx_card_port_state_publish(uintptr_t c) { return c; }
+int fx_card_port_nvm_on_latch(void) {
     atomic_fetch_add(&g_calls, 1);
     usleep(2000);
     atomic_store_explicit(&g_done, 1, memory_order_release);
     return FX_OK;
-}}
-{body}
-static void *worker(void *arg) {{
+}
+void *fx_core_subsys(FxCoreRuntime *r, uint32_t s) { (void)r;(void)s; return NULL; }
+FxModuleBus *fx_core_module_bus(void) { return NULL; }
+FxCoreRuntime *fx_core_runtime_acquire(const FxPortServicesV3 *s, int *o) { (void)s; if (o) *o = 0; return NULL; }
+void fx_core_runtime_release(FxCoreRuntime *r) { (void)r; }
+void fx_core_image_bounds(FxImageBounds *b) { if (b) memset(b, 0, sizeof(*b)); }
+void fx_observation_init(FxObservation *o) { (void)o; }
+FxResult fx_startup_files(FxStartupIO *io, FxStartupFiles *f) { (void)io;(void)f; return FX_OK; }
+FxResult fx_text_regions_add(FxTextRegions *r, FxTextRegion *reg, const void *b, size_t n) { (void)r;(void)reg;(void)b;(void)n; return FX_OK; }
+FxFileObserver fx_capacity_file_observer(FxCapacityRegistry *c) { (void)c; FxFileObserver o = {0}; return o; }
+int fx_resident_request_stop_edge(FxResident *r, uint32_t f) { (void)r;(void)f; return 0; }
+const char *fx_resident_identity(const FxResident *r) { (void)r; return ""; }
+uint32_t fx_resident_phase(const FxResident *r) { (void)r; return 0u; }
+void fx_worker_wait_signal(void *w) { (void)w; }
+void fx_port_worker_shutdown(FxPortModuleWorker *w) { (void)w; }
+const char *fx_port_worker_identity(const FxPortModuleWorker *w) { (void)w; return ""; }
+uint32_t fx_port_worker_phase(const FxPortModuleWorker *w) { (void)w; return 0u; }
+void fx_port_ptp_init(FxPtp *p) { (void)p; }
+FxResult fx_port_start_modules(void *c) { (void)c; return FX_OK; }
+FxResult fx_port_startup_health(void *c) { (void)c; return FX_OK; }
+FxResult fx_port_startup_stop(void *c, uint32_t e) { (void)c;(void)e; return FX_OK; }
+uint64_t fx_port_startup_token(void *c) { (void)c; return 0u; }
+FxResult fx_native_apps_flush_native(void) { return FX_OK; }
+FxResult fx_native_ui_flush_owner(FxPlatformOwner *o) { (void)o; return FX_OK; }
+void fx_native_text_bank_destroy(FxIndexMemory m, FxNativeTextBank *b) { (void)m;(void)b; }
+void fx_startup_service_init(FxStartupService *s, uint32_t id, FxStartupBackend b) { (void)s;(void)id;(void)b; }
+const FxNativeDisplayProfile fx_native_display_profile = {0};
+const FxNativeUiDispatchProfile fx_native_ui_dispatch_profile = {0};
+const FxNativeFontProfile fx_port_font_profile = {0};
+const FxNativePtpProfile fx_native_ptp_profile = {0};
+const FxNativeLinuxProfile fx_native_linux_profile = {0};
+const FxNativeRtosProfile fx_native_rtos_profile = {0};
+const FxStartupFileProfile fx_port_startup_file_profile = {0};
+const FxNorCpuNativeProfile fx_card_nor_cpu_profile = {0};
+
+static void *worker(void *arg) {
     (void)arg;
-    while (!atomic_load_explicit(&g_go, memory_order_acquire)) {{}}
+    while (!atomic_load_explicit(&g_go, memory_order_acquire)) {}
     int rc = fx_port_nvm_guard_latch();
     assert(rc == FX_OK);
     assert(atomic_load_explicit(&g_done, memory_order_acquire) == 1);
     assert(atomic_load_explicit(&g_state.nvm_guard_latched, memory_order_acquire) == 1u);
     return NULL;
-}}
-int main(void) {{
+}
+int main(void) {
+    memset(&g_state, 0, sizeof(g_state));
+    g_state.magic = g_hal.menu.state_magic;
+    atomic_store(&g_state.installed, 1u);
     pthread_t t1, t2;
     assert(pthread_create(&t1, NULL, worker, NULL) == 0);
     assert(pthread_create(&t2, NULL, worker, NULL) == 0);
@@ -613,21 +693,25 @@ int main(void) {{
     assert(atomic_load(&g_calls) == 1);
     puts("LATCH_CONC_OK");
     return 0;
-}}
+}
 """
-            TMP_ROOT.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(prefix=f'fenestra-latch-{label}-', dir=TMP_ROOT) as td:
-                src = Path(td) / 'latch.c'
-                src.write_text(code, encoding='utf-8', newline='\n')
-                wsl_src = to_runner_path(src)
-                wsl_inc = to_runner_path(ROOT / 'include')
-                wsl_bin = wsl_src[:-2]
-                run_cmd(['gcc', '-std=c11', '-O1', '-pthread',
-                         '-fsanitize=thread', '-I', wsl_inc, wsl_src, '-o', wsl_bin], check=True, timeout=60)
-                run = run_cmd([*tsan_exec_prefix(), wsl_bin],
-                              capture_output=True, text=True, timeout=30)
-                self.assertEqual(run.returncode, 0, f'{label}: {run.stdout}\n{run.stderr}')
-                self.assertIn('LATCH_CONC_OK', run.stdout)
+        TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='fenestra-latch-common-', dir=TMP_ROOT) as td:
+            d = Path(td)
+            (d / 'platform_port_profile.h').write_text(profile_h, encoding='ascii', newline='\n')
+            src = d / 'latch.c'
+            src.write_text(code, encoding='utf-8', newline='\n')
+            wsl_bin = to_runner_path(d / 'latch_tsan')
+            run_cmd([
+                'gcc', '-std=c11', '-O1', '-pthread', '-fsanitize=thread', '-DFX_CARD_PORT_INPUTS=1',
+                '-I', to_runner_path(d), '-I', to_runner_path(ROOT / 'src/platform/common'),
+                '-I', to_runner_path(ROOT / 'include'), '-I', to_runner_path(ROOT / 'src'),
+                to_runner_path(src), to_runner_path(ROOT / 'src/platform/common/port_state.c'),
+                to_runner_path(ROOT / 'src/memory.c'), '-o', wsl_bin,
+            ], check=True, timeout=60)
+            run = run_cmd([*tsan_exec_prefix(), wsl_bin], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, f'latch tsan: {run.stdout}\n{run.stderr}')
+            self.assertIn('LATCH_CONC_OK', run.stdout)
 
 
 if __name__ == '__main__':

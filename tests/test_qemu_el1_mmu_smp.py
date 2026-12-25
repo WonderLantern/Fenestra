@@ -13,6 +13,7 @@ test remap; no separate mmu_ic_all mutant is run under QEMU TCG.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -458,6 +459,11 @@ def _build_and_run_qemu(mmu_engine_override: Path | None = None) -> subprocess.C
 class QemuEl1MmuSmpTests(unittest.TestCase):
     def test_qemu_el1_mmu_bbm_patch_smp_and_prod_tlbi_mutant(self) -> None:
         if not (_find_tool('clang') and _find_tool('ld.lld') and _qemu_ready()):
+            if (
+                os.environ.get('FENESTRA_STRICT_TESTS') == '1'
+                or os.environ.get('FENESTRA_REQUIRE_QEMU') == '1'
+            ):
+                self.fail('AArch64 clang/lld and qemu-system-aarch64 required')
             self.skipTest('AArch64 clang/lld or WSL qemu-system-aarch64 unavailable')
         res = _build_and_run_qemu()
         self.assertEqual(res.returncode, 0, f'QEMU EL1 SMP failed:\n{res.stdout}\n{res.stderr}')

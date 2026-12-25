@@ -14,6 +14,8 @@ ROOT = Path(__file__).resolve().parent.parent
 def _run_host_c(tc: unittest.TestCase, sources: list[str], code: str) -> str:
     cc = shutil.which('clang') or shutil.which('gcc')
     if not cc:
+        if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+            tc.fail('host C compiler unavailable')
         tc.skipTest('host C compiler unavailable')
     tmp_root = os.environ.get('FENESTRA_TMP_DIR') or None
     if tmp_root:

@@ -49,6 +49,8 @@ class SdkCpp17AndAbiTests(unittest.TestCase):
     def test_all_64_public_sdk_headers_compile_c11_and_cpp17_werror(self) -> None:
         clang = shutil.which('clang')
         if not clang:
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('LLVM clang required for freestanding AArch64 header compilation')
             self.skipTest('LLVM clang required for freestanding AArch64 header compilation')
 
         headers = list(export_sdk.PUBLIC_SDK_HEADERS)
@@ -92,6 +94,8 @@ class SdkCpp17AndAbiTests(unittest.TestCase):
 
     def test_freestanding_cpp17_module_builds_with_sdk_headers(self) -> None:
         if not (shutil.which('clang') and shutil.which('ld.lld')):
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('LLVM clang + ld.lld required for AArch64 C++17 module build')
             self.skipTest('LLVM clang + ld.lld required for AArch64 C++17 module build')
 
         with tempfile.TemporaryDirectory(prefix='fenestra-cpp17-mod-') as tmp:
@@ -146,10 +150,12 @@ class SdkCpp17AndAbiTests(unittest.TestCase):
         defined: set[str] = set()
         for p in (ROOT / 'src').rglob('*'):
             if p.suffix in ('.c', '.inc'):
+                # test-quality: allow-static-contract (orphan SDK extern symbol definition scan across src/)
                 txt = re.sub(r'/\*.*?\*/', '', p.read_text(encoding='utf-8', errors='replace'), flags=re.S)
                 for m in re.finditer(r'\b(fx_[a-zA-Z0-9_]+)\s*\([^;{}]*\)\s*\{', txt):
                     defined.add(m.group(1))
             elif p.suffix == '.S':
+                # test-quality: allow-static-contract (orphan SDK extern .global symbol scan across .S)
                 txt = p.read_text(encoding='utf-8', errors='replace')
                 for m in re.finditer(r'\.global\s+(fx_[a-zA-Z0-9_]+)', txt):
                     defined.add(m.group(1))
@@ -162,6 +168,8 @@ class SdkCpp17AndAbiTests(unittest.TestCase):
         clang = shutil.which('clang')
         lld = shutil.which('ld.lld')
         if not (clang and lld):
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('LLVM clang + ld.lld required for SDK library link closure test')
             self.skipTest('LLVM clang + ld.lld required for SDK library link closure test')
 
         sdk_lib_headers = (
@@ -220,6 +228,8 @@ class SdkCpp17AndAbiTests(unittest.TestCase):
         clang = shutil.which('clang')
         clangxx = shutil.which('clang++')
         if not (clang and clangxx):
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('clang and clang++ required for alignment sanitizer canvas test')
             self.skipTest('clang and clang++ required for alignment sanitizer canvas test')
 
         test_src = r'''
@@ -334,6 +344,8 @@ int main(void) {
     def test_period_ms_and_budget_ms_cli_in_tree_and_exported_sdk(self) -> None:
         """Wave 7B (R279-281): --period-ms (8..5000) and --budget-ms (10..2000) in fenestra.py module & build_module.py."""
         if not (shutil.which('clang') and shutil.which('ld.lld')):
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('LLVM clang + ld.lld required for module build CLI test')
             self.skipTest('LLVM clang + ld.lld required for module build CLI test')
 
         with tempfile.TemporaryDirectory(prefix='fenestra-sched-cli-') as tmp:

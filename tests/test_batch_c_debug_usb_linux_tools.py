@@ -14,7 +14,11 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+for _p in (ROOT / 'host', ROOT / 'tests'):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from _native_runner import default_tmp_root, ensure_gcc_ready, run_cmd, to_runner_path  # noqa: E402
 
 import file_io  # noqa: E402
 import linux_debug  # noqa: E402
@@ -42,6 +46,8 @@ def _compiler() -> str:
         found = shutil.which(name)
         if found:
             return found
+    if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+        raise AssertionError('C host compiler required')
     raise unittest.SkipTest('C host compiler required')
 
 
@@ -49,9 +55,7 @@ def _compile_and_run(test: unittest.TestCase, prefix: str, sources: list[str], h
                      extra_includes: list[str] | None = None,
                      extra_flags: list[str] | None = None) -> str:
     cc = _compiler()
-    build = ROOT / 'build'
-    build.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=prefix, dir=build) as tmp:
+    with tempfile.TemporaryDirectory(prefix=prefix) as tmp:
         td = Path(tmp)
         src = td / 'harness.c'
         src.write_text(harness_c, encoding='utf-8')
@@ -493,43 +497,77 @@ int main(void) {
         self.assertEqual(linux_session.DEFAULT_MAPS_MAX, 8 * 1024 * 1024)
 
     def test_sl31_linux_agent_and_file_overlay_compile_and_behavior(self):
-        """SL-31: Linux agent 64 KiB / 16 jobs / 32 files / 128 argv / adaptive poll + file-overlay --ranges live replace."""
-        agent_src = (ROOT / 'linux/fenestra_agent.c').read_text(encoding='utf-8')
-        overlay_src = (ROOT / 'linux/fenestra_file_overlay.c').read_text(encoding='utf-8')
-        self.assertIn('#define LIMIT 65536u', agent_src)
-        self.assertIn('#define JOBS 16u', agent_src)
-        self.assertIn('#define FILES 32u', agent_src)
-        self.assertIn('#define RING 131072u', agent_src)
-        self.assertIn('#define MAX_ARGV 128u', agent_src)
-        self.assertIn('FX_AGENT_HEARTBEAT_MS', agent_src)
-        self.assertIn('FXL3', agent_src)
-        self.assertNotIn('if (ranges && target_mounted)', overlay_src)
-        self.assertIn('(original.st_mode&0111u)==0u', overlay_src)
+        """SL-31: compile and execute real linux/fenestra_agent.c + linux/fenestra_file_overlay.c on Linux/WSL."""
+        ensure_gcc_ready(self)
+        with tempfile.TemporaryDirectory(prefix='batch-c-sl31-', dir=default_tmp_root()) as tmp:
+            td = Path(tmp)
+            probe_agent = td / 'probe_agent.c'
+            probe_agent.write_text(
+                '#define FX_LINUX_SHARED_FIXTURE 1\n'
+                '#define main fx_agent_real_main\n'
+                '#include "fenestra_agent.c"\n'
+                '#undef main\n'
+                '#include <assert.h>\n'
+                'int main(void) {\n'
+                '    _Static_assert(LIMIT == 65536u && JOBS == 16u && FILES == 32u && RING == 131072u && MAX_ARGV == 128u, "SL-31");\n'
+                '    setenv("FX_AGENT_HEARTBEAT_MS", "2500", 1);\n'
+                '    assert(heartbeat_timeout_ms() == 2500u);\n'
+                '    uint8_t req[4] = {INFO, 0, 0, 0}, out[128] = {0};\n'
+                '    uint32_t n = dispatch(req, 4u, out, sizeof(out));\n'
+                '    assert(n >= 24u && get32(out) == 0u);\n'
+                '    char *bad_tok[] = {"agent", "0", "1", "BADTOK", "/dev/null", 0};\n'
+                '    char *good_tok_missing[] = {"agent", "0", "1", "FXL3", "/nonexistent_fx_shm", 0};\n'
+                '    assert(fx_agent_real_main(5, bad_tok) == 64);\n'
+                '    assert(fx_agent_real_main(5, good_tok_missing) == 65);\n'
+                '    puts("SL31_AGENT_OK");\n'
+                '    return 0;\n'
+                '}\n',
+                encoding='utf-8', newline='\n',
+            )
+            probe_ov = td / 'probe_ov.c'
+            probe_ov.write_text(
+                '#define main fx_overlay_real_main\n'
+                '#include "fenestra_file_overlay.c"\n'
+                '#undef main\n'
+                '#include <assert.h>\n'
+                'int main(void) {\n'
+                '    OverlayState st1 = {.source=-1,.target=-1,.root=-1,.directory=-1,.payload=-1,.detached=1,.published=0};\n'
+                '    assert(finalize_overlay(&st1, "copy", 1) == 2);\n'
+                '    OverlayState st2 = {.source=-1,.target=-1,.root=-1,.directory=-1,.payload=-1,.published=1,.directory_mounted=1};\n'
+                '    strcpy(st2.directory_path, "/nonexistent_fx_mount_dir");\n'
+                '    assert(finalize_overlay(&st2, "cleanup", 0) == 3);\n'
+                '    puts("SL31_OVERLAY_OK");\n'
+                '    return 0;\n'
+                '}\n',
+                encoding='utf-8', newline='\n',
+            )
+            r1_bin = to_runner_path(td / 'probe_agent')
+            r2_bin = to_runner_path(td / 'probe_ov')
+            c1 = run_cmd(
+                ['gcc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                 '-I', to_runner_path(ROOT / 'linux'), to_runner_path(probe_agent), '-o', r1_bin],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(c1.returncode, 0, c1.stdout + c1.stderr)
+            e1 = run_cmd([r1_bin], capture_output=True, text=True, timeout=30)
+            self.assertEqual(e1.returncode, 0, e1.stdout + e1.stderr)
+            self.assertIn('SL31_AGENT_OK', e1.stdout)
 
-        if sys.platform.startswith('linux'):
-            cc = _compiler()
-            with tempfile.TemporaryDirectory(prefix='batch-c-sl31-') as tmp:
-                td = Path(tmp)
-                agent_bin = td / 'fenestra-agent'
-                ov_bin = td / 'fenestra-file-overlay'
-                r1 = subprocess.run(
-                    [cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
-                     str(ROOT / 'linux/fenestra_agent.c'), '-o', str(agent_bin)],
-                    capture_output=True, text=True, timeout=60,
-                )
-                self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
-                r2 = subprocess.run(
-                    [cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
-                     '-I', str(ROOT / 'include'),
-                     str(ROOT / 'linux/fenestra_file_overlay.c'),
-                     str(ROOT / 'linux/overlay_recipe.c'),
-                     str(ROOT / 'src/overlay_ranges.c'),
-                     str(ROOT / 'src/sha256.c'),
-                     str(ROOT / 'src/memory.c'),
-                     '-o', str(ov_bin)],
-                    capture_output=True, text=True, timeout=60,
-                )
-                self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            c2 = run_cmd(
+                ['gcc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                 '-I', to_runner_path(ROOT / 'include'), '-I', to_runner_path(ROOT / 'linux'),
+                 to_runner_path(probe_ov),
+                 to_runner_path(ROOT / 'linux/overlay_recipe.c'),
+                 to_runner_path(ROOT / 'src/overlay_ranges.c'),
+                 to_runner_path(ROOT / 'src/sha256.c'),
+                 to_runner_path(ROOT / 'src/memory.c'),
+                 '-o', r2_bin],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(c2.returncode, 0, c2.stdout + c2.stderr)
+            e2 = run_cmd([r2_bin], capture_output=True, text=True, timeout=30)
+            self.assertEqual(e2.returncode, 0, e2.stdout + e2.stderr)
+            self.assertIn('SL31_OVERLAY_OK', e2.stdout)
 
     def test_sl33_sl34_locate_variants_observation_ring_traces_frame_debug_zplugin_exfat(self):
         """SL-33 + SL-34: circular nonce rings (>140 jobs), 256B SPI TX, Z9 obs, debug/exFAT, zplugin, locator variants."""
@@ -800,6 +838,8 @@ int main(void) {
     def test_sl36_sdk_asm_cpp_all_caps_portable_nor_and_out_of_tree_builders(self):
         """SL-36: .S + .cpp SDK modules, ACCELERATOR|SUBSTITUTION caps, portable FNOR v2, out-of-tree + --overwrite."""
         if not (shutil.which('clang') and shutil.which('ld.lld')):
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('LLVM clang + ld.lld required for AArch64 module build')
             self.skipTest('LLVM clang + ld.lld required for AArch64 module build')
 
         with self.assertRaises(ValueError):

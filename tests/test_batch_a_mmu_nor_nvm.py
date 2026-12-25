@@ -36,9 +36,10 @@ def _find_compiler() -> str | None:
 def _compile_and_run_c(tc: unittest.TestCase, sources: list[str], code: str, extra_inc: list[str] = ()) -> str:
     cc = _find_compiler()
     if not cc:
+        if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+            tc.fail('no host C compiler on PATH')
         tc.skipTest('no host C compiler on PATH')
-    (ROOT / 'build').mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='batch-a-', dir=ROOT / 'build') as tmp:
+    with tempfile.TemporaryDirectory(prefix='batch-a-') as tmp:
         tmp_path = Path(tmp)
         harness = tmp_path / 'harness.c'
         exe = tmp_path / ('harness.exe' if os.name == 'nt' else 'harness')
@@ -949,7 +950,7 @@ class BatchAMmuNorNvmTests(unittest.TestCase):
         self.assertIn('FNR2_PASSED', out)
 
         # Also test host/range_substitution.py FNR2 packing
-        with tempfile.TemporaryDirectory(prefix='fnr2-py-', dir=ROOT / 'build') as tmp:
+        with tempfile.TemporaryDirectory(prefix='fnr2-py-') as tmp:
             td = Path(tmp)
             orig = bytes((i * 11 + 3) & 0xff for i in range(4096))
             (td / 'orig.bin').write_bytes(orig)

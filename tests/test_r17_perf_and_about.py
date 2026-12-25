@@ -42,8 +42,13 @@ def _run_c_harness(name: str, src: str, sources: list[str], extra_flags: list[st
         return run
 
 
-@unittest.skipUnless(bool(CLANG), "clang not available")
 class PerfAndAboutTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        if not CLANG:
+            if os.environ.get("FENESTRA_STRICT_TESTS") == "1" or os.environ.get("FENESTRA_REQUIRE_CLANG") == "1":
+                raise AssertionError("clang required for PerfAndAboutTests")
+            raise unittest.SkipTest("clang not available")
     def test_about_page_logo_docs_and_pagination(self):
         harness = r"""
 #include <assert.h>
@@ -952,33 +957,75 @@ int main(void) {
             for name in ("LICENSE", "EXCEPTIONS.md", "NOTICE"):
                 self.assertEqual((dist_dir / name).read_bytes(), (ROOT / name).read_bytes())
 
-    def test_z9_z63_menu_source_wiring_sanity(self):
-        # Quick static check that shared port shell (Z9/Z6III/ZR) wires About, text_regions,
-        # build-before-CAS, non-reentrant refresh/draw (F1/F2/F3), and single-open.
-        import re
-        common_about = (ROOT / "src/platform/common/port_about_ui.c").read_text(encoding="utf-8")
-        common_menu = (ROOT / "src/platform/common/port_menu_ui.c").read_text(encoding="utf-8")
-        common_loader = (ROOT / "src/platform/common/port_loader.c").read_text(encoding="utf-8")
-        txt = common_about + "\n" + common_menu
-        self.assertIn("FX_NATIVE_ABOUT_PAGE", txt)
-        self.assertIn("FX_NATIVE_ABOUT_READER_PAGE", txt)
-        self.assertIn("fx_about_build_pages", txt)
-        self.assertIn("fx_about_menu_text", txt)
-        self.assertIn("about_register", txt)
-        self.assertIn("fx_native_backdrop_open(&ab->reader.page)", txt)
-        self.assertIn("fx_native_backdrop_close(", txt)
-        self.assertIn("fx_native_backdrop_restore", txt)
-        self.assertIn("fx_native_title_prepare(hal->ui.title, &ab->reader.page)", txt)
-        self.assertNotIn("about_reader_redraw", txt)
-        self.assertIsNone(re.search(r"(?<!&)ab->initialized\b", txt), "non-atomic ab->initialized read")
-        self.assertLess(txt.index("fx_about_build_pages("), txt.index("atomic_compare_exchange_strong_explicit(&s->about"))
-        self.assertNotIn("ab->pending ||", txt)
-        self.assertNotIn("!ab->pending &&", txt)
-        self.assertIsNotNone(re.search(r"if\s*\(ab->pending\)\s*\(void\)fx_about_reader_refresh", txt))
-        self.assertIn("repaint = 0;\n                break;", common_about)
-        self.assertIn("FX_DISCOVER_ENUMERATE_ONLY", common_loader)
-        self.assertIn("single_open_preflight", common_loader)
-        self.assertIn("single_open_read", common_loader)
+    def test_native_ui_repaint_rows_32_row_full_mask_m22(self):
+        """M22: d->count == 32u under structural change must return full UINT32_MAX (bit 31 set)."""
+        harness = r"""
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "fenestra_native_ui.h"
+#include "fenestra_native_ui_dispatch.h"
+#include "fenestra_extensions.h"
+
+void fx_native_ui_refresh_owner(FxPlatformOwner *o) { (void)o; }
+FxNativeUiDispatch *fx_native_ui_dispatch_domain(void) { return 0; }
+void fx_native_ui_capture_task(void) {}
+uint32_t fx_ui_dispatch_span_links(uint32_t f, uint32_t c) { (void)f;(void)c; return 1u; }
+FxResult fx_ui_dispatch_bind_span(FxNativeUiDispatch *d, FxNativeUi *u, FxUiPageSpan *s, FxUiPageRoute *r,
+    uint32_t l, uint32_t f, uint32_t c, uint32_t lg) { (void)d;(void)u;(void)s;(void)r;(void)l;(void)f;(void)c;(void)lg; return FX_OK; }
+FxNativeUi *fx_ui_dispatch_resolve_page(const FxNativeUiDispatch *d, uint32_t p, uint32_t *l) { (void)d;(void)p;(void)l; return 0; }
+FxNativeUi *fx_ui_dispatch_find_page(const FxNativeUiDispatch *d, uint32_t p) { (void)d;(void)p; return 0; }
+FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) { (void)o; return 0; }
+const FxNativeUiDispatchProfile fx_native_ui_dispatch_profile = {0};
+
+int main(void) {
+    FxNativeUi ui;
+    FxNativePage page;
+    FxNativeDescriptor desc;
+    FxNativeRow rows[32];
+    memset(&ui, 0, sizeof(ui));
+    memset(&page, 0, sizeof(page));
+    memset(&desc, 0, sizeof(desc));
+    memset(rows, 0, sizeof(rows));
+    ui.row_base = 0x7000u;
+    for (uint32_t i = 0u; i < 32u; ++i) rows[i].word[6] = ui.row_base + i;
+    desc.rows = (uintptr_t)rows;
+    desc.count = 32u;
+    page.descriptor = (uintptr_t)&desc;
+
+    /* Exactly 32 rows with structural change MUST set all 32 bits (UINT32_MAX, not 0x7fffffffu)! */
+    assert(fx_native_ui_repaint_rows(&ui, &page, FX_NATIVE_UI_STRUCTURE) == UINT32_MAX);
+    desc.count = 31u;
+    assert(fx_native_ui_repaint_rows(&ui, &page, FX_NATIVE_UI_STRUCTURE) == UINT32_C(0x7fffffff));
+    desc.count = 4u;
+    assert(fx_native_ui_repaint_rows(&ui, &page, FX_NATIVE_UI_STRUCTURE) == 0xfu);
+    assert(fx_native_ui_repaint_rows(&ui, &page, (1u << 2u)) == (1u << 2u));
+    puts("UI_REPAINT_M22_OK");
+    return 0;
+}
+"""
+        run = _run_c_harness(
+            "ui_repaint_m22",
+            harness,
+            [
+                "src/native_ui_values.c", "src/native_ui.c", "src/native_ui_build.c",
+                "src/native_ui_callbacks.c", "src/native_ui_editor.c", "src/native_ui_pager.c",
+                "src/native_ui_reader.c", "src/native_ui_routes.c", "src/native_editor.c",
+                "src/native_menu.c", "src/native_text.c", "src/native_title.c",
+                "src/native_font.c", "src/text_fit.c", "src/text_page.c", "src/text_regions.c",
+                "src/platform.c", "src/platform_bindings.c", "src/platform_ui_store.c",
+                "src/platform_ui_snapshot.c", "src/platform_ui_events.c", "src/binding_store.c",
+                "src/module_bus.c", "src/module_manager.c", "src/services.c", "src/ui_document.c",
+                "src/module.c", "src/runtime.c", "src/slot_pool.c", "src/capacity.c", "src/extensions.c",
+                "src/extensions_providers.c", "src/extensions_streams.c", "src/accounting.c",
+                "src/observation.c", "src/ptp.c", "src/native_call.c", "src/stream.c",
+                "src/frame_broker.c", "src/overlay_service.c", "src/overlay_file.c",
+                "src/overlay_bulk.c", "src/overlay_ranges.c", "src/overlay.c", "src/hud.c",
+                "src/sha256.c", "src/memory.c",
+            ],
+        )
+        self.assertIn("UI_REPAINT_M22_OK", run.stdout)
 
     def test_zr_about_reader_nonrecursive_lock(self):
         # Compile real src/platform/common/port_about_ui.c + src/native_menu.c with a strictly
@@ -1025,6 +1072,7 @@ int main(void) {
 int g_test_gui_mutex = 0;
 static int g_locked = 0, g_max_depth = 0, g_submit_calls = 0, g_dispatch_calls = 0;
 static int g_observed_shade = -1, g_refresh_rc = FX_OK;
+static int g_prev_en = -1, g_next_en = -1;
 static _Alignas(8) uint8_t g_surface[0x140];
 static _Alignas(8) uint8_t g_modal[0x100];
 static _Alignas(8) uint8_t g_row[0x160];
@@ -1077,7 +1125,10 @@ FxResult fx_native_title_object(const FxNativeTitleProfile *p, FxNativePage *pg,
 }
 FxResult fx_native_title_prepare(const FxNativeTitleProfile *p, FxNativePage *pg) { (void)p;(void)pg; assert(g_locked == 1); return FX_OK; }
 FxResult fx_native_text_prepare(const FxNativeTextProfile *p, FxNativePage *pg, uint32_t r, uint32_t l, uint32_t v, int en, FxNativeUi *u) {
-    (void)p;(void)pg;(void)r;(void)l;(void)v;(void)en;(void)u; assert(g_locked == 1); return FX_OK;
+    (void)p;(void)pg;(void)l;(void)v;(void)u; assert(g_locked == 1);
+    if (r == FX_ABOUT_READER_PREV) g_prev_en = en;
+    if (r == FX_ABOUT_READER_NEXT) g_next_en = en;
+    return FX_OK;
 }
 FxResult fx_native_display_attach(FxNativeDisplay *d, void *p, const FxDemoScene *s) { (void)d;(void)p;(void)s; return FX_OK; }
 void fx_native_display_detach(FxNativeDisplay *d) { (void)d; }
@@ -1125,11 +1176,13 @@ int main(void) {
     assert(about_reader_step(1u) == 1u);
     assert(g_locked == 0 && g_dispatch_calls == 0 && g_submit_calls == 0);
 
-    /* 2. FX_OK updates rows, suppresses shade alpha +0xce when backdrop empty, single non-recursive lock */
+    /* 2. FX_OK updates rows, suppresses shade alpha +0xce when backdrop empty, single non-recursive lock,
+     * and M06: stepping onto the last page enables Prev (1) and disables Next (0)! */
     g_refresh_rc = FX_OK;
     assert(about_reader_step(1u) == 1u);
     assert(g_locked == 0 && g_max_depth == 1 && g_dispatch_calls >= 1 && g_submit_calls == 1);
     assert(g_observed_shade == 0 && g_modal[0xceu] == 0x80u);
+    assert(g_prev_en == 1 && g_next_en == 0);
     puts("PORT_ABOUT_NONREC_LOCK_OK");
     return 0;
 }

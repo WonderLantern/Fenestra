@@ -88,8 +88,7 @@ class V10R3HardeningTests(unittest.TestCase):
         pkg = _emit_package([(0, code, len(code), 5, 16)], [], 0, fw, 0, entry_abi=1, explicit_stacks=False)
         fw_bytes = ','.join(str(b) for b in fw)
         pkg_bytes = ','.join(str(b) for b in pkg)
-        build = ROOT / 'build'
-        build.mkdir(exist_ok=True)
+        build = None
         with tempfile.TemporaryDirectory(prefix='fs05-conflict-', dir=build) as tmp:
             folder = Path(tmp)
             src = folder / 'fixture.c'
@@ -165,8 +164,7 @@ class V10R3HardeningTests(unittest.TestCase):
 
     def test_dist01_atomic_staging_leaves_no_partial_output(self):
         """Simulated mid-build failure cleans staging and leaves output path absent."""
-        build = ROOT / 'build'
-        build.mkdir(exist_ok=True)
+        build = None
         with tempfile.TemporaryDirectory(prefix='dist-atomic-', dir=build) as tmp:
             base = Path(tmp)
             out = base / 'bundle'
@@ -193,8 +191,7 @@ class V10R3HardeningTests(unittest.TestCase):
     def test_store02_startup_reset_and_foreign_protection(self):
         """fx_startup_reset recovers all-corrupt slots while preserving valid foreign records."""
         cc = _compiler()
-        build = ROOT / 'build'
-        build.mkdir(exist_ok=True)
+        build = None
         with tempfile.TemporaryDirectory(prefix='startup-reset-', dir=build) as tmp:
             folder = Path(tmp)
             src = folder / 'fixture.c'
@@ -258,8 +255,7 @@ class V10R3HardeningTests(unittest.TestCase):
     def test_rtos_binary_loader_op9_c_and_python(self):
         """Real C test of op=9 binary loader (INFO/ALLOC/PREPARE/FREE) + Python load_exec."""
         cc = _compiler()
-        build = ROOT / 'build'
-        build.mkdir(exist_ok=True)
+        build = None
         with tempfile.TemporaryDirectory(prefix='rtos-bin-', dir=build) as tmp:
             folder = Path(tmp)
             src = folder / 'fixture.c'
@@ -449,8 +445,7 @@ class V10R3HardeningTests(unittest.TestCase):
     def test_safe_format_card_preserves_fenestra_and_clears_media(self):
         """Safe Format wipes DCIM/CLIPDATA/MISC (incl. read-only locked files) & keeps FENESTRA + SAPPLED.BIN."""
         cc = _compiler()
-        build = ROOT / 'build'
-        build.mkdir(exist_ok=True)
+        build = None
         with tempfile.TemporaryDirectory(prefix='safe-fmt-', dir=build) as tmp:
             folder = Path(tmp)
             src = folder / 'fixture.c'
@@ -686,8 +681,7 @@ class V10R3HardeningTests(unittest.TestCase):
     def test_r4_03_discovery_activation_isolation(self):
         """T05 / R4-03: fx_modules_discover_accounted isolates duplicates regardless of order and bad packages."""
         cc = _compiler()
-        build = ROOT / 'build'
-        build.mkdir(exist_ok=True)
+        build = None
         fw_zr = bytes.fromhex(PROFILES['zr-c110']['module_identity'])
         fw_z9 = bytes.fromhex(PROFILES['z9-c532']['module_identity'])
         code = bytes.fromhex('c0035fd6') * 4
@@ -811,8 +805,7 @@ class V10R3HardeningTests(unittest.TestCase):
     def test_r4_04_startup_service_reset_command(self):
         """T06 / R4-04: FX_START_RESET recovers dual-corrupt slots, ignores FX_IO, and preserves foreign records."""
         cc = _compiler()
-        build = ROOT / 'build'
-        build.mkdir(exist_ok=True)
+        build = None
         with tempfile.TemporaryDirectory(prefix='r4-reset-', dir=build) as tmp:
             folder = Path(tmp)
             src = folder / 'fixture.c'
@@ -906,8 +899,7 @@ class V10R3HardeningTests(unittest.TestCase):
     def test_abi01_host_c_differential_v1_to_v4(self):
         """T13 / ABI-01: Python validate_package() and C fx_module_inspect() agree across v1-v4 relocations."""
         cc = _compiler()
-        build = ROOT / 'build'
-        build.mkdir(exist_ok=True)
+        build = None
         fw = bytes.fromhex(PROFILES['z9-c532']['module_identity'])
         code = bytes.fromhex('c0035fd6') * 4
         data = bytes(32)
@@ -1006,8 +998,7 @@ class V10R3HardeningTests(unittest.TestCase):
     def test_fs02_module_catalog_symmetry(self):
         """T12 / FS-02: open/rename/unlink/dirent translation is symmetric across exFAT and FAT32 .off."""
         cc = _compiler()
-        build = ROOT / 'build'
-        build.mkdir(exist_ok=True)
+        build = None
         with tempfile.TemporaryDirectory(prefix='fs02-sym-', dir=build) as tmp:
             folder = Path(tmp)
             src = folder / 'fixture.c'
@@ -1117,8 +1108,7 @@ class V10R3HardeningTests(unittest.TestCase):
     def test_r6_audio_lifecycle_and_query_fault_isolation(self):
         """AUDIO-01 / AUDIO-02: reject unpaired audio callbacks and allow STOP/CLOSE when query() fails."""
         cc = _compiler()
-        build = ROOT / 'build'
-        build.mkdir(exist_ok=True)
+        build = None
         with tempfile.TemporaryDirectory(prefix='r6-audio-', dir=build) as tmp:
             folder = Path(tmp)
             src = folder / 'fixture.c'
@@ -1193,8 +1183,7 @@ class V10R3HardeningTests(unittest.TestCase):
         """BUILD-01/02/04/05/07/09: staging cleanup on failure, reserved Windows IDs, and PROFILES sync."""
         import build_sdk_module
         import export_sdk
-        build = ROOT / 'build'
-        build.mkdir(exist_ok=True)
+        build = None
         with tempfile.TemporaryDirectory(prefix='r6-tools-', dir=build) as tmp:
             folder = Path(tmp)
             # BUILD-04: export_sdk leaves neither destination nor staging dir behind on mid-export write failure.

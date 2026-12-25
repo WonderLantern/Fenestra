@@ -421,12 +421,6 @@ int main(void) {
 
     def test_unified_dirent_decode_all_ports_and_shim(self) -> None:
         ensure_gcc_ready(self)
-        nm_txt = (ROOT / 'src/native_modules.c').read_text(encoding='utf-8')
-        common_txt = (ROOT / 'src/platform/common/port_loader.c').read_text(encoding='utf-8')
-        for label, txt in (('native_modules.c', nm_txt), ('common port_loader.c', common_txt)):
-            self.assertIn('fx_port_decode_module_dirent_name(data', txt, label)
-            self.assertNotIn('ch > 127u', txt, label)
-            self.assertNotIn('ch>127u', txt, label)
         harness = f"""
 #include "fenestra_port_card_shim.h"
 #include "fenestra_services.h"
@@ -668,8 +662,8 @@ int main(void) {
         lin_src = lin_src.replace('fx_native_linux_profile.queue_block_end', 'g_test_queue_end')
         lin_src = '#include <stdint.h>\nextern uint64_t g_test_pool_base, g_test_queue_end;\n' + lin_src
         mut_lin_src = lin_src.replace(
-            'if(may_launch)atomic_store_explicit(&s->launch_possible,1u,memory_order_seq_cst);',
-            'if(op==7u && may_launch)atomic_store_explicit(&s->launch_possible,1u,memory_order_seq_cst);',
+            '?(uint32_t)(stage_id==3u || stage_id==4u)\n            :1u;',
+            '?(uint32_t)(stage_id==3u || stage_id==4u)\n            :0u;',
             1,
         )
         self.assertNotEqual(mut_lin_src, lin_src)

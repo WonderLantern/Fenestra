@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -236,6 +237,8 @@ class ArchitectureBoundariesTests(unittest.TestCase):
     def test_frozen_loader_synthetic_build_and_negative_controls(self) -> None:
         required = ('clang', 'ld.lld', 'llvm-objcopy', 'llvm-nm', 'llvm-objdump')
         if not all(shutil.which(t) for t in required):
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('host LLVM AArch64 cross tools required')
             self.skipTest('host LLVM AArch64 cross tools unavailable')
 
         # 1. Live repo passes synthetic build (<=8192 B, .data+.bss==0, 0 SIMD/FP)

@@ -15,8 +15,7 @@ class NorRedirectTests(unittest.TestCase):
     def test_global_solid_overlay_runtime(self):
         compiler = shutil.which('clang') or shutil.which('gcc')
         self.assertIsNotNone(compiler)
-        (ROOT / 'build').mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=ROOT / 'build', prefix='nor-redirect-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='nor-redirect-') as tmp:
             output = Path(tmp) / 'fixture.exe'
             command = [compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
                        '-I', 'include', 'src/nor_redirect.c', 'src/nor_redirect_spans.c', 'src/nor_redirect_dma.c', 'src/nor_redirect_shadow.c', 'src/nor_redirect_file.c', 'src/nor_cpu.c', 'src/nor.c', 'src/overlay_ranges.c',
@@ -32,8 +31,7 @@ class NorRedirectTests(unittest.TestCase):
 
         compiler = shutil.which('clang') or shutil.which('gcc')
         self.assertIsNotNone(compiler)
-        (ROOT / 'build').mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=ROOT / 'build', prefix='nor-auto-wlm-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='nor-auto-wlm-') as tmp:
             d = Path(tmp)
             card = d / 'card'
             (card / 'mods').mkdir(parents=True)

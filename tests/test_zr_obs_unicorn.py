@@ -9,6 +9,7 @@ frame_debug.c (dropped pre-create op==1 source/geometry guard).
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -387,10 +388,14 @@ def _build_and_run_unicorn(
 class ZrObsUnicornTests(unittest.TestCase):
     def test_zr_observation_forwarding_and_out_cap_with_mutant(self) -> None:
         if not (_find_tool('clang') and _find_tool('ld.lld') and _find_tool('llvm-objcopy') and _find_tool('llvm-nm')):
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('AArch64 clang/lld toolchain missing')
             self.skipTest('AArch64 clang/lld toolchain missing')
         try:
             import unicorn  # noqa: F401
         except ImportError:
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_UNICORN') == '1':
+                self.fail('unicorn not installed')
             self.skipTest('unicorn not installed')
 
         # Fixed unmodified production files MUST pass all 5 sub-handler boundary suites.

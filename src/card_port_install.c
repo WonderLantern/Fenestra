@@ -21,6 +21,12 @@ enum { FX_VENEER_WORDS = 6u, FX_VENEER_BYTES = 24u };
 #define ROUTE_COUNT (sizeof(fx_card_port_routes)/sizeof(fx_card_port_routes[0]))
 #include "fenestra_native_mmu.h"
 #include "fenestra_memory.h"
+#ifndef FX_BOOT_DDR_MIN
+#define FX_BOOT_DDR_MIN UINT64_C(0xa00000000)
+#endif
+#ifndef FX_BOOT_DDR_MAX
+#define FX_BOOT_DDR_MAX UINT64_C(0xa40000000)
+#endif
 #define FX_XIP_SWAP_ATTRS UINT64_C(0x31c)        /* AttrIndx[4:2] | SH[9:8] taken from the DDR leaf */
 #define FX_XIP_PTE_RO (UINT64_C(1) << 7)          /* AP[2] */
 #define FX_XIP_PTE_CONTIG (UINT64_C(1) << 52)
@@ -58,7 +64,8 @@ static FxResult xip_swap_mmu_page(uintptr_t page) {
     uint32_t count = 0u, unique = 0u;
     uint64_t xip_pa = 0u;
     FxNativeMmuGeometry geo = {0};
-    if (fx_native_mmu_geometry(&geo) != FX_OK || fx_native_mmu_collect_roots_locked(mmu, roots, &count) != FX_OK)
+    if (fx_native_mmu_geometry(&geo) != FX_OK ||
+        fx_native_mmu_collect_roots_locked(mmu, roots, &count) != FX_OK || !count)
         return FX_CAPABILITY;
     for (uint32_t i = 0u; i < count; ++i) {
         uint64_t *pte = NULL, pa = 0u;
@@ -76,7 +83,7 @@ static FxResult xip_swap_mmu_page(uintptr_t page) {
     uint64_t *leaf = NULL, ddr_pa = 0u;
     uint32_t leaf_level = 0u;
     if (fx_native_mmu_walk_locked(mmu, NULL, &geo, roots[0], ddr, NULL, NULL, &leaf, &ddr_pa, &leaf_level) != FX_OK ||
-        (*leaf & FX_XIP_PTE_RO) || ddr_pa == xip_pa) {
+        (*leaf & FX_XIP_PTE_RO) || ddr_pa < FX_BOOT_DDR_MIN || ddr_pa >= FX_BOOT_DDR_MAX || ddr_pa == xip_pa) {
         fx_card_boot_release(0, raw);
         return FX_CAPABILITY;
     }
@@ -84,7 +91,7 @@ static FxResult xip_swap_mmu_page(uintptr_t page) {
     fx_card_boot_clean(ddr, FX_BOOT_PAGE);
     for (uint32_t k = 0u; k < unique; ++k)
         news[k] = (olds[k] & ~(FX_MMU_PA_MASK | FX_XIP_SWAP_ATTRS)) | (ddr_pa & FX_MMU_PA_MASK) |
-                  (*leaf & FX_XIP_SWAP_ATTRS);
+                  (*leaf & FX_XIP_SWAP_ATTRS) | FX_XIP_PTE_RO;
     const uint64_t daif = xip_bbm_enter();
     for (uint32_t k = 0u; k < unique; ++k) fx_native_mmu_write_pte_locked(ptes[k], 0u);
     xip_bbm_tlbi();
@@ -99,6 +106,10 @@ static FxResult migrate_route_page(uintptr_t page) {
     FxResult r = fx_card_boot_ensure_ddr_copy(page, FX_BOOT_PAGE, 1u);
     return (r == FX_CAPABILITY && xip_page_hosts_mmu_primitive(page)) ? xip_swap_mmu_page(page) : r;
 }
+#define FX_MIGRATE_ROUTE_PAGE(va) migrate_route_page(va)
+#define FX_MAP_ALIAS_BATCH(va, al) fx_card_boot_map_alias_raw((va), (al))
+#define FX_UNMAP_ALIAS_BATCH(al) fx_card_boot_unmap_alias_raw(al)
+#define FX_INVALIDATE_BATCH(cond) do { if (cond) fx_card_boot_invalidate_tlb(); } while (0)
 #else
 #include "card_port_install_test_defs.h"
 #ifndef FX_ACTIVE_ALIAS
@@ -107,6 +118,10 @@ static FxResult migrate_route_page(uintptr_t page) {
 #ifndef FX_ROUTE_ALIASES_BASE
 #define FX_ROUTE_ALIASES_BASE(alias) FX_ROUTE_ALIASES_ADDR
 #endif
+#define FX_MIGRATE_ROUTE_PAGE(va) ((void)(va), FX_OK)
+#define FX_MAP_ALIAS_BATCH(va, al) fx_card_boot_map_alias((va), (al))
+#define FX_UNMAP_ALIAS_BATCH(al) fx_card_boot_unmap_alias(al)
+#define FX_INVALIDATE_BATCH(cond) ((void)(cond))
 #endif
 
 extern _Atomic uint32_t fx_card_port_phase;
@@ -205,32 +220,24 @@ FxResult fx_card_port_install(const FxCardPayloadBoot *boot) {
                       ((uint32_t)(delta / 4) & UINT32_C(0x3ffffff));
     }
 
-#ifndef FX_PORT_INSTALL_TEST
     /* Migrate one 4 KiB route page at a time so multiple live XIP pages are never
      * simultaneously unmapped during early boot (C-03). */
     if (result == FX_OK && unique_pages) {
         for (size_t i = 0u; i < unique_pages && result == FX_OK; ++i)
-            result = migrate_route_page(page_va[i]);
+            result = FX_MIGRATE_ROUTE_PAGE(page_va[i]);
     }
-#endif
 
     /* Batch raw alias mappings and perform ONE TLB invalidation before verifying preimages (P1-03). */
     if (result == FX_OK) {
         for (size_t k = 0u; k < unique_pages; ++k) {
-#ifndef FX_PORT_INSTALL_TEST
-            result = fx_card_boot_map_alias_raw(page_va[k], page_alias[k]);
-#else
-            result = fx_card_boot_map_alias(page_va[k], page_alias[k]);
-#endif
+            result = FX_MAP_ALIAS_BATCH(page_va[k], page_alias[k]);
             if (result != FX_OK) break;
             page_open[k] = 1u;
             ++mapped;
         }
     }
 
-#ifndef FX_PORT_INSTALL_TEST
-    if (mapped) fx_card_boot_invalidate_tlb();
-#endif
+    FX_INVALIDATE_BATCH(mapped != 0u);
     if (result == FX_OK) {
         for (size_t i = 0u; i < ROUTE_COUNT; ++i) {
             if (*(const volatile uint32_t *)FX_ROUTE_WRITE_PTR(page_alias[route_page[i]], route_off[i]) !=
@@ -277,11 +284,7 @@ FxResult fx_card_port_install(const FxCardPayloadBoot *boot) {
         int any_unmapped = 0;
         for (size_t k = mapped; k > 0u; --k) {
             size_t idx = k - 1u;
-#ifndef FX_PORT_INSTALL_TEST
-            FxResult cleanup = fx_card_boot_unmap_alias_raw(page_alias[idx]);
-#else
-            FxResult cleanup = fx_card_boot_unmap_alias(page_alias[idx]);
-#endif
+            FxResult cleanup = FX_UNMAP_ALIAS_BATCH(page_alias[idx]);
             if (cleanup == FX_OK) {
                 page_open[idx] = 0u;
                 any_unmapped = 1;
@@ -292,11 +295,7 @@ FxResult fx_card_port_install(const FxCardPayloadBoot *boot) {
                 break;
             }
         }
-#ifndef FX_PORT_INSTALL_TEST
-        if (any_unmapped || result != FX_OK) fx_card_boot_invalidate_tlb();
-#else
-        (void)any_unmapped;
-#endif
+        FX_INVALIDATE_BATCH(any_unmapped || result != FX_OK);
         /* Re-check ABORT after unmap before publishing fx_card_port_phase = 1 (R4-01). */
         if (result == FX_OK &&
             (atomic_load_explicit(GATE_R, memory_order_acquire) & FX_BOOT_GATE_ABORT)) {
