@@ -483,9 +483,14 @@
       "sha256": "84d4d91cb3e169df6fae73dbb43c8fcbbd4ac8f290c609d4574459551bfb3945"
     },
     {
+      "path": "host/run_qemu_virt_full_binary_e2e.py",
+      "bytes": 37111,
+      "sha256": "4d96bb43b676005ea306fdee33b10cdcdcc5bdd09d0a479e0a6cee01b2928726"
+    },
+    {
       "path": "host/run_tests_parallel.py",
-      "bytes": 10381,
-      "sha256": "aee9ddbba83cb12f01968b78ab8a193c4997d2146664167879fd4ab5b86e32c1"
+      "bytes": 10417,
+      "sha256": "27a4788a1654d38a9230f1cbd95f7f26a5289cbd53f879f06dd54a82a5d169b3"
     },
     {
       "path": "host/symbolize_module.py",
@@ -2374,8 +2379,8 @@
     },
     {
       "path": "tests/_native_runner.py",
-      "bytes": 20863,
-      "sha256": "2ec59b2fe1063423b9d8137bc992b6b0ff43055bdff847bcc882e62d34b64cad"
+      "bytes": 21125,
+      "sha256": "c12b3cfb55a94cd6c9c2ea8ab31893313cd032236e5db0f0a4cdc10c17461658"
     },
     {
       "path": "tests/card_payload_fixture.c",
@@ -2421,6 +2426,51 @@
       "path": "tests/fixtures/e2e_v3/res_init.c",
       "bytes": 754,
       "sha256": "faef51cc78b43deb71b492bd74cf66014a3ab8222c4ebb08ae83c0d04aaddc9a"
+    },
+    {
+      "path": "tests/fixtures/qemu_virt_e2e/el0_dabort.S",
+      "bytes": 409,
+      "sha256": "6c59be508e95bd56a063ea3f97ed29b5d567143963bc5f5238a77d4d53deb546"
+    },
+    {
+      "path": "tests/fixtures/qemu_virt_e2e/el0_irq_good.c",
+      "bytes": 2866,
+      "sha256": "8c45a1ff243a1efde75efdc8c4928a49a68aa06f5c16e7f9f312958966530c77"
+    },
+    {
+      "path": "tests/fixtures/qemu_virt_e2e/micro_rtos.h",
+      "bytes": 10801,
+      "sha256": "0691635a81f4cb837121ad580c29715d08e157f05584b08e8ea2050310dec427"
+    },
+    {
+      "path": "tests/fixtures/qemu_virt_e2e/micro_rtos.ld",
+      "bytes": 363,
+      "sha256": "c1e513dc773c485f047799d24a20fecb8abeb3afa68050a430295bccb4bc9977"
+    },
+    {
+      "path": "tests/fixtures/qemu_virt_e2e/micro_rtos_main.c",
+      "bytes": 53975,
+      "sha256": "4f656b7c6a74c1402ce888542b816f756284eee9effef2a7e4d4cae17d150476"
+    },
+    {
+      "path": "tests/fixtures/qemu_virt_e2e/micro_rtos_mmu.c",
+      "bytes": 20340,
+      "sha256": "db2076373aea89e485406d94e6e2e65c86ab5faee36034b489ca1ecb251bf1ae"
+    },
+    {
+      "path": "tests/fixtures/qemu_virt_e2e/micro_rtos_traps.c",
+      "bytes": 49914,
+      "sha256": "9414bd84447c9021ab0a693eefa361a8d922a54250c67dc7918326fb78783d09"
+    },
+    {
+      "path": "tests/fixtures/qemu_virt_e2e/res_smp.c",
+      "bytes": 10996,
+      "sha256": "b03d6d23e04bc69b4f677244926cb0a14c9b61daddb273ae7e395457ee16585f"
+    },
+    {
+      "path": "tests/fixtures/qemu_virt_e2e/start.S",
+      "bytes": 6310,
+      "sha256": "546e881e39219d4692aa2645d4f7d3c64b904efcb5e5dadbe3ebcf26f9e60d72"
     },
     {
       "path": "tests/framework/fx_fault_fuzzer.h",
@@ -4191,6 +4241,11 @@
       "path": "tests/test_qemu_el1_mmu_smp.py",
       "bytes": 19835,
       "sha256": "4c08f255c67ae5ff0b407840af4592a11dcf238e066b142c74a700a542987f3f"
+    },
+    {
+      "path": "tests/test_qemu_full_binary_e2e.py",
+      "bytes": 5315,
+      "sha256": "ad57a5ff223e6dc8c5f03ca9991c52d7bfee5e904a91e2ce2978505071d15e9c"
     },
     {
       "path": "tests/test_r14_fixes.py",

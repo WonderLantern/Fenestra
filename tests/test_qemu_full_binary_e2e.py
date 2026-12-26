@@ -1,0 +1,115 @@
+"""4-core ARMv8-A EL1/EL0 SMP QEMU (-M virt) full-binary E2E regression suite.
+
+Executes unmodified production AArch64 Fenestra v3 binaries (Frozen Card Loader
+at 0x401fd000 + BOOT.BIN + P_<TAG6>.BIN + ABI-1 EL0 .wlm + ABI-2 SMP Resident
+.wlm + external FNOR .nor SOLID shadow-page remap) across all 5 registered
+EXPEED 7 camera profiles on stock ``qemu-system-aarch64 -M virt -cpu cortex-a53 -smp 4``
+with strict ``PA != VA`` dual ``TTBR0_EL1`` roots and preemptive GICv2 timer IRQs.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / 'host') not in sys.path:
+    sys.path.insert(0, str(ROOT / 'host'))
+if str(ROOT / 'tests') not in sys.path:
+    sys.path.insert(0, str(ROOT / 'tests'))
+
+from _native_runner import default_tmp_root, tool_available
+import platform_profiles as pp
+import run_qemu_virt_full_binary_e2e as qfull
+
+CANONICAL_CORE_ABI_SHA256 = 'e0ba55d2a0210cccdba54c0a550e85a922d002175381522c68cdbe2e1fdc5cff'
+
+
+def _toolchain_ready() -> bool:
+    return bool(
+        shutil.which('clang')
+        and shutil.which('ld.lld')
+        and tool_available('qemu-system-aarch64')
+    )
+
+
+class QemuVirtFullBinaryE2ETests(unittest.TestCase):
+    def _require_or_skip(self) -> None:
+        if _toolchain_ready():
+            return
+        if (
+            os.environ.get('FENESTRA_STRICT_TESTS') == '1'
+            or os.environ.get('FENESTRA_REQUIRE_QEMU') == '1'
+        ):
+            self.fail('clang, ld.lld, and qemu-system-aarch64 are required in strict mode')
+        self.skipTest('clang, ld.lld, or qemu-system-aarch64 unavailable')
+
+    def test_planted_pa_ne_va_hardware_data_abort_negative_control(self) -> None:
+        self._require_or_skip()
+        report = qfull.run_campaign(
+            targets=['zr-c110'],
+            synthetic=True,
+            require_all_targets=True,
+            self_test_pa_only=True,
+        )
+        self.assertEqual(report['targets']['zr-c110']['self_test_pa_ne_va'], True)
+
+    def test_all_5_camera_profiles_4core_smp_full_binary_lifecycle(self) -> None:
+        self._require_or_skip()
+        tmp_root = default_tmp_root()
+        tmp_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='fx_test_qemu_full_', dir=tmp_root) as td:
+            work_dir = Path(td)
+            report = qfull.run_campaign(
+                synthetic=True,
+                require_all_targets=True,
+                work_dir=work_dir,
+            )
+            self.assertEqual(report['schema'], 'fenestra.qemu-virt-full-binary-e2e/v1')
+            self.assertEqual(report['mode'], 'synthetic-zero-firmware')
+            self.assertEqual(report['core']['abi'], 3)
+            self.assertEqual(report['core']['core_abi_sha256'], CANONICAL_CORE_ABI_SHA256)
+
+            expected_targets = set(pp.PROFILES.keys())
+            self.assertEqual(set(report['targets'].keys()), expected_targets)
+
+            for target, row in report['targets'].items():
+                with self.subTest(target=target):
+                    self.assertEqual(row['loader_bytes'], 8112)
+                    self.assertIs(row['pa_ne_va_verified'], True)
+                    self.assertEqual(row['private_roots'], 2)
+                    self.assertGreaterEqual(row['routes_patched'], 25)
+                    self.assertGreaterEqual(row['el0_entries'], 2)
+                    self.assertGreaterEqual(row['el0_exits'], 2)
+                    self.assertGreaterEqual(row['el0_hw_irq_preemptions'], 1)
+                    self.assertIs(row['el0_svc_fault_ec15'], True)
+                    self.assertIs(row['el0_dabort_fault_ec24'], True)
+                    self.assertGreaterEqual(row['frame_broker_published'], 32)
+                    self.assertGreaterEqual(row['frame_broker_latest'], 8)
+                    self.assertGreaterEqual(row['frame_broker_ordered'], 16)
+                    self.assertGreaterEqual(row['frame_broker_churn'], 8)
+                    self.assertIs(row['ui_v2_utf8_verified'], True)
+                    self.assertIs(row['nor_solid_page_remap_and_revoke'], True)
+                    self.assertEqual(row['pool1_leaked_bytes'], 0)
+                    self.assertEqual(row['open_handles'], 0)
+                    self.assertEqual(len(row['core_timer_irqs']), 4)
+                    for core_idx, irqs in enumerate(row['core_timer_irqs']):
+                        self.assertGreater(irqs, 0, f'{target} core {core_idx} took 0 hardware timer IRQs')
+
+            # Positive failure control: corrupting BOOT.BIN payload inside the 4-core QEMU guest
+            # MUST cause the unmodified 0x401fd000 Frozen Card Loader to fail closed (rc != 0)!
+            bios_path = work_dir / 'rtos/pflash_stub.bin'
+            rtos_elf = work_dir / 'rtos/micro_rtos.elf'
+            arts = qfull.b2e.build_synthetic_artifacts('zr-c110', work_dir / 'core', work_dir / 'neg_ctrl')
+            bad_boot = bytearray(arts['boot_bin'])
+            bad_boot[-64] ^= 0xFF
+            arts_corrupt = dict(arts, boot_bin=bytes(bad_boot))
+            with self.assertRaises(RuntimeError):
+                qfull.run_qemu_target(arts_corrupt, bios_path, rtos_elf, work_dir / 'neg_run')
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -29,6 +29,7 @@ import subprocess
 import tarfile
 import tempfile
 import threading
+import time
 import uuid
 
 
@@ -146,6 +147,9 @@ def _wsl_subprocess_env(caller_env: dict | None = None) -> dict | None:
     return base
 
 
+_WSL_MOUNT_CACHE: dict[str, tuple[float, bool]] = {}
+
+
 def _wsl_drive_mounted(drive: str) -> bool:
     """Return True if Windows drive letter is actively mounted and readable at /mnt/<drive> in WSL."""
     if is_native_posix():
@@ -155,6 +159,10 @@ def _wsl_drive_mounted(drive: str) -> bool:
     if not wsl_distro():
         return False
     d = drive.lower()
+    now = time.monotonic()
+    cached = _WSL_MOUNT_CACHE.get(d)
+    if cached is not None and (now - cached[0]) < 10.0:
+        return cached[1]
     try:
         r = subprocess.run(
             [*runner_prefix(), 'sh', '-c', f'grep -q " /mnt/{d} " /proc/mounts && test -d "/mnt/{d}/."'],
@@ -162,9 +170,11 @@ def _wsl_drive_mounted(drive: str) -> bool:
             capture_output=True,
             timeout=15,
         )
+        ok = r.returncode == 0
     except (OSError, subprocess.SubprocessError):
-        return False
-    return r.returncode == 0
+        ok = False
+    _WSL_MOUNT_CACHE[d] = (now, ok)
+    return ok
 
 
 def _cleanup_stage_root() -> None:

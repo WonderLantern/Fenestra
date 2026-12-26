@@ -22,6 +22,7 @@ import time
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SERIAL = (
     'test_qemu_el1_mmu_smp.py',
+    'test_qemu_full_binary_e2e.py',
     'test_xip_mmu_bbm_fault_exhaustion.py',
     'test_review_fixes_b4870e7.py',
     'test_wsl_sanitizers.py',
