@@ -269,6 +269,7 @@ class LoaderLifecycleTests(unittest.TestCase):
             binary = folder / 'payload_throttle.exe'
             subprocess.run(
                 [compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                 '-D_CRT_SECURE_NO_WARNINGS',
                  '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
                  str(harness), str(ROOT / 'src/card_payload.c'), str(ROOT / 'src/memory.c'),
                  '-o', str(binary)],
@@ -490,6 +491,7 @@ class LoaderLifecycleTests(unittest.TestCase):
             exe = folder / ('notify.exe' if os.name == 'nt' else 'notify')
             subprocess.run(
                 [compiler, '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
+                 '-D_CRT_SECURE_NO_WARNINGS',
                  '-I', str(folder), '-I', 'include', '-I', 'src', 'src/memory.c', str(c_src), '-o', str(exe)],
                 cwd=ROOT, check=True, timeout=60,
             )
@@ -577,6 +579,7 @@ class LoaderLifecycleTests(unittest.TestCase):
             binary = folder / 'nvm_iolock.exe'
             subprocess.run(
                 [compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                 '-D_CRT_SECURE_NO_WARNINGS',
                  '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
                  str(harness), str(ROOT / 'src/nvm_virtual.c'), str(ROOT / 'src/nvm_virtual_codec.c'), str(ROOT / 'src/memory.c'),
                  '-o', str(binary)],

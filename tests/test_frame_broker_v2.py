@@ -39,6 +39,7 @@ def _run_host_c(tc: unittest.TestCase, sources: list[str], code: str) -> str:
             san_flags = ['-fsanitize=undefined', '-fsanitize-trap=undefined']
         cmd = [
             cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+            '-D_CRT_SECURE_NO_WARNINGS',
             *san_flags,
             '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
             str(src), *[str(ROOT / s) for s in sources],

@@ -32,10 +32,11 @@ def _compile_and_run_c(test_case, sources, code, extra_flags=(), include_dirs=()
     with tempfile.TemporaryDirectory(prefix='w1-c-') as tmp:
         folder = Path(tmp)
         harness = folder / 'harness.c'
-        harness.write_text('#define _CRT_SECURE_NO_WARNINGS\n' + code, encoding='ascii')
+        harness.write_text('#ifndef _CRT_SECURE_NO_WARNINGS\n#define _CRT_SECURE_NO_WARNINGS 1\n#endif\n' + code, encoding='ascii')
         binary = folder / 'harness.exe'
         cmd = [
             cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+            '-D_CRT_SECURE_NO_WARNINGS',
             '-I', str(folder), '-I', 'include', '-I', 'src',
         ]
         for inc in include_dirs:
@@ -1151,6 +1152,7 @@ int run_native_checks(void) {
             binary = folder / 'wait.exe'
             cmd = [
                 cc, '-std=c11', '-Wall', '-Wextra', '-Werror',
+                '-D_CRT_SECURE_NO_WARNINGS',
                 '-I', str(folder), '-I', 'include', '-I', 'src',
                 str(wait_harness), '-o', str(binary),
             ]

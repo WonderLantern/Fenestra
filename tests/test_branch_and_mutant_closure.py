@@ -629,7 +629,7 @@ int main(void) {
      *    external IEEE 802.3 CRC-32 check, and drive 'A'..'Z' boundary in fx_nvm_virtual_path */
     uint8_t sha[32];
     memset(sha, 0x3C, sizeof(sha));
-    uint8_t pay[16] = "0123456789ABCDEF";
+    uint8_t pay[16] = {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F'};
     assert(fx_nvm_virtual_crc32(NULL, pay, 16u) == 0u);
 
     FxNvmRecordHeader hdr;
@@ -698,7 +698,7 @@ int main(void) {
     /* Exercise 2-attempt concurrent clear() retry inside fx_nvm_virtual_write via now_ms hook! */
     g_race_store = &st;
     g_trigger_clear_in_now = 1;
-    uint8_t pay2[16] = "RETRY_AFTER_CLR!";
+    uint8_t pay2[16] = {'R', 'E', 'T', 'R', 'Y', '_', 'A', 'F', 'T', 'E', 'R', '_', 'C', 'L', 'R', '!'};
     assert(fx_nvm_virtual_write(&st, 0x07u, pay2, 16u) == 1);
     assert(fx_nvm_virtual_poll_flush(&st, 3000u, 1) == FX_OK);
     free(st.slots[0].data);
@@ -713,12 +713,12 @@ int main(void) {
 
     /* Prove clear_one_block stream_crc loop validates non-empty payload in BOTH slots (.0 gen > .1 gen)
      * so older .1 is unlinked FIRST and survives torn 2nd unlink without resurrecting older .1! */
-    uint8_t pay3[16] = "NEWER_SLOT_ZERO!";
+    uint8_t pay3[16] = {'N', 'E', 'W', 'E', 'R', '_', 'S', 'L', 'O', 'T', '_', 'Z', 'E', 'R', 'O', '!'};
     assert(fx_nvm_virtual_write(&st2, 0x07u, pay3, 16u) == 1);
     assert(fx_nvm_virtual_poll_flush(&st2, 4000u, 1) == FX_OK);
     /* Ensure .0 holds higher generation than .1 */
     if (st2.slots[0].active_slot != 0u) {
-        uint8_t pay4[16] = "NEWEST_IN_SLOT0!";
+        uint8_t pay4[16] = {'N', 'E', 'W', 'E', 'S', 'T', '_', 'I', 'N', '_', 'S', 'L', 'O', 'T', '0', '!'};
         assert(fx_nvm_virtual_write(&st2, 0x07u, pay4, 16u) == 1);
         assert(fx_nvm_virtual_poll_flush(&st2, 5000u, 1) == FX_OK);
     }

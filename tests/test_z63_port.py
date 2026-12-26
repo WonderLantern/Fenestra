@@ -138,6 +138,7 @@ class Z63PortContractTests(unittest.TestCase):
             exe = d / ('z63_hal.exe' if os.name == 'nt' else 'z63_hal')
             subprocess.run(
                 [cc, '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror',
+                 '-D_CRT_SECURE_NO_WARNINGS',
                  '-I', str(d), '-I', str(z6_dir), '-I', str(ROOT / 'src/platform/common'),
                  '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
                  str(probe), str(ROOT / 'src/memory.c'), '-o', str(exe)],

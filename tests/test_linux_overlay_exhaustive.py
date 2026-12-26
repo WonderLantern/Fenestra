@@ -598,8 +598,8 @@ int main(void) {
 
         const uint64_t five_gib = UINT64_C(5) * 1024u * 1024u * 1024u;
         const uint64_t hi_off = UINT64_C(0x100001000); /* > 4 GiB offset! */
-        const uint8_t orig_win[16] = "ORIG_ABOVE_4GIB!";
-        const uint8_t patch_seg[8] = "PATCH64!";
+        const uint8_t orig_win[16] = {'O', 'R', 'I', 'G', '_', 'A', 'B', 'O', 'V', 'E', '_', '4', 'G', 'I', 'B', '!'};
+        const uint8_t patch_seg[8] = {'P', 'A', 'T', 'C', 'H', '6', '4', '!'};
         uint8_t orig_win_sha[32], app_sha[32], rec_sha[32];
         char app_hex[65], rec_hex[65];
         sha256_hex_of("APP_ID_5GIB", 11u, app_sha, app_hex);
@@ -810,7 +810,7 @@ int main(void) {
      *    exit code 3 (post-publish cleanup failure), and --ranges FNR2 full CLI flow! */
     {
         uint8_t fnr_buf[512];
-        const uint8_t seg_bytes[8] = "HOTPATCH";
+        const uint8_t seg_bytes[8] = {'H', 'O', 'T', 'P', 'A', 'T', 'C', 'H'};
         size_t fnr_len = build_fnr2_recipe(fnr_buf, app_sha, 6u, orig_payload + 6u, 8u, 0u, seg_bytes, 8u);
         sha256_hex_of(fnr_buf, fnr_len, fnr_sha, fnr_hex);
         char fnr_p[256];
@@ -1083,7 +1083,7 @@ int main(void) {
     assert(rpc(sh, req_off, res_off, &seq, req, 8u, rep, &rlen) == ESTALE);
 
     /* MEMORY_READ (15), MEMORY_WRITE (16), MAPS_READ (17) against our own PID! */
-    uint8_t mem_cell[8] = "MEMORIG!";
+    uint8_t mem_cell[8] = {'M', 'E', 'M', 'O', 'R', 'I', 'G', '!'};
     uint32_t my_pid = (uint32_t)getpid();
     put32(req, 15u); put32(req + 4u, my_pid); put64(req + 8u, (uint64_t)(uintptr_t)mem_cell); put32(req + 16u, 8u);
     assert(rpc(sh, req_off, res_off, &seq, req, 20u, rep, &rlen) == 0 && memcmp(rep + 12u, "MEMORIG!", 8u) == 0);

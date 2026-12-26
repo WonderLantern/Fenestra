@@ -37,7 +37,7 @@ class RangeSubstitutionTests(unittest.TestCase):
             (directory / 'patch.fnr').write_bytes(recipe)
             executable = directory / 'fixture.exe'
             command = [compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion',
-                       '-Wshadow', '-I', 'include', 'src/overlay_ranges.c', 'src/sha256.c',
+                       '-Wshadow', '-D_CRT_SECURE_NO_WARNINGS', '-I', 'include', 'src/overlay_ranges.c', 'src/sha256.c',
                        'src/memory.c', 'tests/overlay_ranges_fixture.c', '-o', str(executable)]
             built = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=60)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)

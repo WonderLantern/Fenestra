@@ -71,7 +71,7 @@ class CardPayloadTests(unittest.TestCase):
             folder = Path(tmp)
             binary = folder/'fixture.exe'
             compiled = subprocess.run([compiler,'-std=c11','-Wall','-Wextra','-Werror','-Wconversion',
-                '-Wshadow','-I','include','src/card_payload.c','src/memory.c','tests/card_payload_fixture.c',
+                '-Wshadow','-D_CRT_SECURE_NO_WARNINGS','-I','include','src/card_payload.c','src/memory.c','tests/card_payload_fixture.c',
                 '-o',str(binary)],cwd=ROOT,capture_output=True,text=True,timeout=120)
             self.assertEqual(compiled.returncode,0,compiled.stdout+compiled.stderr)
             fixture = subprocess.run([str(binary)],cwd=ROOT,capture_output=True,text=True,timeout=10)
@@ -267,7 +267,7 @@ class CardPayloadTests(unittest.TestCase):
             )
             binary = folder/'install_fixture.exe'
             compiled = subprocess.run(
-                [compiler,'-std=c11','-Wall','-Wextra','-Werror','-Wconversion','-Wshadow',
+                [compiler,'-std=c11','-Wall','-Wextra','-Werror','-Wconversion','-Wshadow','-D_CRT_SECURE_NO_WARNINGS',
                  '-I',str(folder),'-I','include','-I','src',str(harness),'-o',str(binary)],
                 cwd=ROOT,capture_output=True,text=True,timeout=120,
             )
@@ -401,7 +401,7 @@ class CardPayloadTests(unittest.TestCase):
             )
             binary = folder/'entry_fixture.exe'
             compiled = subprocess.run(
-                [compiler,'-std=c11','-Wall','-Wextra','-Werror','-Wconversion','-Wshadow',
+                [compiler,'-std=c11','-Wall','-Wextra','-Werror','-Wconversion','-Wshadow','-D_CRT_SECURE_NO_WARNINGS',
                  '-Wno-unused-function','-I',str(folder),'-I','include','-I','src',
                  str(harness),'src/memory.c','-o',str(binary)],
                 cwd=ROOT,capture_output=True,text=True,timeout=120,

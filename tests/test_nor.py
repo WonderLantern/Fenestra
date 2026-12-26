@@ -21,7 +21,7 @@ class NorTests(unittest.TestCase):
         self.assertIsNotNone(compiler)
         with tempfile.TemporaryDirectory(prefix='nor-race-') as tmp:
             binary = Path(tmp) / 'race.exe'
-            command = [compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-I', 'include',
+            command = [compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-D_CRT_SECURE_NO_WARNINGS', '-I', 'include',
                        'src/nor.c', 'src/overlay_ranges.c', 'src/sha256.c', 'src/memory.c',
                        'tests/nor_concurrency_fixture.c', '-o', str(binary)]
             if os.name != 'nt':
@@ -53,6 +53,7 @@ class NorTests(unittest.TestCase):
                 (directory / name).write_bytes(recipe)
             binary = directory / 'nor.exe'
             command = [compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                       '-D_CRT_SECURE_NO_WARNINGS',
                        '-I', 'include', 'src/nor.c', 'src/overlay_ranges.c', 'src/sha256.c',
                        'src/memory.c', 'tests/nor_fixture.c', '-o', str(binary)]
             built = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=60)

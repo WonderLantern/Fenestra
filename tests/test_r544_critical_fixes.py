@@ -419,6 +419,7 @@ int main(void) {
             comp = subprocess.run(
                 [
                     clang, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                    '-D_CRT_SECURE_NO_WARNINGS',
                     '-fsanitize=undefined', '-fsanitize-trap=undefined',
                     '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
                     str(src),

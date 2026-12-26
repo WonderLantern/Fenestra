@@ -37,10 +37,11 @@ def _compile_and_run(test_case: unittest.TestCase, prefix: str, sources: list[st
     with tempfile.TemporaryDirectory(prefix=prefix) as tmp:
         folder = Path(tmp)
         src = folder / 'fixture.c'
-        src.write_text('#define _CRT_SECURE_NO_WARNINGS\n' + fixture_c, encoding='ascii')
+        src.write_text('#ifndef _CRT_SECURE_NO_WARNINGS\n#define _CRT_SECURE_NO_WARNINGS 1\n#endif\n' + fixture_c, encoding='ascii')
         exe = folder / 'fixture.exe'
         cmd = [
             cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+            '-D_CRT_SECURE_NO_WARNINGS',
             '-I', 'include', *sources, str(src), '-o', str(exe),
         ]
         built = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=120)
@@ -985,10 +986,11 @@ int main(void) {
         with tempfile.TemporaryDirectory(prefix='compat-handoff-') as tmp:
             folder = Path(tmp)
             src = folder / 'fixture.c'
-            src.write_text('#define _CRT_SECURE_NO_WARNINGS\n' + fixture, encoding='ascii')
+            src.write_text('#ifndef _CRT_SECURE_NO_WARNINGS\n#define _CRT_SECURE_NO_WARNINGS 1\n#endif\n' + fixture, encoding='ascii')
             exe = folder / 'fixture.exe'
             cmd = [
                 cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                '-D_CRT_SECURE_NO_WARNINGS',
                 '-I', 'include', '-I', 'src', 'src/card_payload.c', 'src/sha256.c', 'src/memory.c',
                 str(src), '-o', str(exe),
             ]

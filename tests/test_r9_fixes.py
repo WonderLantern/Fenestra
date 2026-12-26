@@ -1116,7 +1116,7 @@ int main(void) {{
     uint8_t orig[4096];
     memset(orig, 0x11, sizeof(orig));
     assert(pwrite(fd, orig, sizeof(orig), (off_t)region_off) == (ssize_t)sizeof(orig));
-    uint8_t patch[8] = "FENESTRA";
+    uint8_t patch[8] = {{'F', 'E', 'N', 'E', 'S', 'T', 'R', 'A'}};
     uint8_t expected_out[4096];
     memcpy(expected_out, orig, sizeof(orig));
     memcpy(expected_out + 100u, patch, sizeof(patch));

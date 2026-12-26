@@ -1,4 +1,6 @@
-#define _CRT_SECURE_NO_WARNINGS
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS 1
+#endif
 #include "fenestra_platform.h"
 #include "fenestra_extensions.h"
 #include "fenestra_module.h"

@@ -23,8 +23,8 @@ class NativeExtensions(unittest.TestCase):
     def compile_run(self,name,sources,threads=False):
         with tempfile.TemporaryDirectory(prefix='native-sdk-') as temp:
             output=Path(temp)/('test.exe' if os.name=='nt' else 'test')
-            command=[self.compiler,'-std=c11','-O2','-Wall','-Wextra','-Werror','-Wconversion','-Wshadow','-I',str(ROOT/'include')]
-            if threads:command+=['-DFX_TEST_PTHREAD=1','-pthread']
+            command=[self.compiler,'-std=c11','-O2','-Wall','-Wextra','-Werror','-Wconversion','-Wshadow','-D_CRT_SECURE_NO_WARNINGS','-I',str(ROOT/'include')]
+            if threads:command+=['-DFX_TEST_PTHREAD=1']+([] if os.name=='nt' else ['-pthread'])
             command += [str(ROOT/source) for source in sources]+['-o',str(output)]
             result=subprocess.run(command,capture_output=True,text=True,timeout=120)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)

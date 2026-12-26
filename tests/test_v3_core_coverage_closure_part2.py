@@ -609,7 +609,7 @@ int main(void) {
     fext.mode = FX_FILE_WRITE_TRUNCATE;
     assert(b_call(&own, &seq, t_fil, FX_FILE_OPEN_EXT, 0u, &fext, sizeof(fext), &rep) == FX_OK);
     uint64_t h_f1 = rep.value[0];
-    struct { FxFileRequest r; uint8_t d[8]; } fwr = {{.handle = h_f1, .bytes = 8u}, "FENESTRA"};
+    struct { FxFileRequest r; uint8_t d[8]; } fwr = {{.handle = h_f1, .bytes = 8u}, {'F', 'E', 'N', 'E', 'S', 'T', 'R', 'A'}};
     assert(b_call(&own, &seq, t_fil, FX_FILE_WRITE, 0u, &fwr, sizeof(fwr), &rep) == FX_OK);
     FxFileSeekRequest fsk = {.handle = h_f1, .offset = 0, .whence = FX_SEEK_SET};
     assert(b_call(&own, &seq, t_fil, FX_FILE_SEEK, 0u, &fsk, sizeof(fsk), &rep) == FX_OK);

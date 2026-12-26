@@ -20,7 +20,7 @@ import tempfile
 import time
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_SERIAL = ('test_qemu_el1_mmu_smp.py',)
+DEFAULT_SERIAL = ('test_qemu_el1_mmu_smp.py', 'test_xip_mmu_bbm_fault_exhaustion.py')
 
 
 def _git_output(repo: Path, args: list[str]) -> str:
@@ -235,7 +235,7 @@ def main(argv: list[str] | None = None) -> int:
         print('\n'.join(markers))
     if failed:
         for mod, rc, _, _, _, so, se in failed:
-            tail = (so + '\n' + se)[-1200:]
+            tail = (so + '\n' + se)[-8000:]
             print(f'FAIL {mod} rc={rc}:\n{tail}')
         return 1
     if archive_rc != 0:

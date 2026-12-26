@@ -93,7 +93,7 @@ class V10R3HardeningTests(unittest.TestCase):
             folder = Path(tmp)
             src = folder / 'fixture.c'
             src.write_text(
-                '#define _CRT_SECURE_NO_WARNINGS\n'
+                '#ifndef _CRT_SECURE_NO_WARNINGS\n#define _CRT_SECURE_NO_WARNINGS 1\n#endif\n'
                 '#include "fenestra_module_manager.h"\n'
                 '#include <assert.h>\n'
                 '#include <stdlib.h>\n'
@@ -151,6 +151,7 @@ class V10R3HardeningTests(unittest.TestCase):
             exe = folder / 'fs05.exe'
             comp = subprocess.run(
                 [cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                 '-D_CRT_SECURE_NO_WARNINGS',
                  '-I', 'include', 'src/module_manager.c', 'src/module.c', 'src/sha256.c',
                  'src/platform.c', 'src/platform_bindings.c', 'src/platform_ui_events.c',
                  'src/platform_ui_snapshot.c', 'src/platform_ui_store.c', 'src/binding_store.c', 'src/services.c', 'src/slot_pool.c',
@@ -196,7 +197,7 @@ class V10R3HardeningTests(unittest.TestCase):
             folder = Path(tmp)
             src = folder / 'fixture.c'
             src.write_text(
-                '#define _CRT_SECURE_NO_WARNINGS\n'
+                '#ifndef _CRT_SECURE_NO_WARNINGS\n#define _CRT_SECURE_NO_WARNINGS 1\n#endif\n'
                 '#include "fenestra_startup.h"\n'
                 '#include <assert.h>\n'
                 '#include <string.h>\n'
@@ -245,6 +246,7 @@ class V10R3HardeningTests(unittest.TestCase):
             exe = folder / 'startup_reset.exe'
             comp = subprocess.run(
                 [cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                 '-D_CRT_SECURE_NO_WARNINGS',
                  '-I', 'include', 'src/startup.c', 'src/memory.c', str(src), '-o', str(exe)],
                 cwd=ROOT, capture_output=True, text=True, timeout=60,
             )
@@ -260,7 +262,7 @@ class V10R3HardeningTests(unittest.TestCase):
             folder = Path(tmp)
             src = folder / 'fixture.c'
             src.write_text(
-                '#define _CRT_SECURE_NO_WARNINGS\n'
+                '#ifndef _CRT_SECURE_NO_WARNINGS\n#define _CRT_SECURE_NO_WARNINGS 1\n#endif\n'
                 '#include "fenestra_native_rtos.h"\n'
                 '#include <assert.h>\n'
                 '#include <stdlib.h>\n'
@@ -362,6 +364,7 @@ class V10R3HardeningTests(unittest.TestCase):
             exe = folder / 'rtos_bin.exe'
             comp = subprocess.run(
                 [cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                 '-D_CRT_SECURE_NO_WARNINGS',
                  '-I', 'include', '-I', 'src', 'src/native_rtos.c', 'src/ptp.c', 'src/memory.c', str(src), '-o', str(exe)],
                 cwd=ROOT, capture_output=True, text=True, timeout=60,
             )
@@ -450,7 +453,7 @@ class V10R3HardeningTests(unittest.TestCase):
             folder = Path(tmp)
             src = folder / 'fixture.c'
             src.write_text(
-                '#define _CRT_SECURE_NO_WARNINGS\n'
+                '#ifndef _CRT_SECURE_NO_WARNINGS\n#define _CRT_SECURE_NO_WARNINGS 1\n#endif\n'
                 '#include "fenestra_safe_format.h"\n'
                 '#include <assert.h>\n'
                 '#include <ctype.h>\n'
@@ -671,6 +674,7 @@ class V10R3HardeningTests(unittest.TestCase):
             exe = folder / 'safe_fmt.exe'
             comp = subprocess.run(
                 [cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                 '-D_CRT_SECURE_NO_WARNINGS',
                  '-I', 'include', 'src/card_safe_format.c', 'src/memory.c', str(src), '-o', str(exe)],
                 cwd=ROOT, capture_output=True, text=True, timeout=60,
             )
@@ -699,7 +703,7 @@ class V10R3HardeningTests(unittest.TestCase):
             p_corrupt.write_bytes(bytes(corrupt_pkg))
             src = folder / 'fixture.c'
             src.write_text(
-                '#define _CRT_SECURE_NO_WARNINGS\n'
+                '#ifndef _CRT_SECURE_NO_WARNINGS\n#define _CRT_SECURE_NO_WARNINGS 1\n#endif\n'
                 '#include "fenestra_module.h"\n'
                 '#include "fenestra_services.h"\n'
                 '#include <assert.h>\n'
@@ -791,6 +795,7 @@ class V10R3HardeningTests(unittest.TestCase):
             exe = folder / 'disc.exe'
             comp = subprocess.run(
                 [cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                 '-D_CRT_SECURE_NO_WARNINGS',
                  '-I', 'include', 'src/module.c', 'src/services.c', 'src/sha256.c', 'src/memory.c',
                  str(src), '-o', str(exe)],
                 cwd=ROOT, capture_output=True, text=True, timeout=60,
@@ -810,7 +815,7 @@ class V10R3HardeningTests(unittest.TestCase):
             folder = Path(tmp)
             src = folder / 'fixture.c'
             src.write_text(
-                '#define _CRT_SECURE_NO_WARNINGS\n'
+                '#ifndef _CRT_SECURE_NO_WARNINGS\n#define _CRT_SECURE_NO_WARNINGS 1\n#endif\n'
                 '#include "fenestra_startup_service.h"\n'
                 '#include <assert.h>\n'
                 '#include <string.h>\n'
@@ -888,6 +893,7 @@ class V10R3HardeningTests(unittest.TestCase):
             exe = folder / 'svc_reset.exe'
             comp = subprocess.run(
                 [cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                 '-D_CRT_SECURE_NO_WARNINGS',
                  '-I', 'include', 'src/startup.c', 'src/startup_files.c', 'src/startup_service.c', 'src/memory.c',
                  str(src), '-o', str(exe)],
                 cwd=ROOT, capture_output=True, text=True, timeout=60,
@@ -951,7 +957,7 @@ class V10R3HardeningTests(unittest.TestCase):
             folder = Path(tmp)
             src = folder / 'inspect.c'
             src.write_text(
-                '#define _CRT_SECURE_NO_WARNINGS\n'
+                '#ifndef _CRT_SECURE_NO_WARNINGS\n#define _CRT_SECURE_NO_WARNINGS 1\n#endif\n'
                 '#include "fenestra_module.h"\n'
                 '#include "fenestra_services.h"\n'
                 '#include <stdio.h>\n'
@@ -977,6 +983,7 @@ class V10R3HardeningTests(unittest.TestCase):
             exe = folder / 'inspect.exe'
             comp = subprocess.run(
                 [cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                 '-D_CRT_SECURE_NO_WARNINGS',
                  '-I', 'include', 'src/module.c', 'src/sha256.c', 'src/memory.c', str(src), '-o', str(exe)],
                 cwd=ROOT, capture_output=True, text=True, timeout=60,
             )
@@ -1003,7 +1010,7 @@ class V10R3HardeningTests(unittest.TestCase):
             folder = Path(tmp)
             src = folder / 'fixture.c'
             src.write_text(
-                '#define _CRT_SECURE_NO_WARNINGS\n'
+                '#ifndef _CRT_SECURE_NO_WARNINGS\n#define _CRT_SECURE_NO_WARNINGS 1\n#endif\n'
                 '#define FX_PORT_SHIM_TEST 1\n'
                 '#include "fenestra_port_card_shim.h"\n'
                 '#include <assert.h>\n'
@@ -1098,6 +1105,7 @@ class V10R3HardeningTests(unittest.TestCase):
             exe = folder / 'fs02.exe'
             comp = subprocess.run(
                 [cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                 '-D_CRT_SECURE_NO_WARNINGS',
                  '-I', 'include', str(src), '-o', str(exe)],
                 cwd=ROOT, capture_output=True, text=True, timeout=60,
             )
@@ -1113,7 +1121,7 @@ class V10R3HardeningTests(unittest.TestCase):
             folder = Path(tmp)
             src = folder / 'fixture.c'
             src.write_text(
-                '#define _CRT_SECURE_NO_WARNINGS\n'
+                '#ifndef _CRT_SECURE_NO_WARNINGS\n#define _CRT_SECURE_NO_WARNINGS 1\n#endif\n'
                 '#include "fenestra_audio.h"\n'
                 '#include <assert.h>\n'
                 '#include <string.h>\n'
@@ -1172,6 +1180,7 @@ class V10R3HardeningTests(unittest.TestCase):
             exe = folder / 'audio_r6.exe'
             comp = subprocess.run(
                 [cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                 '-D_CRT_SECURE_NO_WARNINGS',
                  '-I', 'include', 'src/audio.c', 'src/memory.c', str(src), '-o', str(exe)],
                 cwd=ROOT, capture_output=True, text=True, timeout=60,
             )

@@ -16,6 +16,7 @@ class StartupJournalTests(unittest.TestCase):
             binary = Path(temporary) / 'fixture.exe'
             command = [
                 compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                '-D_CRT_SECURE_NO_WARNINGS',
                 '-I', 'include',
                 'src/startup.c', 'src/startup_files.c', 'src/startup_service.c', 'src/memory.c',
                 'tests/startup_journal_fixture.c',

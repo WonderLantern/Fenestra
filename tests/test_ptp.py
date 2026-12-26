@@ -16,7 +16,7 @@ class PtpTests(unittest.TestCase):
             compiler=shutil.which('clang') or shutil.which('gcc')
             if not compiler:raise RuntimeError('Clang or GCC is required for the real protocol fixture')
             command=[compiler,'-std=c11','-Wall','-Wextra','-Werror','-Wconversion',
-                     '-Wshadow','-I','include','src/ptp.c','src/memory.c','tests/test_ptp.c','-o',str(binary)]
+                     '-Wshadow','-D_CRT_SECURE_NO_WARNINGS','-I','include','src/ptp.c','src/memory.c','tests/test_ptp.c','-o',str(binary)]
             built=subprocess.run(command,cwd=ROOT,capture_output=True,text=True)
             self.assertEqual(built.returncode,0,built.stdout+built.stderr)
             ran=subprocess.run([str(binary)],capture_output=True,text=True,timeout=10)

@@ -166,6 +166,7 @@ class MultiCameraCardTests(unittest.TestCase):
             exe = d / 'multi_cam_fixture.exe'
             cmd = [
                 compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                '-D_CRT_SECURE_NO_WARNINGS',
                 '-I', 'include', 'src/module.c', 'src/services.c', 'src/sha256.c', 'src/memory.c',
                 'tests/multi_camera_card_fixture.c', '-o', str(exe),
             ]
@@ -185,7 +186,7 @@ class MultiCameraCardTests(unittest.TestCase):
             d = Path(tmp)
             src = d / 'shim_test.c'
             src.write_text(
-                '#define _CRT_SECURE_NO_WARNINGS\n'
+                '#ifndef _CRT_SECURE_NO_WARNINGS\n#define _CRT_SECURE_NO_WARNINGS 1\n#endif\n'
                 '#define FX_PORT_SHIM_TEST 1\n'
                 '#include "fenestra_port_card_shim.h"\n'
                 '#include <stdio.h>\n'
@@ -295,6 +296,7 @@ class MultiCameraCardTests(unittest.TestCase):
             exe = d / 'shim_test.exe'
             cmd = [
                 compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                '-D_CRT_SECURE_NO_WARNINGS',
                 '-I', 'include', str(src), '-o', str(exe),
             ]
             built = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=60)

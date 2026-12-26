@@ -65,6 +65,7 @@ def _compile_and_run(test: unittest.TestCase, prefix: str, sources: list[str], h
             inc += ['-I', str(ROOT / d)]
         cmd = [
             cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+            '-D_CRT_SECURE_NO_WARNINGS',
             *inc, *(extra_flags or []),
             str(src), *(str(ROOT / s) for s in sources),
             '-o', str(exe),

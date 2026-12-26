@@ -39,7 +39,7 @@ def _compile_run(d: Path, name: str, sources: list[Path], code: str, extra_flags
     src = d / f'{name}.c'
     exe = d / (f'{name}.exe' if os.name == 'nt' else name)
     src.write_text(code, encoding='utf-8', newline='\n')
-    cmd = [cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'include'),
+    cmd = [cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-D_CRT_SECURE_NO_WARNINGS', '-I', str(ROOT / 'include'),
            *(extra_flags or []), str(src), *map(str, sources), '-o', str(exe)]
     subprocess.run(cmd, check=True, timeout=60)
     return subprocess.run([str(exe)], check=True, capture_output=True, text=True, timeout=30)

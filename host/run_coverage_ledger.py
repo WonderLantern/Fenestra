@@ -427,20 +427,30 @@ def _run_worker_module(repo_root: Path, module_name: str, out_json: Path, tmp_di
         subprocess.run = orig_subproc_run
         orig_run_cmd(['rm', '-rf', posix_base], capture_output=True, timeout=60)
 
-    # Resolve Tier-2 Unicorn PCs via FENESTRA_ADDR2LINE / llvm-addr2line / sibling of clang / POSIX addr2line
+    # Resolve Tier-2 Unicorn PCs via FENESTRA_ADDR2LINE / llvm-addr2line / llvm-symbolizer / sibling of clang / POSIX addr2line
     arm_lines: dict[str, set[int]] = {}
-    addr2line = (
+    force_sym = os.environ.get('FENESTRA_FORCE_LLVM_SYMBOLIZER') == '1'
+    addr2line = '' if force_sym else (
         os.environ.get('FENESTRA_ADDR2LINE', '').strip()
         or shutil.which('llvm-addr2line')
         or shutil.which('aarch64-linux-gnu-addr2line')
+        or shutil.which('addr2line')
+        or ''
     )
+    clang_path = shutil.which('clang')
+    if not addr2line and not force_sym and clang_path:
+        cp = Path(clang_path).resolve()
+        sib = cp.with_name('llvm-addr2line' + cp.suffix)
+        if sib.is_file():
+            addr2line = str(sib)
+    llvm_sym = ''
     if not addr2line:
-        clang_path = shutil.which('clang')
-        if clang_path:
+        llvm_sym = shutil.which('llvm-symbolizer') or ''
+        if not llvm_sym and clang_path:
             cp = Path(clang_path).resolve()
-            sib = cp.with_name('llvm-addr2line' + cp.suffix)
-            if sib.is_file():
-                addr2line = str(sib)
+            sib_sym = cp.with_name('llvm-symbolizer' + cp.suffix)
+            if sib_sym.is_file():
+                llvm_sym = str(sib_sym)
     if arm_pcs:
         for elf_str, pcs in arm_pcs.items():
             elf_p = Path(elf_str)
@@ -450,6 +460,11 @@ def _run_worker_module(repo_root: Path, module_name: str, out_json: Path, tmp_di
             if addr2line:
                 r = orig_subproc_run(
                     [addr2line, '-e', str(elf_p)],
+                    input=hex_addrs, capture_output=True, text=True, timeout=60,
+                )
+            elif llvm_sym:
+                r = orig_subproc_run(
+                    [llvm_sym, '--output-style=GNU', '--functions=none', '--no-inlines', f'--obj={elf_p}'],
                     input=hex_addrs, capture_output=True, text=True, timeout=60,
                 )
             else:
@@ -482,7 +497,7 @@ def _run_worker_module(repo_root: Path, module_name: str, out_json: Path, tmp_di
         'gcda_files_harvested': gcda_total,
         'arm_elfs_tracked': len(arm_elfs),
         'arm_pcs_total': sum(len(s) for s in arm_pcs.values()),
-        'addr2line': bool(addr2line),
+        'addr2line': bool(addr2line or llvm_sym),
         'line_counts': {f: {str(k): v for k, v in sorted(m.items())} for f, m in sorted(line_counts.items())},
         'branch_counts': {f: dict(sorted(m.items())) for f, m in sorted(branch_counts.items())},
         'arm_dwarf_lines': {f: sorted(s) for f, s in sorted(arm_lines.items())},

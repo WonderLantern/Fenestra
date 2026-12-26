@@ -20,7 +20,9 @@ from platform_profiles import BASE  # noqa: E402
 
 
 HOST_C_HARNESS = r"""
-#define _CRT_SECURE_NO_WARNINGS
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS 1
+#endif
 #include "fenestra_nvm_guard.h"
 #include <assert.h>
 #include <stdint.h>
@@ -118,6 +120,7 @@ class NvmGuardTests(unittest.TestCase):
             harness.write_text(HOST_C_HARNESS, encoding='ascii')
             cmd = [
                 cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                '-D_CRT_SECURE_NO_WARNINGS',
                 '-I', str(ROOT / 'include'),
                 str(ROOT / 'src' / 'nvm_guard.c'), str(harness),
                 '-o', str(exe),

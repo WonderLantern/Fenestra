@@ -2086,7 +2086,7 @@ int main(void) {
             if host_clang:
                 exe_path = exe_base.with_suffix('.exe')
                 comp_p = subprocess.run([
-                    host_clang, '-std=c11', '-Werror',
+                    host_clang, '-std=c11', '-Werror', '-D_CRT_SECURE_NO_WARNINGS',
                     '-fsanitize=undefined,unsigned-integer-overflow',
                     '-fsanitize-trap=undefined,unsigned-integer-overflow',
                     '-I', str(inc_dir), '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),

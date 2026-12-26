@@ -331,6 +331,7 @@ int main(void) {
                 comp = subprocess.run(
                     [
                         cc, *std_flags, '-O2', '-Wall', '-Wextra', '-Werror',
+                        '-D_CRT_SECURE_NO_WARNINGS',
                         '-fsanitize=alignment,undefined', '-fsanitize-trap=alignment,undefined',
                         '-I', str(ROOT / 'include'), str(src), '-o', str(exe),
                     ],

@@ -15,6 +15,7 @@ class NorCpuTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='nor-cpu-') as tmp:
             output = Path(tmp)/'fixture.exe'
             command = [compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                       '-D_CRT_SECURE_NO_WARNINGS',
                        '-I', 'include', 'src/nor_cpu.c', 'src/sha256.c', 'src/memory.c',
                        'tests/nor_cpu_fixture.c', '-o', str(output)]
             built = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=60)

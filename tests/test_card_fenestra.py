@@ -14,7 +14,7 @@ class CorePortTests(unittest.TestCase):
         self.assertIsNotNone(compiler,'Clang or GCC is required for the Port ABI fixture')
         with tempfile.TemporaryDirectory(prefix='core-port-') as temporary:
             binary = Path(temporary)/'fixture.exe'
-            command = [compiler,'-std=c11','-Wall','-Wextra','-Werror','-Wconversion','-Wshadow',
+            command = [compiler,'-std=c11','-Wall','-Wextra','-Werror','-Wconversion','-Wshadow','-D_CRT_SECURE_NO_WARNINGS',
                        '-I','include','src/core_port.c','src/sha256.c','src/memory.c','tests/test_core_port.c','-o',str(binary)]
             built = subprocess.run(command,cwd=ROOT,capture_output=True,text=True,timeout=120)
             self.assertEqual(built.returncode,0,built.stdout+built.stderr)

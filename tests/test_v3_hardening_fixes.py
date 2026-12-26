@@ -82,6 +82,7 @@ def _compile_and_run_c(
     incs = [arg for inc in inc_dirs for arg in ("-I", str(inc))]
     cmd = [
         cc, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+        "-D_CRT_SECURE_NO_WARNINGS",
         *defs, *incs, str(c_path), *(str(ROOT / s) for s in srcs), "-o", str(exe),
     ]
     comp = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
@@ -524,7 +525,7 @@ int main(void) {
             out = _compile_and_run_c(
                 self, d, "h", c_path, srcs,
                 [ROOT / "include", ROOT / "src"],
-                ["-DFX_FREESTANDING=1", "-DFX_UNIVERSAL_CORE=1"],
+                ["-fno-builtin", "-DFX_FREESTANDING=1", "-DFX_UNIVERSAL_CORE=1"],
             )
             self.assertIn("V3_RUNTIME_OWNER_OK", out)
 

@@ -4,7 +4,12 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef FX_TEST_PTHREAD
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #include <pthread.h>
+#endif
 #endif
 static FxStream *stream;
 static void *storage;
@@ -49,6 +54,10 @@ static void *consumer(void *context) {
     }
     return 0;
 }
+#ifdef _WIN32
+static DWORD WINAPI producer_win32(LPVOID ctx) { producer(ctx); return 0u; }
+static DWORD WINAPI consumer_win32(LPVOID ctx) { consumer(ctx); return 0u; }
+#endif
 #endif
 int main(void) {
     uint32_t bytes, stride;
@@ -99,11 +108,21 @@ int main(void) {
     free(storage);
 #ifdef FX_TEST_PTHREAD
     create(64u, 64u);
+#ifdef _WIN32
+    HANDLE hp = CreateThread(NULL, 0u, producer_win32, NULL, 0u, NULL);
+    HANDLE hq = CreateThread(NULL, 0u, consumer_win32, NULL, 0u, NULL);
+    assert(hp != NULL && hq != NULL);
+    assert(WaitForSingleObject(hp, INFINITE) == WAIT_OBJECT_0);
+    assert(WaitForSingleObject(hq, INFINITE) == WAIT_OBJECT_0);
+    CloseHandle(hp);
+    CloseHandle(hq);
+#else
     pthread_t p, q;
     assert(!pthread_create(&p, 0, producer, 0));
     assert(!pthread_create(&q, 0, consumer, 0));
     assert(!pthread_join(p, 0));
     assert(!pthread_join(q, 0));
+#endif
     assert(atomic_load(&stream->read) == 100000u);
     free(storage);
 #endif

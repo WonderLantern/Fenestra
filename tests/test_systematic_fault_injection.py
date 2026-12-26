@@ -563,7 +563,7 @@ int main(void) {
         with tempfile.TemporaryDirectory(prefix='fx_sfi_01_', dir=TMP_ROOT) as td:
             out = _build_and_run(
                 Path(td), 'sfi_01_core_v3', srcs, harness,
-                extra_cflags=['-DFX_FREESTANDING=1', '-DFX_UNIVERSAL_CORE=1'],
+                extra_cflags=['-fno-builtin', '-DFX_FREESTANDING=1', '-DFX_UNIVERSAL_CORE=1'],
             )
             self.assertIn('TEST01_CORE_V3_SWEEP_PASS', out)
 
@@ -2353,7 +2353,7 @@ int main(void) {
         with tempfile.TemporaryDirectory(prefix='fx_sfi_07_', dir=TMP_ROOT) as td:
             out = _build_and_run(
                 Path(td), 'sfi_07_resident_ui', srcs, harness,
-                extra_cflags=['-DFX_FREESTANDING=1', '-DFX_UNIVERSAL_CORE=1'],
+                extra_cflags=['-fno-builtin', '-DFX_FREESTANDING=1', '-DFX_UNIVERSAL_CORE=1'],
             )
             self.assertIn('TEST07_RESIDENT_UIDOC_SWEEP_PASS', out)
 

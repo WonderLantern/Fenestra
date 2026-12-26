@@ -26,6 +26,7 @@ def _run_c_harness(name: str, src: str, sources: list[str], extra_flags: list[st
         cfile.write_text(src, encoding="utf-8", newline="\n")
         cmd = [
             CLANG, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+            "-D_CRT_SECURE_NO_WARNINGS",
             "-I", str(ROOT / "include"),
             "-I", str(ROOT / "src"),
             str(cfile),
@@ -354,8 +355,32 @@ int main(void) {{
     void *tables = VirtualAlloc((void *)(uintptr_t)0x200000000ULL, 8u * 4096u, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!tables) tables = VirtualAlloc(NULL, 8u * 4096u, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
 #else
-    void *tables = mmap(NULL, 8u * 4096u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (tables == MAP_FAILED) tables = NULL;
+    void *tables = NULL;
+    {{
+        const uintptr_t hints[] = {{
+            (uintptr_t)0x20000000ULL,
+            (uintptr_t)0x40000000ULL,
+            (uintptr_t)0x80000000ULL,
+            (uintptr_t)0x100000000ULL,
+            (uintptr_t)0x200000000ULL,
+            (uintptr_t)0x400000000ULL,
+            (uintptr_t)0
+        }};
+        for (size_t hi = 0; hi < sizeof(hints) / sizeof(hints[0]); ++hi) {{
+            int mflags = MAP_PRIVATE | MAP_ANONYMOUS;
+#ifdef MAP_32BIT
+            if (hints[hi] == 0) mflags |= MAP_32BIT;
+#endif
+            void *cand = mmap((void *)hints[hi], 8u * 4096u, PROT_READ | PROT_WRITE, mflags, -1, 0);
+            if (cand != MAP_FAILED) {{
+                if ((uintptr_t)cand < (UINT64_C(1) << 39)) {{
+                    tables = cand;
+                    break;
+                }}
+                munmap(cand, 8u * 4096u);
+            }}
+        }}
+    }}
 #endif
     assert(tables != NULL && (uintptr_t)tables < (UINT64_C(1) << 39));
 
@@ -1088,7 +1113,7 @@ void *test_cur_page(void) { return &g_about.reader.page; }
 void *test_find_row(uint32_t id, void *p) { (void)p; return id == 0x4fb7u ? (void *)g_modal : (void *)g_row; }
 void test_mark_dirty(void *o, uint32_t f) { (void)o; (void)f; }
 static uint32_t test_release_text(void *o) { (void)o; return 0u; }
-static void test_measure(void *o, int32_t *dims) { (void)o; dims[0] = 12; dims[1] = 20; }
+static uint32_t test_measure(void *o, int16_t *dims) { (void)o; dims[0] = 12; dims[1] = 20; return 1u; }
 static void test_bounds(void *o, int16_t *b) { (void)o; b[0] = 0; b[1] = 0; b[2] = 400; b[3] = 200; }
 static uint32_t test_obj_dispatch(void *o, void *a, void *b) {
     (void)o; (void)a; (void)b; assert(g_locked == 1); g_observed_shade = g_modal[0xceu]; ++g_dispatch_calls; return 1u;

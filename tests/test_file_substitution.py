@@ -15,7 +15,7 @@ class FileSubstitutionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='overlay-') as tmp:
             binary = Path(tmp) / 'fixture.exe'
             built = subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror',
-                                    '-Wconversion', '-Wshadow', '-I', 'include',
+                                    '-Wconversion', '-Wshadow', '-D_CRT_SECURE_NO_WARNINGS', '-I', 'include',
                                     'src/overlay.c', 'src/overlay_bulk.c', 'src/overlay_file.c',
                                     'src/overlay_service.c', 'src/sha256.c', 'src/memory.c',
                                     'tests/file_substitution_fixture.c', '-o', str(binary)],

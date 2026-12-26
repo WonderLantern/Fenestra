@@ -46,6 +46,7 @@ def _compile_and_run_c(tc: unittest.TestCase, sources: list[str], code: str, ext
         harness.write_text(code, encoding='utf-8')
         cmd = [
             cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+            '-D_CRT_SECURE_NO_WARNINGS',
             '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
         ]
         for inc in extra_inc:

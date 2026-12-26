@@ -65,10 +65,17 @@ LINK_SCRIPT = """SECTIONS {
 
 
 def _find_tool(*names: str) -> str | None:
+    clang = shutil.which('clang')
+    clang_dir = Path(clang).resolve().parent if clang else None
+    clang_sfx = Path(clang).resolve().suffix if clang else ''
     for n in names:
         p = shutil.which(n)
         if p:
             return p
+        if clang_dir is not None:
+            sib = clang_dir / (n + clang_sfx)
+            if sib.is_file():
+                return str(sib)
     return None
 
 
@@ -97,15 +104,28 @@ def _attach_at_s1e1_hooks(uc, a64, uc_mod, code_base: int, image_bytes: bytes) -
         uc.hook_add(uc_mod.UC_HOOK_CODE, _post_at, begin=pc + 4, end=pc + 4)
 
 
-def _resolve_dwarf_lines(elf_path: Path, pcs: set[int]) -> dict[str, set[int]]:
-    """Map executed AArch64 PCs to canonical repo-relative source file -> line set via llvm-addr2line."""
-    addr2line = _find_tool('llvm-addr2line')
-    if not addr2line or not pcs:
+def _resolve_dwarf_lines(
+    elf_path: Path,
+    pcs: set[int],
+    *,
+    force_symbolizer: bool = False,
+) -> dict[str, set[int]]:
+    """Map executed AArch64 PCs to canonical repo-relative source file -> line set via llvm-addr2line or llvm-symbolizer."""
+    if not pcs:
         return {}
+    use_sym_only = force_symbolizer or os.environ.get('FENESTRA_FORCE_LLVM_SYMBOLIZER') == '1'
+    addr2line = None if use_sym_only else _find_tool('llvm-addr2line', 'addr2line')
+    if addr2line:
+        cmd = [addr2line, '-e', str(elf_path), '-i']
+    else:
+        llvm_sym = _find_tool('llvm-symbolizer')
+        if not llvm_sym:
+            return {}
+        cmd = [llvm_sym, '--output-style=GNU', '--functions=none', '-i', f'--obj={elf_path}']
     sorted_pcs = sorted(pcs)
     inp = '\n'.join(f'{pc:#x}' for pc in sorted_pcs) + '\n'
     res = subprocess.run(
-        [addr2line, '-e', str(elf_path), '-i'],
+        cmd,
         input=inp,
         capture_output=True,
         text=True,
@@ -530,6 +550,9 @@ uint32_t drv_run_all(void) {
             self.assertEqual(len(card_files), 0, f'clear() left unlinked NVM files: {list(card_files)}')
 
             hits = _resolve_dwarf_lines(elf_path, exec_pcs)
+            if _find_tool('llvm-symbolizer'):
+                sym_hits = _resolve_dwarf_lines(elf_path, exec_pcs, force_symbolizer=True)
+                self.assertEqual(sym_hits, hits, 'llvm-symbolizer --output-style=GNU DWARF resolution diverged from llvm-addr2line')
             _merge_cov_artifact(hits)
             nvm_hits = hits.get('src/platform/common/port_nvm_guard_glue.c', set())
             exec_hits = hits.get('src/platform/common/port_exec_context.c', set())

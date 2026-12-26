@@ -55,7 +55,7 @@ jobs:
           FENESTRA_REQUIRE_QEMU: ${{ runner.os == 'Linux' && '1' || '0' }}
           FENESTRA_REQUIRE_CLANG: '1'
           FENESTRA_REQUIRE_UNICORN: '1'
-        run: python -B -m unittest discover -s tests -v
+        run: python -B host/run_tests_parallel.py --workers 4 --log "${{ runner.temp }}/parallel-summary.log" --raw-log "${{ runner.temp }}/parallel-raw.log"
       - name: AArch64 Linux helper build
         if: runner.os == 'Linux'
         run: python -B host/build_linux_overlay.py --output-dir "${{ runner.temp }}/linux-overlay-aarch64"

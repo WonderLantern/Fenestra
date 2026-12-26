@@ -53,6 +53,7 @@ def _compile_and_run(test_case: unittest.TestCase, name: str, sources: list[str]
         c_path.write_text(harness, encoding='ascii')
         cmd = [
             cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+            '-D_CRT_SECURE_NO_WARNINGS',
             '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
             *(extra_flags or []),
             *[str(ROOT / s) for s in sources],

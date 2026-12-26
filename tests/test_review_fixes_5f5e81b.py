@@ -32,6 +32,7 @@ def _run_c(tc: unittest.TestCase, sources: list[str], code: str, extra_flags: li
         src.write_text(code, encoding='utf-8')
         cmd = [
             cc, '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror',
+            '-D_CRT_SECURE_NO_WARNINGS',
             '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
             *(extra_flags or []),
             str(src), *(str(ROOT / s) for s in sources), '-o', str(exe),
