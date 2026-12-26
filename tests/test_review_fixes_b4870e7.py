@@ -532,6 +532,7 @@ int main(void) {
 #include <assert.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <sched.h>
 #include <string.h>
 
 static FxRtos g_rtos;
@@ -546,37 +547,66 @@ static int32_t delay_stub(uint32_t ms) { (void)ms; return 0; }
 const FxNativeRtosProfile fx_native_rtos_profile = {
     get_rtos, get_ptp, cmd_stub, fmt_stub, create_stub, resume_stub, delay_stub, 0,0,0,0,0
 };
-static _Atomic int g_go;
+static _Atomic int g_round;
+static _Atomic int g_done_count;
 static _Atomic int g_bad;
+
+static int wait_next_round(int *seen) {
+    unsigned spins = 0u;
+    for (;;) {
+        int cur = atomic_load_explicit(&g_round, memory_order_acquire);
+        if (cur < 0) return 0;
+        if (cur != *seen) {
+            *seen = cur;
+            return 1;
+        }
+        if ((++spins & 63u) == 0u) sched_yield();
+    }
+}
+static void finish_round(void) {
+    atomic_fetch_add_explicit(&g_done_count, 1, memory_order_acq_rel);
+}
 static void *t_revoke(void *arg) {
     (void)arg;
-    while (!atomic_load_explicit(&g_go, memory_order_acquire)) {}
-    fx_rtos_revoke();
+    int seen = 0;
+    while (wait_next_round(&seen)) {
+        fx_rtos_revoke();
+        finish_round();
+    }
     return NULL;
 }
 static void *t_recover(void *arg) {
     (void)arg;
     uint8_t q10[4], out[16];
     fx_ptp_put32(q10, FX_RTOS_OP_RECOVER);
-    while (!atomic_load_explicit(&g_go, memory_order_acquire)) {}
-    uint32_t n = 0u;
-    uint32_t rc = fx_rtos_request(q10, 4u, out, &n);
-    if (rc != FX_PTP_OK && rc != FX_PTP_BUSY)
-        atomic_store_explicit(&g_bad, 2, memory_order_release);
+    int seen = 0;
+    while (wait_next_round(&seen)) {
+        uint32_t n = 0u;
+        uint32_t rc = fx_rtos_request(q10, 4u, out, &n);
+        if (rc != FX_PTP_OK && rc != FX_PTP_BUSY)
+            atomic_store_explicit(&g_bad, 2, memory_order_release);
+        finish_round();
+    }
     return NULL;
 }
 static void *t_quiesce(void *arg) {
     (void)arg;
-    while (!atomic_load_explicit(&g_go, memory_order_acquire)) {}
-    int q = fx_rtos_quiesced();
-    if (q != 0 && q != 1)
-        atomic_store_explicit(&g_bad, 3, memory_order_release);
+    int seen = 0;
+    while (wait_next_round(&seen)) {
+        int q = fx_rtos_quiesced();
+        if (q != 0 && q != 1)
+            atomic_store_explicit(&g_bad, 3, memory_order_release);
+        finish_round();
+    }
     return NULL;
 }
 static void *t_worker(void *arg) {
     (void)arg;
-    while (!atomic_load_explicit(&g_go, memory_order_acquire)) {}
-    fx_rtos_worker_step(&g_rtos);
+    int seen = 0;
+    while (wait_next_round(&seen)) {
+        fx_rtos_worker_step(&g_rtos);
+        finish_round();
+    }
     return NULL;
 }
 static uint64_t noop_fn(void) { return 7u; }
@@ -585,6 +615,13 @@ int main(void) {
     g_rtos.task = 9;
     g_rtos.kind = 1u;
     g_rtos.address = (uint64_t)(uintptr_t)&noop_fn;
+    atomic_store_explicit(&g_round, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_done_count, 0, memory_order_relaxed);
+    pthread_t a, b, c, w;
+    assert(pthread_create(&a, NULL, t_revoke, NULL) == 0);
+    assert(pthread_create(&b, NULL, t_recover, NULL) == 0);
+    assert(pthread_create(&c, NULL, t_quiesce, NULL) == 0);
+    assert(pthread_create(&w, NULL, t_worker, NULL) == 0);
     for (int i = 0; i < 4000; ++i) {
         int mode = i % 3;
         fx_ptp_enable(&g_ptp, mode == 2 ? 0 : 1);
@@ -599,21 +636,16 @@ int main(void) {
             atomic_store_explicit(&g_rtos.rejected, 0u, memory_order_release);
             atomic_store_explicit(&g_rtos.phase, FX_RTOS_QUEUED, memory_order_release);
         }
-        atomic_store_explicit(&g_go, 0, memory_order_release);
-        pthread_t a, b, c, w;
-        assert(pthread_create(&a, NULL, t_revoke, NULL) == 0);
-        assert(pthread_create(&b, NULL, t_recover, NULL) == 0);
-        assert(pthread_create(&c, NULL, t_quiesce, NULL) == 0);
-        assert(pthread_create(&w, NULL, t_worker, NULL) == 0);
-        atomic_store_explicit(&g_go, 1, memory_order_release);
-        assert(pthread_join(a, NULL) == 0);
-        assert(pthread_join(b, NULL) == 0);
-        assert(pthread_join(c, NULL) == 0);
-        assert(pthread_join(w, NULL) == 0);
+        atomic_store_explicit(&g_done_count, 0, memory_order_relaxed);
+        atomic_store_explicit(&g_round, i + 1, memory_order_release);
+        unsigned spins = 0u;
+        while (atomic_load_explicit(&g_done_count, memory_order_acquire) != 4) {
+            if ((++spins & 63u) == 0u) sched_yield();
+        }
         uint32_t cl = atomic_load_explicit(&g_rtos.closed, memory_order_acquire);
         uint32_t ph = atomic_load_explicit(&g_rtos.phase, memory_order_acquire);
         uint32_t rj = atomic_load_explicit(&g_rtos.rejected, memory_order_acquire);
-        /* Transient tags must never leak once all participating threads have joined. */
+        /* Transient tags must never leak once all participating threads have completed the round. */
         if ((ph & 0x300u) || (ph == FX_RTOS_IDLE && cl != 0u) ||
             (ph == FX_RTOS_REVOKED && rj != 0u && cl != 0u) ||
             (ph == FX_RTOS_REVOKED && rj == 0u && cl == 0u)) {
@@ -622,6 +654,11 @@ int main(void) {
             break;
         }
     }
+    atomic_store_explicit(&g_round, -1, memory_order_release);
+    assert(pthread_join(a, NULL) == 0);
+    assert(pthread_join(b, NULL) == 0);
+    assert(pthread_join(c, NULL) == 0);
+    assert(pthread_join(w, NULL) == 0);
     if (atomic_load(&g_bad)) return 42;
     puts("ITEM2_TSAN_RACE_PASS");
     return 0;

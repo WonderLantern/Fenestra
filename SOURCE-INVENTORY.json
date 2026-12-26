@@ -474,8 +474,8 @@
     },
     {
       "path": "host/run_coverage_ledger.py",
-      "bytes": 47693,
-      "sha256": "5e7ec59c63af4b3091911008b4ac51747c87d822db8eac1e04d9005a79ebec78"
+      "bytes": 47736,
+      "sha256": "de7cdf4c98c7d1a3cabd7908cf75a93eac57cc7efdbba4c01d15556064ec77b1"
     },
     {
       "path": "host/run_linux_vfs_tests.sh",
@@ -484,13 +484,13 @@
     },
     {
       "path": "host/run_tests_parallel.py",
-      "bytes": 10304,
-      "sha256": "d64ca7d7de55695b0351c738aa14688a2db491e5adc43693e6dd80f50a977222"
+      "bytes": 10381,
+      "sha256": "aee9ddbba83cb12f01968b78ab8a193c4997d2146664167879fd4ab5b86e32c1"
     },
     {
       "path": "host/symbolize_module.py",
-      "bytes": 1852,
-      "sha256": "74ab9d655ed43281d8895de3410efb588055b1d9eedcdcd1af7655ca46bdf6ae"
+      "bytes": 1937,
+      "sha256": "ca31ec63cc1e164b4634017adb1f47526756f4fce315cd85c8c5a3899ee0eed1"
     },
     {
       "path": "host/target_c110.py",
@@ -4059,8 +4059,8 @@
     },
     {
       "path": "tests/test_linux_overlay_exhaustive.py",
-      "bytes": 64958,
-      "sha256": "11666d00ef6ca5552052f8aba8af83cd6e8ca485ac436a8797ec0422459198e4"
+      "bytes": 65016,
+      "sha256": "1a46e6ed57913e485c1d675715298004cb04881960c2dca019d8e15343e95e1b"
     },
     {
       "path": "tests/test_loader_lifecycle.py",
@@ -4274,8 +4274,8 @@
     },
     {
       "path": "tests/test_review_fixes_b4870e7.py",
-      "bytes": 114399,
-      "sha256": "b9b545290fed07282bfef0f534ffa6b88973b65e888ad142fcd0ea2e1efca7b4"
+      "bytes": 115357,
+      "sha256": "e7ec54096963c8a9fad2f0150d140f54a4cb74ab10596db39fe8276f99771647"
     },
     {
       "path": "tests/test_review_fixes_e033e54.py",
@@ -4329,8 +4329,8 @@
     },
     {
       "path": "tests/test_stage4_port_common_el1_unicorn.py",
-      "bytes": 37368,
-      "sha256": "8e7f11d30d99dbfa8bee9b380a898499d4d3715f8bcb2d3f55d65185bf3ddb82"
+      "bytes": 38293,
+      "sha256": "3237bb1c9e01ab11a1d9e53dcb524c5fa9df937499317accc779382af9246116"
     },
     {
       "path": "tests/test_stage4_port_common_host_ui.py",
@@ -4399,8 +4399,8 @@
     },
     {
       "path": "tests/test_wsl_sanitizers.py",
-      "bytes": 70718,
-      "sha256": "f76ff6c7d63fac220d1eba1279e18b06846d7ef7f4492638089e3bef9dcb1336"
+      "bytes": 70968,
+      "sha256": "e0190b462a903b7e634df734b80eed9dbe493c22be325351fdcc4ffe28c303b3"
     },
     {
       "path": "tests/test_xip_mmu_bbm_fault_exhaustion.py",

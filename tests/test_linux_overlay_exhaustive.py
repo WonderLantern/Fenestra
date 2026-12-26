@@ -329,6 +329,7 @@ int __wrap_umount2(const char *target, int flags) {
             /* Reveal underlying original file & mode when final prior overlay detaches! */
             int sfd = __real_open(g_underlying_swap_src, O_RDONLY);
             assert(sfd >= 0);
+            assert(chmod(g_target_live_path, 0600) == 0);
             int dfd = __real_open(g_target_live_path, O_WRONLY | O_TRUNC);
             assert(dfd >= 0);
             uint8_t buf[4096];

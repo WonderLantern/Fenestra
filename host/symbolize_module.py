@@ -19,12 +19,15 @@ def _find_tool_or_clang_sibling(name: str) -> str | None:
 
 
 def _build_symbolize_cmd(elf_path: str, addrs: list[str]) -> list[str] | None:
-    addr2line = _find_tool_or_clang_sibling('llvm-addr2line') or shutil.which('addr2line')
-    if addr2line:
-        return [addr2line, '-e', elf_path, '-f', '-C', *addrs]
+    llvm_a2l = _find_tool_or_clang_sibling('llvm-addr2line')
+    if llvm_a2l:
+        return [llvm_a2l, '-e', elf_path, '-f', '-C', *addrs]
     llvm_sym = _find_tool_or_clang_sibling('llvm-symbolizer')
     if llvm_sym:
         return [llvm_sym, '--output-style=GNU', '-f', '-C', '--no-inlines', f'--obj={elf_path}', *addrs]
+    gnu_a2l = shutil.which('addr2line')
+    if gnu_a2l:
+        return [gnu_a2l, '-e', elf_path, '-f', '-C', *addrs]
     return None
 
 

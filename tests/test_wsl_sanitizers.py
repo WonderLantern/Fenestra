@@ -232,6 +232,7 @@ H09_HARNESS = r"""
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -389,9 +390,11 @@ int main(void) {
     memcpy(blk, &feed, sizeof(feed)); memcpy(blk + sizeof(feed), g_repl, 64u);
     FxServiceReply rep;
 
-    pthread_t th;
-    assert(pthread_create(&th, NULL, reader_fn, NULL) == 0);
-    for (int i = 0; i < 80; ++i) {
+    pthread_t th[2];
+    assert(pthread_create(&th[0], NULL, reader_fn, NULL) == 0);
+    assert(pthread_create(&th[1], NULL, reader_fn, NULL) == 0);
+    while (atomic_load_explicit(&g_reads, memory_order_acquire) < 64) sched_yield();
+    for (int i = 0; i < 500; ++i) {
         if (i & 1) {
             g_binds[0].address = (uintptr_t)alloc_b;
             g_binds[1].address = (uintptr_t)free_b;
@@ -405,11 +408,13 @@ int main(void) {
         assert(call_svc(tok, &cookie, FX_NOR_REDIRECT_FEED, blk, sizeof(blk), &rep) == FX_OK);
         assert(call_svc(tok, &cookie, FX_NOR_REDIRECT_VERIFY, NULL, 0u, &rep) == FX_OK);
         assert(call_svc(tok, &cookie, FX_NOR_REDIRECT_COMMIT, NULL, 0u, &rep) == FX_OK);
+        if ((i & 7) == 0) sched_yield();
         assert(call_svc(tok, &cookie, FX_NOR_REDIRECT_RESTORE, NULL, 0u, &rep) == FX_OK);
         assert(fx_nor_redirect_resource(&g_reg, &g_port, FX_RESOURCE_DETACH, &g_owner, tok, &cookie, NULL, NULL) == FX_OK);
     }
     atomic_store_explicit(&g_stop, 1, memory_order_release);
-    pthread_join(th, NULL);
+    pthread_join(th[0], NULL);
+    pthread_join(th[1], NULL);
 
     /* Final quiesced cycle drains deferred nodes. */
     uint64_t cf = 0u;

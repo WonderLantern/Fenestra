@@ -427,14 +427,12 @@ def _run_worker_module(repo_root: Path, module_name: str, out_json: Path, tmp_di
         subprocess.run = orig_subproc_run
         orig_run_cmd(['rm', '-rf', posix_base], capture_output=True, timeout=60)
 
-    # Resolve Tier-2 Unicorn PCs via FENESTRA_ADDR2LINE / llvm-addr2line / llvm-symbolizer / sibling of clang / POSIX addr2line
+    # Resolve Tier-2 Unicorn PCs via FENESTRA_ADDR2LINE / llvm-addr2line / llvm-symbolizer / GNU addr2line
     arm_lines: dict[str, set[int]] = {}
     force_sym = os.environ.get('FENESTRA_FORCE_LLVM_SYMBOLIZER') == '1'
     addr2line = '' if force_sym else (
         os.environ.get('FENESTRA_ADDR2LINE', '').strip()
         or shutil.which('llvm-addr2line')
-        or shutil.which('aarch64-linux-gnu-addr2line')
-        or shutil.which('addr2line')
         or ''
     )
     clang_path = shutil.which('clang')
@@ -451,6 +449,8 @@ def _run_worker_module(repo_root: Path, module_name: str, out_json: Path, tmp_di
             sib_sym = cp.with_name('llvm-symbolizer' + cp.suffix)
             if sib_sym.is_file():
                 llvm_sym = str(sib_sym)
+    if not addr2line and not llvm_sym and not force_sym:
+        addr2line = shutil.which('aarch64-linux-gnu-addr2line') or shutil.which('addr2line') or ''
     if arm_pcs:
         for elf_str, pcs in arm_pcs.items():
             elf_p = Path(elf_str)

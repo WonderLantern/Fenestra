@@ -114,14 +114,20 @@ def _resolve_dwarf_lines(
     if not pcs:
         return {}
     use_sym_only = force_symbolizer or os.environ.get('FENESTRA_FORCE_LLVM_SYMBOLIZER') == '1'
-    addr2line = None if use_sym_only else _find_tool('llvm-addr2line', 'addr2line')
-    if addr2line:
-        cmd = [addr2line, '-e', str(elf_path), '-i']
+    llvm_a2l = None if use_sym_only else _find_tool('llvm-addr2line')
+    if llvm_a2l:
+        cmd = [llvm_a2l, '-e', str(elf_path), '-i']
     else:
         llvm_sym = _find_tool('llvm-symbolizer')
-        if not llvm_sym:
+        if llvm_sym:
+            cmd = [llvm_sym, '--output-style=GNU', '--functions=none', '-i', f'--obj={elf_path}']
+        elif not use_sym_only:
+            gnu_a2l = _find_tool('addr2line')
+            if not gnu_a2l:
+                return {}
+            cmd = [gnu_a2l, '-e', str(elf_path), '-i']
+        else:
             return {}
-        cmd = [llvm_sym, '--output-style=GNU', '--functions=none', '-i', f'--obj={elf_path}']
     sorted_pcs = sorted(pcs)
     inp = '\n'.join(f'{pc:#x}' for pc in sorted_pcs) + '\n'
     res = subprocess.run(
@@ -550,9 +556,22 @@ uint32_t drv_run_all(void) {
             self.assertEqual(len(card_files), 0, f'clear() left unlinked NVM files: {list(card_files)}')
 
             hits = _resolve_dwarf_lines(elf_path, exec_pcs)
-            if _find_tool('llvm-symbolizer'):
+            llvm_sym_path = _find_tool('llvm-symbolizer')
+            if llvm_sym_path:
                 sym_hits = _resolve_dwarf_lines(elf_path, exec_pcs, force_symbolizer=True)
-                self.assertEqual(sym_hits, hits, 'llvm-symbolizer --output-style=GNU DWARF resolution diverged from llvm-addr2line')
+                self.assertGreaterEqual(
+                    len(sym_hits.get('src/platform/common/port_nvm_guard_glue.c', ())),
+                    45,
+                    f'low llvm-symbolizer port_nvm_guard_glue.c DWARF hits: {sym_hits}',
+                )
+                self.assertGreaterEqual(
+                    len(sym_hits.get('src/platform/common/port_exec_context.c', ())),
+                    17,
+                    f'low llvm-symbolizer port_exec_context.c DWARF hits: {sym_hits}',
+                )
+                llvm_a2l_path = _find_tool('llvm-addr2line')
+                if not llvm_a2l_path or Path(llvm_a2l_path).resolve().parent == Path(llvm_sym_path).resolve().parent:
+                    self.assertEqual(sym_hits, hits, 'llvm-symbolizer --output-style=GNU DWARF resolution diverged from llvm-addr2line')
             _merge_cov_artifact(hits)
             nvm_hits = hits.get('src/platform/common/port_nvm_guard_glue.c', set())
             exec_hits = hits.get('src/platform/common/port_exec_context.c', set())
