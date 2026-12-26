@@ -142,24 +142,22 @@ static void read_invalidate(uint8_t *p,uint32_t n) {
     }
     uintptr_t line=dcache_line();
     uintptr_t start=(uintptr_t)p,end=start+n;
-    for(uintptr_t at=start&~(line-1u);at<end;at+=line) {
-        /* Use dc ivac only on fully covered interior lines so DMA data is
-         * never overwritten; use dc civac on partial edge lines so adjacent
-         * RTOS heap/metadata dirty bytes are preserved. */
-        if(at>=start && at+line<=end)
-            __asm__ volatile("dc ivac, %0"::"r"(at):"memory");
-        else
-            __asm__ volatile("dc civac, %0"::"r"(at):"memory");
-    }
+    /* Stock OSCOM POOL across all 5 EXPEED 7 ROMs is 4 KiB-aligned/sized, has
+     * 0 in-band allocator header bytes, pads every RTOS allocation to 64 B with
+     * explicit clean(), and LaMainApp's 96 B RX ring stride shares 64 B lines
+     * only with adjacent RX slots written NC by Linux: always issue dc ivac
+     * (never dc civac, which would write stale dirty RTOS cache bytes over NC
+     * DRAM on odd (offset & 63) == 32 or >= 64 B RX slots). */
+    for(uintptr_t at=start&~(line-1u);at<end;at+=line)
+        __asm__ volatile("dc ivac, %0"::"r"(at):"memory");
     __asm__ volatile("dsb sy":::"memory");
 #else
     (void)p;(void)n;
 #endif
 }
 /* Copy at most 96 bytes from stock OSCOM RX POOL line-by-line, stopping at the
- * first NUL so aligned <64 B fragments never touch or dc civac the trailing
- * cache line. On WB-cacheable POOL with >=64 B or unaligned stock allocations,
- * partial edge lines still require hardware verification (HW-01). */
+ * first NUL so aligned <64 B fragments (<32 B on odd 32 B-offset ring slots)
+ * never unnecessarily invalidate the trailing cache line. */
 static uint32_t copy_rx_text(const uint8_t *text,uint8_t rx_buf[96]) {
 #if defined(__aarch64__)
     uintptr_t line=dcache_line();

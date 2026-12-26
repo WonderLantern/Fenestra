@@ -222,6 +222,23 @@ static uint64_t *resolve_table_va(const FxNativeMmuContext *mmu, const FxNativeL
             if (table_pa - mmu->physical_pool < span)
                 return (uint64_t *)(uintptr_t)(mmu->pool + (table_pa - mmu->physical_pool));
         }
+#if defined(__aarch64__)
+        if (mmu->root && !(mmu->root & 4095u)) {
+            uint64_t par = fx_translation_probe(mmu->root, FX_TRANSLATE_EL1_READ);
+            if (!(par & 1u) && (par & FX_MMU_PA_MASK) == table_pa)
+                return (uint64_t *)(uintptr_t)mmu->root;
+        }
+        if (mmu->private_roots) {
+            for (uint32_t i = 0u; i < 3u; ++i) {
+                uintptr_t r = mmu->roots[i];
+                if (r && !(r & 4095u)) {
+                    uint64_t par = fx_translation_probe(r, FX_TRANSLATE_EL1_READ);
+                    if (!(par & 1u) && (par & FX_MMU_PA_MASK) == table_pa)
+                        return (uint64_t *)(uintptr_t)r;
+                }
+            }
+        }
+#endif
     }
     uint64_t from_pool = fx_native_l3_pool_find_va(pool, table_pa);
     if (from_pool) return (uint64_t *)(uintptr_t)from_pool;
