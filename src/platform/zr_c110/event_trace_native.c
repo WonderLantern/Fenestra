@@ -9,6 +9,7 @@
 #include "fenestra_memory.h"
 #include "c110_debug_identity.h"
 #include "c110_event_config.h"
+_Static_assert((FX_C110_EVENT_MASK>>32)==0u,"FXEC/1 template_mask is 32-bit");
 static const uint8_t registers[16]={0,1,2,3,8,9,10,11,19,20,21,22,23,24,25,26};
 static uint64_t clock_read(void *p){(void)p;uint64_t n;__asm__ volatile("mrs %0,cntpct_el0":"=r"(n));return n;}
 static int read_source(void *p,uint64_t a,uint32_t n,uint8_t *d,uint64_t *par){(void)p;return fx_c110_rtos_read_normal(a,n,d,par);}
@@ -16,8 +17,11 @@ static int read_native_source(void *p,uint64_t a,uint32_t n,uint8_t *d,uint64_t 
 static int admitted(void){FxPtp *p=fx_c110_menu_ptp();return p && fx_c110_menu_ptp_active() && atomic_load_explicit(&p->enabled,memory_order_acquire);}
 static FxObservationIO current(void) {
     FxC110Observation *s=fx_c110_menu_observation();uint64_t hz;__asm__ volatile("mrs %0,cntfrq_el0":"=r"(hz));
+    FxPtp *p=fx_c110_menu_ptp();
+    uint32_t p_lim=p?fx_ptp_payload_limit(p):FX_PTP_PAYLOAD;
+    uint32_t max_r=p_lim>16u?p_lim-16u:0u;
     FxObservationIO io={0,clock_read,read_source,hz,s?s->boot:0,fx_c110_observation_activation(),
-        s?atomic_load_explicit(&s->disconnect_epoch,memory_order_acquire):0,{0}};
+        s?atomic_load_explicit(&s->disconnect_epoch,memory_order_acquire):0,{0},0,0u,0u,max_r,0u,0};
     memcpy(io.build,fx_c110_debug_identity,32u);return io;
 }
 static int copy(const FxObservationIO *io,FxEventInput *e,uint64_t a,uint32_t n,uint8_t *out) {
@@ -36,6 +40,13 @@ static void inline_pair(FxEventInput *e,uint16_t label,uint64_t a,uint64_t b) {
     p[8]=p[10]=16u;p[12]=(uint8_t)label;p[13]=(uint8_t)(label>>8);
     fx_ptp_put64(p+16,a);fx_ptp_put64(p+24,b);
 }
+#ifdef FX_PLATFORM_PROFILE
+#include "platform_port_profile.h"
+#endif
+#ifndef FX_PORT_DDR_MIN
+#define FX_PORT_DDR_MIN UINT64_C(0xa00000000)
+#define FX_PORT_DDR_MAX UINT64_C(0xa40000000)
+#endif
 static void kernel_identity(const FxObservationIO *io,FxEventInput *e) {
     /* Original kernel4018569c/401865f0/40189174 use TPIDR_EL1->[0]
      * as the current task object; +50 excludes nested/interrupt contexts.
@@ -45,7 +56,7 @@ static void kernel_identity(const FxObservationIO *io,FxEventInput *e) {
     if(!e->kernel || !copy(io,e,e->kernel,8u,task) || !copy(io,e,e->kernel+0x50u,4u,nest) ||
        fx_ptp_get32(nest) || !copy(io,e,e->kernel,8u,again) || memcmp(task,again,8u))goto unknown;
     uint64_t p=fx_ptp_get64(task);
-    if((p&7u) || p<UINT64_C(0xa00000000) || p>UINT64_C(0xa40000000)-0x80u)goto unknown;
+    if((p&7u) || p<FX_PORT_DDR_MIN || p>FX_PORT_DDR_MAX-0x80u)goto unknown;
     __asm__ volatile("mrs %0,tpidr_el1":"=r"(now));if(now!=e->kernel)goto unknown;
     e->thread=p;return;
 unknown:e->flags|=FX_ET_CONTEXT_UNKNOWN;e->thread=0;
@@ -254,13 +265,13 @@ void fx_c110_event_trace_cancel(uint32_t reason){fx_event_trace_cancel(fx_c110_m
 void fx_c110_event_trace_step(const FxObservationIO *io,int allowed){fx_event_trace_step(fx_c110_menu_event_trace(),io,allowed);}
 int fx_c110_event_trace_quiesced(void){return fx_event_trace_quiesced(fx_c110_menu_event_trace());}
 uint32_t fx_c110_event_trace_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t *n) {
-    *n=0;if(!admitted())return FX_PTP_CLOSED;if(bytes<4u)return FX_PTP_ARGUMENT;
+    uint32_t out_cap=*n;*n=0;if(!admitted())return FX_PTP_CLOSED;if(bytes<4u)return FX_PTP_ARGUMENT;
     FxObservationIO io=current();uint32_t op=fx_ptp_get32(in);
     if(!op) {
-        if(bytes!=4u)return FX_PTP_ARGUMENT;
+        if(bytes!=4u || out_cap<224u)return FX_PTP_ARGUMENT;
         memset(out,0,224u);memcpy(out,"FXED",4u);fx_ptp_put32(out+4,1u);fx_ptp_put32(out+8,224u);
         fx_ptp_put32(out+12,7u);fx_ptp_put32(out+16,FX_ET_RECORD);fx_ptp_put32(out+20,FX_ET_BYTES);
-        fx_ptp_put32(out+24,30000u);fx_ptp_put32(out+28,FX_ET_RECORDS);fx_ptp_put32(out+32,FX_ET_PAYLOAD);
+        fx_ptp_put32(out+24,FX_OBS_MAX_DURATION_MS);fx_ptp_put32(out+28,FX_ET_RECORDS);fx_ptp_put32(out+32,FX_ET_PAYLOAD);
         fx_ptp_put32(out+36,FX_ET_SCOPES);fx_ptp_put64(out+40,FX_C110_EVENT_MASK);
         fx_ptp_put64(out+48,io.boot);fx_ptp_put64(out+56,io.activation);memcpy(out+64,fx_c110_debug_base,32u);
         memcpy(out+96,io.build,32u);memcpy(out+128,fx_c110_debug_package,32u);
@@ -269,14 +280,16 @@ uint32_t fx_c110_event_trace_request(const uint8_t *in,uint32_t bytes,uint8_t *o
     }
     FxEventTrace *s=fx_c110_menu_event_trace();
     if(!s && op==1u) {
-        uint8_t any=0;if(bytes!=44u)return FX_PTP_ARGUMENT;for(uint32_t i=4u;i<20u;++i)any|=in[i];
-        if(!any || !fx_ptp_get32(in+20) || fx_ptp_get32(in+20)>30000u || !fx_ptp_get32(in+24) || fx_ptp_get32(in+24)>FX_ET_RECORDS ||
+        uint8_t any=0;if(bytes!=44u || out_cap<192u)return FX_PTP_ARGUMENT;for(uint32_t i=4u;i<20u;++i)any|=in[i];
+        if(!any || !fx_ptp_get32(in+20) || fx_ptp_get32(in+20)>FX_OBS_MAX_DURATION_MS || !fx_ptp_get32(in+24) || fx_ptp_get32(in+24)>FX_ET_RECORDS ||
            fx_ptp_get32(in+28)&~(FX_OBS_ALLOW_DISCONNECT|FX_ET_WAIT_REC_START) || fx_ptp_get32(in+32) ||
            !fx_ptp_get64(in+36) || fx_ptp_get64(in+36)&~FX_C110_EVENT_MASK ||
            ((fx_ptp_get32(in+28)&FX_ET_WAIT_REC_START) && !(fx_ptp_get64(in+36)&(UINT64_C(1)<<15))))return FX_PTP_ARGUMENT;
         s=fx_c110_menu_event_trace_create();
     }
-    return s?fx_event_trace_request(s,&io,FX_C110_EVENT_MASK,in,bytes,out,n):op==1u?FX_PTP_UNSUPPORTED:FX_PTP_STALE;
+    if(!s)return op==1u?FX_PTP_UNSUPPORTED:FX_PTP_STALE;
+    *n=out_cap;
+    return fx_event_trace_request(s,&io,FX_C110_EVENT_MASK,in,bytes,out,n);
 }
 const uint32_t fx_c110_event_trace_metadata[]={0x46584544u,1u,sizeof(FxEventTrace),offsetof(FxEventTrace,phase),
     offsetof(FxEventTrace,data),offsetof(FxEventTrace,accepting),offsetof(FxEventTrace,callbacks),

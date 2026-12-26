@@ -3,10 +3,10 @@
 #include "fenestra_loader.h"
 
 #define FX_DEBUG_HEADER 32u
-#define FX_DEBUG_PAYLOAD 256u
+#define FX_DEBUG_PAYLOAD 1024u
 #define FX_DEBUG_FRAME (FX_DEBUG_HEADER + FX_DEBUG_PAYLOAD)
-#define FX_DEBUG_LOG_COUNT 16u
-#define FX_DEBUG_LOG_BYTES 64u
+#define FX_DEBUG_LOG_COUNT 64u
+#define FX_DEBUG_LOG_BYTES 128u
 #define FX_DEBUG_FRAGMENT_TIMEOUT 1000u /* monotonic milliseconds */
 enum { FX_DBG_HELLO = 1, FX_DBG_STATUS, FX_DBG_LOGS, FX_DBG_MODULE };
 

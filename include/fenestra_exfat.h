@@ -3,8 +3,8 @@
 #include "fenestra.h"
 
 #define FX_EXFAT_SECTOR_MAX 4096u
-#define FX_EXFAT_IO_LIMIT 32768u
-#define FX_EXFAT_DIRECTORY_LIMIT 4096u
+#define FX_EXFAT_IO_LIMIT 262144u
+#define FX_EXFAT_DIRECTORY_LIMIT 65536u
 
 typedef struct {
     void *context;

@@ -19,8 +19,11 @@ static int admitted(void) {
 static FxObservationIO current(void) {
     FxC110Observation *s=fx_c110_menu_observation();uint64_t hz;
     __asm__ volatile("mrs %0,cntfrq_el0":"=r"(hz));
+    FxPtp *p=fx_c110_menu_ptp();
+    uint32_t p_lim=p?fx_ptp_payload_limit(p):FX_PTP_PAYLOAD;
+    uint32_t max_r=p_lim>16u?p_lim-16u:0u;
     FxObservationIO io={0,clock_read,read_source,hz,s?s->boot:0,fx_c110_observation_activation(),
-        s?atomic_load_explicit(&s->disconnect_epoch,memory_order_acquire):0,{0}};
+        s?atomic_load_explicit(&s->disconnect_epoch,memory_order_acquire):0,{0},0,0u,0u,max_r,0u,0};
     memcpy(io.build,fx_c110_debug_identity,32u);return io;
 }
 uint64_t fx_c110_sensor_trace_enter(FxSensorTraceFrame *frame) {
@@ -46,16 +49,16 @@ void fx_c110_sensor_trace_cancel(uint32_t reason){fx_sensor_trace_cancel(fx_c110
 void fx_c110_sensor_trace_step(const FxObservationIO *io,int allowed){fx_sensor_trace_step(fx_c110_menu_sensor_trace(),io,allowed);}
 int fx_c110_sensor_trace_quiesced(void){return fx_sensor_trace_quiesced(fx_c110_menu_sensor_trace());}
 uint32_t fx_c110_sensor_trace_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t *n) {
-    *n=0;if(!admitted())return FX_PTP_CLOSED;
+    uint32_t out_cap=*n;*n=0;if(!admitted())return FX_PTP_CLOSED;
     if(bytes<4u)return FX_PTP_ARGUMENT;
     FxObservationIO io=current();uint32_t op=fx_ptp_get32(in);
     if(op==FX_ST_DESCRIBE) {
-        if(bytes!=4u)return FX_PTP_ARGUMENT;
+        if(bytes!=4u || out_cap<224u)return FX_PTP_ARGUMENT;
         memset(out,0,224u);memcpy(out,"FXTD",4u);fx_ptp_put32(out+4,1u);fx_ptp_put32(out+8,224u);
         fx_ptp_put32(out+12,7u); /* software submit, software return, same-call token ONLY */
         fx_ptp_put32(out+16,FX_SENSOR_TRACE_RECORD);fx_ptp_put32(out+20,FX_SENSOR_TRACE_BYTES);
-        fx_ptp_put32(out+24,30000u);fx_ptp_put32(out+28,FX_SENSOR_TRACE_PAIRS);
-        fx_ptp_put32(out+32,64u);fx_ptp_put32(out+36,16u);fx_ptp_put32(out+40,1u);
+        fx_ptp_put32(out+24,FX_OBS_MAX_DURATION_MS);fx_ptp_put32(out+28,FX_SENSOR_TRACE_PAIRS);
+        fx_ptp_put32(out+32,FX_SENSOR_TRACE_TX_BYTES);fx_ptp_put32(out+36,16u);fx_ptp_put32(out+40,1u);
         fx_ptp_put64(out+48,io.boot);fx_ptp_put64(out+56,io.activation);
         memcpy(out+64,fx_c110_debug_base,32u);memcpy(out+96,io.build,32u);memcpy(out+128,fx_c110_debug_package,32u);
         fx_ptp_put32(out+160,8u);fx_ptp_put32(out+164,1u);
@@ -65,13 +68,14 @@ uint32_t fx_c110_sensor_trace_request(const uint8_t *in,uint32_t bytes,uint8_t *
     }
     FxSensorTrace *s=fx_c110_menu_sensor_trace();
     if(!s && op==FX_ST_ARM) {
-        if(bytes!=36u || !fx_ptp_get32(in+20) || fx_ptp_get32(in+20)>30000u ||
+        if(bytes!=36u || out_cap<192u || !fx_ptp_get32(in+20) || fx_ptp_get32(in+20)>FX_OBS_MAX_DURATION_MS ||
            !fx_ptp_get32(in+24) || fx_ptp_get32(in+24)>FX_SENSOR_TRACE_PAIRS ||
            (fx_ptp_get32(in+28)&~FX_OBS_ALLOW_DISCONNECT) || fx_ptp_get32(in+32))return FX_PTP_ARGUMENT;
         uint8_t any=0;for(uint32_t i=4u;i<20u;++i)any|=in[i];if(!any)return FX_PTP_ARGUMENT;
         s=fx_c110_menu_sensor_trace_create();
     }
     if(!s)return op==FX_ST_ARM?FX_PTP_UNSUPPORTED:FX_PTP_STALE;
+    *n=out_cap;
     return fx_sensor_trace_request(s,&io,in,bytes,out,n);
 }
 const uint32_t fx_c110_sensor_trace_metadata[]={0x46585444u,1u,sizeof(FxSensorTrace),

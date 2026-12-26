@@ -6,15 +6,36 @@ void fx_scene_init(FxSceneStore *s,FxSceneCommand *first,FxSceneCommand *second)
     s->scene[0].capacity=first?FX_SCENE_COMMANDS:0u;
     s->scene[1].capacity=second?FX_SCENE_COMMANDS:0u;
 }
+static int valid_scene_utf8(const uint8_t *p, uint32_t n) {
+    uint32_t i = 0u;
+    while (i < n) {
+        uint32_t c = p[i++], extra = 0u, min_cp = 0u;
+        if (!c) return 0;
+        if (c < 0x80u) continue;
+        if (c >= 0xc2u && c <= 0xdfu) { extra = 1u; min_cp = 0x80u; c &= 0x1fu; }
+        else if (c >= 0xe0u && c <= 0xefu) { extra = 2u; min_cp = 0x800u; c &= 0x0fu; }
+        else if (c >= 0xf0u && c <= 0xf4u) { extra = 3u; min_cp = 0x10000u; c &= 0x07u; }
+        else return 0;
+        if (extra > n - i) return 0;
+        while (extra--) {
+            uint32_t b = p[i++];
+            if ((b & 0xc0u) != 0x80u) return 0;
+            c = (c << 6) | (b & 0x3fu);
+        }
+        if (c < min_cp || c > 0x10ffffu || (c >= 0xd800u && c <= 0xdfffu)) return 0;
+    }
+    return 1;
+}
 FxResult fx_scene_validate(const FxScene *s) {
     if(!s || !s->commands || !s->width || !s->height || s->width>FX_SCENE_EXTENT || s->height>FX_SCENE_EXTENT ||
        !s->count || s->count>s->capacity || s->capacity>FX_SCENE_COMMANDS)return FX_BOUNDS;
     if(s->commands[0].kind!=FX_SCENE_CLEAR)return FX_INTEGRITY;
     for(uint32_t i=0;i<s->count;++i) {
         const FxSceneCommand *c=&s->commands[i];
-        if(c->kind!=FX_SCENE_IMAGE && c->rgb>0xffffffu)return FX_BOUNDS;
+        if(c->kind!=FX_SCENE_IMAGE && c->kind!=FX_SCENE_TEXT_UTF8 && c->rgb>0xffffffu)return FX_BOUNDS;
         if(c->kind==FX_SCENE_CLEAR) {
-            if(i || c->x || c->y || c->glyph || c->scale)return FX_INTEGRITY;
+            if(i || c->x || c->y || c->glyph ||
+               (c->scale && (c->scale!=FX_SCENE_CLEAR_TRANSPARENT || c->rgb)))return FX_INTEGRITY;
         } else {
             uint32_t w,h;
             if(c->kind==FX_SCENE_GLYPH) {
@@ -32,6 +53,15 @@ FxResult fx_scene_validate(const FxScene *s) {
                        image.pixels>s->data_bytes ||
                        (uint64_t)(image.height-1u)*image.stride+image.width*4u>s->data_bytes-image.pixels)return FX_BOUNDS;
                 }
+            } else if(c->kind==FX_SCENE_TEXT_UTF8) {
+                w=c->glyph;h=c->scale;if(!w || !h)return FX_BOUNDS;
+                if(!s->data || s->data_bytes>s->data_capacity || s->data_bytes>FX_SCENE_DATA_BYTES ||
+                   (c->rgb&3u) || c->rgb>s->data_bytes || sizeof(FxSceneText)>s->data_bytes-c->rgb)return FX_BOUNDS;
+                FxSceneText td;memcpy(&td,s->data+c->rgb,sizeof(td));
+                if(td.color_rgb>0xffffffu || !td.font_px || td.font_px>512u ||
+                   !td.text_bytes || td.text_bytes>1024u ||
+                   td.text_offset>s->data_bytes || td.text_bytes>s->data_bytes-td.text_offset)return FX_BOUNDS;
+                if(!valid_scene_utf8(s->data+td.text_offset,td.text_bytes))return FX_INTEGRITY;
             }
             else return FX_ARGUMENT;
             if(c->x>=s->width || c->y>=s->height || w>s->width-c->x || h>s->height-c->y)return FX_BOUNDS;

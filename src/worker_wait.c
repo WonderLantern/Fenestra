@@ -42,8 +42,10 @@ void fx_worker_wait_signal(void *context) {
         if(atomic_compare_exchange_weak_explicit(&s->epoch,&ticket,ticket+1u,memory_order_acq_rel,memory_order_acquire))break;
     }
     atomic_fetch_add_explicit(&s->signals,1u,memory_order_relaxed);
-    int32_t id=atomic_load_explicit(&s->event,memory_order_acquire);if(id<=0)return;
+    int32_t id=atomic_load_explicit(&s->event,memory_order_acquire);
+    if(id<=0 || !s->is_irq)return;
     int32_t irq=((int32_t (*)(void))s->is_irq)();uintptr_t fn=irq?s->set_irq:s->set;
+    if(!fn)return;
     int32_t code=((int32_t (*)(int32_t,uint32_t))fn)(id,1u);if(code)(void)error(s,code);
 }
 FxResult fx_worker_wait_step(FxWorkerWait *s,uint64_t ticket,uint32_t ticks,uint32_t *expired) {

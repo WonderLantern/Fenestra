@@ -7,7 +7,9 @@
 /* Internal owner storage; SDK messages remain pointer-free and unchanged. */
 #define FX_BINDING_INLINE_LEASES 8u
 #define FX_BINDING_INLINE_DECLARATIONS 4u
-#define FX_BINDING_METADATA_BUDGET (1024u * 1024u)
+#ifndef FX_BINDING_METADATA_BUDGET
+#define FX_BINDING_METADATA_BUDGET (4u * 1024u * 1024u)
+#endif
 #define FX_BINDING_IDENTITIES 65535u
 #define FX_BINDING_CHUNK 16u
 #define FX_BINDING_DIRECTORY 64u

@@ -22,7 +22,8 @@ def main():
         if len(data)!=row['bytes'] or hashlib.sha256(data).hexdigest()!=row['sha256']:
             raise ValueError('source changed: '+name)
     if args.distribution:
-        actual={p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file()}
+        actual={p.relative_to(root).as_posix() for p in root.rglob('*')
+                if p.is_file() and p.relative_to(root).parts[0]!='.git'}
         if actual!=names|{'SOURCE-INVENTORY.json'}:raise ValueError('unlisted files in distribution')
     print(json.dumps(dict(passed=True,files=len(names),strict_distribution=args.distribution)))
 

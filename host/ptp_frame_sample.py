@@ -3,7 +3,7 @@
 Native packet bytes and packed-image rows retain their original layout.
 No CFA, bit order, linear primary/auxiliary or integration ID is guessed.
 """
-import argparse,hashlib,json,struct,uuid
+import argparse,hashlib,json,os,struct,uuid
 from pathlib import Path
 from ptp_observe import Observation,demand,ticket_bytes,PHASES,replace_owned_receipt
 from ptp_client import BackendError
@@ -219,9 +219,10 @@ class FrameSample:
         caps=struct.unpack_from('<I',raw,12)[0] if len(raw)>=16 else 0
         if caps==71:
             demand(len(raw)==192 and raw[:12]==struct.pack('<4sII',b'FXFD',1,192),'debug descriptor framing')
+            max_bytes,hdr_bytes,max_dur,max_roi,max_pkt=struct.unpack_from('<5I',raw,16)
             self.description=dict(available=True,schema='FXFD/1',build_identity=base['build_identity'],boot_epoch=base['boot_epoch'],
-                activation_epoch=base['activation_epoch'],maximum_bytes=16384,maximum_roi=[64,64],maximum_packet_bytes=8192,
-                maximum_duration_ms=(1<<32)-1,native_packet_copy=True,native_packed_rows=True,
+                activation_epoch=base['activation_epoch'],maximum_bytes=max_bytes,maximum_roi=[max_roi,max_roi],maximum_packet_bytes=max_pkt,
+                maximum_duration_ms=max_dur,native_packet_copy=True,native_packed_rows=True,
                 wait_for_original_rec_start=True,native_pool_lease=False,maximum_native_hold_ms=0,
                 first_fault=False,copy_diagnostics=False,event_journal_version=0,unchecked_debug=True,
                 physical_qualification=False,atomic_snapshot=False)
@@ -257,20 +258,23 @@ class FrameSample:
     def copy_diagnostics(self,ticket):
         demand((self.description or self.describe()).get('copy_diagnostics'),'core has no copy diagnostics')
         return copy_diagnostics_decode(self.query(8,self.key(ticket)),ticket)
-    def arm(self,nonce,source=1,duration_ms=30000,offset=0,count=64,roi=None,allow_disconnect=False,wait_for_rec_start=False,require_lease=False):
+    def arm(self,nonce,source=1,duration_ms=30000,offset=0,count=64,roi=None,allow_disconnect=False,wait_for_rec_start=False,require_lease=False,bits_per_pixel=0):
         d=self.description or self.describe();demand(d['available'],'native input-copy service unavailable')
         unchecked=d.get('unchecked_debug',False)
         if unchecked:require_lease=False
         demand(not require_lease or d.get('native_pool_lease') and wait_for_rec_start,'native lease requires supported core and explicit REC wait')
         demand(isinstance(nonce,bytes) and len(nonce)==16 and (unchecked or any(nonce)) and source in (1,2) and
             (0<=duration_ms<1<<32 if unchecked else 0<duration_ms<=30000),'frame ARM arguments')
+        demand(bits_per_pixel in (0,8,10,12,14,16),'bits_per_pixel must be 0 or 8/10/12/14/16')
         x=y=w=h=0
-        if source==1:demand(roi is None and 0<=offset<1<<32 and 0<count<=8192,'packet byte range')
+        max_pkt=d.get('maximum_packet_bytes',8192)
+        max_roi_w,max_roi_h=d.get('maximum_roi',[64,64])
+        if source==1:demand(roi is None and 0<=offset<1<<32 and 0<count<=max_pkt,'packet byte range')
         else:
             demand(isinstance(roi,(list,tuple)) and len(roi)==4 and all(isinstance(v,int) and 0<=v<1<<32 for v in roi),'native ROI')
-            x,y,w,h=roi;demand(0<w<=64 and 0<h<=64 and (unchecked or not (x|w)&3),'native ROI alignment/size');offset=count=0
+            x,y,w,h=roi;demand(0<w<=max_roi_w and 0<h<=max_roi_h and (unchecked or not (x|w)&3),'native ROI alignment/size');offset=count=0
         flags=2|int(allow_disconnect)|(int(wait_for_rec_start)<<2)|(int(require_lease)<<4)
-        result=self.checked(self.query(1,nonce+struct.pack('<11I',duration_ms,flags,source,x,y,w,h,offset,count,0,0)))
+        result=self.checked(self.query(1,nonce+struct.pack('<11I',duration_ms,flags,source,x,y,w,h,offset,count,bits_per_pixel,0)))
         if unchecked:return result
         demand(result['nonce']==nonce.hex() and result['source_type']==source and result['duration_ms']==duration_ms and
             result['allow_disconnect']==allow_disconnect and result['wait_for_rec_start']==wait_for_rec_start and
@@ -284,11 +288,12 @@ class FrameSample:
     def release(self,ticket):self.status(ticket);demand(self.query(5,self.key(ticket))==b'','frame RELEASE response')
     def export(self,ticket,path):
         path=Path(path);sidecar=path.with_name(path.name+'.json');payload=path.with_name(path.name+'.payload')
-        demand(not any(p.exists() or p.is_symlink() for p in (path,sidecar,payload)),'frame export exists')
+        demand(not any(os.path.lexists(p) for p in (path,sidecar,payload)),'frame export exists')
         row=self.status(ticket);unchecked=row.get('unchecked_debug',False)
         demand(unchecked or row['phase_code']>=4,'frame copy is not frozen');data=bytearray()
-        for offset in range(0,row['bytes'],1008):
-            n=min(1008,row['bytes']-offset);part=self.query(3,self.key(row)+struct.pack('<2I',offset,n));demand(len(part)==n,'short frame chunk');data.extend(part)
+        step=max(64,(getattr(self.observer.client,'payload_limit',1024) or 1024)-48)
+        for offset in range(0,row['bytes'],step):
+            n=min(step,row['bytes']-offset);part=self.query(3,self.key(row)+struct.pack('<2I',offset,n));demand(len(part)==n,'short frame chunk');data.extend(part)
         demand(unchecked or hashlib.sha256(data).hexdigest()==row['sha256'],'saved frame checksum differs');decoded=sample_decode(data,row)
         if not unchecked:demand(self.status(ticket)==row,'saved frame changed')
         witness=self.first_fault(row) if (self.description or {}).get('first_fault') else None
@@ -310,7 +315,7 @@ def main():
     p.add_argument('--count',type=int,default=64);p.add_argument('--roi',type=int,nargs=4);p.add_argument('--duration-ms',type=int,default=30000)
     p.add_argument('--allow-disconnect',action='store_true');p.add_argument('--wait-for-rec-start',action='store_true');p.add_argument('--require-lease',action='store_true');a=p.parse_args()
     if a.command in ('arm','find','read') and not a.output:p.error('new --output required')
-    if a.output and (a.output.exists() or a.output.is_symlink()):p.error('output exists')
+    if a.output and os.path.lexists(a.output):p.error('output exists')
     if a.command in ('status','stop','read','release','first-fault','copy-diagnostics') and not a.ticket:p.error('--ticket required')
     if a.command=='find' and not a.nonce:p.error('--nonce required')
     ticket=json.loads(a.ticket.read_text()) if a.ticket else None;nonce=bytes.fromhex(a.nonce) if a.nonce else uuid.uuid4().bytes

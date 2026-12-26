@@ -53,9 +53,11 @@ def emit(image, *, runtime=False):
             else:
                 # A changed profile cannot silently introduce another kind of
                 # PC-relative instruction into an ordinary .inst copy.
-                if ((word & 0x1f000000 == 0x10000000) or
-                    (word & 0x3b000000 == 0x18000000) or
-                    (word & 0x7c000000 == 0x14000000)):
+                if ((word & 0x1f000000 == 0x10000000) or  # ADR / ADRP
+                    (word & 0x3b000000 == 0x18000000) or  # LDR (literal)
+                    (word & 0x7c000000 == 0x14000000) or  # B / BL
+                    (word & 0x7e000000 == 0x36000000) or  # TBZ / TBNZ
+                    (word & 0xff000000 == 0x54000000)):   # BC.cond / unhandled B.cond
                     raise ValueError('unhandled PC-relative displaced instruction')
                 out.append(f'.inst {word:#010x}')
         absolute(address + 16, f'.L_{name}_continuation')

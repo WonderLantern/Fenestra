@@ -5,15 +5,17 @@ static FxResult text_bank(FxIndexMemory memory,const FxNativeTextBank *old,const
         const uintptr_t *attributes,uint32_t stock,uint32_t languages,uint32_t required,
         uint8_t font,uint8_t attribute,FxNativeTextBank **out) {
     if(!out || *out || !memory.allocate || !memory.release || !fonts || !attributes ||
-       !stock || !languages || languages>32u || required<stock || required>FX_NATIVE_TEXT_LIMIT)return FX_ARGUMENT;
-    for(uint32_t i=0;i<languages;++i)if(!attributes[i])return FX_ARGUMENT;
-    uint32_t extra=required-stock,room=16u;
+       !stock || !languages || required<stock || required>FX_NATIVE_TEXT_LIMIT)return FX_ARGUMENT;
+    uint32_t extra=required-stock,room=64u;
     while(room<extra)room*=2u;
     uint32_t capacity=stock+(room>FX_NATIVE_TEXT_LIMIT-stock?FX_NATIVE_TEXT_LIMIT-stock:room);
-    uint32_t roots=(uint32_t)((sizeof(FxNativeTextBank)+7u)&~(size_t)7u);
-    uint32_t pointers=roots+languages*(uint32_t)sizeof(uintptr_t);
-    uint32_t bytes=pointers+capacity*(languages+1u),retained=old?old->retained_bytes:0u;
-    if(retained>FX_NATIVE_TEXT_BUDGET || bytes>FX_NATIVE_TEXT_BUDGET-retained)return FX_BUDGET;
+    uint64_t roots=(uint64_t)((sizeof(FxNativeTextBank)+7u)&~(size_t)7u);
+    uint64_t pointers=roots+(uint64_t)languages*(uint64_t)sizeof(uintptr_t);
+    uint64_t bytes64=pointers+(uint64_t)capacity*((uint64_t)languages+1u);
+    uint32_t retained=old?old->retained_bytes:0u;
+    if(retained>FX_NATIVE_TEXT_BUDGET || bytes64>(uint64_t)(FX_NATIVE_TEXT_BUDGET-retained))return FX_BUDGET;
+    for(uint32_t i=0;i<languages;++i)if(!attributes[i])return FX_ARGUMENT;
+    uint32_t bytes=(uint32_t)bytes64;
     FxNativeTextBank *bank=memory.allocate(memory.context,bytes);if(!bank)return FX_BUDGET;
     memset(bank,0,bytes);bank->previous=old;bank->stock=stock;bank->capacity=capacity;
     bank->languages=languages;bank->bytes=bytes;bank->retained_bytes=retained+bytes;
@@ -38,52 +40,99 @@ FxResult fx_native_text_bank_grow(FxIndexMemory memory,FxNativeTextBank *old,uin
     return text_bank(memory,old,old->fonts,old->attributes,old->stock,old->languages,required,
         old->font_default,old->attribute_default,out);
 }
+void fx_native_text_bank_destroy(FxIndexMemory memory,FxNativeTextBank *bank) {
+    if(bank && memory.release)memory.release(memory.context,bank);
+}
 
 void fx_native_font_enter(FxNativeFont *s, const FxNativeFontProfile *p,
                           const FxTextRegions *regions,const void *request) {
     ((void (*)(void))p->lock)();
     if (!s)
         return;
-    s->active = 0u;
-    if (!request || !regions)
+    uint32_t level = s->depth;
+    ++s->depth;
+    int want_fallback = 0;
+    uintptr_t engine = 0u;
+    if (request && regions) {
+        /* All adapted requests take the original font configuration, whose
+         * source text pointer is at +0x20. No module address is dereferenced. */
+        uintptr_t text = *(const uintptr_t *)((const uint8_t *)request + 0x20u);
+        if (text && !(text & 1u) && fx_text_regions_contains(regions, text, sizeof(uint16_t), 0)) {
+            engine = *(const uintptr_t *)p->engine_root;
+            if (engine) want_fallback = 1;
+        }
+    }
+    if (!want_fallback) {
+        if (level < 64u) s->active_mask &= ~(UINT64_C(1) << level);
+        if (s->saved_valid && s->active) {
+            uint32_t rc = ((uint32_t (*)(uintptr_t, uintptr_t, uint32_t))p->select_font)(s->engine, s->saved, 3u);
+            s->error = rc;
+            if (rc == 0u) s->active = 0u;
+        }
         return;
-    /* All adapted requests take the original font configuration, whose
-     * source text pointer is at +0x20. No module address is dereferenced. */
-    uintptr_t text = *(const uintptr_t *)((const uint8_t *)request + 0x20u);
-    if (!text)
-        return;
-    /* Retained core UI storage also covers queued requests/substrings after
-     * a row changes. No per-ID scan, publication, candidate-text read or heap. */
-    if((text&1u) || !fx_text_regions_contains(regions,text,sizeof(uint16_t),0))return;
-    uintptr_t engine = *(const uintptr_t *)p->engine_root;
-    if (!engine)
-        return;
+    }
     /* The native engine and its font contexts live for the camera session.
      * Keep the fallback context alive while native layouts can reference it. */
     if (s->engine != engine) {
+        if (s->saved_valid && s->active && s->engine)
+            s->error = ((uint32_t (*)(uintptr_t, uintptr_t, uint32_t))p->select_font)(s->engine, s->saved, 3u);
         s->engine = engine;
         s->face = 0u;
+        s->saved = 0u;
+        s->saved_valid = 0u;
+        s->active = 0u;
     }
     if (!s->face)
         s->face = ((uintptr_t (*)(uintptr_t, uint32_t, uintptr_t, uint32_t))p->open_font)(
             engine, 0u, p->fallback_data, p->fallback_bytes);
     if (!s->face) {
         s->error = 1u;
+        if (level < 64u) s->active_mask &= ~(UINT64_C(1) << level);
         return;
     }
-    /* A fixed last slot keeps cached glyph indices stable across requests.
-     * The original primary font and earlier fallback priorities are retained.
-     * Restore the previous last slot before releasing the native mutex. */
-    s->saved = *(const uintptr_t *)(engine + 0x100u);
-    uint32_t result = ((uint32_t (*)(uintptr_t, uintptr_t, uint32_t))p->select_font)(engine, s->face, 3u);
-    s->error = result;
-    s->active = result == 0u;
+    /* Capture original slot 3 ONLY on the outermost fallback activation so
+     * nested recursive font calls never overwrite s->saved with s->face. */
+    if (!s->saved_valid) {
+        s->saved = *(const uintptr_t *)(engine + 0x100u);
+        s->saved_valid = 1u;
+    }
+    if (!s->active) {
+        uint32_t result = ((uint32_t (*)(uintptr_t, uintptr_t, uint32_t))p->select_font)(engine, s->face, 3u);
+        s->error = result;
+        s->active = result == 0u;
+    }
+    if (s->active && level < 64u) s->active_mask |= (UINT64_C(1) << level);
 }
 
 void fx_native_font_leave(FxNativeFont *s, const FxNativeFontProfile *p) {
-    if (s && s->active) {
-        s->error = ((uint32_t (*)(uintptr_t, uintptr_t, uint32_t))p->select_font)(s->engine, s->saved, 3u);
-        s->active = 0u;
+    if (s && s->depth > 0u) {
+        --s->depth;
+        if (s->depth < 64u) s->active_mask &= ~(UINT64_C(1) << s->depth);
+        if (s->depth == 0u) {
+            if (s->saved_valid) {
+                if (s->active) {
+                    uint32_t rc = ((uint32_t (*)(uintptr_t, uintptr_t, uint32_t))p->select_font)(s->engine, s->saved, 3u);
+                    s->error = rc;
+                    if (rc == 0u) {
+                        s->active = 0u;
+                        s->saved_valid = 0u;
+                    }
+                } else {
+                    s->saved_valid = 0u;
+                }
+            }
+        } else if (s->saved_valid) {
+            uint32_t parent_want = (s->depth <= 64u) ? (uint32_t)((s->active_mask >> (s->depth - 1u)) & 1u) : 0u;
+            if (parent_want && !s->active && s->face) {
+                uint32_t result = ((uint32_t (*)(uintptr_t, uintptr_t, uint32_t))p->select_font)(s->engine, s->face, 3u);
+                s->error = result;
+                s->active = result == 0u;
+            } else if (!parent_want && s->active) {
+                uint32_t rc = ((uint32_t (*)(uintptr_t, uintptr_t, uint32_t))p->select_font)(s->engine, s->saved, 3u);
+                s->error = rc;
+                if (rc == 0u) s->active = 0u;
+            }
+        }
     }
     ((void (*)(void))p->unlock)();
 }
@@ -104,7 +153,8 @@ uint32_t fx_native_font_line_metrics(FxNativeFont *s, const FxNativeFontProfile 
     uint32_t (*set)(uintptr_t,uint32_t,const int32_t *)=(void *)p->set_layout;
     if(set(layout,1u,expanded))return result;
     int32_t natural[2]={0,0};uint32_t retry=measure(engine,layout,natural);
-    (void)set(layout,1u,saved);
+    uint32_t restore_rc=set(layout,1u,saved);
+    if(restore_rc){s->error=restore_rc;return restore_rc;}
     if(!retry && natural[1]>saved[1]) {dimensions[0]=natural[0];dimensions[1]=natural[1];}
     return result;
 }

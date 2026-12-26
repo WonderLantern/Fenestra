@@ -12,14 +12,35 @@
 #define ORIGINAL_VIEW UINT64_C(0xa02871398)
 #define CONTROL UINT64_C(0xa03546350)
 #define CURSOR UINT64_C(0xa035462d8)
+#define FX_C110_QUICK_STOCK_MODES 17u
+#define FX_C110_QUICK_CONTROL_ENTRIES ((0x228u - 8u) / 8u)
+#define FX_C110_QUICK_MAX_MODES (FX_C110_QUICK_CONTROL_ENTRIES - FX_C110_QUICK_STOCK_MODES)
+_Static_assert(8u + (FX_C110_QUICK_STOCK_MODES + FX_C110_QUICK_MAX_MODES) * 8u <= 0x228u,
+               "ZR quick selector entries must not overlap CONTROL+0x228 selection fields");
+_Static_assert(FX_C110_QUICK_MAX_MODES <= FX_VIDEO_MAX_MODES,
+               "ZR quick selector cap must fit within FX_VIDEO_MAX_MODES");
 extern uint64_t fx_c110_original_capture_quick_template(uint32_t,uint32_t);
 extern uint64_t fx_c110_original_capture_quick_control(uint32_t);
 extern uint64_t fx_c110_original_capture_quick_initialize(uint32_t);
 extern uint64_t fx_c110_original_capture_quick_current(void);
 extern uint64_t fx_c110_original_capture_quick_commit(void);
 extern uint64_t fx_c110_original_capture_deferred(const uint32_t *,const uint32_t *,uint32_t);
-extern int fx_c110_menu_ptp_active(void);
+extern int fx_c110_menu_modules_active(void);
 
+static uintptr_t quick_task(void) {
+#if defined(__aarch64__)
+    uintptr_t context=0u,again=0u;
+    __asm__ volatile("mrs %0,tpidr_el1":"=r"(context));
+    if(!context || (context&7u) ||
+       context<UINT64_C(0xa00000000) || context>UINT64_C(0xa40000000)-0x58u)return 0u;
+    if(*(const volatile uint32_t *)(context+0x50u))return 0u;
+    uintptr_t task=*(const volatile uintptr_t *)context;
+    __asm__ volatile("mrs %0,tpidr_el1":"=r"(again));
+    return (again==context && task)?task:0u;
+#else
+    return 1u;
+#endif
+}
 static int lock(FxC110CaptureMenu *s) {
     uint32_t zero=0u;return atomic_compare_exchange_strong(&s->gate,&zero,UINT32_C(0x80000000));
 }
@@ -30,7 +51,7 @@ static void fault(FxC110CaptureMenu *s,FxResult error) {
 }
 static int active(const FxC110CaptureMenu *s) {
     return s && atomic_load_explicit(&s->ready,memory_order_acquire) &&
-        fx_c110_menu_ptp_active() && !atomic_load(&s->stopping) && !atomic_load(&s->hooks.fault);
+        fx_c110_menu_modules_active() && !atomic_load(&s->stopping) && !atomic_load(&s->hooks.fault);
 }
 static uint32_t added(const FxC110CaptureMenu *s);
 static int ours(const FxC110CaptureMenu *s) {
@@ -50,11 +71,14 @@ static uint32_t visible(const FxC110CaptureMenu *s,uint32_t index) {
 int fx_c110_capture_quick_prepare(void) {
     FxC110CaptureMenu *s=fx_c110_capture_menu();if(!s)return 0;
     FxC110CaptureQuick *q=&s->quick;if(q->prepared)return 1;
+    if(!s->hooks.configuration || !added(s) || added(s)>FX_C110_QUICK_MAX_MODES)return 0;
     const FxC110QuickControl *control=(const void *)(uintptr_t)ORIGINAL_VIEW;
     if(control->id!=0xd2u || control->kind!=2u || control->count!=63u ||
        control->entries!=UINT64_C(0xa0286a408))return 0;
     q->control=*control;q->control.entries=(uintptr_t)q->entries;
-    memcpy(q->entries,(const void *)(uintptr_t)control->entries,sizeof(q->entries));
+    memset(q->entries,0,sizeof(q->entries));
+    memcpy(q->entries,(const void *)(uintptr_t)control->entries,63u*sizeof(q->entries[0]));
+    if(3u+17u+added(s)>q->control.count)q->control.count=3u+17u+added(s);
     const FxC110QuickVariant *original=(const void *)(uintptr_t)q->entries[3].data;
     if(q->entries[0].flags!=1u || q->entries[3].flags!=2u ||
        original[0].word[1]!=UINT64_C(0xa0289c2a0) ||
@@ -91,10 +115,14 @@ int fx_c110_capture_quick_prepare(void) {
     q->entries[0].data=(uintptr_t)&q->caption_variant;
     q->prepared=1u;return 1;
 }
+static int has_codec(const FxC110CaptureMenu *s,uint32_t codec) {
+    for(uint32_t i=0u;i<added(s);++i)if(s->hooks.configuration->modes[i].native_codec==codec)return 1;
+    return 0;
+}
 uint64_t fx_c110_capture_quick_template(uint32_t layout,uint32_t id) {
     FxC110CaptureMenu *s=fx_c110_capture_menu();
     uint64_t result=fx_c110_original_capture_quick_template(layout,id);
-    if(!active(s) || id!=0xd2u || (layout!=1u && layout!=2u && layout!=4u) || PROP(0x06000f06u)!=s->hooks.configuration->modes[0].native_codec)
+    if(!active(s) || id!=0xd2u || (layout!=1u && layout!=2u && layout!=4u) || !has_codec(s,PROP(0x06000f06u)))
         return result;
     if(!s->quick.prepared || (VIEW!=ORIGINAL_VIEW && VIEW!=(uintptr_t)&s->quick.control)) {
         fault(s,FX_INTEGRITY);return result;
@@ -104,7 +132,7 @@ uint64_t fx_c110_capture_quick_template(uint32_t layout,uint32_t id) {
 uint64_t fx_c110_capture_quick_control(uint32_t id) {
     uint64_t result=fx_c110_original_capture_quick_control(id);
     FxC110CaptureMenu *s=fx_c110_capture_menu();
-    if(!active(s) || id!=0xd2u || PROP(0x06000f06u)!=s->hooks.configuration->modes[0].native_codec)return result;
+    if(!active(s) || id!=0xd2u || !has_codec(s,PROP(0x06000f06u)))return result;
     if(!s->quick.prepared || VIEW!=ORIGINAL_VIEW) {fault(s,FX_INTEGRITY);return result;}
     /* The original selector replaces these pointers after template lookup.
      * Bind at its completed control selection, before native UI construction. */
@@ -124,6 +152,8 @@ uint64_t fx_c110_capture_quick_initialize(uint32_t id) {
     if(!enabled)return result;
     s->quick.initializing=0u;
     if(U32(CONTROL)!=id || U16(CONTROL+4u)!=17u) {fault(s,FX_INTEGRITY);return result;}
+    if(!s->hooks.configuration || !added(s) || added(s)>FX_C110_QUICK_MAX_MODES ||
+       8u+(FX_C110_QUICK_STOCK_MODES+added(s))*8u>0x228u) {fault(s,FX_INTEGRITY);return result;}
     uint32_t index=(uint32_t)fx_c110_original_capture_quick_current();
     if(index>=17u) {fault(s,FX_INTEGRITY);return result;}
     uint32_t selection=visible(s,index);
@@ -141,7 +171,7 @@ uint64_t fx_c110_capture_quick_current(void) {
     if(ours(s) && !s->quick.initializing && result<17u)return visible(s,(uint32_t)result);
     return result;
 }
-static int parameter(uint32_t key) {return key==0x06000f06u || key==0x05000f6du || key==0x05000f6eu;}
+static int parameter(uint32_t key) {return fx_c110_is_capture_property(key);}
 int fx_c110_capture_quick_display_mode(uint32_t *mode) {
     FxC110CaptureMenu *s=fx_c110_capture_menu();
     if(!mode || !active(s) || !atomic_load_explicit(&s->quick.pending,memory_order_acquire))return 0;
@@ -152,7 +182,10 @@ int fx_c110_capture_quick_display_mode(uint32_t *mode) {
 static void begin(FxC110CaptureMenu *s,uint32_t mode) {
     FxC110CaptureQuick *q=&s->quick;
     q->previous_mode=atomic_load(&s->hooks.mode);q->desired_mode=mode;q->revision=atomic_load(&s->revision);
-    q->codec=PROP(0x06000f06u);q->family=PROP(0x05000f6du);q->rate=PROP(0x05000f6eu);
+    q->codec=PROP(0x06000f06u);
+    uint32_t fk=0u,rk=0u;
+    if(fx_c110_codec_props(q->codec,&fk,&rk)){q->family=PROP(fk);q->rate=PROP(rk);}
+    else {q->family=0u;q->rate=0u;}
 }
 uint64_t fx_c110_capture_quick_commit(void) {
     FxC110CaptureMenu *s=fx_c110_capture_menu();
@@ -168,10 +201,13 @@ uint64_t fx_c110_capture_quick_commit(void) {
     uint32_t index=U16(CURSOR);
     if(index>=17u+added(s)) {fault(s,FX_INTEGRITY);unlock(s);return 0u;}
     uint32_t target=stock(s,index),mode=index<added(s)?s->hooks.profiles[index].mode_id:0u;
-    begin(s,mode);q->selecting=1u;q->staged=0u;
+    uintptr_t task=quick_task();
+    begin(s,mode);atomic_store_explicit(&q->owner_task,task,memory_order_release);
+    atomic_store_explicit(&q->selecting,1u,memory_order_release);q->staged=0u;
     U16(CURSOR)=(uint16_t)target;
     uint64_t result=fx_c110_original_capture_quick_commit();
-    U16(CURSOR)=(uint16_t)index;q->selecting=0u;
+    U16(CURSOR)=(uint16_t)index;atomic_store_explicit(&q->selecting,0u,memory_order_release);
+    atomic_store_explicit(&q->owner_task,0u,memory_order_release);
     if(!q->staged)fault(s,FX_IO);
     else if(q->previous_mode!=mode)atomic_store_explicit(&q->pending,1u,memory_order_release);
     unlock(s);return result;
@@ -183,14 +219,22 @@ uint64_t fx_c110_capture_deferred(const uint32_t *keys,const uint32_t *values,ui
     for(uint32_t i=0;i<count;++i)if(parameter(keys[i]))changes=1;
     if(!changes)return fx_c110_original_capture_deferred(keys,values,count);
     FxC110CaptureQuick *q=&s->quick;
-    int nested=q->selecting && atomic_load(&s->gate)==UINT32_C(0x80000000);
+    uintptr_t cur_task=quick_task();
+    int nested=atomic_load_explicit(&q->selecting,memory_order_acquire) &&
+        atomic_load_explicit(&s->gate,memory_order_acquire)==UINT32_C(0x80000000) &&
+        cur_task && atomic_load_explicit(&q->owner_task,memory_order_acquire)==cur_task;
     if(!nested && !atomic_load(&s->hooks.mode))return fx_c110_original_capture_deferred(keys,values,count);
     if(!nested && !lock(s))return 0u;
     if(!nested && !atomic_load(&q->pending))begin(s,0u);
+    uint32_t fk=0u,rk=0u;
     for(uint32_t i=0;i<count;++i) {
         if(keys[i]==0x06000f06u)q->codec=values[i];
-        if(keys[i]==0x05000f6du)q->family=values[i];
-        if(keys[i]==0x05000f6eu)q->rate=values[i];
+    }
+    if(fx_c110_codec_props(q->codec,&fk,&rk)) {
+        for(uint32_t i=0;i<count;++i) {
+            if(keys[i]==fk)q->family=values[i];
+            if(keys[i]==rk)q->rate=values[i];
+        }
     }
     uint64_t result=fx_c110_original_capture_deferred(keys,values,count);
     if(!(result&1u))fault(s,FX_IO);
@@ -211,9 +255,10 @@ int fx_c110_capture_quick_handoff(void) {
      * ordinary contention is neither an ownership error nor a reason to
      * recursively invoke Nikon's release routine. */
     if(!lock(s))return 1;
+    uint32_t hfk=0u,hrk=0u;
     if(q->revision!=atomic_load(&s->revision) || q->previous_mode!=atomic_load(&s->hooks.mode) ||
        q->revision==UINT32_MAX || PROP(0x06000f06u)!=q->codec ||
-       (q->codec==s->hooks.configuration->modes[0].native_codec && (PROP(0x05000f6du)!=q->family || PROP(0x05000f6eu)!=q->rate))) {
+       (has_codec(s,q->codec) && fx_c110_codec_props(q->codec,&hfk,&hrk) && (PROP(hfk)!=q->family || PROP(hrk)!=q->rate))) {
         fault(s,FX_INTEGRITY);unlock(s);return 0;
     }
     if(state==4u) {

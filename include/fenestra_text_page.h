@@ -1,7 +1,7 @@
 #ifndef FENESTRA_TEXT_PAGE_H
 #define FENESTRA_TEXT_PAGE_H
 #include "fenestra_platform.h"
-#define FX_TEXT_PAGE_UNITS 512u
+#define FX_TEXT_PAGE_UNITS 2048u
 typedef struct {uint16_t text[FX_TEXT_PAGE_UNITS];uint32_t units,next;} FxTextPage;
 typedef FxResult (*FxPageMeasure)(void *,const uint16_t *,uint32_t,int32_t dimensions[2]);
 /* Heap-owned work buffer. Measurement uses the actual native font/layout.

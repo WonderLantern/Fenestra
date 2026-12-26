@@ -1,0 +1,225 @@
+{
+  "schema": "fenestra.harness-contract-upgrades/v1",
+  "adapter_profile": "v10_final",
+  "baseline_commit": "00c83d8ad6c945468fa0c7f3d3d7bc4a3ea5d747",
+  "target_commit": "4cdae22f6794c7347ade6af226caf4567fc7da19",
+  "policy": {
+    "immutable_fixtures_dir": "fixtures/",
+    "prohibited": "Weakening any concurrency, bounds, memory-safety, or error-propagation oracle is strictly forbidden.",
+    "shared_runtime_bridge": "adapters/v10_final/fx_test_runtime_bridge.c",
+    "track_c_c5a_ui_compat_header": "adapters/v10_final/fx_ui_control_v2_compat.h"
+  },
+  "tu_splits": {
+    "platform": [
+      "platform_bindings",
+      "platform_ui_store",
+      "platform_ui_snapshot",
+      "platform_ui_events"
+    ],
+    "hooks": [
+      "hook_vm"
+    ],
+    "extensions": [
+      "extensions_providers",
+      "extensions_streams"
+    ],
+    "native_display": [
+      "native_display_vg",
+      "native_display_restore"
+    ],
+    "native_ui": [
+      "native_ui_build",
+      "native_ui_values"
+    ],
+    "nor_redirect": [
+      "nor_redirect_spans",
+      "nor_redirect_dma",
+      "nor_redirect_shadow",
+      "nor_redirect_file"
+    ],
+    "native_resources": [
+      "native_res_files",
+      "native_res_mapping",
+      "native_res_events"
+    ],
+    "nvm_virtual": [
+      "nvm_virtual_codec"
+    ],
+    "native_mmu_engine": [
+      "mmu_geometry"
+    ]
+  },
+  "upgrades": [
+    {
+      "round_id": "R186",
+      "commit_id": "5546967",
+      "track": "Track C2a (decouple scene_layers from FxHookRegistry)",
+      "overlay_files": [
+        "R186/tests/scene_evict.c"
+      ],
+      "upgrade_reason": "Track C2a moved FxSceneLayerRegistry out of FxHookRegistry into Core-owned storage accessed via fx_core_scene_layers().",
+      "semantic_equivalence_proof": "Exact same 9-seed layer eviction, z-order rollback, 8-layer budget, slot reuse, and post-detach reset assertions; host fixture supplies fx_core_scene_layers() and inspects scene_layers.{slot_mask,count,seq} directly."
+    },
+    {
+      "round_id": "R194",
+      "commit_id": "6f296d9+5546967",
+      "track": "Track B5a-4 + Track C2a (ZR migration onto src/platform/common/ + fx_core_scene_layers)",
+      "overlay_files": [
+        "R194/reproduce.sh",
+        "R194/tests/page_closed.c"
+      ],
+      "upgrade_reason": "Retired 1-line legacy forwarding shim src/platform/zr_c110/scene.c (fx_c110_scene_closed -> fx_native_scene_closed); Track C2a moved scene_layers to fx_core_scene_layers().",
+      "semantic_equivalence_proof": "Exact same 9-seed x 100-iteration x 9-owner (900 per-page close/revoke/drain/reopen cycles) assertions on gate revocation, deferred detach while readers>0, and drain to !attached; calls fx_native_scene_closed() directly and supplies fx_core_scene_layers()."
+    },
+    {
+      "round_id": "R221",
+      "commit_id": "c122406",
+      "track": "Track C3c (extract FxOwnerUi from FxPlatformOwner)",
+      "overlay_files": [
+        "R221/tests/queue_resize.c"
+      ],
+      "upgrade_reason": "Track C3c moved private UI fields (including ui_event_memory) out of FxPlatformOwner into Core-internal struct FxOwnerUi accessed via fxi_owner_ui().",
+      "semantic_equivalence_proof": "Exact same 9-seed x 1,000 wrapped mixed text/action queue resize and OOM FIFO assertions; only updates white-box allocator injection from s.ui_event_memory to fxi_owner_ui(&s)->ui_event_memory."
+    },
+    {
+      "round_id": "R231",
+      "commit_id": "5546967",
+      "track": "Track C2a (decouple scene_layers from FxHookRegistry)",
+      "overlay_files": [
+        "R231/tests/draw_colors.c"
+      ],
+      "upgrade_reason": "Track C2a moved scene_layers access in native_display.c from fx_native_hooks()->scene_layers to fx_core_scene_layers().",
+      "semantic_equivalence_proof": "Exact same transparent nonpreserving/preserving clears, 19-color quantized legacy palette verification, OpenVG state preservation, and path-allocation IO-failure assertions; host fixture supplies fx_core_scene_layers() and zeroes it in reset()."
+    },
+    {
+      "round_id": "R250",
+      "commit_id": "c122406",
+      "track": "Track C3c (extract FxOwnerUi from FxPlatformOwner)",
+      "overlay_files": [
+        "R250/tests/queue_fault.c"
+      ],
+      "upgrade_reason": "Track C3c moved private UI queue fields (ui_event_buffer, ui_event_bytes, event_count, event_head, ui_event_capacity) from FxPlatformOwner into struct FxOwnerUi.",
+      "semantic_equivalence_proof": "Exact same 9-seed x 90 native allocator failure / fault-during-queue-growth / normal control assertions; only redirects white-box field inspection to fxi_owner_ui(&o)->*."
+    },
+    {
+      "round_id": "R260",
+      "commit_id": "8fcfe5e",
+      "track": "Wave 7D (FxFrameBroker v2)",
+      "overlay_files": [
+        "R260/tests/shared_consumer.c"
+      ],
+      "upgrade_reason": "FxFrameBroker v2 replaces 32-bit one-hot bitmask lease_token with 64-bit monotonic unique token (lifting R15-06) and serializes same-consumer_id acquire via non-blocking acquire_busy CAS (fixing R260 duplicate lease race).",
+      "semantic_equivalence_proof": "STRENGTHENED oracle: checks nonzero pairwise-distinct 64-bit lease_token values across all acquired leases AND strictly asserts acq==1 (duplicate_rounds==0, duplicate_count==0) for shared consumer_id=0 across 3,000 x 8-thread barrier rounds x 9 seeds, while preserving exact acq==N distinct-consumer control."
+    },
+    {
+      "round_id": "R261",
+      "commit_id": "8fcfe5e",
+      "track": "Wave 7D (FxFrameBroker v2)",
+      "overlay_files": [
+        "R261/tests/drop_shared.c"
+      ],
+      "upgrade_reason": "FxFrameBroker v2 upgrades lease_token to 64-bit unique monotonic integer and eliminates same-consumer_id acquire race (fixing R261 dropped-frame overcount).",
+      "semantic_equivalence_proof": "STRENGTHENED oracle: checks nonzero pairwise-distinct 64-bit lease_token values AND strictly asserts acq==1, duplicate_count==0, and dropped==ideal (overcount==0) across 3,000 x 5-publish x 8-thread barrier rounds x 9 seeds."
+    },
+    {
+      "round_id": "R262",
+      "commit_id": "8fcfe5e",
+      "track": "Wave 7D (FxFrameBroker v2)",
+      "overlay_files": [
+        "R262/tests/lease_budget.c"
+      ],
+      "upgrade_reason": "FxFrameBroker v2 intentionally lifts frozen v1 limit R15-06 (32-lifetime-acquire exhaustion on idle slot) via 32x64-bit reusable lease cells with never-reused 64-bit monotonic tokens.",
+      "semantic_equivalence_proof": "Verifies BOTH lifted R15-06 (64 sequential subscribe/acquire/release/unsubscribe cycles on a single published frame ALL return FX_OK with strictly monotonic tokens) AND preserved 32-simultaneous active lease cap (33rd simultaneous acquire returns FX_BUDGET, releasing 1 recovers FX_OK, new publication sequence==2 succeeds) across 1,000 capacities x 9 seeds."
+    },
+    {
+      "round_id": "R263",
+      "commit_id": "5546967",
+      "track": "Track C2a (decouple scene_layers from FxHookRegistry)",
+      "overlay_files": [
+        "R263/tests/paged_scene.c"
+      ],
+      "upgrade_reason": "Track C2a moved scene_layers access in native_scene.c from fx_native_hooks()->scene_layers to fx_core_scene_layers().",
+      "semantic_equivalence_proof": "Exact same 9-seed paged scene resolution, image capability, stale current-page rejection, and display attach/detach/present failure boundary assertions; host fixture supplies fx_core_scene_layers()."
+    },
+    {
+      "round_id": "R287",
+      "commit_id": "8fcfe5e",
+      "track": "Wave 7D (FxFrameBroker v2)",
+      "overlay_files": [
+        "R287/tests/close_race.c"
+      ],
+      "upgrade_reason": "FxFrameBroker v2 spec §4.3 specifies unsubscribe() checks acquire_busy==0 under seq_cst and reverts UNSUBSCRIBING->READY returning FX_BUSY when an acquire() on the same consumer_id is concurrently in-flight.",
+      "semantic_equivalence_proof": "Preserves all 1,000 x 9-seed close/unsubscribe/subscribe/acquire/publish races and every post-barrier quiesce, lease-integrity, and state invariant; accepts FX_BUSY from racing unsubscribe() and strictly asserts post-barrier unsubscribe()==FX_OK and re-subscribe()==FX_OK once in-flight acquire() completes."
+    },
+    {
+      "round_id": "R302",
+      "commit_id": "c122406",
+      "track": "Track C3c (extract FxOwnerUi from FxPlatformOwner)",
+      "overlay_files": [
+        "R302/tests/manager_queue.c"
+      ],
+      "upgrade_reason": "Track C3c moved ui_lock from FxPlatformOwner into struct FxOwnerUi. (Also uncovered genuine Track-C5a production bug in src/module_manager.c:110 where c->abi=FX_PLATFORM_ABI failed fx_ram_equal against canonical FX_UI_CONTROL_ABI=2u, fixed in Core rather than weakening R302!)",
+      "semantic_equivalence_proof": "Exact same 9-seed x 100 manager queued search/paging/toggle/projection contention assertions; only redirects white-box lock contention injection from m.ui.ui_lock to fxi_owner_ui(&m.ui)->ui_lock."
+    },
+    {
+      "round_id": "R341",
+      "commit_id": "d6653fa",
+      "track": "Track A7b (src/native_display.c TU split)",
+      "overlay_files": [
+        "R341/tests/native_graph.c"
+      ],
+      "upgrade_reason": "Track A7b split static helpers describe()/invalidate() out of src/native_display.c into src/native_display_restore.c as fxi_native_display_describe()/fxi_native_display_invalidate(). R341 white-box #includes native_display.c directly rather than compiling via sources=.",
+      "semantic_equivalence_proof": "Byte-for-byte identical 900 mixed class graphs + 900 capacity-saturating fanout graphs and every dedup, order, dirty-byte, and budget assertion; conditionally includes native_display_vg.c/native_display_restore.c and maps describe/invalidate to fxi_native_display_describe/fxi_native_display_invalidate when internal/native_display_internal.h is present."
+    },
+    {
+      "round_id": "R347",
+      "commit_id": "5546967",
+      "track": "Track C2a (decouple scene_layers from FxHookRegistry)",
+      "overlay_files": [
+        "R347/tests/scene_detach.c"
+      ],
+      "upgrade_reason": "Track C2a moved scene_layers access in native_scene.c from fx_native_hooks()->scene_layers to fx_core_scene_layers().",
+      "semantic_equivalence_proof": "Exact same 900 (180x5) prepublication detach, transfer/image/allocator failure, pending storage reclaim, and capacity accounting assertions; host fixture supplies fx_core_scene_layers() and zeroes it per iteration."
+    },
+    {
+      "round_id": "R366",
+      "commit_id": "c122406+c55b44a",
+      "track": "Track C3c + Track C5a (FxOwnerUi extraction + canonical 672 B FxUiControl unification)",
+      "overlay_files": [
+        "R366/tests/ui_budget.c"
+      ],
+      "upgrade_reason": "Track C3c moved control_count into FxOwnerUi; Track C5a unified FxUiControl to 672 B (FX_UI_TEXT=128) so 100-byte labels fit inline and heap FxUiControlExt allocation is now triggered by option_count > FX_UI_OPTIONS (9..32 options).",
+      "semantic_equivalence_proof": "Asserts canonical sizeof(FxUiControl)==672 via fx_ui_control_v2_compat.h, preserves both mode==0 allocator-absent FX_BUDGET (preserving revision/allocations/control_count/prior control) and mode==1 2 MiB budget-exhaustion inline-to-ext upgrade assertions with 100-byte labels + option_count=FX_UI_OPTIONS+1."
+    },
+    {
+      "round_id": "R367",
+      "commit_id": "c122406+c55b44a",
+      "track": "Track C3c + Track C5a (FxOwnerUi extraction + canonical 672 B FxUiControl unification, -O0 mirror of R366)",
+      "overlay_files": [
+        "R367/tests/ui_budget.c"
+      ],
+      "upgrade_reason": "Identical Track C3c + C5a adaptation as R366 for the -O0 build configuration.",
+      "semantic_equivalence_proof": "Identical to R366 at -O0: asserts canonical sizeof(FxUiControl)==672 and preserves every allocator-absent and budget-exhaustion preservation assertion."
+    },
+    {
+      "round_id": "R375",
+      "commit_id": "8fcfe5e",
+      "track": "Wave 7D (FxFrameBroker v2)",
+      "overlay_files": [
+        "R375/tests/frame_terminal.c"
+      ],
+      "upgrade_reason": "FxFrameBroker v2 replaces v1 internal FxFrameSlot fields state_word/issued_word with 62-bit gen_state and 32x64-bit leases[] array (eliminating R360 30-bit generation wrap).",
+      "semantic_equivalence_proof": "Preserves all 1,024 (64 capacities x 2 policies x 8 consumers) cross-epoch stale-lease controls and accelerated UINT64_MAX-3..UINT64_MAX-1 terminal publish/acquire/release/FX_BUDGET boundary assertions identically; only translates the 2 white-box slot-setup stores to v2 gen_state/leases[]."
+    }
+  ],
+  "fixed_repro_rounds_unchanged": [
+    "R217",
+    "R325",
+    "R336",
+    "R337",
+    "R342",
+    "R343",
+    "R346",
+    "R351"
+  ]
+}

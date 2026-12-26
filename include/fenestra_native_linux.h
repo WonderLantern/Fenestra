@@ -4,9 +4,17 @@
 #include <stdatomic.h>
 #include "fenestra_allocation_observer.h"
 #include "fenestra_transfers.h"
-#define FX_USB_LOG 8192u
+#define FX_USB_LOG 65536u
+#define FX_LINUX_SHARED_BYTES 131072u
+#define FX_LINUX_STATUS_OFF 128u
+#define FX_LINUX_REQ_OFF 4096u
+#define FX_LINUX_RES_OFF 69632u
+#define FX_LINUX_SLOT_CAP 61432u
+#define FX_LINUX_STAGE_MAX_BYTES (16u * 1024u * 1024u)
 typedef struct {
     uint8_t *allocation,*shared;
+    uint8_t *stage_raw,*stage_buf;
+    uint32_t stage_cap,stage_bytes;
     uint64_t nonce,heartbeat,session;
     uint32_t generation,sequence,hooked;
     _Atomic uint32_t log_lock,command_running,command_completions,dropped;

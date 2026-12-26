@@ -5,6 +5,7 @@
 #include "fenestra_ptp.h"
 #include "fenestra_memory.h"
 #include "c110_debug_identity.h"
+#include "zr_target_addrs.h"
 #include <stddef.h>
 #ifdef FX_C110_SENSOR_TRACE
 #include "sensor_trace_native.h"
@@ -26,10 +27,33 @@ static uint64_t clock(void *context) {
 static int read_normal(void *context,uint64_t address,uint32_t bytes,uint8_t *out,uint64_t *par) {
     (void)context;return fx_c110_rtos_read_normal(address,bytes,out,par);
 }
+static const FxObservationSegment zr_segments[FX_OBS_SEGMENTS]={
+    {FX_ZR_U64(FX_ZR_OBS_SEG0),408,0},{FX_ZR_U64(FX_ZR_OBS_SEG1),100,0},
+    {FX_ZR_U64(FX_ZR_OBS_SEG2),4,0},{FX_ZR_U64(FX_ZR_OBS_SEG3),32,0},
+    {FX_ZR_U64(FX_ZR_OBS_SEG4),192,0},{FX_ZR_U64(FX_ZR_OBS_SEG5),64,0},
+    {FX_ZR_U64(FX_ZR_OBS_SEG6),128,0},{FX_ZR_U64(FX_ZR_OBS_SEG7),18,0},
+    {FX_ZR_U64(FX_ZR_OBS_SEG0),408,0},{FX_ZR_U64(FX_ZR_OBS_SEG4),192,0}
+};
+static int zr_verify(const uint8_t *const *payloads,uint32_t count) {
+    if(count!=FX_OBS_SEGMENTS)return 0;
+    const uint8_t *pool=payloads[3],*manager=payloads[5];
+    int ok=fx_ptp_get32(pool)==512u && fx_ptp_get32(pool+4)==0x40c86000u &&
+        fx_ptp_get32(pool+8)==0x8a3400u && fx_ptp_get32(pool+12)==120u &&
+        fx_ptp_get64(pool+16)==UINT64_C(0x8af5d9c00) &&
+        fx_ptp_get32(pool+24)==1u && fx_ptp_get32(pool+28)==7u &&
+        fx_ptp_get32(manager)==1u && fx_ptp_get64(manager+16)==FX_ZR_U64(FX_ZR_OBS_MGR_ENTRY);
+    /* Bit 1 reports equality of two time-separated observations, not atomicity. */
+    int eq=!memcmp(payloads[0],payloads[8],408u) && !memcmp(payloads[4],payloads[9],192u);
+    return (ok?1:0)|(eq?2:0);
+}
 static FxObservationIO io(FxC110Observation *s) {
     uint64_t frequency;__asm__ volatile("mrs %0,cntfrq_el0":"=r"(frequency));
+    FxPtp *p=fx_c110_menu_ptp();
+    uint32_t p_lim=p?fx_ptp_payload_limit(p):FX_PTP_PAYLOAD;
+    uint32_t max_r=p_lim>16u?p_lim-16u:0u;
     FxObservationIO result={s,clock,read_normal,frequency,s->boot,fx_c110_observation_activation(),
-        atomic_load_explicit(&s->disconnect_epoch,memory_order_acquire),{0}};
+        atomic_load_explicit(&s->disconnect_epoch,memory_order_acquire),{0},
+        zr_segments,FX_OBS_SEGMENTS,FX_OBS_IO_PARAMETERIZED|FX_OBS_IO_VERIFY_PAIR,max_r,0u,zr_verify};
     memcpy(result.build,fx_c110_debug_identity,32u);return result;
 }
 static int admitted(void) {
@@ -48,7 +72,7 @@ static void worker(void *argument) {
         fx_c110_event_trace_step(&current,admitted());
         fx_c110_frame_step(&current,admitted());
 #endif
-        (void)FN(UINT64_C(0x40187b18),int32_t (*)(uint32_t))(10u);
+        (void)FN(FX_ZR_U64(FX_ZR_TASK_DELAY),int32_t (*)(uint32_t))(10u);
     }
 }
 void fx_c110_observation_init(FxC110Observation *s) {
@@ -87,19 +111,19 @@ static int start(FxC110Observation *s) {
     if(atomic_load_explicit(&s->task,memory_order_acquire)>0)return 1;
     uint32_t zero=0;if(!atomic_compare_exchange_strong(&s->created,&zero,1u))return 0;
     Task task={0,0,(uintptr_t)s,(uintptr_t)worker,28,0,sizeof(s->stack),(uintptr_t)s->stack,1,UINT32_MAX};
-    int32_t id=FN(UINT64_C(0x4018507c),int32_t (*)(const Task *))(&task);
-    if(id<=0)return 0;
+    int32_t id=FN(FX_ZR_U64(FX_ZR_TASK_CREATE),int32_t (*)(const Task *))(&task);
+    if(id<=0){atomic_store_explicit(&s->created,0u,memory_order_release);return 0;}
     atomic_store_explicit(&s->task,id,memory_order_release);
-    if(FN(UINT64_C(0x401855f8),int32_t (*)(int32_t))(id)<0){atomic_store(&s->task,-1);return 0;}
+    if(FN(FX_ZR_U64(FX_ZR_TASK_RESUME),int32_t (*)(int32_t))(id)<0){atomic_store(&s->task,-1);return 0;}
     return 1;
 }
 uint32_t fx_c110_observation_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t *n) {
-    *n=0;FxC110Observation *s=fx_c110_menu_observation();
-    if(!s)return FX_PTP_CLOSED;
-    if(bytes<4u)return FX_PTP_ARGUMENT;
+    uint32_t out_cap=*n;FxC110Observation *s=fx_c110_menu_observation();
+    if(!s){*n=0;return FX_PTP_CLOSED;}
+    if(bytes<4u){*n=0;return FX_PTP_ARGUMENT;}
     uint32_t operation=fx_ptp_get32(in);FxObservationIO current=io(s);
     if(operation==FX_OBS_DESCRIBE) {
-        if(bytes!=4u)return FX_PTP_ARGUMENT;
+        if(bytes!=4u || out_cap<224u){*n=0;return FX_PTP_ARGUMENT;}
         memset(out,0,224u);memcpy(out,"FXOV",4u);fx_ptp_put32(out+4,1u);fx_ptp_put32(out+8,224u);
         fx_ptp_put32(out+12,15u); /* normal read, video-pool read, context, offline */
 #ifdef FX_C110_SENSOR_TRACE
@@ -108,7 +132,7 @@ uint32_t fx_c110_observation_request(const uint8_t *in,uint32_t bytes,uint8_t *o
 #ifdef FX_C110_EVENT_TRACE
         fx_ptp_put32(out+12,63u); /* fixed metadata and original accepted REC callbacks; no frame/lease/ROI claim */
 #endif
-        fx_ptp_put32(out+16,1008u);fx_ptp_put32(out+20,FX_OBS_BYTES);fx_ptp_put32(out+24,30000u);
+        fx_ptp_put32(out+16,current.max_read_bytes?current.max_read_bytes:1008u);fx_ptp_put32(out+20,FX_OBS_BYTES);fx_ptp_put32(out+24,FX_OBS_MAX_DURATION_MS);
         fx_ptp_put32(out+28,10u);fx_ptp_put32(out+32,FX_OBS_RECORDS);fx_ptp_put32(out+36,FX_OBS_JOBS);
         fx_ptp_put32(out+40,1u);fx_ptp_put32(out+44,FX_OBS_RECORD_BYTES);
         fx_ptp_put64(out+48,current.boot);fx_ptp_put64(out+56,current.activation);

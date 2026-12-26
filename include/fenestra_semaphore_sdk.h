@@ -11,9 +11,9 @@ _Static_assert(sizeof(FxSemaphoreConfig)==12u,"native semaphore configuration AB
  * The original create copies it, so storage can be reclaimed after return. */
 static inline FxResult fx_sdk_semaphore_config(FxSdkClient *c,const FxServiceModule *a,
     uint64_t memory,uint64_t buffer,const FxSemaphoreConfig *config) {
-    struct {FxMemoryRequest request;FxSemaphoreConfig config;} payload={
-        .request={.handle=buffer,.bytes=sizeof(FxSemaphoreConfig)}};
+    struct {FxMemoryRequest request;FxSemaphoreConfig config;} payload=FX_ZERO_INIT;
     if(!config)return FX_ARGUMENT;
+    payload.request.handle=buffer;payload.request.bytes=sizeof(FxSemaphoreConfig);
     payload.config=*config;
     return fx_sdk_platform(c,a,FX_BIND_CALL,memory,FX_MEMORY_WRITE,0u,&payload,
         (uint32_t)(sizeof(FxMemoryRequest)+sizeof(FxSemaphoreConfig)));

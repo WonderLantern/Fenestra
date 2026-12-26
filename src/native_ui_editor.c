@@ -91,10 +91,20 @@ FxNativePage *fx_native_ui_editor_page(FxNativeUi *u,const FxNativePage *parent)
     }
     FxNativeUiEditor *e=u->editor;memset(e,0,sizeof(*e));e->ui=u;
     e->observed=(FxNativePickerView){*control,u->control_revisions[u->editing]};
-    memcpy(e->initial,control->text,sizeof(control->text));
+    char ext_text[FX_UI_TEXT_V2];
+    FxResult text_result=control->id && u->owner ?
+        fx_ui_get_label_text(u->owner,control->id,0,ext_text) : FX_EMPTY;
+    if(text_result==FX_BUSY)return 0;
+    if(text_result==FX_OK) {
+        memcpy(e->initial,ext_text,sizeof(e->initial));
+        e->initial[sizeof(e->initial)-1u]='\0';
+    } else {
+        memcpy(e->initial,control->text,sizeof(control->text));
+    }
     uint32_t maximum=control->value?control->value:36u;
+    if(maximum>=FX_UI_INPUT_TEXT)maximum=FX_UI_INPUT_TEXT-1u;
     e->config=(FxNativeEditorConfig){.initial=(uintptr_t)e->initial,.keyboard=3u,.layout=10u,
-        .rows=(int16_t)(maximum==54u?3u:2u),.maximum=(int16_t)maximum};
+        .rows=(int16_t)(maximum<=36u?2u:3u),.maximum=(int16_t)maximum};
     FxNativeEvent events[FX_NATIVE_EDITOR_EVENTS];
     memcpy(events,p->events,p->count*sizeof(*events));
     for(uint32_t i=0;i<p->count;++i)events[i].next=u->profile.stay;

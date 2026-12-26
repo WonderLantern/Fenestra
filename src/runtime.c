@@ -29,7 +29,7 @@ void fx_init(FxRuntime *r, uint64_t caps, uint64_t budget) {
 }
 
 FxResult fx_panic(FxRuntime *r, FxResult reason, uint64_t detail) {
-    if (!valid(r) || reason <= FX_OK || reason > FX_EMPTY) return FX_ARGUMENT;
+    if (!valid(r) || reason <= FX_OK || reason > FX_INTERRUPTED) return FX_ARGUMENT;
     record_fault(r, reason, detail);
     r->phase = FX_PANIC;
     /* Reservations and active leases deliberately survive panic. */
@@ -37,7 +37,7 @@ FxResult fx_panic(FxRuntime *r, FxResult reason, uint64_t detail) {
 }
 
 FxResult fx_reject(FxRuntime *r, FxResult reason, uint64_t detail) {
-    if (!valid(r) || reason <= FX_OK || reason > FX_EMPTY) return FX_ARGUMENT;
+    if (!valid(r) || reason <= FX_OK || reason > FX_INTERRUPTED) return FX_ARGUMENT;
     if (r->phase != FX_VALIDATING || r->outstanding != 0u) return FX_STATE;
     /* Caller must have closed I/O and retained no external references. */
     record_fault(r, reason, detail);

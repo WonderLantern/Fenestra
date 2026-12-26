@@ -16,9 +16,11 @@ typedef struct {
 } FxStartupFileProfile;
 typedef struct {
     const FxStartupFileProfile *profile;
-    const _Atomic uint32_t *shutdown,*cleanup_window;
+    const _Atomic uint32_t *shutdown_epoch; /* Single-word authority (fenestra_shutdown_epoch.h). */
+    _Atomic uint32_t clean_shutdown_epoch;
     _Atomic uint32_t native_error;
     FxFileObserver observer;
 } FxStartupFiles;
 FxResult fx_startup_files(FxStartupIO *,FxStartupFiles *);
+void fx_startup_files_set_clean_epoch(const FxStartupIO *,uint32_t ep);
 #endif

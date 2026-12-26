@@ -3,7 +3,9 @@
 #include "fenestra_platform.h"
 /* Advisory observation of original shared resources, never admission control.
  * Limits describe the whole native domain, not currently free capacity. */
-#define FX_CAPACITY_METADATA_BUDGET (1024u*1024u)
+#ifndef FX_CAPACITY_METADATA_BUDGET
+#define FX_CAPACITY_METADATA_BUDGET (4u*1024u*1024u)
+#endif
 enum {FX_CAPACITY_QUERY=1u,FX_CAPACITY_ENUM,FX_CAPACITY_WATCH,FX_CAPACITY_CANCEL};
 enum {FX_CAPACITY_PARTIAL=1u,FX_CAPACITY_APPROXIMATE=2u,FX_CAPACITY_KNOWN_LIMIT=4u,
       FX_CAPACITY_METADATA_FAILED=8u,FX_CAPACITY_INVALID=16u,FX_CAPACITY_VIEW=32u};
@@ -45,6 +47,10 @@ FxResult fx_capacity_register(FxCapacityRegistry *,FxCapacityDomain *,const char
 FxResult fx_capacity_seed(FxCapacityDomain *,uint64_t used,uint64_t retained);
 void fx_capacity_publish(FxCapacityRegistry *);
 FxCapacityDomain *fx_capacity_find(FxCapacityRegistry *,const char *);
+/* Active boot-drive card stream domain helper (SL-26): yields
+ * "camera.card.streams.<boot_drive>" with "camera.card.streams.a" fallback. */
+void fx_capacity_card_domain_name(char out[32]);
+FxCapacityDomain *fx_capacity_find_card_domain(FxCapacityRegistry *);
 FxCapacityClaim fx_capacity_acquire(FxCapacityDomain *,uint64_t units);
 void fx_capacity_failed(FxCapacityDomain *,uint32_t native_error);
 void fx_capacity_retain(FxCapacityClaim *);

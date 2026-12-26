@@ -5,9 +5,9 @@
 #include <stdint.h>
 
 #define FX_ABI 1u
-#define FX_MAX_LEASES 16u
-#define FX_CARD_LIMIT (1024u * 1024u)
-#define FX_READ_CALL_LIMIT 64u
+#define FX_MAX_LEASES 64u
+#define FX_CARD_LIMIT (64u * 1024u * 1024u)
+#define FX_READ_CALL_LIMIT 65536u
 
 typedef enum {
     FX_OK, FX_ARGUMENT, FX_STATE, FX_CAPABILITY, FX_BUDGET, FX_BUSY,
@@ -82,6 +82,10 @@ typedef struct {
 FxResult fx_card_read(const FxCardIO *, const char *path, uint32_t expected_bytes,
                       const uint8_t expected_sha256[32], uint8_t *buffer,
                       uint32_t capacity, FxCardReceipt *);
+/* Read-only unpinned staging for single-pass preflighted .wlm loads where the
+ * caller immediately verifies the embedded body SHA-256 via fx_module_inspect_digest. */
+FxResult fx_card_read_unpinned(const FxCardIO *, const char *path, uint32_t expected_bytes,
+                               uint8_t *buffer, uint32_t capacity, FxCardReceipt *);
 
 enum {
     FX_FULL_READOUT = 1u << 0, FX_FRAME_LEASE = 1u << 1,
@@ -104,8 +108,5 @@ typedef struct {
     uint32_t missing_capabilities;
     uint64_t frame_bytes, buffer_bytes, raw_bytes_per_second;
 } FxVideoPlan;
-
-/* Eligibility/budget calculation only; no sensor, codec, DMA or register I/O. */
-FxResult fx_video_plan(const FxVideoCaps *, const FxVideoRequest *, FxVideoPlan *);
 
 #endif

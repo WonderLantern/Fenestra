@@ -1,10 +1,10 @@
 """FXT1 framed PTP transactions over a binary child-process pipe, not USB/IP."""
 import struct
-from ptp_contract import validate_transfer
+from ptp_contract import MAX_FRAME as CONTRACT_MAX_FRAME, validate_transfer
 
 HEADER = struct.Struct('<4sHHII')
 TRANSFER = struct.Struct('<HHI')
-MAX_FRAME = 4096
+MAX_FRAME = CONTRACT_MAX_FRAME + 64
 OPEN, READ, WRITE, CLOSE = 1, 2, 3, 4
 REPLY, PTP_ERROR, FATAL = 0x8000, 0xfffe, 0xffff
 

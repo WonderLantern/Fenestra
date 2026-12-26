@@ -5,7 +5,9 @@
 #include <stdatomic.h>
 #define FX_TRANSFER_INLINE 4u
 #define FX_TRANSFER_BLOCK 32u
-#define FX_TRANSFER_METADATA_BUDGET (1024u*1024u)
+#ifndef FX_TRANSFER_METADATA_BUDGET
+#define FX_TRANSFER_METADATA_BUDGET (4u * 1024u * 1024u)
+#endif
 typedef struct {
     _Atomic uint64_t tag;
     _Atomic uintptr_t address;

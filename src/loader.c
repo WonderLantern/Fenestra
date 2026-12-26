@@ -7,22 +7,26 @@ void fx_loader_init(FxLoader *loader, uint64_t caps, uint64_t budget) {
     fx_init(&loader->runtime, caps, budget);
 }
 
-FxResult fx_loader_prepare(FxLoader *loader, const FxCardIO *io, const char *path,
-                          uint32_t bytes, const uint8_t digest[32], const uint8_t firmware[32],
-                          uint8_t *package, uint32_t package_capacity, uint8_t *image,
-                          uint32_t image_capacity, uint64_t now, uint64_t timeout) {
+static FxResult loader_prepare_impl(FxLoader *loader, const FxCardIO *io, const char *path,
+                                    uint32_t bytes, const uint8_t *digest, int pinned,
+                                    const uint8_t firmware[32], uint8_t *package,
+                                    uint32_t package_capacity, uint8_t *image,
+                                    uint32_t image_capacity, uint64_t now, uint64_t timeout) {
     FxResult result;
-    uint8_t pin[32], target[32];
-    if (loader == NULL || io == NULL || path == NULL || digest == NULL || firmware == NULL ||
+    uint8_t pin[32] = {0}, target[32];
+    if (loader == NULL || io == NULL || path == NULL || (pinned && digest == NULL) || firmware == NULL ||
         package == NULL || image == NULL || bytes == 0u || bytes > FX_CARD_LIMIT ||
         bytes > package_capacity || package_capacity > FX_CARD_LIMIT || image_capacity == 0u ||
         image_capacity > FX_MODULE_MEMORY_LIMIT)
         return FX_ARGUMENT;
-    memcpy(pin, digest, 32u); memcpy(target, firmware, 32u);
+    if (pinned) memcpy(pin, digest, 32u);
+    memcpy(target, firmware, 32u);
     result = fx_begin(&loader->runtime, 0u, (uint64_t)package_capacity + image_capacity, now, timeout);
     if (result != FX_OK) return result;
-    loader->source_reserved=package_capacity;
-    result = fx_card_read(io, path, bytes, pin, package, package_capacity, &loader->card);
+    loader->source_reserved = package_capacity;
+    result = pinned
+        ? fx_card_read(io, path, bytes, pin, package, package_capacity, &loader->card)
+        : fx_card_read_unpinned(io, path, bytes, package, package_capacity, &loader->card);
     if (result != FX_OK) {
         if (loader->card.cleanup != FX_OK) {
             (void)fx_panic(&loader->runtime, result, loader->card.read_calls);
@@ -32,13 +36,47 @@ FxResult fx_loader_prepare(FxLoader *loader, const FxCardIO *io, const char *pat
         }
         return fx_reject(&loader->runtime, result, loader->card.read_calls);
     }
-    result = fx_module_prepare(package, loader->card.bytes, pin, target,
-                               loader->runtime.verified_capabilities, image, image_capacity, &loader->module);
-    if (result != FX_OK) return fx_reject(&loader->runtime, result, 0u);
+    FxModule inspected;
+    if (pinned) {
+        /* fx_card_read already verified full-package SHA-256 == pin on this private
+         * buffer; inspect body + load without repeating whole-file SHA-256 (P0-15). */
+        result = fx_module_inspect(package, loader->card.bytes, target,
+                                   loader->runtime.verified_capabilities, image_capacity, &inspected);
+    } else {
+        /* Single-pass body + whole-package SHA-256 verification (SL-11). */
+        result = fx_module_inspect_digest(package, loader->card.bytes, target,
+                                          loader->runtime.verified_capabilities, image_capacity,
+                                          &inspected, pin);
+        if (result == FX_OK) loader->card.verified = 1u;
+    }
+    if (result == FX_OK)
+        result = fx_module_load_inspected(package, loader->card.bytes, &inspected,
+                                          image, image_capacity, &loader->module);
+    if (result != FX_OK) {
+        loader->card.verified = 0u;
+        return fx_reject(&loader->runtime, result, 0u);
+    }
     loader->image = image;
     memcpy(loader->package_sha256, pin, 32u);
     memcpy(loader->target_firmware_sha256, target, 32u);
     return fx_prepared(&loader->runtime, now);
+}
+
+FxResult fx_loader_prepare(FxLoader *loader, const FxCardIO *io, const char *path,
+                          uint32_t bytes, const uint8_t digest[32], const uint8_t firmware[32],
+                          uint8_t *package, uint32_t package_capacity, uint8_t *image,
+                          uint32_t image_capacity, uint64_t now, uint64_t timeout) {
+    return loader_prepare_impl(loader, io, path, bytes, digest, 1, firmware, package,
+                               package_capacity, image, image_capacity, now, timeout);
+}
+
+FxResult fx_loader_prepare_self_verified(FxLoader *loader, const FxCardIO *io, const char *path,
+                                         uint32_t bytes, const uint8_t firmware[32],
+                                         uint8_t *package, uint32_t package_capacity,
+                                         uint8_t *image, uint32_t image_capacity,
+                                         uint64_t now, uint64_t timeout) {
+    return loader_prepare_impl(loader, io, path, bytes, NULL, 0, firmware, package,
+                               package_capacity, image, image_capacity, now, timeout);
 }
 
 FxResult fx_loader_source_released(FxLoader *loader) {

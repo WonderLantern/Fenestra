@@ -12,12 +12,17 @@ import time
 
 from linux_debug import LinuxError, MAX_DATA
 
-MAX_TRANSFER = 64 * 1024 * 1024
+MAX_TRANSFER = 512 * 1024 * 1024
+DEFAULT_MAPS_MAX = 8 * 1024 * 1024
 
 
 def transfer_limit(size, maximum=MAX_TRANSFER):
     if not isinstance(size, int) or not 0 <= size <= maximum <= MAX_TRANSFER:
-        raise ValueError('transfer exceeds configured limit (maximum 64 MiB)')
+        raise ValueError(f'transfer exceeds configured limit (maximum {MAX_TRANSFER // (1024 * 1024)} MiB)')
+
+
+def _chunk_size(debug):
+    return getattr(debug, 'max_data', MAX_DATA)
 
 
 def require_operations(info, *operations):
@@ -35,11 +40,11 @@ def _close_preserving_error(close, error=None):
         error.add_note(f'cleanup also failed: {cleanup}; use local USB Off/restart if transport is lost')
 
 
-def _copy_read(read, output, size):
+def _copy_read(read, output, size, chunk=MAX_DATA):
     digest = hashlib.sha256()
     offset = 0
     while offset < size:
-        data = read(offset, min(MAX_DATA, size - offset))
+        data = read(offset, min(chunk, size - offset))
         if not data:
             raise EOFError(f'early EOF after {offset}/{size} bytes; partial output retained')
         output.write(data)
@@ -50,12 +55,13 @@ def _copy_read(read, output, size):
 
 def download(debug, remote, destination, maximum=MAX_TRANSFER):
     # Open locally first so a pre-existing output cannot cause remote activity.
+    chunk = _chunk_size(debug)
     with Path(destination).open('xb') as output:
         handle, size = debug.file_open(remote)
         error = None
         try:
             transfer_limit(size, maximum)
-            digest = _copy_read(lambda off, n: debug.file_read(handle, off, n), output, size)
+            digest = _copy_read(lambda off, n: debug.file_read(handle, off, n), output, size, chunk)
             output.flush()
             os.fsync(output.fileno())
         except BaseException as exc:
@@ -68,6 +74,7 @@ def download(debug, remote, destination, maximum=MAX_TRANSFER):
 
 
 def upload(debug, source, remote, maximum=MAX_TRANSFER):
+    chunk = _chunk_size(debug)
     with Path(source).open('rb') as stream:
         size = os.fstat(stream.fileno()).st_size
         transfer_limit(size, maximum)
@@ -79,7 +86,7 @@ def upload(debug, source, remote, maximum=MAX_TRANSFER):
             digest = hashlib.sha256()
             offset = 0
             while offset < size:
-                data = stream.read(min(MAX_DATA, size - offset))
+                data = stream.read(min(chunk, size - offset))
                 if not data:
                     raise EOFError(f'source shortened; partial remote file retained at {offset} bytes')
                 digest.update(data)
@@ -96,7 +103,7 @@ def upload(debug, source, remote, maximum=MAX_TRANSFER):
             actual = hashlib.sha256()
             offset = 0
             while offset < size:
-                data = debug.file_read(handle, offset, min(MAX_DATA, size - offset))
+                data = debug.file_read(handle, offset, min(chunk, size - offset))
                 if not data:
                     raise EOFError('remote readback shortened; file retained')
                 actual.update(data)
@@ -116,10 +123,11 @@ def upload(debug, source, remote, maximum=MAX_TRANSFER):
 
 def memory_dump(debug, pid, address, length, destination):
     transfer_limit(length)
+    chunk = _chunk_size(debug)
     if not length or not 0 <= address < (1 << 63) - length:
         raise ValueError('nonempty signed 64-bit address range required')
     with Path(destination).open('xb') as output:
-        digest = _copy_read(lambda off, n: debug.memory_read(pid, address + off, n), output, length)
+        digest = _copy_read(lambda off, n: debug.memory_read(pid, address + off, n), output, length, chunk)
     return dict(pid=pid, address=hex(address), bytes=length, sha256=digest,
                 output=str(Path(destination).resolve()), atomic_snapshot=False)
 
@@ -128,22 +136,24 @@ def memory_write(debug, pid, address, data):
     # Explicit, bounded privileged write. No implicit retry, readback or rollback
     # of a live process, and no claim that a partial write is atomic.
     transfer_limit(len(data))
+    chunk = _chunk_size(debug)
     if not data or not 0 <= address < (1 << 63) - len(data):
         raise ValueError('nonempty signed 64-bit address range required')
     offset = 0
     while offset < len(data):
-        n = debug.memory_write(pid, address + offset, data[offset:offset + MAX_DATA])
+        n = debug.memory_write(pid, address + offset, data[offset:offset + chunk])
         if not n:
             raise IOError(f'zero-progress process write; {offset} bytes already written')
         offset += n
     return dict(pid=pid, address=hex(address), bytes=offset, atomic=False)
 
 
-def read_maps(debug, pid, maximum=1024 * 1024):
+def read_maps(debug, pid, maximum=DEFAULT_MAPS_MAX):
     transfer_limit(maximum)
+    chunk = _chunk_size(debug)
     output = bytearray()
     while len(output) < maximum:
-        data = debug.maps(pid, len(output), min(MAX_DATA, maximum - len(output)))
+        data = debug.maps(pid, len(output), min(chunk, maximum - len(output)))
         if not data:
             return bytes(output)
         output.extend(data)
@@ -192,8 +202,9 @@ class JobPump:
     def input(self, pending):
         if not pending:
             return pending
+        chunk = _chunk_size(self.debug)
         try:
-            n = self.debug.write(self.job, pending[:MAX_DATA])
+            n = self.debug.write(self.job, pending[:chunk])
         except LinuxError as exc:
             if exc.errno not in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR):
                 raise
@@ -206,6 +217,7 @@ def run_exec(debug, argv, emit, source=None, timeout_ms=30000):
     error = None
     try:
         pump = JobPump(debug, job, emit)
+        chunk = _chunk_size(debug)
         pending, eof, closed = b'', source is None, False
         end = time.monotonic() + timeout_ms / 1000 + 3
         while True:
@@ -213,7 +225,7 @@ def run_exec(debug, argv, emit, source=None, timeout_ms=30000):
             if status is not None:
                 return status
             if not eof and not pending:
-                pending = source.read(MAX_DATA)
+                pending = source.read(chunk)
                 eof = not pending
             if pending:
                 try:

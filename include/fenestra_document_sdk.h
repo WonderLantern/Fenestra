@@ -12,11 +12,12 @@ static inline FxResult fx_sdk_document(FxSdkClient *client,const FxServiceModule
     if(operation>FX_DOCUMENT_READ)return FX_ARGUMENT;
     if(operation==FX_DOCUMENT_QUERY)
         return fx_sdk_platform(client,api,FX_BIND_CALL,binding,operation,0u,0,0u);
-    FxUiDocumentRequest request={.control=control,.offset=offset,.bytes=bytes,.token=token};
+    FxUiDocumentRequest request=FX_ZERO_INIT;
+    request.control=control;request.offset=offset;request.bytes=bytes;request.token=token;
     if(operation!=FX_DOCUMENT_WRITE)
         return fx_sdk_platform(client,api,FX_BIND_CALL,binding,operation,0u,&request,sizeof(request));
     if(bytes>FX_SERVICE_BYTES-sizeof(request) || (bytes && !text))return FX_ARGUMENT;
-    uint8_t payload[FX_SERVICE_BYTES];const uint8_t *header=(const uint8_t *)&request,*source=text;
+    uint8_t payload[FX_SERVICE_BYTES];const uint8_t *header=(const uint8_t *)&request,*source=(const uint8_t *)text;
     for(uint32_t i=0;i<sizeof(request);++i)payload[i]=header[i];
     for(uint32_t i=0;i<bytes;++i)payload[sizeof(request)+i]=source[i];
     return fx_sdk_platform(client,api,FX_BIND_CALL,binding,operation,0u,payload,(uint32_t)sizeof(request)+bytes);

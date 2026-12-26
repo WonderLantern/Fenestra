@@ -5,12 +5,14 @@ SECTIONS {
     . = 0x401a0000;
     __fx_core_code_begin = .;
     .text : { *(.text*) }
-    .rodata : { *(.rodata*) }
+    .rodata : { *(.rodata*) *(.data.rel.ro*) *(.got*) }
     .data : { *(.data*) }
     .bss : { *(.bss*) *(COMMON) }
     __fx_core_code_end = .;
     __fx_c110_code_end = .;
-    ASSERT(__fx_c110_code_end <= 0x40200000, "Native core exceeds verified ROM padding")
+    /* ld.lld resolves PROVIDE in CLI order: --defsym=__fx_code_limit=... must precede -T. */
+    PROVIDE(__fx_code_limit = 0x401ff000);
+    ASSERT(__fx_c110_code_end <= __fx_code_limit, "Native core exceeds verified ROM padding")
     ASSERT(SIZEOF(.data) == 0, "Native menu must not contain writable static data")
     ASSERT(SIZEOF(.bss) == 0, "Native menu must use normal heap ownership")
     /DISCARD/ : { *(.comment) *(.eh_frame*) *(.note*) }

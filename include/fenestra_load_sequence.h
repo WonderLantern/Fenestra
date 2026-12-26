@@ -10,6 +10,36 @@ typedef struct {
     FxResult (*yield)(void *);
     int (*cancelled)(void *);
 } FxLoadSequence;
+typedef struct {
+    uint64_t cntfrq_hz;
+    uint64_t discover_ticks;
+    uint64_t preflight_ticks;
+    uint64_t io_ticks;
+    uint64_t start_ticks;
+    uint64_t wait_ticks;
+    uint32_t modules_enumerated;
+    uint32_t modules_accepted;
+    uint32_t single_open_hits;
+    uint32_t reserved;
+} FxLoadTiming;
+static inline uint64_t fx_load_ticks_now(void) {
+#if defined(__aarch64__)
+    uint64_t count = 0u;
+    __asm__ volatile("mrs %0, cntpct_el0" : "=r"(count));
+    return count;
+#else
+    return 0u;
+#endif
+}
+static inline uint64_t fx_load_frq_hz(void) {
+#if defined(__aarch64__)
+    uint64_t hz = 0u;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
+    return hz;
+#else
+    return 0u;
+#endif
+}
 static inline FxResult fx_load_sequence_wait(FxLoadSequence sequence) {
     if(!sequence.poll || !sequence.yield || !sequence.cancelled)return FX_ARGUMENT;
     for(;;) {

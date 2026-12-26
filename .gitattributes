@@ -1,0 +1,11 @@
+* text=auto eol=lf
+*.bin binary
+*.bi binary
+*.zplugin binary
+*.png binary
+*.jpg binary
+*.wlm binary
+*.nor binary
+*.a binary
+*.o binary
+*.elf binary

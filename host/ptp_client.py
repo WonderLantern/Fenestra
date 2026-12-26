@@ -5,6 +5,7 @@ maintenance mode, shell-tool dependency, driver replacement or firmware write.
 """
 import argparse
 import json
+import os
 import struct
 import time
 import zlib
@@ -28,15 +29,15 @@ class BackendError(RuntimeError):
         super().__init__(f'FXP2 backend result {code}')
 
 
-def request_frame(session,request_id,operation,data=b''):
-    if not 0<session<1<<64 or not 0<request_id<1<<32 or not 0<=operation<1<<16 or len(data)>MAX_PAYLOAD:
+def request_frame(session,request_id,operation,data=b'',*,max_payload=MAX_PAYLOAD):
+    if not 0<session<1<<64 or not 0<request_id<1<<32 or not 0<=operation<1<<16 or len(data)>max_payload:
         raise ValueError('invalid FXP2 request')
     raw=HEADER.pack(b'FXP2',2,operation,session,request_id,len(data),0,0)+bytes(data)
     return raw[:28]+struct.pack('<I',zlib.crc32(raw))+raw[32:]
 
 
-def parse_response(raw,session,request_id,operation):
-    if not 32<=len(raw)<=1056:raise ValueError('FXP2 response length')
+def parse_response(raw,session,request_id,operation,*,max_payload=MAX_PAYLOAD):
+    if not 32<=len(raw)<=max_payload+32:raise ValueError('FXP2 response length')
     magic,version,op,token,id,n,status,crc=HEADER.unpack_from(raw)
     if (magic,version,op,token,id,n)!=(b'FXP2',2,operation,session,request_id,len(raw)-32):
         raise ValueError('FXP2 response identity/length differs')
@@ -47,23 +48,26 @@ def parse_response(raw,session,request_id,operation):
 
 
 class Client:
-    def __init__(self,transport):
+    def __init__(self,transport,*,timeout=3):
+        if not 0<timeout<=300:raise ValueError('bounded default timeout 0..300s required')
         self.transport=transport;self.session=0;self.last_id=0;self.pending=None;self.capabilities=0
-        self.control_available=False
+        self.control_available=False;self.payload_limit=MAX_PAYLOAD;self.default_timeout=timeout
 
     def hello(self):
         if self.pending is not None:raise RuntimeError('pending job must be resolved before a new handshake')
-        self.session=0;self.last_id=0;self.capabilities=0;self.control_available=False
+        self.session=0;self.last_id=0;self.capabilities=0;self.control_available=False;self.payload_limit=MAX_PAYLOAD
         raw=self.transport.read(HELLO,(),64)
         if len(raw)!=64 or raw[:4]!=b'FXP2' or struct.unpack_from('<I',raw,4)[0]!=2:
             raise ValueError('not a Fenestra FXP2 endpoint')
         token,limit,caps,firmware,retained=struct.unpack_from('<Q4I',raw,8)
-        if not token or limit!=1024 or not firmware or retained!=1:raise ValueError('endpoint contract differs')
-        self.session=token;self.last_id=0;self.capabilities=caps
-        self.control_available=bool(struct.unpack_from('<I',raw,36)[0]&4)
+        if not token or not (1024<=limit<=262144 and limit%64==0) or not firmware or retained!=1:
+            raise ValueError('endpoint contract differs')
+        self.session=token;self.last_id=0;self.capabilities=caps;self.payload_limit=limit
+        flags=struct.unpack_from('<I',raw,36)[0]
+        self.control_available=bool(flags&4)
         report=dict(protocol=2,firmware=f'C {firmware//100}.{firmware%100:02d}',session=token,payload_limit=limit,
             capabilities=caps,job_control=self.control_available,linux_backend=bool(struct.unpack_from('<I',raw,32)[0]),
-            privileged_backend=bool(struct.unpack_from('<I',raw,36)[0]))
+            privileged_backend=bool(flags&1))
         if caps&(1<<(IDENTITY_OPERATION-1)):
             try:
                 identity=self.identity()
@@ -81,7 +85,7 @@ class Client:
     def submit(self,operation,data=b''):
         if not self.session or self.pending is not None:raise RuntimeError('handshake required or job already pending')
         id=self.last_id+1
-        raw=request_frame(self.session,id,operation,data)
+        raw=request_frame(self.session,id,operation,data,max_payload=self.payload_limit)
         # Retain before transmission: a lost acknowledgement is not permission
         # to create a new request ID and execute the same operation twice.
         self.pending=(id,operation,raw);self.last_id=id
@@ -92,18 +96,21 @@ class Client:
         if self.pending is None:raise RuntimeError('no retained request')
         self.transport.write(SUBMIT,(),self.pending[2])
 
-    def fetch(self,timeout=3):
+    def fetch(self,timeout=None):
         if self.pending is None:raise RuntimeError('no pending request')
-        if not 0<timeout<=30:raise ValueError('bounded timeout required')
+        if timeout is None:timeout=self.default_timeout
+        if not 0<timeout<=300:raise ValueError('bounded timeout required')
         id,operation,_=self.pending;end=time.monotonic()+timeout
-        params=(self.session&0xffffffff,self.session>>32,id,0,1056)
+        frame_limit=self.payload_limit+32
+        params=(self.session&0xffffffff,self.session>>32,id,0,frame_limit)
+        delay=0.002
         while True:
-            try:raw=self.transport.read(FETCH,params,1056)
+            try:raw=self.transport.read(FETCH,params,frame_limit)
             except PtpError as exc:
                 if exc.code!=0x2019:raise
                 if time.monotonic()>=end:raise TimeoutError(f'job {id} result not ready; retained for query') from exc
-                time.sleep(.025);continue
-            try:data=parse_response(raw,self.session,id,operation)
+                time.sleep(delay);delay=min(0.025,delay*1.5);continue
+            try:data=parse_response(raw,self.session,id,operation,max_payload=self.payload_limit)
             except BackendError:
                 self.pending=None
                 raise
@@ -126,7 +133,7 @@ class Client:
         if len(raw)!=32:raise ValueError('job control length')
         magic,version,actual,state,cancelled,size,session=struct.unpack('<4s5IQ',raw)
         if ((magic,version,actual,session)!=(b'FXC1',1,id,self.session) or state not in range(1,6)
-                or cancelled not in (0,1) or size>1056 or (state!=3 and size)):
+                or cancelled not in (0,1) or size>self.payload_limit+32 or (state!=3 and size)):
             raise ValueError('job control identity/state')
         if state in (4,5) and self.pending and self.pending[0]==id:self.pending=None
         return dict(request_id=id,state=state,cancel_requested=bool(cancelled),response_bytes=size,
@@ -188,7 +195,7 @@ class Client:
                 id,flags,size,volatile,address,reserved=struct.unpack_from('<4I2Q',raw,start+32*index)
                 owner,kind=(reserved&0xffffffff,reserved>>32) if version>=2 else (1,index)
                 if (not 1<=owner<=(65534 if paged else 4) or kind>1 or id!=(owner-1)*2+kind+1 or id in seen
-                        or flags!=1 or not 0<size<=(1048576 if kind==0 else 4194304) or volatile!=kind
+                        or flags!=1 or not 0<size<=((64*1024*1024) if kind==0 else (128*1024*1024)) or volatile!=kind
                         or (version==1 and reserved) or (paged and not cursor<id<=last)):
                     raise ValueError('invalid region descriptor')
                 seen.add(id)
@@ -198,8 +205,9 @@ class Client:
             cursor=nxt;raw=self.query(4,struct.pack('<I',cursor))
 
     def read_region(self,region,offset,length):
-        if type(region) is not int or not 1<=region<=131068 or not 0<=offset<1<<32 or not 1<=length<=MAX_PAYLOAD:
-            raise ValueError('region read requires id1..131068, uint32 offset and length1..1024')
+        limit=getattr(self,'payload_limit',MAX_PAYLOAD)
+        if type(region) is not int or not 1<=region<=131068 or not 0<=offset<1<<32 or not 1<=length<=limit:
+            raise ValueError(f'region read requires id1..131068, uint32 offset and length1..{limit}')
         raw=self.query(5,struct.pack('<III',region,offset,length))
         if len(raw)!=length:raise ValueError('short region read')
         return raw
@@ -208,26 +216,30 @@ class Client:
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command',choices=['hello','identity','status','echo','diagnostics','regions','read-region'])
-    parser.add_argument('--hex',default='',help='binary echo input, at most1024 bytes')
+    parser.add_argument('--hex',default='',help='binary echo input, up to negotiated payload_limit (max 262144 bytes)')
     parser.add_argument('--region',type=int,help='region id returned by regions')
     parser.add_argument('--offset',type=lambda s:int(s,0),default=0)
-    parser.add_argument('--length',type=int,default=256,help='region read length1..1024')
+    parser.add_argument('--length',type=int,default=256,help='region read length up to negotiated payload_limit (max 262144)')
     parser.add_argument('--output',type=Path,help='new file for region bytes; existing files are preserved')
     args=parser.parse_args()
     data=bytes.fromhex(args.hex)
-    if len(data)>1024 or (args.command!='echo' and data):parser.error('invalid payload')
-    if args.command=='read-region' and (args.region is None or not 0<=args.offset<1<<32 or not 1<=args.length<=1024):
-        parser.error('read-region requires --region1/2, nonnegative uint32 --offset and --length1..1024')
+    if len(data)>262144 or (args.command!='echo' and data):parser.error('invalid payload')
+    if args.command=='read-region' and (args.region is None or not 0<=args.offset<1<<32 or not 1<=args.length<=262144):
+        parser.error('read-region requires --region, nonnegative uint32 --offset and --length1..262144')
     if args.command!='read-region' and (args.region is not None or args.output is not None or args.offset!=0 or args.length!=256):
         parser.error('region arguments require read-region')
-    if args.output is not None and args.output.exists():parser.error('output already exists')
+    if args.output is not None and os.path.lexists(args.output):parser.error('output already exists')
     from ptp_transport import open_transport
     with open_transport() as transport:
         client=Client(transport);report=client.hello()
+        if args.command=='echo' and len(data)>client.payload_limit:
+            parser.error(f'echo payload exceeds negotiated payload_limit ({client.payload_limit})')
         if args.command=='identity':report['identity']=client.identity()
         elif args.command=='diagnostics':report['diagnostics']=client.diagnostics()
         elif args.command=='regions':report['regions']=client.regions()
         elif args.command=='read-region':
+            if args.length>client.payload_limit:
+                parser.error(f'--length exceeds negotiated payload_limit ({client.payload_limit})')
             result=client.read_region(args.region,args.offset,args.length)
             if args.output is not None:
                 with args.output.open('xb') as stream:stream.write(result)
