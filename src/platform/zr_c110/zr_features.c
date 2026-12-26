@@ -20,7 +20,7 @@ typedef struct FxZrFeatureState {
     FxC110Observation observation;
 #ifdef FX_C110_CAPTURE_EXPERIMENT
     _Atomic(FxC110CaptureMenu *) capture;
-    FxTextRegion capture_text_region;
+    _Atomic uint32_t capture_init;
 #endif
 #ifdef FX_C110_SENSOR_TRACE
     _Atomic(FxSensorTrace *) sensor_trace;
@@ -45,11 +45,20 @@ static int zr_on_state_init(FxPortState *s) {
     return 1;
 }
 
+static void zr_free_capture(FxZrFeatureState *fs);
+static void zr_free_sensor_trace(FxZrFeatureState *fs);
+static void zr_free_event_trace(FxZrFeatureState *fs);
+
 static void zr_on_state_free(FxPortState *s) {
-    if (s && s->feature_state) {
-        fx_port_release(s->feature_state);
-        s->feature_state = 0;
-    }
+    if (!s || !s->feature_state) return;
+    FxZrFeatureState *fs = (FxZrFeatureState *)s->feature_state;
+    if (atomic_load_explicit(&fs->observation.task, memory_order_acquire) > 0)
+        return;
+    zr_free_sensor_trace(fs);
+    zr_free_event_trace(fs);
+    zr_free_capture(fs);
+    fx_port_release(fs);
+    s->feature_state = 0;
 }
 
 static int zr_check_attach_prereqs(FxPortState *s) {
@@ -183,6 +192,15 @@ void fx_c110_menu_observer_fault(FxResult error) {
 }
 
 #ifdef FX_C110_CAPTURE_EXPERIMENT
+static void zr_free_capture(FxZrFeatureState *fs) {
+    FxC110CaptureMenu *cap = atomic_exchange_explicit(&fs->capture, 0, memory_order_acq_rel);
+    if (cap && !atomic_load_explicit(&cap->text_region.domain, memory_order_acquire) &&
+        !atomic_load_explicit(&cap->ready, memory_order_acquire)) {
+        if (cap->hooks.configuration) fx_port_release(cap->hooks.configuration);
+        fx_port_release(cap);
+    }
+}
+
 FxC110CaptureMenu *fx_c110_capture_menu(void) {
     FxZrFeatureState *fs = zr_fs(fx_port_state());
     return fs ? atomic_load_explicit(&fs->capture, memory_order_acquire) : 0;
@@ -192,26 +210,42 @@ FxC110CaptureMenu *fx_c110_capture_create(void) {
     FxPortState *s = fx_port_state();
     FxZrFeatureState *fs = zr_fs(s);
     if (!fs || !fx_c110_menu_modules_active()) return 0;
-    FxC110CaptureMenu *cur = atomic_load_explicit(&fs->capture, memory_order_acquire);
-    if (!cur) {
+    for (;;) {
+        FxC110CaptureMenu *cur = atomic_load_explicit(&fs->capture, memory_order_acquire);
+        if (cur) return cur;
+        if (atomic_load_explicit(&fs->capture_init, memory_order_acquire) == 1u)
+            continue;
+        uint32_t zero = 0u;
+        if (!atomic_compare_exchange_weak_explicit(&fs->capture_init, &zero, 1u,
+                memory_order_acq_rel, memory_order_acquire))
+            continue;
+        cur = atomic_load_explicit(&fs->capture, memory_order_acquire);
+        if (cur) {
+            atomic_store_explicit(&fs->capture_init, 2u, memory_order_release);
+            return cur;
+        }
         FxAllocationObserver obs = fx_account_observer(
             fx_shared_account_row(&fx_port_core_accounts(s)->state, "video.adapter"));
         FxC110CaptureMenu *created = fx_port_allocate((uint32_t)sizeof(*created));
-        if (!created) return 0;
+        if (!created) {
+            atomic_store_explicit(&fs->capture_init, 0u, memory_order_release);
+            return 0;
+        }
         memset(created, 0, sizeof(*created));
         created->allocation_observer = obs;
         fx_allocation_observe(obs, (uint32_t)sizeof(*created), FX_ALLOC_REQUESTED);
-        if (!atomic_compare_exchange_strong_explicit(&fs->capture, &cur, created,
-                memory_order_release, memory_order_acquire)) {
+        if (fx_native_text_regions_add(fx_port_core_text_regions(s), &created->text_region,
+                                       created, sizeof(*created)) != FX_OK) {
             fx_port_release(created);
             fx_allocation_observe(obs, (uint32_t)sizeof(*created), FX_ALLOC_FREE_PENDING);
-        } else {
-            fx_allocation_observe(obs, (uint32_t)sizeof(*created), FX_ALLOC_PUBLISHED);
-            cur = created;
+            atomic_store_explicit(&fs->capture_init, 0u, memory_order_release);
+            return 0;
         }
+        fx_allocation_observe(obs, (uint32_t)sizeof(*created), FX_ALLOC_PUBLISHED);
+        atomic_store_explicit(&fs->capture, created, memory_order_release);
+        atomic_store_explicit(&fs->capture_init, 2u, memory_order_release);
+        return created;
     }
-    return fx_native_text_regions_add(fx_port_core_text_regions(s), &fs->capture_text_region,
-                                      cur, sizeof(*cur)) == FX_OK ? cur : 0;
 }
 
 const uint32_t fx_c110_capture_menu_metadata[] = {
@@ -222,9 +256,16 @@ const uint32_t fx_c110_capture_menu_metadata[] = {
     (uint32_t)offsetof(FxC110CaptureMenu, stopping), (uint32_t)offsetof(FxC110CaptureMenu, stop_ack),
     (uint32_t)offsetof(FxC110CaptureMenu, menu_attached), (uint32_t)offsetof(FxC110CaptureMenu, last_result)
 };
+#else
+static void zr_free_capture(FxZrFeatureState *fs) { (void)fs; }
 #endif
 
 #ifdef FX_C110_SENSOR_TRACE
+static void zr_free_sensor_trace(FxZrFeatureState *fs) {
+    FxSensorTrace *st = atomic_exchange_explicit(&fs->sensor_trace, 0, memory_order_acq_rel);
+    if (st && fx_sensor_trace_quiesced(st)) fx_port_release(st);
+}
+
 FxSensorTrace *fx_c110_menu_sensor_trace(void) {
     FxZrFeatureState *fs = zr_fs(fx_port_state());
     return fs ? atomic_load_explicit(&fs->sensor_trace, memory_order_acquire) : 0;
@@ -235,27 +276,36 @@ FxSensorTrace *fx_c110_menu_sensor_trace_create(void) {
     if (!fs) return 0;
     FxSensorTrace *trace = atomic_load_explicit(&fs->sensor_trace, memory_order_acquire);
     if (trace) return trace;
-    uint32_t zero = 0u;
-    if (!atomic_compare_exchange_strong_explicit(&fs->sensor_trace_created, &zero, 1u,
-            memory_order_acquire, memory_order_relaxed))
-        return 0;
-    trace = fx_port_allocate((uint32_t)sizeof(*trace));
-    if (!trace) {
-        atomic_store_explicit(&fs->sensor_trace_created, 0u, memory_order_release);
-        return 0;
+    FxSensorTrace *fresh = fx_port_allocate((uint32_t)sizeof(*fresh));
+    if (!fresh) return 0;
+    fx_sensor_trace_init(fresh);
+    FxSensorTrace *expected = 0;
+    if (!atomic_compare_exchange_strong_explicit(&fs->sensor_trace, &expected, fresh,
+            memory_order_acq_rel, memory_order_acquire)) {
+        fx_port_release(fresh);
+        return expected;
     }
-    fx_sensor_trace_init(trace);
-    atomic_store_explicit(&fs->sensor_trace, trace, memory_order_release);
-    return trace;
+    atomic_store_explicit(&fs->sensor_trace_created, 1u, memory_order_release);
+    return fresh;
 }
 
 const uint32_t fx_c110_sensor_trace_owner_metadata[] = {
     0x4658544fu, 1u, (uint32_t)offsetof(FxZrFeatureState, sensor_trace),
     (uint32_t)offsetof(FxZrFeatureState, sensor_trace_created)
 };
+#else
+static void zr_free_sensor_trace(FxZrFeatureState *fs) { (void)fs; }
 #endif
 
 #ifdef FX_C110_EVENT_TRACE
+static void zr_free_event_trace(FxZrFeatureState *fs) {
+    FxEventTrace *et = atomic_exchange_explicit(&fs->event_trace, 0, memory_order_acq_rel);
+    if (et && fx_event_trace_quiesced(et) &&
+        !atomic_load_explicit(&et->frame.accepting, memory_order_acquire) &&
+        !atomic_load_explicit(&et->frame.lock, memory_order_acquire))
+        fx_port_release(et);
+}
+
 FxEventTrace *fx_c110_menu_event_trace(void) {
     FxZrFeatureState *fs = zr_fs(fx_port_state());
     return fs ? atomic_load_explicit(&fs->event_trace, memory_order_acquire) : 0;
@@ -266,22 +316,23 @@ FxEventTrace *fx_c110_menu_event_trace_create(void) {
     if (!fs) return 0;
     FxEventTrace *trace = atomic_load_explicit(&fs->event_trace, memory_order_acquire);
     if (trace) return trace;
-    uint32_t zero = 0u;
-    if (!atomic_compare_exchange_strong_explicit(&fs->event_trace_created, &zero, 1u,
-            memory_order_acquire, memory_order_relaxed))
-        return 0;
-    trace = fx_port_allocate((uint32_t)sizeof(*trace));
-    if (!trace) {
-        atomic_store_explicit(&fs->event_trace_created, 0u, memory_order_release);
-        return 0;
+    FxEventTrace *fresh = fx_port_allocate((uint32_t)sizeof(*fresh));
+    if (!fresh) return 0;
+    fx_event_trace_init(fresh);
+    FxEventTrace *expected = 0;
+    if (!atomic_compare_exchange_strong_explicit(&fs->event_trace, &expected, fresh,
+            memory_order_acq_rel, memory_order_acquire)) {
+        fx_port_release(fresh);
+        return expected;
     }
-    fx_event_trace_init(trace);
-    atomic_store_explicit(&fs->event_trace, trace, memory_order_release);
-    return trace;
+    atomic_store_explicit(&fs->event_trace_created, 1u, memory_order_release);
+    return fresh;
 }
 
 const uint32_t fx_c110_event_trace_owner_metadata[] = {
     0x4658454fu, 1u, (uint32_t)offsetof(FxZrFeatureState, event_trace),
     (uint32_t)offsetof(FxZrFeatureState, event_trace_created)
 };
+#else
+static void zr_free_event_trace(FxZrFeatureState *fs) { (void)fs; }
 #endif

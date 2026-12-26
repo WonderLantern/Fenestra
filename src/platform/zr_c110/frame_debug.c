@@ -112,6 +112,44 @@ static uint32_t status(FxFrameSample *s,uint8_t *out,uint32_t *n,uint32_t out_ca
     for(uint32_t i=0;i<6u;++i)fx_ptp_put32(out+192u+i*4u,roi[i]);
     *n=224u;return FX_PTP_OK;
 }
+static uint32_t arm_frame_sample(FxFrameSample *s,const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t *n,uint32_t out_cap) {
+    if(bytes!=64u || out_cap<224u)return FX_PTP_ARGUMENT;
+    uint32_t source=fx_ptp_get32(in+28u),x=fx_ptp_get32(in+32u),y=fx_ptp_get32(in+36u);
+    uint32_t w=fx_ptp_get32(in+40u),h=fx_ptp_get32(in+44u),count=fx_ptp_get32(in+52u);
+    uint32_t bpp=fx_ptp_get32(in+56u);
+    if(!bpp)bpp=14u;
+    if(bpp!=8u && bpp!=10u && bpp!=12u && bpp!=14u && bpp!=16u)return FX_PTP_ARGUMENT;
+    if((source!=1u && source!=2u) || (source==1u?count>FX_FS_MAX_PACKET || count>FX_FS_BYTES-FX_FS_HEADER:
+       (!w || !h || w>FX_FS_MAX_ROI || h>FX_FS_MAX_ROI)))return FX_PTP_ARGUMENT;
+    uint32_t row_bytes=source==1u?count:(w*bpp+7u)/8u;
+    /* Only fixed-buffer arithmetic remains; no source/format/lease policy. */
+    if(source==2u && (uint64_t)row_bytes*h>FX_FS_BYTES-FX_FS_HEADER)return FX_PTP_ARGUMENT;
+    if(atomic_load_explicit(&s->phase,memory_order_acquire)!=FX_OBS_IDLE ||
+       atomic_load_explicit(&s->accepting,memory_order_acquire)!=0u)return FX_PTP_BUSY;
+    uint64_t next=s->id+1u;uint32_t gen=s->generation+1u;
+    atomic_store_explicit(&s->stop,0u,memory_order_relaxed);
+    atomic_store_explicit(&s->callbacks,0u,memory_order_relaxed);
+    atomic_store_explicit(&s->lost,0u,memory_order_relaxed);
+    atomic_store_explicit(&s->writers,0u,memory_order_relaxed);
+    atomic_store_explicit(&s->write_epoch,0u,memory_order_relaxed);
+    atomic_store_explicit(&s->native_bank_claim,0u,memory_order_relaxed);
+    atomic_store_explicit(&s->rec_started,0u,memory_order_relaxed);
+    atomic_store_explicit(&s->input_state,0u,memory_order_relaxed);
+    s->reason=0u;s->error=0u;s->used=0u;s->end=0u;s->rec_ticks=0u;
+    memset(&s->candidate,0,sizeof(s->candidate));
+    memset(&s->input_pending,0,sizeof(s->input_pending));
+    memset(s->digest,0,sizeof(s->digest));
+    s->id=next?next:1u;s->generation=gen?gen:1u;memcpy(s->nonce,in+4u,16u);
+    FxC110Observation *ob=fx_c110_menu_observation();s->boot=ob?ob->boot:1u;s->activation=fx_c110_observation_activation();
+    s->duration_ms=fx_ptp_get32(in+20u);s->flags=(fx_ptp_get32(in+24u)&5u)|2u|UNCHECKED;
+    s->source=source;s->x=x;s->y=y;s->width=w;s->height=h;s->offset=fx_ptp_get32(in+48u);s->count=count;s->bits_per_pixel=bpp;
+    s->frequency=frequency();s->start=clock_now();
+    uint64_t span=(s->frequency/1000u)*s->duration_ms + ((s->frequency%1000u)*s->duration_ms)/1000u;
+    s->deadline=s->start>UINT64_MAX-span?UINT64_MAX:s->start+span;
+    atomic_store_explicit(&s->phase,FX_OBS_ARMED,memory_order_release);
+    atomic_store_explicit(&s->accepting,1u,memory_order_release);
+    return status(s,out,n,out_cap);
+}
 static uint32_t request(FxFrameSample *s,const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t *n,uint32_t out_cap) {
     uint32_t op=fx_ptp_get32(in);
     if(!op) {
@@ -121,33 +159,14 @@ static uint32_t request(FxFrameSample *s,const uint8_t *in,uint32_t bytes,uint8_
         fx_ptp_put32(out+24,UINT32_MAX);fx_ptp_put32(out+28,FX_FS_MAX_ROI);fx_ptp_put32(out+32,FX_FS_MAX_PACKET);
         memcpy(out+64,fx_c110_debug_identity,32u);*n=192u;return FX_PTP_OK;
     }
-    if(op==1u) {
-        if(bytes!=64u || out_cap<224u)return FX_PTP_ARGUMENT;
-        uint32_t source=fx_ptp_get32(in+28u),x=fx_ptp_get32(in+32u),y=fx_ptp_get32(in+36u);
-        uint32_t w=fx_ptp_get32(in+40u),h=fx_ptp_get32(in+44u),count=fx_ptp_get32(in+52u);
-        uint32_t bpp=fx_ptp_get32(in+56u);
-        if(!bpp)bpp=14u;
-        if(bpp!=8u && bpp!=10u && bpp!=12u && bpp!=14u && bpp!=16u)return FX_PTP_ARGUMENT;
-        if((source!=1u && source!=2u) || (source==1u?count>FX_FS_MAX_PACKET || count>FX_FS_BYTES-FX_FS_HEADER:
-           (!w || !h || w>FX_FS_MAX_ROI || h>FX_FS_MAX_ROI)))return FX_PTP_ARGUMENT;
-        uint32_t row_bytes=source==1u?count:(w*bpp+7u)/8u;
-        /* Only fixed-buffer arithmetic remains; no source/format/lease policy. */
-        if(source==2u && (uint64_t)row_bytes*h>FX_FS_BYTES-FX_FS_HEADER)return FX_PTP_ARGUMENT;
-        uint64_t next=s->id+1u;uint32_t gen=s->generation+1u;
-        memset((uint8_t *)s+sizeof(s->lock),0,sizeof(*s)-sizeof(s->lock));
-        s->id=next?next:1u;s->generation=gen?gen:1u;memcpy(s->nonce,in+4u,16u);
-        FxC110Observation *ob=fx_c110_menu_observation();s->boot=ob?ob->boot:1u;s->activation=fx_c110_observation_activation();
-        s->duration_ms=fx_ptp_get32(in+20u);s->flags=(fx_ptp_get32(in+24u)&5u)|2u|UNCHECKED;
-        s->source=source;s->x=x;s->y=y;s->width=w;s->height=h;s->offset=fx_ptp_get32(in+48u);s->count=count;s->bits_per_pixel=bpp;
-        s->frequency=frequency();s->start=clock_now();
-        uint64_t span=(s->frequency/1000u)*s->duration_ms + ((s->frequency%1000u)*s->duration_ms)/1000u;
-        s->deadline=s->start>UINT64_MAX-span?UINT64_MAX:s->start+span;
-        atomic_store(&s->phase,FX_OBS_ARMED);atomic_store_explicit(&s->accepting,1u,memory_order_release);
-        return status(s,out,n,out_cap);
-    }
+    if(op==1u)return arm_frame_sample(s,in,bytes,out,n,out_cap);
     if(op==2u || op==6u)return status(s,out,n,out_cap);
     if(op==4u){if(out_cap<224u)return FX_PTP_ARGUMENT;fx_c110_frame_cancel(FX_OBS_HOST_STOP);return status(s,out,n,out_cap);}
-    if(op==5u){atomic_store(&s->accepting,0u);atomic_store(&s->phase,FX_OBS_IDLE);return FX_PTP_OK;}
+    if(op==5u) {
+        if(atomic_load_explicit(&s->phase,memory_order_acquire)<FX_OBS_COMPLETE ||
+           atomic_load_explicit(&s->accepting,memory_order_acquire)!=0u)return FX_PTP_BUSY;
+        atomic_store_explicit(&s->phase,FX_OBS_IDLE,memory_order_release);return FX_PTP_OK;
+    }
     if(op==3u && bytes==36u) {
         uint32_t at=fx_ptp_get32(in+28u),count=fx_ptp_get32(in+32u);
         FxPtp *ptp_cur=fx_c110_menu_ptp();
@@ -155,6 +174,7 @@ static uint32_t request(FxFrameSample *s,const uint8_t *in,uint32_t bytes,uint8_
         uint32_t max_r=p_lim>16u?p_lim-16u:0u;
         if(!out_cap)return FX_PTP_ARGUMENT;
         if(max_r>out_cap)max_r=out_cap;
+        if(atomic_load_explicit(&s->phase,memory_order_acquire)<FX_OBS_COMPLETE)return FX_PTP_BUSY;
         if(!count || count>max_r || at>s->used || count>s->used-at)return FX_PTP_ARGUMENT;
         memcpy(out,s->data+at,count);*n=count;return FX_PTP_OK;
     }

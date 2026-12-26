@@ -33,26 +33,29 @@ static const FxCaptureProfile *profile_mode(FxC110CaptureHooks *s,uint32_t mode)
 }
 static const FxCaptureProfile *selected(FxC110CaptureHooks **owner) {
     FxC110CaptureHooks *s=fx_c110_capture_hooks();*owner=s;
-    if(!s || !atomic_load_explicit(&s->prepared,memory_order_acquire))return 0;
+    if(!s || !atomic_load_explicit(&s->prepared,memory_order_acquire) ||
+       atomic_load_explicit(&s->fault,memory_order_acquire))return 0;
     if(s->handoff && !s->handoff())return 0;
+    if(atomic_load_explicit(&s->fault,memory_order_acquire))return 0;
     uint32_t mode=atomic_load_explicit(&s->mode,memory_order_acquire);
     return profile_mode(s,mode);
 }
 static const FxVideoConfigurationMode *binding(const FxC110CaptureHooks *s,const FxCaptureProfile *p) {
-    if(!s || !p)return 0;
+    if(!s || !p || !s->configuration)return 0;
     for(uint32_t i=0;i<s->configuration->count;++i)
         if(s->profiles[i].mode_id==p->mode_id)return &s->configuration->modes[i];
     return 0;
 }
-static uint32_t mode_index(const FxC110CaptureHooks *s,const FxCaptureProfile *p) {
-    return (uint32_t)(binding(s,p)-s->configuration->modes);
-}
-static uint32_t rate(const FxCaptureProfile *p) {
-    const FxVideoConfigurationMode *m=binding(fx_c110_capture_hooks(),p);return m?m->native_rate:UINT32_MAX;
+static int mode_index(const FxC110CaptureHooks *s,const FxCaptureProfile *p,uint32_t *out) {
+    const FxVideoConfigurationMode *m=binding(s,p);
+    if(!m)return 0;
+    *out=(uint32_t)(m-s->configuration->modes);
+    return 1;
 }
 static const FxCaptureProfile *display_selected(FxC110CaptureHooks **owner) {
     FxC110CaptureHooks *s=fx_c110_capture_hooks();*owner=s;
-    if(!s || !atomic_load_explicit(&s->prepared,memory_order_acquire) || atomic_load(&s->fault))return 0;
+    if(!s || !atomic_load_explicit(&s->prepared,memory_order_acquire) ||
+       atomic_load_explicit(&s->fault,memory_order_acquire))return 0;
     /* Display/aspect queries can run from the native owner's release path.
      * They must never release/rebuild that owner or take the transaction gate.
      * Only read the prospective display mode; capture ownership stays native. */
@@ -63,7 +66,8 @@ static const FxCaptureProfile *display_selected(FxC110CaptureHooks **owner) {
     return profile_mode(s,mode);
 }
 static int image_context(const FxCaptureProfile *p,const uint32_t *q) {
-    return p && q && (q[0]==10u || q[0]==12u) && q[1]==(binding(fx_c110_capture_hooks(),p)->native_layout&65535u) && q[2]==rate(p);
+    const FxVideoConfigurationMode *m=binding(fx_c110_capture_hooks(),p);
+    return m && q && (q[0]==10u || q[0]==12u) && q[1]==(m->native_layout&65535u) && q[2]==m->native_rate;
 }
 static int size_context(const FxCaptureProfile *p,const uint32_t *q) {
     const FxVideoConfigurationMode *m=binding(fx_c110_capture_hooks(),p);
@@ -84,7 +88,8 @@ static int project(FxC110CaptureHooks *s,const FxCaptureProfile *p,uint32_t kind
 }
 FxResult fx_c110_capture_hooks_prepare(FxC110CaptureHooks *s,const void *data,uint32_t bytes) {
     if(!s || !data || !s->configuration)return FX_ARGUMENT;
-    if(s->prepared || atomic_load(&s->mode))return FX_STATE;
+    if(atomic_load_explicit(&s->prepared,memory_order_acquire) ||
+       atomic_load_explicit(&s->mode,memory_order_acquire))return FX_STATE;
     FxResult r=fx_video_configuration_check(data,bytes);if(r!=FX_OK)return r;
     const FxVideoConfigurationData *p=data;
     static const uint32_t sizes[FX_VIDEO_RECORDS]={48,108,4,4,4,16,5,24,376,56,4,2};
@@ -126,20 +131,20 @@ FxResult fx_c110_capture_hooks_prepare(FxC110CaptureHooks *s,const void *data,ui
 uint64_t fx_c110_capture_source(uint64_t kind,const uint32_t *q,void *out) {
     uint64_t result=fx_c110_original_capture_source(kind,q,out);
     FxC110CaptureHooks *s;const FxCaptureProfile *p=selected(&s);
-    if(image_context(p,q) && !project(s,p,FX_C110_SOURCE,out,48u))return 0u;
+    if(out && image_context(p,q) && !project(s,p,FX_C110_SOURCE,out,48u))return 0u;
     return result;
 }
 uint64_t fx_c110_capture_geometry(const uint32_t *q,void *out) {
     uint64_t result=fx_c110_original_capture_geometry(q,out);
     FxC110CaptureHooks *s;const FxCaptureProfile *p=selected(&s);
-    if(image_context(p,q) && !project(s,p,FX_C110_GEOMETRY,out,108u))return 0u;
+    if(out && image_context(p,q) && !project(s,p,FX_C110_GEOMETRY,out,108u))return 0u;
     return result;
 }
 #define SIZE_WRAPPER(name,kind) \
 uint64_t fx_c110_capture_##name(const uint32_t *q,void *out) { \
     uint64_t result=fx_c110_original_capture_##name(q,out); \
     FxC110CaptureHooks *s;const FxCaptureProfile *p=selected(&s); \
-    if(size_context(p,q) && !project(s,p,kind,out,4u))return 0u; \
+    if(out && size_context(p,q) && !project(s,p,kind,out,4u))return 0u; \
     return result; \
 }
 SIZE_WRAPPER(cpc,FX_C110_CPC_SIZE)
@@ -149,7 +154,7 @@ SIZE_WRAPPER(raw_stored,FX_C110_RAW_STORED_SIZE)
 uint64_t fx_c110_capture_##name(const uint32_t *q,void *out) { \
     uint64_t result=fx_c110_original_capture_##name(q,out); \
     FxC110CaptureHooks *s;const FxCaptureProfile *p=selected(&s); \
-    if(frame_context(p,q) && !project(s,p,kind,out,n))return 0u; \
+    if(out && frame_context(p,q) && !project(s,p,kind,out,n))return 0u; \
     return result; \
 }
 FRAME_WRAPPER(active,FX_C110_ACTIVE_AREA,16u)
@@ -157,26 +162,29 @@ FRAME_WRAPPER(nrmt,FX_C110_NRMT_HEIGHT,5u)
 uint64_t fx_c110_capture_file(const uint32_t *q,void *out) {
     uint64_t result=fx_c110_original_capture_file(q,out);
     FxC110CaptureHooks *s;const FxCaptureProfile *p=selected(&s);
-    if(p && q && q[0]==3u && q[1]==0u && q[2]==binding(s,p)->file_rate &&
+    const FxVideoConfigurationMode *m=binding(s,p);
+    if(m && q && out && q[0]==3u && q[1]==0u && q[2]==m->file_rate &&
        !project(s,p,FX_C110_R3D_RECORD,out,24u))return 0u;
     return result;
 }
 uint64_t fx_c110_capture_movie_metadata(const uint32_t *q,void *out) {
     uint64_t result=fx_c110_original_capture_movie_metadata(q,out);
     FxC110CaptureHooks *s;const FxCaptureProfile *p=selected(&s);
+    const FxVideoConfigurationMode *m=binding(s,p);
     /* Actual NCTG0x23 callback in the pinned C1.10 tag table. The original
      * flag at+15c selects auxiliary/proxy metadata; it MUST remain stock.
      * Resolution7 is the full-width RAW raster. A published/drained native
      * module mode lease is also required. This producer owns only the halfword
      * at+a6: do not inspect or mutate other callbacks' output fields. */
-    if(p && q && out && (result&1u) && !((const uint8_t *)q)[0x15cu] && q[3]==binding(s,p)->native_family &&
+    if(m && q && out && (result&1u) && !((const uint8_t *)q)[0x15cu] && q[3]==m->native_family &&
        !project(s,p,FX_C110_NCTG_HEIGHT,(uint8_t *)out+0xa6u,2u))return 0u;
     return result;
 }
 static const void *profile(FxC110CaptureHooks *s,const FxCaptureProfile *p,
                            const uint32_t *q,const void *original,int large) {
     if(!image_context(p,q))return original;
-    uint32_t m=mode_index(s,p);
+    uint32_t m=0u;
+    if(!mode_index(s,p,&m)) {fault(s,FX_INTEGRITY);return 0;}
     for(uint32_t i=0;i<2u;++i)if((uintptr_t)original==(large?s->large_source[m][i]:s->small_source[m][i]))
         return large?(const void *)s->large[m][i]:(const void *)s->small[m][i];
     fault(s,FX_INTEGRITY);
@@ -193,22 +201,27 @@ const void *fx_c110_capture_small(const uint32_t *q) {
 const void *fx_c110_capture_picture(uint32_t group,uint32_t item) {
     const void *result=fx_c110_original_capture_picture(group,item);
     FxC110CaptureHooks *s;const FxCaptureProfile *p=display_selected(&s);
-    if(p && group==(binding(s,p)->native_layout&65535u) && item==0u) {
-        if((uintptr_t)result!=s->picture_source[mode_index(s,p)]) {fault(s,FX_INTEGRITY);return 0;}
-        return s->picture[mode_index(s,p)];
+    const FxVideoConfigurationMode *m=binding(s,p);
+    uint32_t idx=0u;
+    if(m && group==(m->native_layout&65535u) && item==0u) {
+        if(!mode_index(s,p,&idx) || (uintptr_t)result!=s->picture_source[idx]) {fault(s,FX_INTEGRITY);return 0;}
+        return s->picture[idx];
     }
     return result;
 }
 uint64_t fx_c110_capture_picture_copy(uint32_t group,uint32_t area,void *out) {
     uint64_t result=fx_c110_original_capture_picture_copy(group,area,out);
     FxC110CaptureHooks *s;const FxCaptureProfile *p=display_selected(&s);
-    if(p && group==(binding(s,p)->native_layout&65535u) && area==(binding(s,p)->native_layout>>16) && !project(s,p,FX_C110_PICTURE_SIZE,out,4u))return 0u;
+    const FxVideoConfigurationMode *m=binding(s,p);
+    if(m && out && (result&1u) && group==(m->native_layout&65535u) && area==(m->native_layout>>16) &&
+       !project(s,p,FX_C110_PICTURE_SIZE,out,4u))return 0u;
     return result;
 }
 uint64_t fx_c110_capture_sensor(const uint32_t *q) {
     uint64_t result=fx_c110_original_capture_sensor(q);
-    FxC110CaptureHooks *s;const FxCaptureProfile *p=selected(&s);(void)s;
-    if(p && q && q[0]==5u && q[1]==3u && q[5]==binding(s,p)->native_family)return p->sensor_mode;
+    FxC110CaptureHooks *s;const FxCaptureProfile *p=selected(&s);
+    const FxVideoConfigurationMode *m=binding(s,p);
+    if(m && q && q[0]==5u && q[1]==3u && q[5]==m->native_family)return p->sensor_mode;
     return result;
 }
 

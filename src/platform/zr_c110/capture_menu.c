@@ -101,7 +101,11 @@ void fx_c110_capture_menu_attach(void *page) {
     }
     s->descriptor.rows=(uintptr_t)s->rows;s->descriptor.events=(uintptr_t)s->events;
     s->descriptor.count=(uint16_t)(109u+added);
+#if defined(__aarch64__)
     __asm__ volatile("dmb ish":::"memory");
+#else
+    atomic_thread_fence(memory_order_seq_cst);
+#endif
     *slot=(uintptr_t)&s->descriptor;*callbacks=(uintptr_t)s->callbacks;s->menu_attached=1u;
 }
 uint64_t fx_c110_capture_page_init(void *page) {

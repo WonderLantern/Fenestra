@@ -136,7 +136,11 @@ uint64_t fx_c110_capture_quick_control(uint32_t id) {
     if(!s->quick.prepared || VIEW!=ORIGINAL_VIEW) {fault(s,FX_INTEGRITY);return result;}
     /* The original selector replaces these pointers after template lookup.
      * Bind at its completed control selection, before native UI construction. */
+#if defined(__aarch64__)
     __asm__ volatile("dmb ish":::"memory");
+#else
+    atomic_thread_fence(memory_order_seq_cst);
+#endif
     VIEW=(uintptr_t)&s->quick.control;
     volatile uintptr_t *base=(void *)(uintptr_t)UINT64_C(0xa03546140);
     volatile uintptr_t *alternate=(void *)(uintptr_t)UINT64_C(0xa03546150);

@@ -4,6 +4,7 @@
 #include "fenestra_platform.h"
 #include "fenestra_c110_capture_quick.h"
 #include "fenestra_allocation_observer.h"
+#include "fenestra_text_regions.h"
 
 enum { FX_C110_CAPTURE_TEXT0=3505u,FX_C110_CAPTURE_TEXT1=3506u,
        FX_C110_CAPTURE_ROW0=0x7f00u,FX_C110_CAPTURE_ROW1=0x7f01u };
@@ -63,6 +64,7 @@ typedef struct {
     /* Shared native adapter and its upload outlive any service handle. */
     FxAllocationObserver allocation_observer;
     uint32_t configuration_accounted;
+    FxTextRegion text_region;
 } FxC110CaptureMenu;
 /* Owned native State accessor, never a module-supplied pointer. */
 FxC110CaptureMenu *fx_c110_capture_menu(void);
