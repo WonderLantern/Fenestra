@@ -179,8 +179,8 @@
     },
     {
       "path": "host/architecture_baseline.json",
-      "bytes": 9033,
-      "sha256": "8220ea7b62e3cb3b10ce17206029cd70216bb3b131f64e1d684ea355ab3d9fa4"
+      "bytes": 8960,
+      "sha256": "793fff4c2cb6d04e050d6239a7167593a97d410c82dffaafb2b87f10f71f1b97"
     },
     {
       "path": "host/build_c110_menu.py",
@@ -1364,8 +1364,8 @@
     },
     {
       "path": "src/card_port_install.c",
-      "bytes": 30562,
-      "sha256": "696c9e932872ea48d85fcd014a7553bf1ef8b9026db975234469f91aa99d4737"
+      "bytes": 31098,
+      "sha256": "91d024e4883896a56b1edfcbbf36241c171617b9dcf0e2cfa448969c4a861fbc"
     },
     {
       "path": "src/card_safe_format.c",
@@ -2374,8 +2374,8 @@
     },
     {
       "path": "tests/_native_runner.py",
-      "bytes": 20169,
-      "sha256": "b4a29f32ccebb662095496f59ef25589a661f7108ff527346b820eb2576238ae"
+      "bytes": 20863,
+      "sha256": "2ec59b2fe1063423b9d8137bc992b6b0ff43055bdff847bcc882e62d34b64cad"
     },
     {
       "path": "tests/card_payload_fixture.c",
@@ -4409,8 +4409,8 @@
     },
     {
       "path": "tests/test_xip_mmu_bbm_fault_exhaustion.py",
-      "bytes": 53842,
-      "sha256": "004d1d84d1420f3eb6f26834fc8779f22fd6c78258431a68c0eaf1969dc77d8b"
+      "bytes": 57138,
+      "sha256": "7639afb950ea3bf64b0880a31ea11d17b3464813dd4c81320994970a4af20452"
     },
     {
       "path": "tests/test_z63_port.py",

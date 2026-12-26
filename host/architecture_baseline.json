@@ -204,14 +204,11 @@
       "max_fn_cc": 82
     },
     "src/platform/zr_c110/event_trace.c": {
-      "max_fn_cc": 69
+      "max_fn_cc": 51
     },
     "src/platform/zr_c110/event_trace_native.c": {
       "max_fn_lines": 163,
       "max_fn_cc": 119
-    },
-    "src/platform/zr_c110/frame_debug.c": {
-      "max_fn_cc": 43
     },
     "src/platform/zr_c110/sensor_trace.c": {
       "max_fn_cc": 66

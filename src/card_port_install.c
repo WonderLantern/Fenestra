@@ -28,8 +28,7 @@ enum { FX_VENEER_WORDS = 6u, FX_VENEER_BYTES = 24u };
 #define FX_BOOT_DDR_MAX UINT64_C(0xa40000000)
 #endif
 #define FX_XIP_SWAP_ATTRS UINT64_C(0x31c)        /* AttrIndx[4:2] | SH[9:8] taken from the DDR leaf */
-#define FX_XIP_PTE_EL0 (UINT64_C(1) << 6)         /* AP[1] */
-#define FX_XIP_PTE_RO (UINT64_C(1) << 7)          /* AP[2] */
+#define FX_XIP_PTE_RO (UINT64_C(1) << 7)          /* AP[2]: Read-Only at EL1 (and EL0 when AP[1]=1) */
 #define FX_XIP_PTE_AF (UINT64_C(1) << 10)
 #define FX_XIP_PTE_CONTIG (UINT64_C(1) << 52)
 #define FX_XIP_PTE_PXN (UINT64_C(1) << 53)
@@ -65,17 +64,26 @@ static int xip_mair_is_normal(uint64_t pte, uint64_t mair) {
     return (attr & 0xf0u) != 0u && (attr & 0x0fu) != 0u;
 }
 
-static int xip_source_pte_ok(uint64_t pte, uint32_t level, uint64_t mair) {
+static int xip_mair_is_wbwa(uint64_t pte, uint64_t mair) {
+    return ((mair >> (((pte >> 2u) & 7u) * 8u)) & 0xffu) == 0xffu;
+}
+
+static int xip_source_pte_ok(uint64_t pte, uint32_t level, uint64_t mair, int in_ddr) {
+    /* Stock SOLID OS maps shared RO executable .text leaves with AP[2:1]=0b11
+     * (0x...7cf: RO + EL0-readable). Require AP[2]=1 (RO, rejecting both EL1-RW
+     * AP[2:1]=0b00 and EL0-RW AP[2:1]=0b01) while allowing AP[1]=0 or 1.
+     * Reject CONTIG only when swapping a cold-XIP leaf to a new DDR PA. */
     if ((level != 2u && level != 3u) || !(pte & FX_XIP_PTE_AF) || !(pte & FX_XIP_PTE_RO)) return 0;
-    if (pte & (FX_XIP_PTE_EL0 | FX_XIP_PTE_PXN | FX_XIP_PTE_CONTIG)) return 0;
+    if ((pte & FX_XIP_PTE_PXN) || (!in_ddr && (pte & FX_XIP_PTE_CONTIG))) return 0;
     return xip_mair_is_normal(pte, mair);
 }
 
 static int xip_ddr_leaf_ok(uint64_t pte, uint64_t ddr_pa, uint64_t xip_pa,
                            const FxNativeMmuGeometry *geo, uint64_t mair) {
-    if (!(pte & FX_XIP_PTE_AF) || (pte & FX_XIP_PTE_RO) || ((pte >> 2u) & 7u) != geo->wbwa_mair_idx) return 0;
+    (void)geo;
+    if (!(pte & FX_XIP_PTE_AF) || (pte & FX_XIP_PTE_RO) || !xip_mair_is_wbwa(pte, mair)) return 0;
     if (ddr_pa < FX_BOOT_DDR_MIN || ddr_pa >= FX_BOOT_DDR_MAX || ddr_pa == xip_pa) return 0;
-    return xip_mair_is_normal(pte, mair);
+    return 1;
 }
 
 typedef struct { const FxNativeMmuContext *mmu; const FxNativeMmuGeometry *geo; uint64_t root0, mair; } FxXipPoolCtx;
@@ -141,7 +149,8 @@ static FxResult xip_precheck_roots(const FxNativeMmuContext *mmu, const FxNative
         uint32_t level = 0u;
         if (fx_native_mmu_walk_locked(mmu, &g_xip_l3_pool, geo, roots[i], *xip_pa_out,
                                       NULL, NULL, &pte, &pa, &level) != FX_OK ||
-            !xip_source_pte_ok(*pte, level, mair) || (i && pa != xip_pa))
+            !xip_source_pte_ok(*pte, level, mair, pa >= FX_BOOT_DDR_MIN && pa < FX_BOOT_DDR_MAX) ||
+            (i && pa != xip_pa))
             return FX_CAPABILITY;
         xip_pa = pa;
         if (level == 2u) {
@@ -169,8 +178,9 @@ static int xip_page_hosts_mmu_primitive(uintptr_t page) {
  * remapped. This Port already runs from PIE DDR, so copy the page into DDR and swap the L3
  * output address in every active root with an IRQ/FIQ-masked break-before-make that never
  * executes XIP code. Supports 1..4 roots (including transactional 2 MiB L2->L3 BBM splits
- * with full rollback on root-k failure), rejects invalid/writable/EL0/PXN/contiguous/Device
- * PTEs, returns FX_OK idempotently if all roots already map to DDR, and re-verifies all roots
+ * with full rollback on root-k failure), rejects invalid/writable/PXN/contiguous/Device
+ * PTEs (while accepting stock SOLID OS AP[2:1]=0b11 RO+EL0-readable code leaves), returns
+ * FX_OK idempotently if all roots already map to DDR, and re-verifies all roots
  * and PTEs under DAIF mask to close pre-allocation walk TOCTOU. */
 static FxResult xip_swap_mmu_page(uintptr_t page) {
     if (page & (FX_BOOT_PAGE - 1u)) return FX_ARGUMENT;
@@ -183,7 +193,7 @@ static FxResult xip_swap_mmu_page(uintptr_t page) {
     uint32_t pre_count = 0u, need_l3 = 0u;
     if (xip_precheck_roots(mmu, &geo, mair, pre_roots, &pre_count, &xip_pa, &need_l3) != FX_OK)
         return FX_CAPABILITY;
-    if (!need_l3 && xip_pa >= FX_BOOT_DDR_MIN && xip_pa < FX_BOOT_DDR_MAX)
+    if (xip_pa >= FX_BOOT_DDR_MIN && xip_pa < FX_BOOT_DDR_MAX)
         return FX_OK;
 
     void *raw = fx_card_boot_allocate(0, 2u * FX_BOOT_PAGE - 1u);
@@ -232,7 +242,7 @@ static FxResult xip_swap_mmu_page(uintptr_t page) {
         uint32_t level = 0u, k = 0u;
         if (fx_native_mmu_walk_locked(mmu, &g_xip_l3_pool, &geo, roots[i], page,
                                       NULL, NULL, &pte, &pa, &level) != FX_OK ||
-            pa != xip_pa || !xip_source_pte_ok(*pte, level, mair)) {
+            pa != xip_pa || !xip_source_pte_ok(*pte, level, mair, 0)) {
             tx_err = FX_CAPABILITY;
             break;
         }
@@ -249,7 +259,7 @@ static FxResult xip_swap_mmu_page(uintptr_t page) {
             split_pa[splits] = (*l2_slot) & FX_MMU_PA_MASK;
             ++splits;
             pte = l3_pte;
-            if (!pte || !xip_source_pte_ok(*pte, 3u, mair) || ((*pte) & FX_MMU_PA_MASK) != xip_pa) {
+            if (!pte || !xip_source_pte_ok(*pte, 3u, mair, 0) || ((*pte) & FX_MMU_PA_MASK) != xip_pa) {
                 tx_err = FX_CAPABILITY;
                 break;
             }

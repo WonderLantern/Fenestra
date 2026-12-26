@@ -146,17 +146,18 @@ def _wsl_subprocess_env(caller_env: dict | None = None) -> dict | None:
     return base
 
 
-@functools.lru_cache(maxsize=16)
 def _wsl_drive_mounted(drive: str) -> bool:
-    """Return True if Windows drive letter is actively mounted at /mnt/<drive> in WSL."""
+    """Return True if Windows drive letter is actively mounted and readable at /mnt/<drive> in WSL."""
     if is_native_posix():
         return True
+    if os.environ.get('FENESTRA_WSL_FORCE_STAGE') == '1' or _STAGE_ROOT is not None:
+        return False
     if not wsl_distro():
         return False
     d = drive.lower()
     try:
         r = subprocess.run(
-            [*runner_prefix(), 'sh', '-c', f'grep -q " /mnt/{d} " /proc/mounts'],
+            [*runner_prefix(), 'sh', '-c', f'grep -q " /mnt/{d} " /proc/mounts && test -d "/mnt/{d}/."'],
             env=_wsl_subprocess_env(),
             capture_output=True,
             timeout=15,
@@ -302,6 +303,20 @@ def _sync_staged_args(args: list[str]) -> None:
             return
         if not any(stage_root in arg for arg in args):
             return
+        has_cached = bool(_STAGE_SYNCED_FILES or _STAGE_SYNCED_DIRS)
+    if has_cached:
+        alive = subprocess.run(
+            [*runner_prefix(), 'test', '-f', f'{stage_root}/.fx_alive'],
+            env=_wsl_subprocess_env(),
+            capture_output=True,
+            timeout=15,
+        )
+        if alive.returncode != 0:
+            with _STAGE_LOCK:
+                _STAGE_SYNCED_FILES.clear()
+                _STAGE_SYNCED_DIRS.clear()
+                _STAGE_SYNCED_DIR_FILES.clear()
+    with _STAGE_LOCK:
         registered_items = list(_STAGE_REGISTERED.items())
 
     to_pack: list[tuple[str, Path]] = []
@@ -377,7 +392,7 @@ def _sync_staged_args(args: list[str]) -> None:
         payload = _tar_bytes_for_entries(to_pack)
         mkdir_part = ' '.join(f"'{d}'" for d in sorted(dirs_to_create))
         subprocess.run(
-            [*prefix, 'sh', '-c', f"mkdir -p '{stage_root}' {mkdir_part} && tar -xf - -C '{stage_root}'"],
+            [*prefix, 'sh', '-c', f"mkdir -p '{stage_root}' {mkdir_part} && tar -xf - -C '{stage_root}' && : > '{stage_root}/.fx_alive'"],
             input=payload,
             env=_wsl_subprocess_env(),
             capture_output=True,
@@ -387,7 +402,7 @@ def _sync_staged_args(args: list[str]) -> None:
     elif dirs_to_create:
         mkdir_part = ' '.join(f"'{d}'" for d in sorted(dirs_to_create))
         subprocess.run(
-            [*prefix, 'sh', '-c', f"mkdir -p '{stage_root}' {mkdir_part}"],
+            [*prefix, 'sh', '-c', f"mkdir -p '{stage_root}' {mkdir_part} && : > '{stage_root}/.fx_alive'"],
             env=_wsl_subprocess_env(),
             capture_output=True,
             check=True,

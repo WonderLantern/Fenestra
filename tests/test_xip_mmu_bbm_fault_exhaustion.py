@@ -536,8 +536,8 @@ int main(void) {
         0u,                                                        /* kind == 0 unmapped */
         (PTE_XIP_RX | ((FX_BOOT_CTX_UNMAP) & ~4095ULL)) | 2u,      /* kind == 2 invalid L3 */
         (PTE_XIP_RX & ~(UINT64_C(1) << 10u)) | ((FX_BOOT_CTX_UNMAP) & ~4095ULL) | 3u, /* AF == 0 */
-        (PTE_XIP_RX & ~(UINT64_C(1) << 7u))  | ((FX_BOOT_CTX_UNMAP) & ~4095ULL) | 3u, /* writable (!RO) */
-        (PTE_XIP_RX |  (UINT64_C(1) << 6u))  | ((FX_BOOT_CTX_UNMAP) & ~4095ULL) | 3u, /* AP[1] EL0 accessible */
+        (PTE_XIP_RX & ~(UINT64_C(1) << 7u))  | ((FX_BOOT_CTX_UNMAP) & ~4095ULL) | 3u, /* AP[2:1]=00 EL1 writable */
+        ((PTE_XIP_RX & ~(UINT64_C(1) << 7u)) | (UINT64_C(1) << 6u)) | ((FX_BOOT_CTX_UNMAP) & ~4095ULL) | 3u, /* AP[2:1]=01 EL0+EL1 writable */
         (PTE_XIP_RX |  (UINT64_C(1) << 53u)) | ((FX_BOOT_CTX_UNMAP) & ~4095ULL) | 3u, /* PXN == 1 non-exec */
         (PTE_XIP_RX |  (UINT64_C(1) << 52u)) | ((FX_BOOT_CTX_UNMAP) & ~4095ULL) | 3u, /* CONTIG == 1 */
         /* All 4 ARMv8-A Device MAIR encodings: idx1(0x04), idx3(0x00), idx4(0x08), idx5(0x0c) */
@@ -637,6 +637,65 @@ int main(void) {
     assert(fx_card_port_install(&boot) == FX_OK);
     assert(g_alloc_calls == allocs_before_reentry);
     assert(fxi_card_port_host_tlbi_count() == tlbi_before_reentry);
+
+    /* =========================================================================
+     * 5b. Real Stock SOLID OS AP[2:1]=0b11 (0x...7cf) RO+EL0-Readable Code PTEs
+     *     (a) Cold-XIP swap preserves AP[1]=1 + AP[2]=1 across all roots.
+     *     (b) Pre-copied DDR 0x...7cf leaf with AttrIndx=3 (multi-0xff MAIR)
+     *         succeeds idempotently with 0 page swaps and 0 BBM TLBIs (#220).
+     * ========================================================================= */
+    {
+        /* Simulate cold reboot (reclaiming Section 5's 2 retained live-code DDR pages) */
+        assert(g_live_allocs >= 2u);
+        reset_pool_completely(16u);
+        for (uint32_t ai = 0u; ai < 128u; ++ai) g_allocs[ai].in_use = 0;
+        g_live_allocs = 0u;
+        g_live_bytes = 0u;
+        setup_mmu_world(2u, 0u, 16u);
+        uint32_t pu = (uint32_t)(((FX_BOOT_CTX_UNMAP & ~4095ULL) - LOW_BASE_ADDR) >> 12u);
+        uint32_t pp = (uint32_t)(((FX_BOOT_CTX_PROTECT & ~4095ULL) - LOW_BASE_ADDR) >> 12u);
+        for (uint32_t r = 0u; r < 2u; ++r) {
+            g_l3_ptrs[r][pu] |= (UINT64_C(1) << 6u); /* AP[2:1] = 0b11 (RO + EL0 readable) */
+            g_l3_ptrs[r][pp] |= (UINT64_C(1) << 6u);
+        }
+        assert(fx_card_port_install(&boot) == FX_OK);
+        for (uint32_t r = 0u; r < 2u; ++r) {
+            assert((g_l3_ptrs[r][pu] & (UINT64_C(3) << 6u)) == (UINT64_C(3) << 6u));
+            assert((g_l3_ptrs[r][pp] & (UINT64_C(3) << 6u)) == (UINT64_C(3) << 6u));
+            assert((g_l3_ptrs[r][pu] & FX_MMU_PA_MASK) >= FX_BOOT_DDR_MIN);
+        }
+
+        /* Now verify stock SOLID OS already-in-DDR 0x...7cf leaf (AttrIndx=3, MAIR[3]=0xff, MAIR[0]=0xff) */
+        *(uint32_t *)FX_BOOT_CTX_UNMAP = UINT32_C(0xd503201f);
+        *(uint32_t *)FX_BOOT_CTX_PROTECT = UINT32_C(0xd503201f);
+        atomic_store(&fx_card_port_phase, 0u);
+        memset((void *)g_test_ctrl_addr, 0, FX_BOOT_PAGE);
+        fxi_card_port_set_host_mmu_regs(UINT64_C(0x280190019), UINT64_C(2), UINT64_C(0x00000000ff4404ff));
+        for (uint32_t r = 0u; r < 2u; ++r) {
+            uint64_t pa_u = g_l3_ptrs[r][pu] & FX_MMU_PA_MASK;
+            uint64_t pa_p = g_l3_ptrs[r][pp] & FX_MMU_PA_MASK;
+            g_l3_ptrs[r][pu] = pa_u | UINT64_C(0x7cf);
+            g_l3_ptrs[r][pp] = pa_p | UINT64_C(0x7cf);
+        }
+        uint32_t al_pre = g_alloc_calls;
+        uint32_t tl_pre = fxi_card_port_host_tlbi_count();
+        assert(fx_card_port_install(&boot) == FX_OK);
+        assert(g_alloc_calls == al_pre);
+        assert(fxi_card_port_host_tlbi_count() == tl_pre);
+
+        /* Also verify already-in-DDR CONTIG L3 leaf and 2 MiB DDR L2 block succeed idempotently (#221) */
+        *(uint32_t *)FX_BOOT_CTX_UNMAP = UINT32_C(0xd503201f);
+        *(uint32_t *)FX_BOOT_CTX_PROTECT = UINT32_C(0xd503201f);
+        atomic_store(&fx_card_port_phase, 0u);
+        memset((void *)g_test_ctrl_addr, 0, FX_BOOT_PAGE);
+        for (uint32_t r = 0u; r < 2u; ++r) {
+            g_l3_ptrs[r][pu] |= (UINT64_C(1) << 52u); /* CONTIG=1 when already DDR-backed */
+            g_l3_ptrs[r][pp] |= (UINT64_C(1) << 52u);
+        }
+        assert(fx_card_port_install(&boot) == FX_OK);
+        assert(g_alloc_calls == al_pre);
+        assert(fxi_card_port_host_tlbi_count() == tl_pre);
+    }
 
     /* =========================================================================
      * 6. Production non-FX_PORT_INSTALL_TEST Lifecycle / Rollback / Barrier Paths
