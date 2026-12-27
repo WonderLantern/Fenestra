@@ -1858,8 +1858,8 @@
     },
     {
       "path": "src/platform/common/port_lifecycle.c",
-      "bytes": 13393,
-      "sha256": "d738a0873213f913401396f8fe356cd589c87474a88ce7b66292537a860029de"
+      "bytes": 13556,
+      "sha256": "4332f926ddf1e2d9488358c69a95aa564f4fa48c063f79ae1b6c492a3da4276e"
     },
     {
       "path": "src/platform/common/port_loader.c",
@@ -1883,8 +1883,8 @@
     },
     {
       "path": "src/platform/common/port_module_ui.c",
-      "bytes": 18382,
-      "sha256": "126c9766fb1cea499ae7c5696372a92659738a3435a42940df76d4bceaebdcce"
+      "bytes": 18366,
+      "sha256": "f3ff46a43853036a4c9962823f3e0ac4bc145673bb60aae5019fd0b288a055e6"
     },
     {
       "path": "src/platform/common/port_module_worker.c",
@@ -1903,8 +1903,8 @@
     },
     {
       "path": "src/platform/common/port_ptp_shell.c",
-      "bytes": 20258,
-      "sha256": "ddd1c6632d955633491759bb3ab9c92ca3ab066035b41d77b18b06459d9e112c"
+      "bytes": 20577,
+      "sha256": "ff1314d91a834f175f06670743f4a70100b94cae667630bd70b35c64b3e58f25"
     },
     {
       "path": "src/platform/common/port_rtos.h",
@@ -1923,13 +1923,13 @@
     },
     {
       "path": "src/platform/common/port_state.c",
-      "bytes": 21228,
-      "sha256": "c2d10b9e1f21b0c8d5c7ce0d6e07a11d9505014d50917c71f58f9c31080f1a52"
+      "bytes": 21649,
+      "sha256": "9f29233f85e5348c581e1548a3b7004dfecba436be9bc9417bd75ba5db4622d5"
     },
     {
       "path": "src/platform/common/port_state.h",
-      "bytes": 13068,
-      "sha256": "4592f06a04740d30b293afddf94a9401a5208d7fb55216c60ad62dd591534ec4"
+      "bytes": 14150,
+      "sha256": "006d35275aa1e0aca66f428f482618aafe1eb3015d6d577a288b3d600df4bc9e"
     },
     {
       "path": "src/platform/common/port_task.c",

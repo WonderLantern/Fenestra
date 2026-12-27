@@ -235,8 +235,9 @@ static int port_debug_region(FxPortState *s, uint32_t id, const uint8_t **start,
     uint32_t kind = (id - 1u) % 2u;
     /* Odd package IDs are retired holes; source scratch has been released. */
     if (kind != 1u) return 0;
-    if (s->workers && s->workers[slot]) {
-        return fx_port_worker_image_region(s->workers[slot], start, size, 0, 0);
+    FxPortModuleWorker *w = fx_port_slot_worker(s, slot);
+    if (w) {
+        return fx_port_worker_image_region(w, start, size, 0, 0);
     }
     if (s->residents && s->residents[slot]) {
         if (fx_resident_phase(s->residents[slot]) != FX_RESIDENT_RUNNING) return 0;
@@ -263,11 +264,13 @@ static uint32_t ptp_diagnostics(FxPortState *s, const FxPortHal *hal, uint32_t b
     uint32_t mod_bytes = 0u, pkg_bytes = 0u, entry_offset = 0u;
     uint64_t esr = 0u, elr = 0u, far = 0u;
     int fault_captured = 0, entry_captured = 0;
+    fx_port_slot_read_enter(s);
     for (uint32_t i = 0u; i < mod_count; ++i) {
-        if (s->workers && s->workers[i]) {
-            uint32_t wph = fx_port_worker_phase(s->workers[i]);
+        FxPortModuleWorker *w = fx_port_slot_worker(s, i);
+        if (w) {
+            uint32_t wph = fx_port_worker_phase(w);
             if (wph == FX_PORT_WORKER_ACTIVE || wph == FX_PORT_WORKER_LOADING) ++outstanding;
-            const FxPortExecDiagnostics *d = fx_port_worker_diagnostics(s->workers[i]);
+            const FxPortExecDiagnostics *d = fx_port_worker_diagnostics(w);
             if (d) {
                 const FxPortExecContext *ec = (const FxPortExecContext *)d;
                 invocations = sat_add_u32(invocations, d->invocations);
@@ -283,7 +286,7 @@ static uint32_t ptp_diagnostics(FxPortState *s, const FxPortHal *hal, uint32_t b
             }
             const uint8_t *st = 0;
             uint32_t sz = 0u, eoff = 0u, pbytes = 0u;
-            if (fx_port_worker_image_region(s->workers[i], &st, &sz, &eoff, &pbytes)) {
+            if (fx_port_worker_image_region(w, &st, &sz, &eoff, &pbytes)) {
                 mod_bytes = sat_add_u32(mod_bytes, sz);
                 pkg_bytes = sat_add_u32(pkg_bytes, pbytes);
                 if (!entry_captured) { entry_offset = eoff; entry_captured = 1; }
@@ -297,6 +300,7 @@ static uint32_t ptp_diagnostics(FxPortState *s, const FxPortHal *hal, uint32_t b
                 mod_bytes = sat_add_u32(mod_bytes, owner->module_bytes);
         }
     }
+    fx_port_slot_read_leave(s);
     FxPtp *p = fx_port_core_ptp(s);
     memset(out, 0, 128u);
     memcpy(out, "FXD1", 4u);
@@ -346,6 +350,7 @@ static uint32_t ptp_regions(FxPortState *s, const uint8_t *in, uint32_t bytes,
         fx_ptp_put32(out + 12u, 32u);
         fx_ptp_put32(out + 16u, total);
         uint32_t rows = 0u;
+        fx_port_slot_read_enter(s);
         while (cursor < total && rows < max_rows) {
             uint32_t id = ++cursor;
             const uint8_t *start = 0;
@@ -361,6 +366,7 @@ static uint32_t ptp_regions(FxPortState *s, const uint8_t *in, uint32_t bytes,
             fx_ptp_put32(row + 24u, (id - 1u) / 2u + 1u);
             fx_ptp_put32(row + 28u, kind);
         }
+        fx_port_slot_read_leave(s);
         fx_ptp_put32(out + 8u, rows);
         fx_ptp_put32(out + 20u, cursor < total ? cursor : UINT32_MAX);
         *count = 32u + rows * 32u;
@@ -372,6 +378,7 @@ static uint32_t ptp_regions(FxPortState *s, const uint8_t *in, uint32_t bytes,
     fx_ptp_put32(out + 4u, 2u);
     fx_ptp_put32(out + 12u, 32u);
     uint32_t rows = 0u;
+    fx_port_slot_read_enter(s);
     for (uint32_t id = 1u; id <= total; ++id) {
         const uint8_t *start = 0;
         uint32_t size = 0u;
@@ -386,6 +393,7 @@ static uint32_t ptp_regions(FxPortState *s, const uint8_t *in, uint32_t bytes,
         fx_ptp_put32(row + 24u, (id - 1u) / 2u + 1u);
         fx_ptp_put32(row + 28u, kind);
     }
+    fx_port_slot_read_leave(s);
     fx_ptp_put32(out + 8u, rows);
     *count = 16u + rows * 32u;
     return FX_PTP_OK;
@@ -403,10 +411,14 @@ static uint32_t ptp_read_region(FxPortState *s, const uint8_t *in, uint32_t byte
     uint32_t max_n = out_cap < FX_PTP_MAX_PAYLOAD ? out_cap : FX_PTP_MAX_PAYLOAD;
     const uint8_t *start = 0;
     uint32_t size = 0u;
+    fx_port_slot_read_enter(s);
     if (!n || n > max_n || !port_debug_region(s, id, &start, &size) ||
-        offset > size || n > size - offset)
+        offset > size || n > size - offset) {
+        fx_port_slot_read_leave(s);
         return FX_PTP_ARGUMENT;
+    }
     memcpy(out, start + offset, n);
+    fx_port_slot_read_leave(s);
     *count = n;
     return FX_PTP_OK;
 }

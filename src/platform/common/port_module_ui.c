@@ -171,8 +171,8 @@ static void ui_pager_if_needed(FxPortState *s, FxNativeUi *u) {
 }
 
 static FxNativeUi *instance_ui(FxPortState *s, uint32_t index, const FxNativePage *parent) {
-    FxPlatformOwner *owner = index < atomic_load_explicit(&s->modules, memory_order_acquire) && s->owners[index]
-        ? s->owners[index] : 0;
+    FxPlatformOwner *owner = index < atomic_load_explicit(&s->modules, memory_order_acquire)
+        ? fx_port_slot_owner(s, index) : 0;
     if (!owner || (owner->phase != FX_OWNER_RUNNING && owner->phase != FX_OWNER_FINISHED)) return 0;
     FxNativeUi *cached = (FxNativeUi *)atomic_load_explicit(&owner->native_ui, memory_order_acquire);
     if (cached) {
@@ -256,8 +256,8 @@ static uint32_t apps_count(void *context) {
 static FxResult apps_entry(void *context, uint32_t index, const FxNativePage *parent,
                            int selected, FxNativeAppEntry *entry) {
     FxPortState *s = context;
-    FxPlatformOwner *owner = index < atomic_load_explicit(&s->modules, memory_order_acquire) && s->owners[index]
-        ? s->owners[index] : 0;
+    FxPlatformOwner *owner = index < atomic_load_explicit(&s->modules, memory_order_acquire)
+        ? fx_port_slot_owner(s, index) : 0;
     if (!owner || (owner->phase != FX_OWNER_RUNNING && owner->phase != FX_OWNER_FINISHED)) return FX_EMPTY;
     uint32_t controls = 0u;
     int visible = 0;

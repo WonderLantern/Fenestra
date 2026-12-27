@@ -282,16 +282,19 @@ void fx_port_module_fault(FxPlatformOwner *owner, FxResult error) {
     if (!s || !owner) return;
     uint32_t count = atomic_load_explicit(&s->modules, memory_order_acquire);
     int found = 0, stop_edge = 0;
+    fx_port_slot_read_enter(s);
     for (uint32_t i = 0u; i < count; ++i) {
-        if (s->owners && s->owners[i] == owner) {
+        if (fx_port_slot_owner(s, i) == owner) {
             found = 1;
+            FxPortModuleWorker *w = fx_port_slot_worker(s, i);
             if (s->residents && s->residents[i])
                 stop_edge = fx_resident_request_stop_edge(s->residents[i], 1u);
-            else if (s->workers && s->workers[i])
-                fx_port_worker_shutdown(s->workers[i]);
+            else if (w)
+                fx_port_worker_shutdown(w);
             break;
         }
     }
+    fx_port_slot_read_leave(s);
     FxWorkerWait *wait = fx_port_core_loader_wait(s);
     if (latched == 1 || stop_edge || !found) {
         uintptr_t cb = atomic_load_explicit(&owner->wake_callback, memory_order_acquire);
@@ -327,15 +330,27 @@ uint32_t fx_port_module_loaded(const char *id) {
     FxPortState *s = fx_port_state();
     if (!s || atomic_load(&s->phase) != 2u) return 0u;
     uint32_t count = atomic_load_explicit(&s->modules, memory_order_acquire);
-    for (uint32_t i = 0u; i < count; ++i)
-        if (s->residents && s->residents[i] && id_equal(fx_resident_identity(s->residents[i]), id))
-            return fx_resident_phase(s->residents[i]) == FX_RESIDENT_RUNNING ? 1u : 0u;
-    for (uint32_t i = 0u; i < count; ++i)
-        if (s->workers && s->workers[i] && id_equal(fx_port_worker_identity(s->workers[i]), id)) {
-            uint32_t phase = fx_port_worker_phase(s->workers[i]);
-            return phase == FX_PORT_WORKER_ACTIVE || phase == FX_PORT_WORKER_FINISHED ? 1u : 0u;
+    uint32_t loaded = 0u;
+    fx_port_slot_read_enter(s);
+    for (uint32_t i = 0u; i < count && !loaded; ++i) {
+        if (s->residents && s->residents[i] && id_equal(fx_resident_identity(s->residents[i]), id)) {
+            loaded = fx_resident_phase(s->residents[i]) == FX_RESIDENT_RUNNING ? 1u : 0u;
+            break;
         }
-    return 0u;
+        FxPortModuleWorker *w = fx_port_slot_worker(s, i);
+        if (w && id_equal(fx_port_worker_identity(w), id)) {
+            uint32_t phase = fx_port_worker_phase(w);
+            loaded = (phase == FX_PORT_WORKER_ACTIVE || phase == FX_PORT_WORKER_FINISHED) ? 1u : 0u;
+            break;
+        }
+        if (s->finished && atomic_load_explicit(&s->finished[i].ready, memory_order_acquire) &&
+            id_equal(s->finished[i].id, id)) {
+            loaded = 1u;
+            break;
+        }
+    }
+    fx_port_slot_read_leave(s);
+    return loaded;
 }
 
 #ifndef FX_UNIVERSAL_CORE

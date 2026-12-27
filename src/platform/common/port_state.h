@@ -32,6 +32,11 @@
 #define FX_PORT_LANGUAGES (fx_port_board()->stock_language_count)
 
 typedef struct FxPortObservationState FxPortObservationState;
+typedef struct FxPortWorkerPool FxPortWorkerPool;
+typedef struct {
+    _Atomic uint32_t ready;
+    char id[FX_MODULE_ID_BYTES];
+} FxPortFinishedSlot;
 
 struct FxPortState {
     /* Must remain at offset 0: Nikon Setup page->descriptor points to (uintptr_t)s. */
@@ -72,8 +77,27 @@ struct FxPortState {
     _Atomic uint32_t ptp_ext_attached, ptp_ext_tried, ptp_ext_detach_pending;
     FxPortObservationState *obs_state;
     FxCoreRuntime *runtime;
+    _Atomic uint32_t slot_readers;
+    _Atomic(FxPortWorkerPool *) worker_pool;
+    FxPortFinishedSlot *finished;
 };
 _Static_assert(offsetof(FxPortState, setup) == 0, "Setup descriptor prefix at offset 0");
+
+static inline void fx_port_slot_read_enter(FxPortState *s) {
+    if (s) atomic_fetch_add_explicit(&s->slot_readers, 1u, memory_order_seq_cst);
+}
+static inline void fx_port_slot_read_leave(FxPortState *s) {
+    if (s) atomic_fetch_sub_explicit(&s->slot_readers, 1u, memory_order_seq_cst);
+}
+static inline FxPortModuleWorker *fx_port_slot_worker(const FxPortState *s, uint32_t i) {
+    return (s && s->workers) ? __atomic_load_n(&s->workers[i], __ATOMIC_ACQUIRE) : 0;
+}
+static inline FxPortServices *fx_port_slot_service(const FxPortState *s, uint32_t i) {
+    return (s && s->services) ? __atomic_load_n(&s->services[i], __ATOMIC_ACQUIRE) : 0;
+}
+static inline FxPlatformOwner *fx_port_slot_owner(const FxPortState *s, uint32_t i) {
+    return (s && s->owners) ? __atomic_load_n(&s->owners[i], __ATOMIC_ACQUIRE) : 0;
+}
 
 /* --- Dynamic text-ID layout helpers (port_state.c) --- */
 uint32_t fx_port_ui_text_base(void);

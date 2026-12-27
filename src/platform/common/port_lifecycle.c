@@ -78,12 +78,18 @@ static int loader_step_modules(FxPortState *s, FxStartupService *startup) {
                                  hz_cnt ? fx_platform_pulse : 0, fx_native_scene_poll, fx_native_module_fault))
                 loop_yield = 1;
         }
-    for (uint32_t i = 0u; i < count; ++i)
-        if (s->workers[i]) {
-            if (shutting_now) fx_port_worker_shutdown(s->workers[i]);
-            if (fx_port_worker_phase(s->workers[i]) == FX_PORT_WORKER_FAULT)
-                fx_native_module_fault(&s->services[i]->platform, (FxResult)fx_port_worker_error(s->workers[i]));
+    fx_port_slot_read_enter(s);
+    for (uint32_t i = 0u; i < count; ++i) {
+        FxPortModuleWorker *w = fx_port_slot_worker(s, i);
+        if (w) {
+            if (shutting_now) fx_port_worker_shutdown(w);
+            if (fx_port_worker_phase(w) == FX_PORT_WORKER_FAULT) {
+                FxPortServices *svc = fx_port_slot_service(s, i);
+                if (svc) fx_native_module_fault(&svc->platform, (FxResult)fx_port_worker_error(w));
+            }
         }
+    }
+    fx_port_slot_read_leave(s);
     return loop_yield;
 }
 
