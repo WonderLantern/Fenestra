@@ -15,6 +15,7 @@ _CORE_PORT_RUNTIME_SOURCES = (
     'src/platform/common/port_services.c',
     'src/platform/common/port_module_session.c',
     'src/platform/common/port_module_worker.c',
+    'src/platform/common/port_worker_pool.c',
     'src/platform/common/port_state.c',
     'src/platform/common/port_ptp_shell.c',
     'src/platform/common/port_observation.c',

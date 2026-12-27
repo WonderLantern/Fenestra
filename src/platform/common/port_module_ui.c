@@ -138,10 +138,14 @@ FxNativeUi *fx_port_module_ui(uint32_t index, int create) {
         FxNativeModules *m = atomic_load_explicit(&s->management, memory_order_acquire);
         if (!m) return 0;
         int ready = atomic_load(&s->phase) == 2u;
-        for (uint32_t i = 0u; i < atomic_load(&s->modules); ++i) {
-            if (s->residents[i] && fx_resident_phase(s->residents[i]) == FX_RESIDENT_LOADING) ready = 0;
-            if (s->workers[i] && fx_port_worker_phase(s->workers[i]) == FX_PORT_WORKER_LOADING) ready = 0;
+        uint32_t mcnt = atomic_load_explicit(&s->modules, memory_order_acquire);
+        fx_port_slot_read_enter(s);
+        for (uint32_t i = 0u; i < mcnt; ++i) {
+            if (s->residents && s->residents[i] && fx_resident_phase(s->residents[i]) == FX_RESIDENT_LOADING) ready = 0;
+            FxPortModuleWorker *w = fx_port_slot_worker(s, i);
+            if (w && fx_port_worker_phase(w) == FX_PORT_WORKER_LOADING) ready = 0;
         }
+        fx_port_slot_read_leave(s);
         if (ready) fx_module_manager_ready(&m->manager);
         return &m->ui;
     }
@@ -238,8 +242,11 @@ static FxNativeUi *instance_ui(FxPortState *s, uint32_t index, const FxNativePag
         fx_allocation_observe(observer, (uint32_t)sizeof(*u), FX_ALLOC_FREE_PENDING);
         return 0;
     }
-    fx_native_ui_identity(u, s->residents[index] ? fx_resident_identity(s->residents[index])
-                                                 : fx_port_worker_identity(s->workers[index]));
+    FxPortModuleWorker *iw = fx_port_slot_worker(s, index);
+    const char *ident = (s->residents && s->residents[index])
+        ? fx_resident_identity(s->residents[index])
+        : (iw ? fx_port_worker_identity(iw) : 0);
+    fx_native_ui_identity(u, ident);
     s->ui[slot] = u;
     s->ui_count = slot + 1u;
     atomic_store_explicit(&owner->native_ui, (uintptr_t)u, memory_order_release);
@@ -256,32 +263,44 @@ static uint32_t apps_count(void *context) {
 static FxResult apps_entry(void *context, uint32_t index, const FxNativePage *parent,
                            int selected, FxNativeAppEntry *entry) {
     FxPortState *s = context;
+    FxResult out = FX_EMPTY;
+    fx_port_slot_read_enter(s);
     FxPlatformOwner *owner = index < atomic_load_explicit(&s->modules, memory_order_acquire)
         ? fx_port_slot_owner(s, index) : 0;
-    if (!owner || (owner->phase != FX_OWNER_RUNNING && owner->phase != FX_OWNER_FINISHED)) return FX_EMPTY;
-    uint32_t controls = 0u;
-    int visible = 0;
-    FxResult present = fx_ui_presence(owner, &controls, &visible);
-    if (present != FX_OK) return present;
-    if (!controls || !visible) return FX_EMPTY;
-    if (!parent) { memset(entry, 0, sizeof(*entry)); return FX_OK; }
-    FxNativeUi *u = instance_ui(s, index, parent);
-    if (!u) return FX_BUDGET;
-    if (selected && !fx_native_ui_page(u, u->page_base)) return FX_BUDGET;
-    if (selected && !fx_native_ui_root_visible(u)) return FX_EMPTY;
-    *entry = (FxNativeAppEntry){
-        u->text_base + FX_NATIVE_UI_TEXTS, 0u, u->page_base,
-        !fx_startup_service_shutting_down(fx_port_core_startup(s)) &&
-            (owner->phase == FX_OWNER_RUNNING || owner->phase == FX_OWNER_FINISHED),
-        &u->app_links, u->observer
-    };
-    return FX_OK;
+    if (owner && (owner->phase == FX_OWNER_RUNNING || owner->phase == FX_OWNER_FINISHED)) {
+        uint32_t controls = 0u;
+        int visible = 0;
+        FxResult present = fx_ui_presence(owner, &controls, &visible);
+        if (present != FX_OK) out = present;
+        else if (controls && visible) {
+            if (!parent) { memset(entry, 0, sizeof(*entry)); out = FX_OK; }
+            else {
+                FxNativeUi *u = instance_ui(s, index, parent);
+                if (!u || (selected && !fx_native_ui_page(u, u->page_base))) out = FX_BUDGET;
+                else if (!selected || fx_native_ui_root_visible(u)) {
+                    *entry = (FxNativeAppEntry){
+                        u->text_base + FX_NATIVE_UI_TEXTS, 0u, u->page_base,
+                        !fx_startup_service_shutting_down(fx_port_core_startup(s)) &&
+                            (owner->phase == FX_OWNER_RUNNING || owner->phase == FX_OWNER_FINISHED),
+                        &u->app_links, u->observer
+                    };
+                    out = FX_OK;
+                }
+            }
+        }
+    }
+    fx_port_slot_read_leave(s);
+    return out;
 }
 
 static FxResult apps_action(void *context, uint32_t index) {
     FxPortState *s = context;
-    return index < atomic_load(&s->modules) && s->workers[index]
-        ? fx_port_worker_action(s->workers[index], 1u) : FX_EMPTY;
+    fx_port_slot_read_enter(s);
+    FxPortModuleWorker *w = index < atomic_load_explicit(&s->modules, memory_order_acquire)
+        ? fx_port_slot_worker(s, index) : 0;
+    FxResult r = w ? fx_port_worker_action(w, 1u) : FX_EMPTY;
+    fx_port_slot_read_leave(s);
+    return r;
 }
 
 FxNativePage *fx_port_apps_page(FxPortState *s, uint32_t page) {

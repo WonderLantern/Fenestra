@@ -258,8 +258,8 @@
     },
     {
       "path": "host/core_sources.py",
-      "bytes": 4775,
-      "sha256": "5b29711870759f060a6b2ff6d7a330010d970b01d6fdb7385419641c3616e06d"
+      "bytes": 4821,
+      "sha256": "6737794a48b62265d871d82f3e9aeef24376491b77121f49e52af882dee8758a"
     },
     {
       "path": "host/debug_terminal.py",
@@ -1863,8 +1863,8 @@
     },
     {
       "path": "src/platform/common/port_loader.c",
-      "bytes": 25732,
-      "sha256": "c890ea498cd67331d2354de7ff6b012d05246cfd4ac130ca4df244f5af29dc58"
+      "bytes": 28756,
+      "sha256": "095f1698afc3ecdbc920c846d33c22edbfd4f0986f6a978fc8f8f910202740a9"
     },
     {
       "path": "src/platform/common/port_menu_ui.c",
@@ -1883,13 +1883,13 @@
     },
     {
       "path": "src/platform/common/port_module_ui.c",
-      "bytes": 18366,
-      "sha256": "f3ff46a43853036a4c9962823f3e0ac4bc145673bb60aae5019fd0b288a055e6"
+      "bytes": 19059,
+      "sha256": "409edabb058c99a00ea1ca6969db29e4bb5632a7f13c0971024e99e991577de0"
     },
     {
       "path": "src/platform/common/port_module_worker.c",
-      "bytes": 22595,
-      "sha256": "022861a8214ac282e57b64d682b18328a0da4016266af23f454d6827dd61b714"
+      "bytes": 25410,
+      "sha256": "797f391118a7387f1f6d7b296099abb7c2c83d6f8ed55ecbb96b4ba905d65bac"
     },
     {
       "path": "src/platform/common/port_nvm_guard_glue.c",
@@ -1943,8 +1943,13 @@
     },
     {
       "path": "src/platform/common/port_worker.h",
-      "bytes": 4583,
-      "sha256": "75ddd17fbb96bfa6cd850c215ba0afa2fb18dcf39100db825c8d763f48f85382"
+      "bytes": 6783,
+      "sha256": "b008b86c900886bddd561b0711065de5a2b0123d49f610c3d9676ac0e741ddb5"
+    },
+    {
+      "path": "src/platform/common/port_worker_pool.c",
+      "bytes": 10637,
+      "sha256": "c62db7365280531370d7ae58f7ab4551300fcaf814db6269e80f4500925d1e04"
     },
     {
       "path": "src/platform/common/private_call.S",
@@ -1953,8 +1958,8 @@
     },
     {
       "path": "src/platform/common/user_call.S",
-      "bytes": 2835,
-      "sha256": "8f14aef63c1f676b6b7e6e403e2b8ff425d8baac9e8cae9d4e8ba5ead46be714"
+      "bytes": 3375,
+      "sha256": "80ca92a86eedf26d604972028073a3f8ae6e36b1ca9743a23ceae6bc927ed982"
     },
     {
       "path": "src/platform/z63_c201/display_profile.c",
@@ -3943,8 +3948,8 @@
     },
     {
       "path": "tests/test_branch_and_mutant_closure.py",
-      "bytes": 179454,
-      "sha256": "e79e14102b81b4f1ccae5895c90ca1a0609a98ed0e797146f437d3f5cc8a146b"
+      "bytes": 180871,
+      "sha256": "8383fa8a7601afdf2362e9c429f7b5f38c5e74e04f008a88f3d2c44eded6ab4c"
     },
     {
       "path": "tests/test_camera_ports_and_profiles_exhaustive.py",
@@ -4363,8 +4368,8 @@
     },
     {
       "path": "tests/test_wave4_mutant_and_branch_closure.py",
-      "bytes": 748675,
-      "sha256": "056a72f4c08e97cd1b804b94d0b29e4922eefd9fc1dad62fd5360fc4316cacf2"
+      "bytes": 748784,
+      "sha256": "b83362ccff6a6e199a2039b940777fe26290d2a33e3214de381d12320e37b832"
     },
     {
       "path": "tests/test_wave4_zr_and_mmu_fixes.py",
@@ -4373,8 +4378,8 @@
     },
     {
       "path": "tests/test_wave6_core_perf_lifecycle.py",
-      "bytes": 17172,
-      "sha256": "98371f817c578968252085e53ab01408ba9ab17f6eea70ee8f20a50dc285fe92"
+      "bytes": 35334,
+      "sha256": "a5944b63afa846ae2981cbc12fc10a382de76be3f8d7b1b7bcfb25d8e76d0f0f"
     },
     {
       "path": "tests/test_wsl_sanitizers.py",

@@ -3226,6 +3226,26 @@ FxResult fx_port_worker_start_wait(void *wa, uint32_t wb, void *sa, uint32_t sb,
     *out = (FxPortModuleWorker *)&g_dummy_worker_obj;
     return FX_OK;
 }
+FxResult fx_port_worker_start_preloaded(void *wa, uint32_t wb, void *sa, uint32_t sb,
+    const FxDiscoveredModule *dm, uint32_t o, uint32_t g, uint32_t caps,
+    FxServiceBackend be, FxWorkerWait *rw, uint8_t *pre, uint32_t pcap, FxIndexMemory pmem,
+    FxPortModuleWorker **out) {
+    (void)pcap;
+    if (pre && pmem.release) pmem.release(pmem.context, pre);
+    return fx_port_worker_start_wait(wa, wb, sa, sb, dm, o, g, caps, be, rw, out);
+}
+FxResult fx_port_worker_init_pooled(void *wa, uint32_t wb, void *sa, uint32_t sb,
+    const FxDiscoveredModule *dm, uint32_t o, uint32_t g, uint32_t caps,
+    FxServiceBackend be, FxWorkerWait *rw, uint8_t *pre, uint32_t pcap, FxIndexMemory pmem,
+    FxPortModuleWorker **out) {
+    return fx_port_worker_start_preloaded(wa, wb, sa, sb, dm, o, g, caps, be, rw, pre, pcap, pmem, out);
+}
+FxResult fx_port_worker_launch_standalone(FxPortModuleWorker *w) { (void)w; return g_worker_start_rc; }
+FxPortWorkerPool *fx_port_pool_create(uint32_t m, FxIndexMemory mem, FxWorkerWait *dw) { (void)m;(void)mem;(void)dw; return NULL; }
+FxResult fx_port_pool_submit(FxPortWorkerPool *p, const FxPortPoolJob *j) { (void)p;(void)j; return FX_BUSY; }
+void fx_port_pool_stats(const FxPortWorkerPool *p, FxPortPoolStats *o) { (void)p; if (o) memset(o, 0, sizeof(*o)); }
+void fx_port_pool_shutdown(FxPortWorkerPool *p) { (void)p; }
+void fx_port_pool_destroy(FxPortWorkerPool *p) { (void)p; }
 uint32_t fx_port_worker_phase(const FxPortModuleWorker *w) { (void)w; return g_worker_phase_val; }
 uint32_t fx_port_worker_error(const FxPortModuleWorker *w) { (void)w; return FX_INTEGRITY; }
 void fx_native_module_fault(FxPlatformOwner *o, FxResult e) { (void)o; (void)e; ++g_module_fault_calls; }

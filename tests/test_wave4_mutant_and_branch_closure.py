@@ -5996,6 +5996,10 @@ int fx_port_user_call(uintptr_t entry, const void *api, uintptr_t user_root,
     int (*fn)(const void *) = (int (*)(const void *))entry;
     return fn(api);
 }
+void fx_port_call_on_stack(void (*fn)(void *), void *arg, void *top) {
+    (void)top;
+    if (fn) fn(arg);
+}
 void fx_card_port_wait_boot(void) {}
 void fx_card_port_notify_shutdown(void) {}
 void fx_card_port_cancel_shutdown(void) {}

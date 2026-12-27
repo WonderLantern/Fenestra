@@ -109,6 +109,25 @@ fx_port_user_resume:
     ldp x29,x30,[sp,#80]
     add sp,sp,#128
     ret
+/* Stack-pivot trampoline for reusable worker pool (Wave-6): runs fn(arg) on
+ * session->native_stack and returns cleanly to the pool thread's outer stack
+ * so 100% of session RAM can be freed with zero self-stack-free UAF. */
+.global fx_port_call_on_stack
+.type fx_port_call_on_stack,%function
+fx_port_call_on_stack:
+    stp x29,x30,[sp,#-32]!
+    str x19,[sp,#16]
+    mov x29,sp
+    mov x19,sp
+    and x2,x2,#-16
+    mov sp,x2
+    mov x16,x0
+    mov x0,x1
+    blr x16
+    mov sp,x19
+    ldr x19,[sp,#16]
+    ldp x29,x30,[sp],#32
+    ret
 .section .text.user_return,"ax"
 .balign 4096
 .global fx_port_user_return

@@ -374,6 +374,397 @@ int main(void) {
             self.assertEqual(ran.returncode, 0, f'run failed:\n{ran.stdout}\n{ran.stderr}')
             self.assertIn('SLICE_62B2A_STAGE_MEMORY_PASS', ran.stdout)
 
+    def test_04_slice62b2b_worker_pool_reclaim_50_cycles_asan(self) -> None:
+        """Slice 6.2b2b: 1-slot reusable worker pool runs 50 FX_LIFE_FINISH cycles with 1 task and 0 B retained RAM (ASan+UBSan)."""
+        from _native_runner import asan_exec_prefix, default_tmp_root, ensure_gcc_ready, run_cmd, to_runner_path
+
+        ensure_gcc_ready(self)
+        harness = r"""
+#define _POSIX_C_SOURCE 200809L
+#include "port_worker.h"
+#include "port_state.h"
+#include "fenestra_memory.h"
+#include <assert.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+static _Atomic uint32_t g_live_mod_allocs = 0u;
+static _Atomic uint64_t g_live_mod_bytes = 0u;
+static _Atomic uint32_t g_pool_allocs = 0u;
+static _Atomic uint32_t g_task_creates = 0u;
+static _Atomic uint32_t g_reclaim_cbs = 0u;
+static pthread_t g_threads[16];
+static _Atomic uint32_t g_thread_count = 0u;
+
+typedef struct { uint32_t bytes; uint32_t tag; } AllocHdr;
+static void *mod_alloc(void *ctx, uint32_t n) {
+    (void)ctx;
+    AllocHdr *h = calloc(1u, sizeof(AllocHdr) + (n ? n : 1u));
+    assert(h != NULL);
+    h->bytes = n; h->tag = 1u;
+    atomic_fetch_add(&g_live_mod_allocs, 1u);
+    atomic_fetch_add(&g_live_mod_bytes, n);
+    return h + 1;
+}
+static void mod_free(void *ctx, void *p) {
+    (void)ctx;
+    if (!p) return;
+    AllocHdr *h = ((AllocHdr *)p) - 1;
+    assert(h->tag == 1u);
+    h->tag = 0u;
+    atomic_fetch_sub(&g_live_mod_allocs, 1u);
+    atomic_fetch_sub(&g_live_mod_bytes, h->bytes);
+    free(h);
+}
+static void *pool_alloc(void *ctx, uint32_t n) {
+    (void)ctx;
+    atomic_fetch_add(&g_pool_allocs, 1u);
+    return calloc(1u, n ? n : 1u);
+}
+static void pool_free(void *ctx, void *p) {
+    (void)ctx;
+    if (!p) return;
+    atomic_fetch_sub(&g_pool_allocs, 1u);
+    free(p);
+}
+
+/* Minimal stubs for port_worker_pool.c host pthread harness */
+typedef struct { void (*fn)(void *); void *arg; } ThrArg;
+static void *thr_entry(void *raw) {
+    ThrArg a = *(ThrArg *)raw;
+    free(raw);
+    a.fn(a.arg);
+    return NULL;
+}
+FxResult fx_port_task_start(FxPortTaskScope *sc, void (*fn)(void *), void *arg, void *st, uint32_t sz) {
+    (void)st; (void)sz;
+    uint32_t idx = atomic_fetch_add(&g_task_creates, 1u);
+    assert(idx < 16u);
+    sc->id = (int32_t)(idx + 1u);
+    ThrArg *ta = malloc(sizeof(*ta));
+    assert(ta != NULL);
+    ta->fn = fn; ta->arg = arg;
+    assert(pthread_create(&g_threads[idx], NULL, thr_entry, ta) == 0);
+    atomic_store(&g_thread_count, idx + 1u);
+    return FX_OK;
+}
+FxResult fx_port_task_delay_ticks(uint32_t ticks) {
+    (void)ticks;
+    struct timespec ts = {0, 200000};
+    nanosleep(&ts, NULL);
+    return FX_OK;
+}
+void fx_platform_destroy(FxPlatformOwner *o) { (void)o; }
+
+/* Stub worker struct matching pool calls -- exercises REAL port_worker_pool.c end-to-end! */
+struct FxPortModuleWorker {
+    uint32_t magic;
+    _Atomic uint32_t phase;
+    _Atomic uint32_t error;
+    _Atomic uint32_t shutdown;
+    char id[FX_MODULE_ID_BYTES];
+    uint8_t *stack_top;
+};
+uint32_t fx_port_worker_bytes(void) { return (uint32_t)sizeof(struct FxPortModuleWorker); }
+uint32_t fx_port_worker_phase(const FxPortModuleWorker *w) { return w ? atomic_load(&w->phase) : FX_PORT_WORKER_EMPTY; }
+uint32_t fx_port_worker_error(const FxPortModuleWorker *w) { return w ? atomic_load(&w->error) : 0u; }
+const char *fx_port_worker_identity(const FxPortModuleWorker *w) { return w ? w->id : NULL; }
+void *fx_port_worker_stack_top(const FxPortModuleWorker *w) { return w ? w->stack_top : NULL; }
+void fx_port_worker_clear_magic(FxPortModuleWorker *w) { if (w) w->magic = 0u; }
+void fx_port_worker_shutdown(FxPortModuleWorker *w) { if (w) atomic_store(&w->shutdown, 1u); }
+void fx_port_worker_run_inline(FxPortModuleWorker *w, uint32_t auto_reclaim) {
+    assert(auto_reclaim == 1u);
+    /* Simulate instant ONESHOT FX_LIFE_FINISH completion! */
+    atomic_store_explicit(&w->phase, FX_PORT_WORKER_FINISHED, memory_order_release);
+}
+
+static void on_reclaim_cb(void *ctx, uint32_t slot_id, const char *id, uint32_t ph, uint32_t err) {
+    (void)ctx; (void)slot_id;
+    assert(ph == FX_PORT_WORKER_FINISHED && err == 0u);
+    assert(strncmp(id, "oneshot_", 8u) == 0);
+    atomic_fetch_add(&g_reclaim_cbs, 1u);
+}
+
+int main(void) {
+    FxIndexMemory pmem = { NULL, pool_alloc, pool_free };
+    FxIndexMemory mmem = { NULL, mod_alloc, mod_free };
+    FxWorkerWait done_wait;
+    memset(&done_wait, 0, sizeof(done_wait));
+    (void)fx_worker_wait_init(&done_wait, NULL, 10u);
+    FxPortWorkerPool *pool = fx_port_pool_create(1u, pmem, &done_wait);
+    assert(pool != NULL);
+
+    /* 50 sequential ONESHOT FX_LIFE_FINISH cycles on 1 reusable pool slot! */
+    for (uint32_t c = 0u; c < 50u; ++c) {
+        FxPortModuleWorker *w = mod_alloc(NULL, fx_port_worker_bytes());
+        void *sess = mod_alloc(NULL, 180u * 1024u);
+        FxPortServices *svc = mod_alloc(NULL, (uint32_t)sizeof(FxPortServices));
+        w->magic = 0x46504d57u;
+        atomic_store(&w->phase, FX_PORT_WORKER_LOADING);
+        snprintf(w->id, sizeof(w->id), "oneshot_%02u", c);
+        w->stack_top = (uint8_t *)sess + 65536u;
+        assert(fx_runtime_accounts_init(&svc->accounting, c + 1u, 1u, pmem) == FX_OK);
+        uint64_t tot = (uint64_t)fx_port_worker_bytes() + 180u * 1024u + sizeof(FxPortServices);
+        assert(fx_account_acquire(&svc->accounting.allocation, tot, 3u, 1u) == FX_OK);
+        FxPortPoolJob job = { w, sess, 180u * 1024u, svc, 1u, 0u, c, mmem, on_reclaim_cb, NULL };
+        while (fx_port_pool_submit(pool, &job) == FX_BUSY) fx_port_task_delay_ticks(1u);
+        while (fx_port_pool_busy_count(pool) != 0u) fx_port_task_delay_ticks(1u);
+        assert(atomic_load(&g_live_mod_allocs) == 0u);
+        assert(atomic_load(&g_live_mod_bytes) == 0u);
+    }
+
+    /* Fail-closed guard: when native_ui != 0, session+worker freed while services retained! */
+    {
+        FxPortModuleWorker *w = mod_alloc(NULL, fx_port_worker_bytes());
+        void *sess = mod_alloc(NULL, 180u * 1024u);
+        FxPortServices *svc = mod_alloc(NULL, (uint32_t)sizeof(FxPortServices));
+        w->magic = 0x46504d57u;
+        snprintf(w->id, sizeof(w->id), "oneshot_ui");
+        w->stack_top = (uint8_t *)sess + 65536u;
+        atomic_store(&svc->platform.native_ui, (uintptr_t)0x1234u);
+        assert(fx_runtime_accounts_init(&svc->accounting, 99u, 1u, pmem) == FX_OK);
+        uint64_t tot = (uint64_t)fx_port_worker_bytes() + 180u * 1024u + sizeof(FxPortServices);
+        assert(fx_account_acquire(&svc->accounting.allocation, tot, 3u, 1u) == FX_OK);
+        FxPortPoolJob job = { w, sess, 180u * 1024u, svc, 1u, 0u, 50u, mmem, on_reclaim_cb, NULL };
+        assert(fx_port_pool_submit(pool, &job) == FX_OK);
+        while (fx_port_pool_busy_count(pool) != 0u) fx_port_task_delay_ticks(1u);
+        assert(atomic_load(&g_live_mod_allocs) == 1u);
+        assert(atomic_load(&g_live_mod_bytes) == sizeof(FxPortServices));
+        /* Clean up retained test stub for ASan leak check */
+        (void)fx_account_destroy(&svc->accounting.state);
+        mod_free(NULL, svc);
+    }
+
+    FxPortPoolStats st;
+    fx_port_pool_stats(pool, &st);
+    assert(st.tasks_created == 1u);
+    assert(st.jobs_completed == 51u);
+    assert(st.jobs_reclaimed == 51u);
+    assert(atomic_load(&g_task_creates) == 1u);
+    assert(atomic_load(&g_reclaim_cbs) == 51u);
+
+    fx_port_pool_shutdown(pool);
+    for (uint32_t i = 0u; i < atomic_load(&g_thread_count); ++i)
+        assert(pthread_join(g_threads[i], NULL) == 0);
+    fx_port_pool_destroy(pool);
+    assert(atomic_load(&g_pool_allocs) == 0u);
+    assert(atomic_load(&g_live_mod_allocs) == 0u);
+    puts("SLICE_62B2B_POOL_RECLAIM_50_PASS");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix='fx-s62b2b-', dir=str(default_tmp_root())) as tmp:
+            td = Path(tmp)
+            src = td / 's62b2b.c'
+            exe = td / 's62b2b.elf'
+            src.write_text(harness, encoding='ascii', newline='\n')
+            comp = run_cmd([
+                'gcc', '-std=c11', '-O2', '-g', '-pthread', '-Wall', '-Wextra', '-Werror',
+                '-ffunction-sections', '-Wl,--gc-sections',
+                '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                '-I', to_runner_path(ROOT / 'include'),
+                '-I', to_runner_path(ROOT / 'src'),
+                '-I', to_runner_path(ROOT / 'src/platform/common'),
+                to_runner_path(src),
+                to_runner_path(ROOT / 'src/platform/common/port_worker_pool.c'),
+                to_runner_path(ROOT / 'src/worker_wait.c'),
+                to_runner_path(ROOT / 'src/capacity.c'),
+                to_runner_path(ROOT / 'src/accounting.c'),
+                to_runner_path(ROOT / 'src/memory.c'),
+                '-o', to_runner_path(exe),
+            ], capture_output=True, text=True, timeout=60)
+            self.assertEqual(comp.returncode, 0, f'compile failed:\n{comp.stdout}\n{comp.stderr}')
+            ran = run_cmd([*asan_exec_prefix(), to_runner_path(exe)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(ran.returncode, 0, f'run failed:\n{ran.stdout}\n{ran.stderr}')
+            self.assertIn('SLICE_62B2B_POOL_RECLAIM_50_PASS', ran.stdout)
+
+    def test_05_slice62b2b_worker_pool_concurrent_tsan(self) -> None:
+        """Slice 6.2b2b: 4-slot reusable pool + Dekker slot_readers + concurrent shutdown stress under TSan."""
+        from _native_runner import default_tmp_root, ensure_gcc_ready, run_cmd, to_runner_path, tsan_exec_prefix
+
+        ensure_gcc_ready(self)
+        harness = r"""
+#define _POSIX_C_SOURCE 200809L
+#include "port_worker.h"
+#include "port_state.h"
+#include "fenestra_memory.h"
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+enum { NMODS = 40u };
+static FxPortState g_state;
+static FxPortModuleWorker *g_workers[NMODS];
+static FxPortServices *g_services[NMODS];
+static FxPlatformOwner *g_owners[NMODS];
+static FxPortFinishedSlot g_finished[NMODS];
+static _Atomic uint32_t g_stop_readers = 0u;
+static _Atomic uint32_t g_reader_hits = 0u;
+static pthread_t g_pool_threads[8];
+static _Atomic uint32_t g_pool_tc = 0u;
+
+static void *h_alloc(void *c, uint32_t n) { (void)c; return calloc(1u, n ? n : 1u); }
+static void h_free(void *c, void *p) { (void)c; free(p); }
+typedef struct { void (*fn)(void *); void *arg; } TA;
+static void *t_go(void *raw) { TA a = *(TA *)raw; free(raw); a.fn(a.arg); return NULL; }
+FxResult fx_port_task_start(FxPortTaskScope *sc, void (*fn)(void *), void *arg, void *st, uint32_t sz) {
+    (void)st; (void)sz;
+    uint32_t idx = atomic_fetch_add(&g_pool_tc, 1u);
+    assert(idx < 8u);
+    sc->id = (int32_t)(idx + 1u);
+    TA *ta = malloc(sizeof(*ta));
+    ta->fn = fn; ta->arg = arg;
+    assert(pthread_create(&g_pool_threads[idx], NULL, t_go, ta) == 0);
+    return FX_OK;
+}
+FxResult fx_port_task_delay_ticks(uint32_t ticks) {
+    (void)ticks;
+    struct timespec ts = {0, 50000};
+    nanosleep(&ts, NULL);
+    return FX_OK;
+}
+void fx_platform_destroy(FxPlatformOwner *o) { (void)o; }
+
+struct FxPortModuleWorker {
+    uint32_t magic;
+    _Atomic uint32_t phase, error, shutdown;
+    char id[FX_MODULE_ID_BYTES];
+    uint8_t *stack_top;
+};
+uint32_t fx_port_worker_bytes(void) { return (uint32_t)sizeof(struct FxPortModuleWorker); }
+uint32_t fx_port_worker_phase(const FxPortModuleWorker *w) { return w ? atomic_load_explicit(&w->phase, memory_order_acquire) : FX_PORT_WORKER_EMPTY; }
+uint32_t fx_port_worker_error(const FxPortModuleWorker *w) { return w ? atomic_load_explicit(&w->error, memory_order_acquire) : 0u; }
+const char *fx_port_worker_identity(const FxPortModuleWorker *w) { return w ? w->id : NULL; }
+void *fx_port_worker_stack_top(const FxPortModuleWorker *w) { return w ? w->stack_top : NULL; }
+void fx_port_worker_clear_magic(FxPortModuleWorker *w) { if (w) w->magic = 0u; }
+void fx_port_worker_shutdown(FxPortModuleWorker *w) { if (w) atomic_store_explicit(&w->shutdown, 1u, memory_order_release); }
+void fx_port_worker_run_inline(FxPortModuleWorker *w, uint32_t auto_reclaim) {
+    (void)auto_reclaim;
+    atomic_store_explicit(&w->phase, FX_PORT_WORKER_ACTIVE, memory_order_release);
+    fx_port_task_delay_ticks(1u);
+    atomic_store_explicit(&w->phase, FX_PORT_WORKER_FINISHED, memory_order_release);
+}
+
+static void dekker_reclaim(void *ctx, uint32_t slot_id, const char *id, uint32_t ph, uint32_t err) {
+    FxPortState *s = ctx; (void)err;
+    if (ph == FX_PORT_WORKER_FINISHED) {
+        memcpy(s->finished[slot_id].id, id, FX_MODULE_ID_BYTES);
+        atomic_store_explicit(&s->finished[slot_id].ready, 1u, memory_order_release);
+    }
+    __atomic_store_n(&s->workers[slot_id], (FxPortModuleWorker *)0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&s->owners[slot_id], (FxPlatformOwner *)0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&s->services[slot_id], (FxPortServices *)0, __ATOMIC_SEQ_CST);
+    while (atomic_load_explicit(&s->slot_readers, memory_order_seq_cst) != 0u)
+        fx_port_task_delay_ticks(1u);
+}
+
+static void *reader_thread(void *arg) {
+    FxPortWorkerPool *pool = arg;
+    while (!atomic_load_explicit(&g_stop_readers, memory_order_acquire)) {
+        uint32_t cnt = atomic_load_explicit(&g_state.modules, memory_order_acquire);
+        fx_port_slot_read_enter(&g_state);
+        for (uint32_t i = 0u; i < cnt; ++i) {
+            FxPortModuleWorker *w = fx_port_slot_worker(&g_state, i);
+            if (w) {
+                (void)fx_port_worker_phase(w);
+                const char *id = fx_port_worker_identity(w);
+                if (id && id[0]) atomic_fetch_add(&g_reader_hits, 1u);
+            } else if (atomic_load_explicit(&g_state.finished[i].ready, memory_order_acquire)) {
+                if (g_state.finished[i].id[0]) atomic_fetch_add(&g_reader_hits, 1u);
+            }
+        }
+        fx_port_slot_read_leave(&g_state);
+        FxPortPoolStats st;
+        fx_port_pool_stats(pool, &st);
+    }
+    return NULL;
+}
+
+int main(void) {
+    memset(&g_state, 0, sizeof(g_state));
+    g_state.workers = g_workers; g_state.services = g_services;
+    g_state.owners = g_owners; g_state.finished = g_finished; g_state.capacity = NMODS;
+    FxIndexMemory mem = { NULL, h_alloc, h_free };
+    FxWorkerWait dw; memset(&dw, 0, sizeof(dw));
+    (void)fx_worker_wait_init(&dw, NULL, 10u);
+    FxPortWorkerPool *pool = fx_port_pool_create(4u, mem, &dw);
+    assert(pool != NULL);
+
+    pthread_t r1, r2;
+    assert(pthread_create(&r1, NULL, reader_thread, pool) == 0);
+    assert(pthread_create(&r2, NULL, reader_thread, pool) == 0);
+
+    for (uint32_t i = 0u; i < NMODS; ++i) {
+        FxPortModuleWorker *w = h_alloc(NULL, fx_port_worker_bytes());
+        void *sess = h_alloc(NULL, 65536u);
+        FxPortServices *svc = h_alloc(NULL, (uint32_t)sizeof(FxPortServices));
+        w->magic = 0x46504d57u;
+        atomic_store(&w->phase, FX_PORT_WORKER_LOADING);
+        snprintf(w->id, sizeof(w->id), "mod_%02u", i);
+        w->stack_top = (uint8_t *)sess + 32768u;
+        assert(fx_runtime_accounts_init(&svc->accounting, i + 1u, 1u, mem) == FX_OK);
+        uint64_t tot = (uint64_t)fx_port_worker_bytes() + 65536u + sizeof(FxPortServices);
+        assert(fx_account_acquire(&svc->accounting.allocation, tot, 3u, 1u) == FX_OK);
+        __atomic_store_n(&g_state.owners[i], &svc->platform, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_state.services[i], svc, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_state.workers[i], w, __ATOMIC_RELEASE);
+        atomic_store_explicit(&g_state.modules, i + 1u, memory_order_release);
+        FxPortPoolJob job = { w, sess, 65536u, svc, 1u, 0u, i, mem, dekker_reclaim, &g_state };
+        while (fx_port_pool_submit(pool, &job) == FX_BUSY) fx_port_task_delay_ticks(1u);
+    }
+    while (fx_port_pool_busy_count(pool) != 0u) fx_port_task_delay_ticks(1u);
+    fx_port_pool_shutdown(pool);
+    atomic_store_explicit(&g_stop_readers, 1u, memory_order_release);
+    assert(pthread_join(r1, NULL) == 0 && pthread_join(r2, NULL) == 0);
+    for (uint32_t i = 0u; i < atomic_load(&g_pool_tc); ++i)
+        assert(pthread_join(g_pool_threads[i], NULL) == 0);
+    FxPortPoolStats st;
+    fx_port_pool_stats(pool, &st);
+    assert(st.tasks_created <= 4u && st.jobs_completed == NMODS && st.jobs_reclaimed == NMODS);
+    assert(atomic_load(&g_reader_hits) > 0u);
+    for (uint32_t i = 0u; i < NMODS; ++i)
+        assert(atomic_load(&g_finished[i].ready) == 1u);
+    fx_port_pool_destroy(pool);
+    puts("SLICE_62B2B_POOL_TSAN_PASS");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix='fx-s62b2b-tsan-', dir=str(default_tmp_root())) as tmp:
+            td = Path(tmp)
+            src = td / 's62b2b_tsan.c'
+            exe = td / 's62b2b_tsan.elf'
+            src.write_text(harness, encoding='ascii', newline='\n')
+            comp = run_cmd([
+                'gcc', '-std=c11', '-O2', '-g', '-pthread', '-Wall', '-Wextra', '-Werror',
+                '-ffunction-sections', '-Wl,--gc-sections',
+                '-fsanitize=thread', '-fno-omit-frame-pointer',
+                '-I', to_runner_path(ROOT / 'include'),
+                '-I', to_runner_path(ROOT / 'src'),
+                '-I', to_runner_path(ROOT / 'src/platform/common'),
+                to_runner_path(src),
+                to_runner_path(ROOT / 'src/platform/common/port_worker_pool.c'),
+                to_runner_path(ROOT / 'src/worker_wait.c'),
+                to_runner_path(ROOT / 'src/capacity.c'),
+                to_runner_path(ROOT / 'src/accounting.c'),
+                to_runner_path(ROOT / 'src/memory.c'),
+                '-o', to_runner_path(exe),
+            ], capture_output=True, text=True, timeout=60)
+            self.assertEqual(comp.returncode, 0, f'compile failed:\n{comp.stdout}\n{comp.stderr}')
+            ran = run_cmd([*tsan_exec_prefix(), to_runner_path(exe)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(ran.returncode, 0, f'TSan run failed:\n{ran.stdout}\n{ran.stderr}')
+            self.assertIn('SLICE_62B2B_POOL_TSAN_PASS', ran.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()
