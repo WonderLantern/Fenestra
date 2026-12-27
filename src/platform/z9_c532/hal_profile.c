@@ -92,7 +92,7 @@ static const FxPortHal z9_hal = {
     .comm = FX_PORT_COMM_BUNDLE(z9, FX_PTP_CAPABILITIES, &z9_ptp_identity),
 };
 
-FX_PORT_DEFINE_BOARD_PROFILE(z9_board, FX_ABOUT_FENESTRA_AUTHOR, "Copyright (c) 2026 Xizhe Wang", 0);
+FX_PORT_DEFINE_BOARD_PROFILE(z9_board, FX_TARGET_PORT_AUTHOR, FX_TARGET_PORT_COPYRIGHT, 0);
 FX_PORT_DEFINE_FONT_PROFILE(z9_font);
 FX_PORT_DEFINE_SERVICES_V4(z9_hal, z9_board, z9_font, 0);
 

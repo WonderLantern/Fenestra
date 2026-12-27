@@ -247,6 +247,17 @@ def _thin_bindings_prefix(p,data,origin,length,solid_end,nor_access,nor_resource
     ]
 
 
+def _port_about_defines(p):
+    port_version=p.get('port_version',FENESTRA_VERSION)
+    port_author=p.get('port_author','Xizhe Wang')
+    port_copyright=p.get('port_copyright',f'Copyright (c) 2026 {port_author}')
+    return [
+        '#define FX_TARGET_PORT_VERSION '+json.dumps(port_version),
+        '#define FX_TARGET_PORT_AUTHOR '+json.dumps(port_author),
+        '#define FX_TARGET_PORT_COPYRIGHT '+json.dumps(port_copyright),
+    ]
+
+
 def generate(target,firmware,output,overwrite=False):
     from file_io import prepare_output_dir
     from inspect_nor_layout import decode_layout
@@ -398,7 +409,7 @@ def generate(target,firmware,output,overwrite=False):
     lines+=['};', '#define FX_TARGET_IDENTITY {'+','.join(map(str,bytes.fromhex(p['sha256'])))+'}',
             '#define FX_TARGET_MODULE_IDENTITY {'+','.join(map(str,bytes.fromhex(p['module_identity'])))+'}',
             '#define FX_TARGET_MODEL '+json.dumps(p['model']), '#define FX_TARGET_VERSION '+json.dumps(p['version']),
-            '#define FX_TARGET_TAG '+json.dumps(tag),
+            *_port_about_defines(p), '#define FX_TARGET_TAG '+json.dumps(tag),
             '#define FX_PORT_TARGET_IDENTITY {'+','.join(map(str,bytes.fromhex(p['module_identity'])))+'}',
             f"#define FX_TARGET_BOOT_DRIVE '{boot_drive}'",
             f'#define FX_TARGET_RECORD_IDENTITY UINT32_C({rec_id:#x})',
@@ -416,7 +427,7 @@ def generate(target,firmware,output,overwrite=False):
         '#define FX_PLATFORM_PORT_PROFILE_H',
         '#define FX_TARGET_TAG '+json.dumps(tag),
         '#define FX_TARGET_MODEL '+json.dumps(p['model']),
-        '#define FX_TARGET_VERSION '+json.dumps(p['version']),
+        '#define FX_TARGET_VERSION '+json.dumps(p['version']), *_port_about_defines(p),
         '#define FX_TARGET_IDENTITY {'+','.join(map(str,bytes.fromhex(p['sha256'])))+'}',
         '#define FX_PORT_TARGET_IDENTITY {'+','.join(map(str,bytes.fromhex(p['module_identity'])))+'}',
         f"#define FX_TARGET_BOOT_DRIVE '{boot_drive}'",

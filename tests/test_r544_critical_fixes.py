@@ -54,9 +54,30 @@ static FxPortHal g_hal;
 static FxPortBoardProfile g_board;
 static FxPortServicesV4 g_svc;
 
+static uint32_t g_fen_egg_opens = 0u, g_fen_egg_closes = 0u;
+static uint32_t g_port_egg_opens = 0u, g_port_egg_closes = 0u;
+static void *g_last_fen_ctx = 0, *g_last_port_ctx = 0;
+static uint32_t g_fen_cookie = 0x1111u, g_port_cookie = 0x2222u;
+
+static void fen_egg_open(void *ctx) { ++g_fen_egg_opens; g_last_fen_ctx = ctx; }
+static void fen_egg_close(void *ctx) { ++g_fen_egg_closes; g_last_fen_ctx = ctx; }
+static void port_egg_open(void *ctx) { ++g_port_egg_opens; g_last_port_ctx = ctx; }
+static void port_egg_close(void *ctx) { ++g_port_egg_closes; g_last_port_ctx = ctx; }
+
 static const FxAboutEasterEgg g_fen_egg = {
     .title = "Secret Fenestra",
     .body = "Hidden Fenestra message for AArch64 Unicorn test.",
+    .on_open = fen_egg_open,
+    .on_close = fen_egg_close,
+    .ctx = &g_fen_cookie,
+};
+
+static const FxAboutEasterEgg g_port_egg = {
+    .title = "Secret Port",
+    .body = "Hidden Port Author message via board.about.easter_egg.",
+    .on_open = port_egg_open,
+    .on_close = port_egg_close,
+    .ctx = &g_port_cookie,
 };
 
 const FxPortServicesV4 *fx_core_services(void) { return &g_svc; }
@@ -204,11 +225,31 @@ uint32_t run_v4_about_suite(uint32_t *out_allocs) {
     if (row_select_next(ab, 1u) != FX_NATIVE_ABOUT_READER_PAGE) return 41u;
     if (invoke_about_row(ab, 1u) != 1u) return 42u;
     if (!buf_contains(ab->doc_buf, ab->doc_bytes, "Hidden Fenestra message")) return 43u;
+    ((uint32_t (*)(void *))(uintptr_t)ab->reader.callbacks[0])(&ab->reader.page);
+    if (g_fen_egg_opens != 1u || g_last_fen_ctx != &g_fen_cookie) return 46u;
+    ((uint32_t (*)(void *))(uintptr_t)ab->reader.callbacks[1])(&ab->reader.page);
+    if (g_fen_egg_closes != 1u || g_last_fen_ctx != &g_fen_cookie) return 47u;
 
     /* Clearing easter egg reverts row 1 to non-enterable stay selector. */
     fx_about_set_fenestra_easter_egg(0);
     if (row_select_next(ab, 1u) != 0x749u) return 44u;
     if (invoke_about_row(ab, 1u) != 0u) return 45u;
+
+    /* Port Author row 3 returns 0 when NULL; activates via board.about.easter_egg + about_page_opened! */
+    if (invoke_about_row(ab, 3u) != 0u) return 50u;
+    g_board.about.easter_egg = &g_port_egg;
+    ((uint32_t (*)(void *))(uintptr_t)ab->menu.callbacks[0])(&ab->menu.page);
+    if (row_select_next(ab, 3u) != FX_NATIVE_ABOUT_READER_PAGE) return 51u;
+    if (invoke_about_row(ab, 3u) != 1u) return 52u;
+    if (!buf_contains(ab->doc_buf, ab->doc_bytes, "Hidden Port Author message")) return 53u;
+    ((uint32_t (*)(void *))(uintptr_t)ab->reader.callbacks[0])(&ab->reader.page);
+    if (g_port_egg_opens != 1u || g_last_port_ctx != &g_port_cookie) return 54u;
+    ((uint32_t (*)(void *))(uintptr_t)ab->reader.callbacks[1])(&ab->reader.page);
+    if (g_port_egg_closes != 1u || g_last_port_ctx != &g_port_cookie) return 55u;
+    g_board.about.easter_egg = 0;
+    ((uint32_t (*)(void *))(uintptr_t)ab->menu.callbacks[0])(&ab->menu.page);
+    if (row_select_next(ab, 3u) != 0x749u) return 56u;
+    if (invoke_about_row(ab, 3u) != 0u) return 57u;
 
     *out_allocs = g_alloc_calls;
     return 0u;
@@ -572,6 +613,361 @@ uint32_t run_r214_suite(void) {
             uc.emu_start(syms['run_r214_suite'], stop, count=5_000_000)
             rc = int(uc.reg_read(uc_arm64.UC_ARM64_REG_X0))
             self.assertEqual(rc, 0, f'R214 AArch64 Unicorn test failed with code {rc}')
+
+    def test_04_r35_01_observation_failed_worker_retryable(self) -> None:
+        """R35-01: obs_start_worker failure rolls back FX_OBS_ARMED -> FX_OBS_IDLE cleanly under ASan+UBSan."""
+        from _native_runner import asan_exec_prefix, default_tmp_root, ensure_gcc_ready, run_cmd, to_runner_path
+        ensure_gcc_ready(self)
+        harness = r"""
+#include "port_state.h"
+#include "fenestra_observation.h"
+#include "fenestra_ptp.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static FxPortState g_state;
+static FxObservation g_obs;
+static FxPortHal g_hal;
+static FxPortBoardProfile g_board;
+static FxPortServicesV4 g_svc;
+static int g_fail_task_create = 1;
+static int g_task_creates = 0;
+
+FxResult fx_port_task_start(FxPortTaskScope *scope, void (*entry)(void *), void *context,
+                            void *stack, uint32_t bytes) {
+    (void)entry; (void)context; (void)stack; (void)bytes;
+    ++g_task_creates;
+    if (g_fail_task_create) {
+        scope->id = 0;
+        return FX_IO;
+    }
+    scope->id = 7;
+    return FX_OK;
+}
+FxResult fx_port_task_delay_ticks(uint32_t ticks) { (void)ticks; return FX_OK; }
+int fx_rtos_read(uint64_t address, uint32_t bytes, uint8_t *out, uint64_t *par) {
+    memcpy(out, (const void *)(uintptr_t)address, bytes);
+    if (par) *par = 0u;
+    return 1;
+}
+uint64_t fx_port_startup_token(void *context) { (void)context; return 1000u; }
+
+const FxPortServicesV4 *fx_core_services(void) { return &g_svc; }
+const FxPortHal *fx_port_hal(void) { return &g_hal; }
+const FxPortBoardProfile *fx_port_board(void) { return &g_board; }
+FxPortState *fx_port_state(void) { return &g_state; }
+void *fx_port_allocate(uint32_t bytes) { return calloc(1u, bytes); }
+void fx_port_release(void *memory) { free(memory); }
+FxPtp *fx_port_core_ptp(FxPortState *s) { (void)s; return 0; }
+FxObservation *fx_port_menu_observation(int create) { (void)create; return &g_obs; }
+uint64_t fx_port_menu_observation_boot(void) { return 11u; }
+uint64_t fx_port_menu_observation_disconnect_epoch(int bump) { (void)bump; return 1u; }
+int fx_port_menu_ptp_active(void) { return 1; }
+int fx_port_menu_modules_active(void) { return 0; }
+
+static void build_t2_arm(uint8_t *buf, uint8_t nonce_byte, uint64_t addr, uint32_t len) {
+    memset(buf, 0, 60u);
+    fx_ptp_put32(buf + 0u, FX_OBS_ARM);
+    memset(buf + 4u, nonce_byte, 16u);
+    fx_ptp_put32(buf + 20u, FX_OBS_TEMPLATE_CUSTOM);
+    fx_ptp_put32(buf + 24u, 100u);
+    fx_ptp_put32(buf + 28u, 1000u);
+    fx_ptp_put32(buf + 32u, 1u);
+    fx_ptp_put32(buf + 36u, 0u);
+    fx_ptp_put32(buf + 40u, 1u);
+    fx_ptp_put64(buf + 44u, addr);
+    fx_ptp_put32(buf + 52u, len);
+    fx_ptp_put32(buf + 56u, 0u);
+}
+
+int main(void) {
+    static uint8_t sample_ram[64] = {1, 2, 3, 4};
+    memset(&g_state, 0, sizeof(g_state));
+    fx_observation_init(&g_obs);
+    g_board.ddr_min = (uintptr_t)sample_ram;
+    g_board.ddr_max = (uintptr_t)sample_ram + sizeof(sample_ram);
+    g_svc.abi = FX_PORT_SERVICES_ABI;
+    g_svc.bytes = sizeof(g_svc);
+    g_svc.hal = &g_hal;
+    g_svc.board = &g_board;
+
+    uint8_t req[60], out[256];
+    uint32_t count = sizeof(out);
+    build_t2_arm(req, 0xA1u, (uintptr_t)sample_ram, 16u);
+    g_fail_task_create = 1;
+    uint32_t rc1 = fx_port_observation_request(&g_state, req, sizeof(req), out, &count);
+    assert(rc1 == FX_PTP_UNSUPPORTED);
+    assert(count == 0u);
+    assert(g_obs.phase == FX_OBS_IDLE);
+    assert(g_obs.jobs == 0u);
+
+    /* Retry with NEW nonce after transient task_create recovers -> MUST succeed, not FX_PTP_BUSY! */
+    g_fail_task_create = 0;
+    build_t2_arm(req, 0xB2u, (uintptr_t)sample_ram, 16u);
+    count = sizeof(out);
+    uint32_t rc2 = fx_port_observation_request(&g_state, req, sizeof(req), out, &count);
+    assert(rc2 == FX_PTP_OK);
+    assert(count == FX_OBS_STATUS_BYTES);
+    assert(g_obs.phase == FX_OBS_ARMED);
+    assert(g_task_creates == 2);
+
+    /* Also verify same-nonce retryability after abort */
+    fx_observation_abort_arm(&g_obs);
+    assert(g_obs.phase == FX_OBS_IDLE);
+    count = sizeof(out);
+    uint32_t rc3 = fx_port_observation_request(&g_state, req, sizeof(req), out, &count);
+    assert(rc3 == FX_PTP_OK);
+    assert(g_obs.phase == FX_OBS_ARMED);
+    free(g_state.obs_state);
+    puts("R35_01_OBS_RETRY_PASS");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix='fx-r35-obs-', dir=str(default_tmp_root())) as tmp:
+            td = Path(tmp)
+            src = td / 'r35_obs.c'
+            exe = td / 'r35_obs.elf'
+            src.write_text(harness, encoding='ascii', newline='\n')
+            comp = run_cmd([
+                'gcc', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                '-I', to_runner_path(ROOT / 'include'),
+                '-I', to_runner_path(ROOT / 'src'),
+                '-I', to_runner_path(ROOT / 'src/platform/common'),
+                to_runner_path(src),
+                to_runner_path(ROOT / 'src/platform/common/port_observation.c'),
+                to_runner_path(ROOT / 'src/observation.c'),
+                to_runner_path(ROOT / 'src/ptp.c'),
+                to_runner_path(ROOT / 'src/sha256.c'),
+                to_runner_path(ROOT / 'src/memory.c'),
+                '-o', to_runner_path(exe),
+            ], capture_output=True, text=True, timeout=90)
+            self.assertEqual(comp.returncode, 0, f'compile failed:\n{comp.stdout}\n{comp.stderr}')
+            ran = run_cmd([*asan_exec_prefix(), to_runner_path(exe)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(ran.returncode, 0, f'run failed:\n{ran.stdout}\n{ran.stderr}')
+            self.assertIn('R35_01_OBS_RETRY_PASS', ran.stdout)
+
+    def test_05_ptp_ext_slab_multithread_tsan_and_ladder_dedup(self) -> None:
+        """Critical #273: 3-thread TSan stress on ptp_ext_slab attach/detach/poll/USB + double-attach BUSY + ladder dedup."""
+        from _native_runner import default_tmp_root, ensure_tsan_ready, run_cmd, to_runner_path, tsan_exec_prefix
+        ensure_tsan_ready(self)
+        harness = r"""
+#define _POSIX_C_SOURCE 200809L
+#include "port_state.h"
+#include "fenestra_ptp.h"
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static FxPortState g_state;
+static FxPtp g_ptp;
+static FxPortHal g_hal;
+static FxPortBoardProfile g_board;
+static FxNativePtpProfile g_ptp_prof;
+static FxPortServicesV4 g_svc;
+
+static pthread_mutex_t g_alloc_mu = PTHREAD_MUTEX_INITIALIZER;
+static void *g_live_ptrs[64];
+static uint32_t g_live_count = 0u;
+static uint32_t g_alloc_sizes[16];
+static uint32_t g_alloc_log_count = 0u;
+static _Atomic int g_fail_allocs = 0;
+static _Atomic uint32_t g_hw_cap = FX_PTP_HEADER + 65536u;
+static _Atomic int g_stop = 0;
+
+static uint32_t stub_capacity(void) { return atomic_load(&g_hw_cap); }
+
+void *fx_port_allocate(uint32_t bytes) {
+    pthread_mutex_lock(&g_alloc_mu);
+    if (g_alloc_log_count < 16u) g_alloc_sizes[g_alloc_log_count++] = bytes;
+    if (atomic_load(&g_fail_allocs)) {
+        pthread_mutex_unlock(&g_alloc_mu);
+        return 0;
+    }
+    void *p = malloc(bytes);
+    assert(p != 0);
+    assert(g_live_count < 64u);
+    g_live_ptrs[g_live_count++] = p;
+    pthread_mutex_unlock(&g_alloc_mu);
+    return p;
+}
+
+void fx_port_release(void *memory) {
+    if (!memory) return;
+    pthread_mutex_lock(&g_alloc_mu);
+    int found = 0;
+    for (uint32_t i = 0u; i < g_live_count; ++i) {
+        if (g_live_ptrs[i] == memory) {
+            g_live_ptrs[i] = g_live_ptrs[--g_live_count];
+            found = 1;
+            break;
+        }
+    }
+    assert(found && "DOUBLE FREE OR INVALID FREE DETECTED");
+    free(memory);
+    pthread_mutex_unlock(&g_alloc_mu);
+}
+
+const FxPortServicesV4 *fx_core_services(void) { return &g_svc; }
+const FxPortHal *fx_port_hal(void) { return &g_hal; }
+const FxPortBoardProfile *fx_port_board(void) { return &g_board; }
+FxPortState *fx_port_state(void) { return &g_state; }
+FxPtp *fx_port_core_ptp(FxPortState *s) { (void)s; return &g_ptp; }
+FxPtp *fx_port_menu_ptp(void) { return &g_ptp; }
+int fx_port_menu_ptp_active(void) { return 1; }
+int fx_port_menu_modules_active(void) { return 0; }
+FxStartupFiles *fx_port_core_startup_files(FxPortState *s) { (void)s; return 0; }
+int32_t fx_port_raw_card_open(const char *p, uint32_t f, uint32_t a) { (void)p;(void)f;(void)a; return -1; }
+uint32_t fx_port_raw_card_unlink(const char *p) { (void)p; return 1u; }
+uint32_t fx_port_raw_card_dir_open(const char *p, int32_t *fd) { (void)p;(void)fd; return 1u; }
+uint32_t fx_port_raw_card_dir_next(int32_t fd, void *buf) { (void)fd;(void)buf; return 1u; }
+uint32_t fx_port_raw_card_rename(const char *a, const char *b) { (void)a;(void)b; return 1u; }
+uint64_t fx_port_menu_observation_disconnect_epoch(int bump) { (void)bump; return 1u; }
+void fx_port_observation_cancel(FxPortState *s, uint32_t reason) { (void)s;(void)reason; }
+int fx_port_observation_quiesced(FxPortState *s) { (void)s; return 1; }
+uint32_t fx_port_observation_request(FxPortState *s, const uint8_t *in, uint32_t bytes, uint8_t *out, uint32_t *count) {
+    (void)s;(void)in;(void)bytes;(void)out; *count = 0u; return FX_PTP_UNSUPPORTED;
+}
+void fx_linux_revoke(void) {}
+int fx_linux_quiesced(void) { return 1; }
+void fx_linux_tick(uint64_t sess, uint32_t gen, int en) { (void)sess;(void)gen;(void)en; }
+uint32_t fx_linux_request(const uint8_t *in, uint32_t b, uint8_t *out, uint32_t *c) {
+    (void)in;(void)b;(void)out; *c = 0u; return FX_PTP_UNSUPPORTED;
+}
+int fx_rtos_quiesced(void) { return 1; }
+uint32_t fx_rtos_debug(const uint8_t *in, uint32_t b, uint8_t *out, uint32_t *c) {
+    (void)in;(void)b;(void)out; *c = 0u; return FX_PTP_UNSUPPORTED;
+}
+const FxNativePtpDescriptor *fx_native_ptp_lookup(uint32_t op) { (void)op; return 0; }
+void fx_native_ptp_session(uint32_t sess) { (void)sess; }
+uint32_t fx_native_ptp_operations(uint8_t *o, uint32_t cap, const uint8_t *ops) { (void)o;(void)cap;(void)ops; return 0u; }
+uint32_t fx_resident_phase(const FxResident *r) { (void)r; return 0u; }
+FxPlatformOwner *fx_resident_owner(FxResident *r) { (void)r; return 0; }
+uint32_t fx_port_worker_phase(const FxPortModuleWorker *w) { (void)w; return 0u; }
+const FxPortExecDiagnostics *fx_port_worker_diagnostics(const FxPortModuleWorker *w) { (void)w; return 0; }
+int fx_port_worker_image_region(const FxPortModuleWorker *w, const uint8_t **b, uint32_t *n, uint32_t *c, uint32_t *d) {
+    (void)w;(void)b;(void)n;(void)c;(void)d; return 0;
+}
+
+static void *gui_thread(void *arg) {
+    (void)arg;
+    for (int i = 0; i < 600; ++i) {
+        fx_port_ptp_set_enabled(&g_state, 1);
+        fx_port_ptp_set_enabled(&g_state, 0);
+    }
+    atomic_store(&g_stop, 1);
+    return 0;
+}
+
+static void *loader_thread(void *arg) {
+    (void)arg;
+    while (!atomic_load(&g_stop)) {
+        fx_port_ptp_poll();
+    }
+    return 0;
+}
+
+static void *usb_thread(void *arg) {
+    (void)arg;
+    uint8_t hello[64], req[64], resp[64];
+    uint32_t req_id = 1u;
+    while (!atomic_load(&g_stop)) {
+        if (fx_ptp_hello(&g_ptp, hello) == FX_PTP_OK) {
+            uint64_t sess = fx_ptp_get64(hello + 8u);
+            memset(req, 0, sizeof(req));
+            memcpy(req, "FXP2", 4u);
+            req[4] = FX_PTP_VERSION;
+            req[6] = FX_PTP_ECHO;
+            fx_ptp_put64(req + 8u, sess);
+            fx_ptp_put32(req + 16u, req_id++);
+            fx_ptp_put32(req + 20u, 8u);
+            memcpy(req + 32u, "TSANPING", 8u);
+            fx_ptp_put32(req + 28u, fx_ptp_crc(req, 40u));
+            if (fx_ptp_submit(&g_ptp, req, 40u) == FX_PTP_OK) {
+                uint32_t got = 0u;
+                (void)fx_ptp_fetch(&g_ptp, sess, req_id - 1u, 0u, resp, sizeof(resp), &got);
+            }
+        }
+    }
+    return 0;
+}
+
+int main(void) {
+    memset(&g_state, 0, sizeof(g_state));
+    fx_ptp_init(&g_ptp);
+    g_ptp_prof.capacity = stub_capacity;
+    g_svc.abi = FX_PORT_SERVICES_ABI;
+    g_svc.bytes = sizeof(g_svc);
+    g_svc.hal = &g_hal;
+    g_svc.board = &g_board;
+    g_svc.comm.ptp = &g_ptp_prof;
+
+    /* 1. Verify fx_ptp_attach_buffers rejects double-attach with FX_PTP_BUSY (zero leak). */
+    static uint8_t a1[2080], a2[2080], a3[2080], b1[2080], b2[2080], b3[2080];
+    assert(fx_ptp_attach_buffers(&g_ptp, a1, a2, a3, 2048u) == FX_PTP_OK);
+    assert(fx_ptp_attach_buffers(&g_ptp, b1, b2, b3, 2048u) == FX_PTP_BUSY);
+    uint8_t *dq = 0;
+    assert(fx_ptp_detach_buffers(&g_ptp, &dq, 0, 0) == FX_PTP_OK && dq == a1);
+
+    /* 2. Verify ladder dedup when 16384 < max_pay < 65536 (32768 must NOT be retried twice). */
+    atomic_store(&g_hw_cap, FX_PTP_HEADER + 32768u);
+    atomic_store(&g_fail_allocs, 1);
+    g_alloc_log_count = 0u;
+    fx_port_ptp_ensure_buffers(&g_state);
+    assert(g_alloc_log_count == 2u);
+    assert(g_alloc_sizes[0] > g_alloc_sizes[1]);
+    atomic_store(&g_fail_allocs, 0);
+    atomic_store(&g_state.ptp_ext_tried, 0u);
+
+    /* 3. 3-thread TSan stress: GUI toggle + Loader poll + USB HELLO/SUBMIT/FETCH. */
+    atomic_store(&g_hw_cap, FX_PTP_HEADER + 65536u);
+    atomic_store(&g_stop, 0);
+    pthread_t t_gui, t_ldr, t_usb;
+    assert(pthread_create(&t_gui, 0, gui_thread, 0) == 0);
+    assert(pthread_create(&t_ldr, 0, loader_thread, 0) == 0);
+    assert(pthread_create(&t_usb, 0, usb_thread, 0) == 0);
+    pthread_join(t_gui, 0);
+    pthread_join(t_ldr, 0);
+    pthread_join(t_usb, 0);
+
+    /* Clean disable + detach -> MUST leave zero live allocations! */
+    fx_port_ptp_set_enabled(&g_state, 0);
+    fx_port_ptp_poll();
+    fx_port_ptp_try_detach_buffers(&g_state);
+    pthread_mutex_lock(&g_alloc_mu);
+    uint32_t leaked = g_live_count;
+    pthread_mutex_unlock(&g_alloc_mu);
+    assert(leaked == 0u);
+    puts("PTP_SLAB_TSAN_3THREAD_PASS");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix='fx-ptp-tsan-', dir=str(default_tmp_root())) as tmp:
+            td = Path(tmp)
+            src = td / 'ptp_tsan.c'
+            exe = td / 'ptp_tsan.elf'
+            src.write_text(harness, encoding='ascii', newline='\n')
+            comp = run_cmd([
+                'gcc', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-pthread',
+                '-fsanitize=thread', '-fno-omit-frame-pointer',
+                '-I', to_runner_path(ROOT / 'include'),
+                '-I', to_runner_path(ROOT / 'src'),
+                '-I', to_runner_path(ROOT / 'src/platform/common'),
+                to_runner_path(src),
+                to_runner_path(ROOT / 'src/platform/common/port_ptp_shell.c'),
+                to_runner_path(ROOT / 'src/ptp.c'),
+                to_runner_path(ROOT / 'src/memory.c'),
+                '-o', to_runner_path(exe),
+            ], capture_output=True, text=True, timeout=90)
+            self.assertEqual(comp.returncode, 0, f'compile failed:\n{comp.stdout}\n{comp.stderr}')
+            ran = run_cmd([*tsan_exec_prefix(), to_runner_path(exe)], capture_output=True, text=True, timeout=90)
+            self.assertEqual(ran.returncode, 0, f'TSan run failed:\n{ran.stdout}\n{ran.stderr}')
+            self.assertIn('PTP_SLAB_TSAN_3THREAD_PASS', ran.stdout)
 
 
 if __name__ == '__main__':

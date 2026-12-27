@@ -85,6 +85,17 @@ extern const FxPortBoardProfile *fx_port_board(void);
         (slots), (mode) \
     }
 
+/* Optional per-target About overrides from generated platform_port_profile.h. */
+#ifndef FX_TARGET_PORT_VERSION
+#define FX_TARGET_PORT_VERSION FX_ABOUT_VERSION_STRING
+#endif
+#ifndef FX_TARGET_PORT_AUTHOR
+#define FX_TARGET_PORT_AUTHOR FX_ABOUT_FENESTRA_AUTHOR
+#endif
+#ifndef FX_TARGET_PORT_COPYRIGHT
+#define FX_TARGET_PORT_COPYRIGHT "Copyright (c) 2026 Xizhe Wang"
+#endif
+
 /* Pure-data FxPortBoardProfile initializer macro from generated platform_port_profile.h. */
 #define FX_PORT_DEFINE_BOARD_PROFILE(var_name, p_author, p_copyright, p_egg) \
     static const FxPortBoardProfile var_name = { \
@@ -162,7 +173,7 @@ extern const FxPortBoardProfile *fx_port_board(void);
         .gui_row_stride = FX_PORT_GUI_ROW_STRIDE, \
         .gui_value_stride = FX_PORT_GUI_VALUE_STRIDE, \
         .about = { \
-            .port_version = FX_ABOUT_VERSION_STRING, \
+            .port_version = FX_TARGET_PORT_VERSION, \
             .port_author = (p_author), \
             .port_copyright = (p_copyright), \
             .port_tag = FX_TARGET_PORT_FILE, \

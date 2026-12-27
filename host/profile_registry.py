@@ -161,6 +161,11 @@ def platform_profiles(root: Path | None = None) -> dict[str, dict[str, Any]]:
             prof['boot_alias_address'] = parse_int(doc['boot_alias_address'])
         if doc.get('require_legacy_c110_pin'):
             prof['require_legacy_c110_pin'] = True
+        for about_key in ('port_version', 'port_author', 'port_copyright'):
+            if about_key in doc and doc[about_key] is not None:
+                if not isinstance(doc[about_key], str) or not doc[about_key]:
+                    raise ValueError(f'{target}.{about_key}: expected non-empty string')
+                prof[about_key] = doc[about_key]
         prof['functions'] = {k: parse_int(v) for k, v in doc['functions'].items()}
         prof['tables'] = {k: (parse_int(pair[0]), parse_int(pair[1])) for k, pair in doc['tables'].items()}
         np = doc['native_pages']

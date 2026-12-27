@@ -358,12 +358,18 @@ def build_synthetic_artifacts(target: str, core_dir: Path, out_dir: Path) -> dic
     loader_bin = bcl.link_loader(out_dir, boot_tramp, boot_site + 4)
 
     # 2. Generate declarative platform_port_profile.h + platform_bindings.h + debug_identity + displaced .inc
+    port_version = prof.get('port_version', '1.0.0')
+    port_author = prof.get('port_author', 'Xizhe Wang')
+    port_copyright = prof.get('port_copyright', f'Copyright (c) 2026 {port_author}')
     port_hdr = [
         '#ifndef FX_PLATFORM_PORT_PROFILE_H',
         '#define FX_PLATFORM_PORT_PROFILE_H',
         f'#define FX_TARGET_TAG {json.dumps(tag)}',
         f'#define FX_TARGET_MODEL {json.dumps(prof["model"])}',
         f'#define FX_TARGET_VERSION {json.dumps(prof["version"])}',
+        f'#define FX_TARGET_PORT_VERSION {json.dumps(port_version)}',
+        f'#define FX_TARGET_PORT_AUTHOR {json.dumps(port_author)}',
+        f'#define FX_TARGET_PORT_COPYRIGHT {json.dumps(port_copyright)}',
         '#define FX_PORT_TARGET_IDENTITY {' + ','.join(map(str, mod_id_bytes)) + '}',
         f"#define FX_TARGET_BOOT_DRIVE '{boot_drive}'",
         f'#define FX_TARGET_RECORD_IDENTITY UINT32_C({rec_id:#x})',
@@ -2863,16 +2869,31 @@ def run_full_lifecycle_target(artifacts: dict, work_dir: Path) -> dict:
         raise AssertionError(f'{target}: About Reader Prev did not restore page 1!')
     vm.call_va(rdr_close_cb, p_reader)
 
-    # Positive FxAboutEasterEgg check: populate via fx_about_set_fenestra_easter_egg, open, render, close, reset!
+    # Positive FxAboutEasterEgg checks: BOTH Fenestra Author (0x7fe1) AND Port Author (0x7fe3)
+    # including live AArch64 on_open(ctx) and on_close(ctx) callback execution!
     egg_base = WORK_RAM_BASE + 0x00188000
     egg_title_va = egg_base + 0x100
     egg_body_va = egg_base + 0x140
+    egg_open_fn_va = egg_base + 0x200
+    egg_close_fn_va = egg_base + 0x220
+    egg_ctx_va = egg_base + 0x240
+    # AArch64 stubs: on_open(ctx) increments *(uint32_t*)(ctx+0), on_close(ctx) increments *(uint32_t*)(ctx+4)
+    # and records last ctx in *(uint64_t*)(ctx+8)
+    on_open_code = struct.pack('<5I', 0xB9400001, 0x11000421, 0xB9000001, 0xF9000400, 0xD65F03C0)
+    on_close_code = struct.pack('<5I', 0xB9400401, 0x11000421, 0xB9000401, 0xF9000800, 0xD65F03C0)
+    vm.uc.mem_write(egg_open_fn_va, on_open_code)
+    vm.uc.mem_write(egg_close_fn_va, on_close_code)
+    vm.uc.mem_write(egg_ctx_va, b'\x00' * 32)
     egg_title = b'Fenestra Easter Egg\x00'
     egg_body = b'Hidden window unlocked.\x00'
     vm.uc.mem_write(egg_title_va, egg_title)
     vm.uc.mem_write(egg_body_va, egg_body)
     # FxAboutEasterEgg: title, body, body_bytes, reserved, on_open, on_close, ctx, scene
-    vm.uc.mem_write(egg_base, struct.pack('<QQIIQQQQ', egg_title_va, egg_body_va, len(egg_body) - 1, 0, 0, 0, 0, 0))
+    vm.uc.mem_write(
+        egg_base,
+        struct.pack('<QQIIQQQQ', egg_title_va, egg_body_va, len(egg_body) - 1, 0,
+                    egg_open_fn_va, egg_close_fn_va, egg_ctx_va, 0),
+    )
     vm.call_va(fn_set_easter_egg, egg_base)
     if _find_row_select_next(vm, p_about, 0x7FE1) != 0x7003:
         raise AssertionError(f'{target}: populated FxAboutEasterEgg did not enable 0x7fe1 -> 0x7003')
@@ -2884,10 +2905,62 @@ def run_full_lifecycle_target(artifacts: dict, work_dir: Path) -> dict:
     egg_utf16 = bytes(vm.uc.mem_read(vm._r64(out_txt_ptr), vm._r32(out_txt_len))).decode('utf-16-le', errors='replace')
     if 'Hidden window unlocked.' not in egg_utf16:
         raise AssertionError(f'{target}: FxAboutEasterEgg reader text mismatch: {egg_utf16!r}')
+    if vm._r32(egg_ctx_va) != 1 or vm._r64(egg_ctx_va + 8) != egg_ctx_va:
+        raise AssertionError(f'{target}: Fenestra easter egg on_open(ctx) did not fire properly')
     vm.call_va(rdr_close_cb, p_reader)
+    if vm._r32(egg_ctx_va + 4) != 1 or vm._r64(egg_ctx_va + 16) != egg_ctx_va:
+        raise AssertionError(f'{target}: Fenestra easter egg on_close(ctx) did not fire properly')
     vm.call_va(fn_set_easter_egg, 0)
     if _find_row_select_next(vm, p_about, 0x7FE1) != stay_sel:
         raise AssertionError(f'{target}: resetting FxAboutEasterEgg to NULL did not restore stay_sel')
+
+    # Positive Port Author Easter Egg (0x7fe3): populate board->about.easter_egg, sync via about_page_opened, open/close, restore!
+    fn_port_board = relocated_core_base + core_table['fx_port_board'][0]
+    board_va = vm.call_va(fn_port_board)
+    port_egg_slot_va = board_va + 576  # offsetof(FxPortBoardProfile, about.easter_egg)
+    port_egg_va = egg_base + 0x300
+    port_title_va = egg_base + 0x380
+    port_body_va = egg_base + 0x3c0
+    port_ctx_va = egg_base + 0x440
+    port_title = b'Port Author Easter Egg\x00'
+    port_body = b'Port secret unlocked via board.about.easter_egg.\x00'
+    vm.uc.mem_write(port_title_va, port_title)
+    vm.uc.mem_write(port_body_va, port_body)
+    vm.uc.mem_write(port_ctx_va, b'\x00' * 32)
+    vm.uc.mem_write(
+        port_egg_va,
+        struct.pack('<QQIIQQQQ', port_title_va, port_body_va, len(port_body) - 1, 0,
+                    egg_open_fn_va, egg_close_fn_va, port_ctx_va, 0),
+    )
+    about_cbs_va = vm._r64(p_about + 40)
+    about_open_cb = vm._r64(about_cbs_va + 0)
+    about_close_cb = vm._r64(about_cbs_va + 8)
+    saved_port_egg = vm._r64(port_egg_slot_va)
+    vm._w64(port_egg_slot_va, port_egg_va)
+    try:
+        vm.call_va(about_open_cb, p_about)
+        vm.call_va(about_close_cb, p_about)
+        if _find_row_select_next(vm, p_about, 0x7FE3) != 0x7003:
+            raise AssertionError(f'{target}: populated Port Author easter egg did not enable 0x7fe3 -> 0x7003')
+        port_egg_row_cb = _find_menu_row_callback(p_about, 0x7FE3)
+        if (vm.call_va(port_egg_row_cb, 0) & 0xFFFFFFFF) != 1:
+            raise AssertionError(f'{target}: populated Port Author easter egg action returned 0')
+        vm.call_va(rdr_open_cb, p_reader)
+        vm.call_va(menu_text_site, 0, rdr_text_id, out_txt_ptr, out_txt_len)
+        pegg_utf16 = bytes(vm.uc.mem_read(vm._r64(out_txt_ptr), vm._r32(out_txt_len))).decode('utf-16-le', errors='replace')
+        if 'Port secret unlocked' not in pegg_utf16:
+            raise AssertionError(f'{target}: Port Author easter egg reader text mismatch: {pegg_utf16!r}')
+        if vm._r32(port_ctx_va) != 1 or vm._r64(port_ctx_va + 8) != port_ctx_va:
+            raise AssertionError(f'{target}: Port Author easter egg on_open(ctx) did not fire properly')
+        vm.call_va(rdr_close_cb, p_reader)
+        if vm._r32(port_ctx_va + 4) != 1 or vm._r64(port_ctx_va + 16) != port_ctx_va:
+            raise AssertionError(f'{target}: Port Author easter egg on_close(ctx) did not fire properly')
+    finally:
+        vm._w64(port_egg_slot_va, saved_port_egg)
+        vm.call_va(about_open_cb, p_about)
+        vm.call_va(about_close_cb, p_about)
+    if _find_row_select_next(vm, p_about, 0x7FE3) != stay_sel:
+        raise AssertionError(f'{target}: resetting Port Author easter egg to NULL did not restore stay_sel')
     vm.current_gui_page = 0
 
     # Phase 5B: Safe Format (0x18 / 0x1e) via live patched stock ROM veneers
