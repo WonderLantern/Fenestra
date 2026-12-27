@@ -251,7 +251,6 @@
     "loop": "0x408bcda4",
     "error": "0x408bb270"
   },
-  "capture_provider": null,
   "build": {
     "builder": "build_port_core.py",
     "candidate_file": "z9-core.main",
@@ -260,9 +259,6 @@
     "bin_file": "core.bin",
     "debug_identity_header": "z9_debug_identity.h",
     "debug_identity_symbol": "fx_z9_debug_build",
-    "supports_native_capture": false,
-    "supports_trace_hooks": false,
-    "capture_trampolines_module": null,
     "card_port_attach": "fx_z9_card_port_attach",
     "record_identity": 591155,
     "verify_mode": "standard-core",

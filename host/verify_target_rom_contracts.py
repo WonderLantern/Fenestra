@@ -129,11 +129,6 @@ def _collect_all_routes(target: str, rom: bytes, specs: dict) -> list[dict]:
         hooks = dict(spec['menu_hooks'])
         hooks.update(nuds.sites(target))
         hooks.update(nfs.sites(target))
-        desc = pp.target_build_descriptor(target)
-        if desc['capture_trampolines_module']:
-            cap_mod = importlib.import_module(desc['capture_trampolines_module'])
-            for name, (addr, _) in (*cap_mod.HOOKS.items(), *cap_mod.RUNTIME_HOOKS.items()):
-                hooks[addr] = f'fx_c110_capture_{name}_gate'
     for site, sym in sorted(hooks.items()):
         word = rom[site - BASE:site - BASE + 4]
         link = (struct.unpack('<I', word)[0] >> 26) == 0x25
@@ -810,7 +805,7 @@ def verify_single_target_rom(target: str, rom: bytes, *, root: Path = ROOT) -> d
     ui_info = nuds.verify_original(target, rom)
     if 'sysc_event_table' in spec:
         bpc._verify_sysc_event_table(rom, spec['sysc_event_table'])
-    if pp.target_build_descriptor(target)['capture_trampolines_module']:
+    if 'c110_display_abi' in prof and 'c110_file_abi' in prof:
         from inspect_c110_display_abi import inspect as inspect_zr_disp
         from inspect_c110_file_abi import inspect as inspect_zr_file
         inspect_zr_disp(rom, target=target)
@@ -843,16 +838,6 @@ def verify_single_target_rom(target: str, rom: bytes, *, root: Path = ROOT) -> d
                     f'{sym} at {ins.address:#x}'
                 )
         disp_audit[sym] = {'site': hex(addr), 'insns': _format_insns(insns, 4)}
-
-    # Check ZR capture trampolines relocator if applicable
-    desc = pp.target_build_descriptor(target)
-    cap_hook_count = 0
-    if desc['capture_trampolines_module']:
-        cap_mod = importlib.import_module(desc['capture_trampolines_module'])
-        emitted_asm = cap_mod.emit(rom, runtime=True)
-        cap_hook_count = len(cap_mod.HOOKS) + len(cap_mod.RUNTIME_HOOKS)
-        if not emitted_asm.startswith('.text'):
-            raise ValueError(f'{target}: capture trampolines emit failed')
 
     # 5. All routes: preimage match, uniqueness, original_flow_pie relocatability, +-128 MiB veneer range!
     routes = _collect_all_routes(target, rom, specs)
@@ -939,11 +924,11 @@ def verify_single_target_rom(target: str, rom: bytes, *, root: Path = ROOT) -> d
     if not (has_dirty_or_flag_branch and has_fcb_free):
         raise ValueError(f'{target}: PrFILE2 Close at {inner_close:#x} unexpected FCB release structure')
 
-    # 7c. GUI_MUTEX non-recursive benmaphore + whole-ROM reference count + refresh_core deadlock freedom
+    # 7c. GUI_MUTEX non-recursive benaphore + whole-ROM reference count + refresh_core deadlock freedom
     gui_lock_insns = _disasm_slice(cs, rom, port['GUI_LOCK_FN'], 16)
     gui_lock_asms = [f'{i.mnemonic} {i.op_str}'.strip() for i in gui_lock_insns]
     if not ('add x8, x0, #0xc' in gui_lock_asms and 'ldxr w2, [x8]' in gui_lock_asms and 'cmp w9, #1' in gui_lock_asms):
-        raise ValueError(f'{target}: GUI_LOCK_FN {port["GUI_LOCK_FN"]:#x} does not match benmaphore ABI')
+        raise ValueError(f'{target}: GUI_LOCK_FN {port["GUI_LOCK_FN"]:#x} does not match benaphore ABI')
     gui_mutex_va = port['GUI_MUTEX']
     gui_refs = _find_mov64_refs(rom, gui_mutex_va, solid_bytes)
     if len(gui_refs) != 3:
@@ -1060,7 +1045,6 @@ def verify_single_target_rom(target: str, rom: bytes, *, root: Path = ROOT) -> d
         'function_count': len(prof['functions']),
         'displaced_16b_sites': len(disp_audit),
         'displaced_16b_pc_rel_hazards': 0,
-        'capture_trampoline_sites': cap_hook_count,
         'pie_route_count': len(routes),
         'max_veneer_branch_delta_bytes': max_veneer_delta,
         'max_veneer_branch_delta_mib': round(max_veneer_delta / (1024 * 1024), 2),
@@ -1090,7 +1074,7 @@ def verify_single_target_rom(target: str, rom: bytes, *, root: Path = ROOT) -> d
                 'mutex_va': hex(gui_mutex_va),
                 'lock_fn': hex(port['GUI_LOCK_FN']),
                 'unlock_fn': hex(port['GUI_UNLOCK_FN']),
-                'kind': 'non-recursive-benmaphore',
+                'kind': 'non-recursive-benaphore',
                 'whole_rom_ref_sites': [hex(x) for x in gui_refs],
                 'refresh_core_callees_recursion_free': True,
             },
@@ -1303,7 +1287,7 @@ def build_cat_b_ledger(verified_targets: dict[str, dict]) -> list[dict]:
         {
             'id': 'GUI-MUTEX-CONTRACT',
             'subsystem': 'Nikon `GUI_MUTEX` Recursion & Lock-Order Contract',
-            'rom_contract': '`GUI_LOCK_FN` is a non-recursive benmaphore (`[x0+0xc]` counter + semaphore wait, 0 owner check; recursive lock self-deadlocks). Whole-ROM scan finds exact 3 `GUI_MUTEX` sites/ROM and 0 acquisitions inside `fx_port_refresh_core` callees or menu row callbacks.',
+            'rom_contract': '`GUI_LOCK_FN` is a non-recursive benaphore (`[x0+0xc]` counter + semaphore wait, 0 owner check; recursive lock self-deadlocks). Whole-ROM scan finds exact 3 `GUI_MUTEX` sites/ROM and 0 acquisitions inside `fx_port_refresh_core` callees or menu row callbacks.',
             'repo_status': 'ROM_PROVEN_DEADLOCK_FREE across all 5 firmware targets.',
             'evidence_scope': scope,
         },
@@ -1374,7 +1358,7 @@ def render_markdown_report(report: dict) -> str:
         lines.append(
             f'| `{t}` | `{cb["prfile2_dir_close"]["inner_va"]}` (`strb wzr,[x19]`) | '
             f'`{cb["prfile2_file_close"]["inner_va"]}` (RO free / dirty retain) | '
-            f'`{cb["gui_mutex"]["mutex_va"]}` (`{cb["gui_mutex"]["lock_fn"]}` benmaphore) | '
+            f'`{cb["gui_mutex"]["mutex_va"]}` (`{cb["gui_mutex"]["lock_fn"]}` benaphore) | '
             f'{sites} | `{cb["native_font_set_layout"]["va"]}` (9-insn pure) | '
             f'`{cb["oscom_linux_pool"]["alloc_va"]}` (`& ~0x3f`) | '
             f'`{cb["oscom_linux_pool"]["notify_va"]}` (`-0x11` guard) |'

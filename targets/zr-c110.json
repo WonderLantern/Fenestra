@@ -252,12 +252,6 @@
     "loop": "0x4090fd7c",
     "error": "0x4090e238"
   },
-  "capture_provider": {
-    "name": "camera.video.configuration",
-    "symbol": "fx_c110_capture_resource",
-    "version": 3,
-    "conditional": "FX_C110_CAPTURE_EXPERIMENT"
-  },
   "build": {
     "builder": "build_port_core.py",
     "candidate_file": "c110-menu.snapshot",
@@ -266,9 +260,6 @@
     "bin_file": "menu.bin",
     "debug_identity_header": "c110_debug_identity.h",
     "debug_identity_symbol": "fx_c110_debug_identity",
-    "supports_native_capture": true,
-    "supports_trace_hooks": true,
-    "capture_trampolines_module": "c110_capture_trampolines",
     "card_port_attach": "fx_c110_card_port_attach",
     "record_identity": 110,
     "verify_mode": "c110-menu",
@@ -296,8 +287,7 @@
       "display_profile.c",
       "ui_dispatch_profile.c",
       "observation.c",
-      "rtos_debug.c",
-      "rtos_shell.c",
+      "rtos.c",
       "startup_trampoline.S",
       "ptp_trampoline.S",
       "rtos_printf.S"
@@ -543,8 +533,7 @@
     "fx_c110_ptp_original_lookup": "0x40838be0",
     "fx_c110_ptp_original_session": "0x40837610",
     "fx_c110_ptp_original_operations": "0x403638e4",
-    "fx_c110_rtos_original_printf": "0x40e05710",
-    "fx_c110_original_text": "0x4033a66c"
+    "fx_c110_rtos_original_printf": "0x40e05710"
   },
   "card_format": {
     "format_site": "0x402e91e8",
@@ -1074,8 +1063,7 @@
       "0x402f9f00",
       "fx_c110_font_line_metrics"
     ],
-    "supports_analysis_capture": true,
-    "supports_capture_and_trace": true
+    "supports_analysis_capture": true
   },
   "observation": {
     "base_sha256": "606d6116dc8e1560fb1608743a18840e0f7ab2617d11bcf02af025405aca1542",

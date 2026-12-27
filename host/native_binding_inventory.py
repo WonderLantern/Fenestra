@@ -22,10 +22,6 @@ def addresses(build,target='zr-c110',resolve_source=None,build_dir=None):
     version=build.get('native_binding_inventory_version',1)
     if version not in (1,2):raise ValueError('unknown native binding inventory version')
     result=set()
-    if build.get('sensor_trace_hook_version'):result.update((0x413521d4,0x41352298,0x40eafab4))
-    if build.get('event_trace_hook_version'):
-        from c110_event_sites import POINTS
-        result.update(p[0] for p in POINTS);result.update((0x4018569c,0x401865f0,0x40189174))
     pattern=r'FN\(UINT64_C\((0x4[0-9a-fA-F]+)\)' if version==1 else r'FN\(\s*(?:UINT64_C\(\s*)?(0x4[0-9a-fA-F]+)'
     for name in build['source_sha256']:
         if name.endswith(('.c','.S')):

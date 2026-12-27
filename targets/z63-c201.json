@@ -247,7 +247,6 @@
     "loop": "0x40909270",
     "error": "0x40908edc"
   },
-  "capture_provider": null,
   "build": {
     "builder": "build_port_core.py",
     "candidate_file": "z63-core.main",
@@ -256,9 +255,6 @@
     "bin_file": "core.bin",
     "debug_identity_header": "z63_debug_identity.h",
     "debug_identity_symbol": "fx_z63_debug_build",
-    "supports_native_capture": false,
-    "supports_trace_hooks": false,
-    "capture_trampolines_module": null,
     "card_port_attach": "fx_z63_card_port_attach",
     "record_identity": 630201,
     "verify_mode": "standard-core",
