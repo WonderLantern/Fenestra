@@ -27,11 +27,19 @@ from platform_profiles import (
 
 PAGE = 4096
 PORT_MAGIC = 0x31504e46
-PORT_ABI = 3
+PORT_ABI = 4
+PORT_ABI_TAG = b'FXPORT-ABI-v4:'
+PORT_MAX_THIN_BYTES = 32768
+PORT_MAX_THIN_IMPORTS = 25
 R_AARCH64_RELATIVE = 1027
 SAFE_SYMBOL = re.compile(SYMBOL)
-# FxCorePort v3 (144 B): 4I + 32s + 32s + 8I + 4Q (install, attach, dispatch, services)
+# FxCorePort v4 (144 B): 4I + 32s + 32s + 8I + 4Q (install, attach, dispatch, services)
 HEADER = struct.Struct('<4I32s32s8I4Q')
+CORE_ROUTE_SUFFIXES = frozenset({
+    'menu_page', 'menu_text', 'menu_navigate', 'system_dispatch',
+    'ptp_lookup', 'ptp_session', 'ptp_operations',
+    'font_enter', 'font_leave', 'font_line_metrics',
+})
 PROFILES = (
     'fx_port_services',
     'fx_native_display_profile',
@@ -298,7 +306,11 @@ def build_core(destination, *, overwrite=False, timeout=180):
     export_src.write_text('\n'.join(lines) + '\n', encoding='ascii')
     export_obj = compile_pie_sources(out, 'exports', (export_src,), defines=(*FEATURES, 'FX_UNIVERSAL_CORE=1'), timeout=timeout)
 
-    elf, pie, table = link_pie(out, 'main', (*objs, *export_obj), 'fx_universal_core_start', timeout=timeout)
+    elf, pie, table = link_pie(
+        out, 'main', (*objs, *export_obj), 'fx_universal_core_start',
+        tail_rx='__fx_core_code_begin = 0; __fx_core_code_end = .;',
+        timeout=timeout,
+    )
     entry = table['fx_universal_core_start'][0]
 
     # Compute canonical semantic Core<->Port ABI SHA-256 directly from Core's compiled descriptor (SL-33).
@@ -306,7 +318,7 @@ def build_core(destination, *, overwrite=False, timeout=180):
     if desc_size < 40 or (desc_size % 4) != 0 or desc_addr + desc_size > pie['rx_bytes']:
         raise ValueError('invalid fx_core_abi_descriptor in Core ELF')
     desc_bytes = pie['image'][desc_addr:desc_addr + desc_size]
-    core_abi_sha = hashlib.sha256(b'FXPORT-ABI-v3:' + desc_bytes).hexdigest()
+    core_abi_sha = hashlib.sha256(PORT_ABI_TAG + desc_bytes).hexdigest()
 
     (out / 'main.bin').write_bytes(pie['image'])
     payload = pack_pie(pie['image'], pie['rx_bytes'], pie['rw_file_bytes'], pie['rw_mem_bytes'],
@@ -356,7 +368,7 @@ def read_core(out):
     desc_addr, desc_size, _ = table['fx_core_abi_descriptor']
     if desc_size < 40 or (desc_size % 4) != 0 or desc_addr + desc_size > pie['rx_bytes']:
         raise ValueError('invalid fx_core_abi_descriptor in Core ELF')
-    want_abi = hashlib.sha256(b'FXPORT-ABI-v3:' + pie['image'][desc_addr:desc_addr + desc_size]).hexdigest()
+    want_abi = hashlib.sha256(PORT_ABI_TAG + pie['image'][desc_addr:desc_addr + desc_size]).hexdigest()
     if core['core_abi_sha256'] != want_abi:
         raise ValueError('Core semantic ABI hash mismatch')
     for name, hex_hash in core['exports'].items():
@@ -474,10 +486,29 @@ def _inspect_port_tables(plan, original):
     )
 
 
-def _write_card_port_data_header(out, plan, info):
+def _remap_core_route_symbol(target: str, symbol: str) -> str:
+    """Remap target-prefixed Core route entrypoints (fx_<prefix>_<suffix>) -> fx_port_<suffix>."""
+    from profile_registry import builder_specs
+    prefix = builder_specs(ROOT)[target]['symbol_prefix']
+    head = f'fx_{prefix}_'
+    if symbol.startswith(head):
+        suffix = symbol[len(head):]
+        if suffix in CORE_ROUTE_SUFFIXES:
+            return 'fx_port_' + suffix
+    return symbol
+
+
+def _write_card_port_specs_source(out, plan, info, route_count):
     target, card_fmt, nvm_guard, nor_cpu = info['target'], info['card_fmt'], info['nvm_guard'], info['nor_cpu']
-    port_cfg = TARGETS[target]['port']
-    boot_drive = TARGETS[target].get('boot_drive', 'A')
+    prof = TARGETS[target]
+    port_cfg = prof['port']
+    fns, tbls = prof['functions'], prof['tables']
+    boot_drive = prof.get('boot_drive', 'A')
+    ddr_min, ddr_max = prof.get('ddr_range', (0xa00000000, 0xa40000000))
+    max_drive_index = prof.get('boot_max_drive_index', 7)
+    alias_addr = prof.get('boot_alias_address')
+    alias_expr = f'(uintptr_t)UINT64_C({alias_addr:#x})' if alias_addr is not None else '(uintptr_t)FX_BOOT_ALIAS_ADDRESS'
+    _, drive_lookup, drive_status = prof['card_boot_hooks']
     media_dirs = [
         (boot_drive + d[1:]) if (len(d) >= 2 and d[1] == ':') else f'{boot_drive}:\\{d.lstrip(chr(92) + "/")}'
         for d in card_fmt['media_dirs']
@@ -487,47 +518,98 @@ def _write_card_port_data_header(out, plan, info):
     replay_rows = ', '.join(f'{{{bid:#x}u, {sz:#x}u, (uintptr_t)UINT64_C({ram:#x})}}' for bid, ram, sz in nvm_guard['replay_blocks'])
     app_sha = ', '.join(str(b) for b in bytes.fromhex(plan['application_sha256']))
     ram_lo, ram_hi = nor_cpu['ram_range']
-    defs = [
-        f'#define FX_PORT_SF_ALLOC UINT64_C({port_cfg["HEAP_ALLOCATE"]:#x})',
-        f'#define FX_PORT_SF_RELEASE UINT64_C({port_cfg["HEAP_RELEASE"]:#x})',
-        f'#define FX_PORT_SF_DIR_OPEN UINT64_C({port_cfg["CARD_DIR_OPEN"]:#x})',
-        f'#define FX_PORT_SF_DIR_NEXT UINT64_C({port_cfg["CARD_DIR_NEXT"]:#x})',
-        f'#define FX_PORT_SF_DIR_CLOSE UINT64_C({port_cfg["CARD_DIR_CLOSE"]:#x})',
-        f'#define FX_PORT_SF_UNLINK UINT64_C({port_cfg["CARD_UNLINK"]:#x})',
-        f'#define FX_PORT_SF_RMDIR UINT64_C({card_fmt["rmdir"]:#x})',
-        f'#define FX_PORT_SF_MKDIR UINT64_C({card_fmt["mkdir"]:#x})',
-        f'#define FX_PORT_SF_SETATTR UINT64_C({card_fmt["setattr"]:#x})',
-        f'#define FX_PORT_SF_MEDIA_DIRS {{{media_literals}}}',
-        f"#define FX_PORT_SF_BOOT_DRIVE '{boot_drive}'",
-        f'#define FX_PORT_NVM_MASKS {{{nvm_masks}}}',
-        f'#define FX_PORT_NVM_REPLAY_SPECS {{{replay_rows}}}',
-        f'#define FX_PORT_NVM_RAM_LO UINT64_C({ram_lo:#x})',
-        f'#define FX_PORT_NVM_RAM_HI UINT64_C({ram_hi:#x})',
-        f'#define FX_PORT_NVM_ALLOC UINT64_C({port_cfg["HEAP_ALLOCATE"]:#x})',
-        f'#define FX_PORT_NVM_RELEASE UINT64_C({port_cfg["HEAP_RELEASE"]:#x})',
-        f'#define FX_PORT_NVM_OPEN UINT64_C({port_cfg["CARD_OPEN"]:#x})',
-        f'#define FX_PORT_NVM_READ UINT64_C({port_cfg["CARD_READ"]:#x})',
-        f'#define FX_PORT_NVM_WRITE UINT64_C({port_cfg["CARD_WRITE"]:#x})',
-        f'#define FX_PORT_NVM_CLOSE UINT64_C({port_cfg["CARD_CLOSE"]:#x})',
-        f'#define FX_PORT_NVM_UNLINK UINT64_C({port_cfg["CARD_UNLINK"]:#x})',
-        f'#define FX_PORT_NVM_MKDIR UINT64_C({card_fmt["mkdir"]:#x})',
-        f'#define FX_PORT_NVM_TASK_DELAY UINT64_C({port_cfg["TASK_DELAY"]:#x})',
-        f"#define FX_PORT_NVM_BOOT_DRIVE '{boot_drive}'",
-        f'#define FX_PORT_NVM_TAG6 "{firmware_tag(plan["application_sha256"])}"',
-        f'#define FX_PORT_NVM_TARGET_SHA {{{app_sha}}}',
-    ]
-    (out / 'card_port_generated_data.h').write_text('\n'.join(defs) + '\n', encoding='ascii')
+    tag6 = firmware_tag(plan['application_sha256'])
+    src = f'''/* Pure-data FxCorePort v4 target spec tables (zero C functions, zero Core IAT imports). */
+#include "fenestra_boot_control.h"
+#include "fenestra_port_services.h"
+#include "card_port_routes.h"
+
+extern _Atomic uint32_t fx_card_port_phase;
+
+const FxPortInstallSpec fx_card_port_install_spec = {{
+    .routes = fx_card_port_routes,
+    .route_count = {route_count}u,
+    .max_drive_index = {max_drive_index}u,
+    .phase_word = &fx_card_port_phase,
+    .ddr_min = UINT64_C({ddr_min:#x}),
+    .ddr_max = UINT64_C({ddr_max:#x}),
+    .control_address = (uintptr_t)FX_BOOT_CONTROL_ADDRESS,
+    .alias_address = {alias_expr},
+    .alias_slot_address = (uintptr_t)FX_BOOT_ALIAS_SLOT_ADDRESS,
+    .progress_address = (uintptr_t)FX_BOOT_PROGRESS_ADDRESS,
+    .mmu_context = (uintptr_t)UINT64_C({tbls["rtos.mmu.context"][0]:#x}),
+    .ctx_map = (uintptr_t)UINT64_C({fns["rtos.mmu.context.map"]:#x}),
+    .ctx_unmap = (uintptr_t)UINT64_C({fns["rtos.mmu.context.unmap"]:#x}),
+    .ctx_protect = (uintptr_t)UINT64_C({fns["rtos.mmu.context.protect"]:#x}),
+    .ctx_attributes = (uintptr_t)UINT64_C({fns["rtos.mmu.context.attributes"]:#x}),
+    .boot_map = (uintptr_t)UINT64_C({fns["rtos.mmu.map"]:#x}),
+    .boot_unmap = (uintptr_t)UINT64_C({fns["rtos.mmu.unmap"]:#x}),
+    .boot_attributes = (uintptr_t)UINT64_C({fns["rtos.mmu.attributes"]:#x}),
+    .invalidate_all = (uintptr_t)UINT64_C({fns["rtos.mmu.invalidate-all"]:#x}),
+    .drive_index = (uintptr_t)UINT64_C({drive_lookup:#x}),
+    .drive_status = (uintptr_t)UINT64_C({drive_status:#x}),
+    .heap_allocate = (uintptr_t)UINT64_C({port_cfg["HEAP_ALLOCATE"]:#x}),
+    .heap_release = (uintptr_t)UINT64_C({port_cfg["HEAP_RELEASE"]:#x}),
+    .task_delay = (uintptr_t)UINT64_C({port_cfg["TASK_DELAY"]:#x}),
+    .boot_drive = (uint32_t)(uint8_t)'{boot_drive}',
+    .reserved = 0u,
+}};
+
+static const char *const fx_card_port_sf_media_dirs[] = {{{media_literals}}};
+
+const FxPortSafeFormatSpec fx_card_port_safe_format_spec = {{
+    .allocate = (uintptr_t)UINT64_C({port_cfg["HEAP_ALLOCATE"]:#x}),
+    .release = (uintptr_t)UINT64_C({port_cfg["HEAP_RELEASE"]:#x}),
+    .dir_open = (uintptr_t)UINT64_C({port_cfg["CARD_DIR_OPEN"]:#x}),
+    .dir_next = (uintptr_t)UINT64_C({port_cfg["CARD_DIR_NEXT"]:#x}),
+    .dir_close = (uintptr_t)UINT64_C({port_cfg["CARD_DIR_CLOSE"]:#x}),
+    .unlink = (uintptr_t)UINT64_C({port_cfg["CARD_UNLINK"]:#x}),
+    .rmdir = (uintptr_t)UINT64_C({card_fmt["rmdir"]:#x}),
+    .mkdir = (uintptr_t)UINT64_C({card_fmt["mkdir"]:#x}),
+    .setattr = (uintptr_t)UINT64_C({card_fmt["setattr"]:#x}),
+    .media_dirs = fx_card_port_sf_media_dirs,
+    .media_dir_count = {len(media_dirs)}u,
+    .boot_drive = (uint32_t)(uint8_t)'{boot_drive}',
+}};
+
+static const uint64_t fx_card_port_nvm_masks[] = {{{nvm_masks}}};
+static const FxNvmReplaySpec fx_card_port_nvm_replay_specs[] = {{{replay_rows}}};
+
+const FxPortNvmSpec fx_card_port_nvm_spec = {{
+    .masks = fx_card_port_nvm_masks,
+    .mask_words = {len(nvm_guard["masks"])}u,
+    .replay_count = {len(nvm_guard["replay_blocks"])}u,
+    .replay_specs = fx_card_port_nvm_replay_specs,
+    .ram_lo = UINT64_C({ram_lo:#x}),
+    .ram_hi = UINT64_C({ram_hi:#x}),
+    .allocate = (uintptr_t)UINT64_C({port_cfg["HEAP_ALLOCATE"]:#x}),
+    .release = (uintptr_t)UINT64_C({port_cfg["HEAP_RELEASE"]:#x}),
+    .open = (uintptr_t)UINT64_C({port_cfg["CARD_OPEN"]:#x}),
+    .read = (uintptr_t)UINT64_C({port_cfg["CARD_READ"]:#x}),
+    .write = (uintptr_t)UINT64_C({port_cfg["CARD_WRITE"]:#x}),
+    .close = (uintptr_t)UINT64_C({port_cfg["CARD_CLOSE"]:#x}),
+    .unlink = (uintptr_t)UINT64_C({port_cfg["CARD_UNLINK"]:#x}),
+    .mkdir = (uintptr_t)UINT64_C({card_fmt["mkdir"]:#x}),
+    .task_delay = (uintptr_t)UINT64_C({port_cfg["TASK_DELAY"]:#x}),
+    .boot_drive = (uint32_t)(uint8_t)'{boot_drive}',
+    .tag6 = "{tag6}",
+    .target_sha256 = {{{app_sha}}},
+}};
+'''
+    specs_path = out / 'card_port_specs.c'
+    specs_path.write_text(src, encoding='ascii')
+    return specs_path
 
 
 def make_port_source(out, plan, core, original, boot_site, info=None):
     from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
     decode = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
     info = _inspect_port_tables(plan, original) if info is None else info
-    _write_card_port_data_header(out, plan, info)
     target, routes = info['target'], info['routes']
     res, ncpu, fmt, nvm = info['resource'], info['nor_cpu'], info['card_fmt'], info['nvm_guard']
     fns, tbls = TARGETS[target]['functions'], TARGETS[target]['tables']
-    [dispatch] = [row['symbol'] for row in routes if row['site'] == boot_site]
+    [raw_dispatch] = [row['symbol'] for row in routes if row['site'] == boot_site]
+    dispatch = _remap_core_route_symbol(target, raw_dispatch)
     ram_args = ','.join(hex(x) for x in (*res['copy_ram'], *res['copy_alt_ram']))
     cpu_ptrs = (
         f'{tbls["rtos.mmu.context"][0]:#x}', f'{ncpu["mmu_translate"]:#x}', f'{ncpu["mmu_attributes"]:#x}',
@@ -553,8 +635,8 @@ def make_port_source(out, plan, core, original, boot_site, info=None):
         *(f'FX_CARD_NOR_MMU_GATE {k},{_u32_le(ncpu[f"mmu_{k}_before"])},{ncpu[f"mmu_{k}"] + 4:#x}' for k in ('unmap', 'map', 'protect')),
         f'FX_CARD_SAFE_FORMAT_GATE fx_card_safe_format_gate,{_u32_le(fmt["format_before"])},{fmt["format_site"] + 4:#x}',
         f'FX_CARD_SAFE_FORMAT_GATE fx_card_safe_format_mbr_gate,{_u32_le(fmt["format_mbr_before"])},{fmt["format_mbr_site"] + 4:#x}',
-        *(f'FX_CARD_NVM_WRITE_GATE fx_card_nvm_{k}_gate,fx_card_port_nvm_{k},{_u32_le(nvm[f"{k}_before"])},{nvm[f"{k}_site"] + 4:#x}'
-          for k in ('write_schema', 'write_block', 'erase_block')),
+        *(f'FX_CARD_NVM_WRITE_GATE fx_card_nvm_{k}_gate,{op},{_u32_le(nvm[f"{k}_before"])},{nvm[f"{k}_site"] + 4:#x}'
+          for op, k in enumerate(('write_schema', 'write_block', 'erase_block'))),
         f'FX_CARD_NVM_READ_SCHEMA_GATE {_u32_le(nvm["read_schema_before"])},{nvm["read_schema_site"] + 4:#x}',
         f'FX_CARD_NVM_READ_BLOCK_GATE {_u32_le(nvm["read_block_before"])},{nvm["read_block_site"] + 4:#x}',
         'FX_CARD_NOR_CPU_PROTECTED_BEGIN',
@@ -566,7 +648,9 @@ def make_port_source(out, plan, core, original, boot_site, info=None):
     ]
     rows, observed = [], set()
     for index, row in enumerate(routes):
-        site, extension, link, before = row['site'], row['symbol'], row['link'], bytes.fromhex(row['before'])
+        site, extension, link, before = (
+            row['site'], _remap_core_route_symbol(target, row['symbol']), row['link'], bytes.fromhex(row['before'])
+        )
         if (not SAFE_SYMBOL.fullmatch(extension) or type(link) is not bool or site % 4 or site in observed or
             not BASE <= site <= BASE + (len(original) - 4 if original is not None else 0x8000000) or (ADDRESS <= site < RESERVATION_END) or
             (original is not None and before != original[site - BASE:site - BASE + 4])):
@@ -589,7 +673,8 @@ def make_port_source(out, plan, core, original, boot_site, info=None):
     source = out / 'card_port.S'
     source.write_text('\n'.join(asm) + '\n', encoding='ascii')
     (out / 'card_port_routes.h').write_text(f'extern const FxPortRoute fx_card_port_routes[{len(rows)}];\n', encoding='ascii')
-    return source, dispatch, len(rows)
+    specs_source = _write_card_port_specs_source(out, plan, info, len(rows))
+    return source, specs_source, dispatch, len(rows)
 
 
 def build_port_iat_source(out, core_exports: dict, port_objects):
@@ -642,14 +727,11 @@ def build_port(target, firmware, core_dir, destination, *, overwrite=False, time
         or not 0 < len(plan['routes']) <= 256):
         raise ValueError('native link receipt differs from the requested target')
     objects = native_objects(native, plan)
-    source, dispatch, route_count = make_port_source(out, plan, core, original, site)
-    desc = target_build_descriptor(target)
+    source, specs_source, dispatch, route_count = make_port_source(out, plan, core, original, site)
     port_c_objs = compile_pie_sources(
         out, 'port',
-        (source, 'src/card_boot_native.c', 'src/card_port_install.c',
-         'src/card_safe_format.c', 'src/platform/common/port_safe_format_glue.c',
-         'src/nvm_guard.c', 'src/platform/common/port_nvm_guard_glue.c'),
-        defines=(f'FX_CARD_PORT_ATTACH={desc["card_port_attach"]}', 'FX_CARD_PORT_INPUTS=1'),
+        (source, specs_source),
+        defines=('FX_CARD_PORT_INPUTS=1',),
         timeout=timeout,
     )
     all_port_objs = [*port_c_objs, *objects]
@@ -664,11 +746,19 @@ def build_port(target, firmware, core_dir, destination, *, overwrite=False, time
         timeout=timeout,
     )
 
+    from displaced import SITES as DISPLACED_SITES
+    for sym_name, rom_addr in DISPLACED_SITES[target].items():
+        if sym_name not in table:
+            raise ValueError(f'missing displaced trampoline symbol {sym_name} in Port ELF')
+        off = table[sym_name][0]
+        if pie['image'][off:off + 16] != original[rom_addr - BASE:rom_addr - BASE + 16]:
+            raise ValueError(f'displaced native instructions differ for {sym_name}')
+
     hashes_off = table['fx_core_import_hashes'][0] if imported_core_syms else 0
     iat_off = table['fx_core_iat'][0] if imported_core_syms else 0
     reloc_bytes = b''.join(struct.pack('<I', off) for off in pie['relocs'])
     patched = bytearray(pie['image']) + bytearray(reloc_bytes)
-    # Stamp FxCorePort v2 PIE metadata fields at offset 80..112 before CRC-32!
+    # Stamp FxCorePort v4 PIE metadata fields at offset 80..112 before CRC-32!
     struct.pack_into(
         '<8I', patched, 80,
         pie['rx_bytes'], pie['rw_file_bytes'], pie['rw_mem_bytes'],
@@ -678,6 +768,11 @@ def build_port(target, firmware, core_dir, destination, *, overwrite=False, time
     port_crc = zlib.crc32(patched[16:], zlib.crc32(patched[:12])) & 0xffffffff
     struct.pack_into('<I', patched, 12, port_crc)
     image = bytes(patched)
+
+    if len(image) > PORT_MAX_THIN_BYTES:
+        raise ValueError(f'thin Port {target} size {len(image)} exceeds {PORT_MAX_THIN_BYTES} B ratchet')
+    if len(imported_core_syms) > PORT_MAX_THIN_IMPORTS:
+        raise ValueError(f'thin Port {target} Core imports {len(imported_core_syms)} exceed {PORT_MAX_THIN_IMPORTS} ratchet: {imported_core_syms}')
 
     entries = tuple(table[name][0] for name in ('fx_card_port_install', 'fx_card_port_attach', dispatch, 'fx_port_services'))
     expected = (
@@ -691,7 +786,7 @@ def build_port(target, firmware, core_dir, destination, *, overwrite=False, time
     if HEADER.unpack_from(image) != expected or any(
         pc % 4 or not HEADER.size <= pc <= pie['rx_bytes'] - 4 for pc in entries
     ):
-        raise ValueError('linked Port v3 entry table or identity differs')
+        raise ValueError('linked Port v4 entry table or identity differs')
     for name in PROFILES:
         address, size, kind = table[name]
         # Under -fpie, const profiles with function pointers live in .data.rel.ro

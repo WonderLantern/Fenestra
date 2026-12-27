@@ -282,10 +282,8 @@
     "platform_dir": "src/platform/zr_c110",
     "platform_sources": [
       "hal_profile.c",
-      "zr_features.c",
       "display_profile.c",
       "ui_dispatch_profile.c",
-      "observation.c",
       "rtos.c",
       "startup_trampoline.S",
       "ptp_trampoline.S",

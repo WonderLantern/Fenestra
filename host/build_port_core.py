@@ -214,10 +214,11 @@ def build_standard_core(
     displaced_inputs = prepare_displaced(target, original, out)
     cc, ld, objcopy, nm = _llvm_tools()
     plat_dir = spec['platform_dir']
-    names = [
+    platform_only = [f'{plat_dir}/{s}' for s in spec['platform_sources']]
+    names = platform_only if card_port_inputs else [
         *EMBEDDED_CORE_SOURCES,
         *PORT_COMMON_SOURCES,
-        *(f'{plat_dir}/{s}' for s in spec['platform_sources']),
+        *platform_only,
     ]
     host_deps = [
         'host/displaced.py', 'host/build_port_core.py', 'host/core_sources.py',
@@ -290,11 +291,29 @@ def build_standard_core(
         identity_inputs, dependency_graph, identity_header, debug_identity, write_debug_identity,
         lambda source: run(compilations[source]),
     )
+    prefix = spec['symbol_prefix']
+    ui_keys = ui_sites(target)
+    font_keys = font_sites(target)
+    if card_port_inputs:
+        thin_roots = [
+            '--undefined=fx_port_services',
+            '--undefined=fx_native_display_profile',
+            '--undefined=fx_native_ui_dispatch_profile',
+            '--undefined=fx_native_ptp_profile',
+            '--undefined=fx_native_linux_profile',
+            '--undefined=fx_native_rtos_profile',
+            f'--undefined=fx_{prefix}_rtos_printf',
+            f'--undefined=fx_{prefix}_menu_metadata',
+            f'--undefined=fx_{prefix}_startup_metadata',
+            f'--undefined=fx_{prefix}_ptp_metadata',
+        ]
+        from card_port_inputs import write as write_port_inputs
+        return write_port_inputs(out, target, original, compilations, thin_roots, hooks, ui_keys.keys() | font_keys.keys())
+
     elf = out / desc['elf_file']
     binary = out / desc['bin_file']
     obj_rsp = out / 'objects.rsp'
     obj_rsp.write_text('\n'.join('"' + Path(o).as_posix() + '"' for o in objects) + '\n', encoding='utf-8')
-    prefix = spec['symbol_prefix']
     undef_syms = [
         *hooks.values(),
         f'{prefix}_menu_metadata', f'{prefix}_startup_metadata', f'{prefix}_ptp_metadata',
@@ -302,25 +321,17 @@ def build_standard_core(
     ]
     run([
         ld, '-m', 'aarch64elf',
-        *(['--defsym=__fx_code_limit=0x405a0000'] if card_port_inputs else []),
         '-T', spec['linker_script'], '--gc-sections',
-        *([f'--undefined={desc["card_port_attach"]}', *CARD_PORT_DEFSYMS] if card_port_inputs else []),
         *['--undefined=' + name for name in undef_syms],
         f'@{obj_rsp}', '-o', str(elf),
     ])
     run([objcopy, '-O', 'binary', str(elf), str(binary)])
     symbols = _nm_symbols(nm, elf)
-    link = commands[-2]
     extension = binary.read_bytes()
     for name, address in DISPLACED_SITES[target].items():
         offset = symbols[name] - CODE
         if extension[offset:offset + 16] != original[address - BASE:address - BASE + 16]:
             raise ValueError('displaced native instructions differ')
-    ui_keys = ui_sites(target)
-    font_keys = font_sites(target)
-    if card_port_inputs:
-        from card_port_inputs import write as write_port_inputs
-        return write_port_inputs(out, target, original, compilations, link, hooks, ui_keys.keys() | font_keys.keys())
 
     candidate = bytearray(original)
     candidate[CODE - BASE:CODE - BASE + len(extension)] = extension
@@ -362,7 +373,7 @@ def build_standard_core(
         activated=False, qemu_qualified=False, flashable=False,
         native_namespace=verify_page_namespace(profile, original), navigation_hook_version=1,
         ui_dispatch_hook_version=1, font_scope_hook_version=2,
-        ptp_hook_version=1, rtos_hook_version=1, ptp_capabilities=483,
+        ptp_hook_version=1, rtos_hook_version=1, ptp_capabilities=511,
         debug_build_identity=debug_identity.hex(), debug_identity_scheme=2,
         debug_identity_configuration=debug_configuration, debug_identity_header=identity_header,
         debug_identity_rebuilt=identity_rebuilt,
@@ -489,10 +500,11 @@ def build_c110_menu(
 
     clang, linker, objcopy, nm = _llvm_tools()
     plat_dir = spec['platform_dir']
-    sources = [
+    platform_only = [f'{plat_dir}/{s}' for s in spec['platform_sources']]
+    sources = platform_only if card_port_inputs else [
         *EMBEDDED_CORE_SOURCES,
         *PORT_COMMON_SOURCES,
-        *(f'{plat_dir}/{s}' for s in spec['platform_sources']),
+        *platform_only,
     ]
     if fault_meta:
         sources.append('modules/card_test/menu.c')
@@ -604,27 +616,45 @@ def build_c110_menu(
         lambda source: run(compilations[source]),
     )
     compiled_inputs = sorted({name for group in dependency_graph.values() for name in group})
+    if card_port_inputs:
+        for address, (_, expected_hex) in target_preimages.items():
+            expected = original[address - BASE:address - BASE + 16]
+            if hashlib.sha256(expected).hexdigest() != expected_hex:
+                raise ValueError('displaced instructions hash differs')
+        prefix = spec['symbol_prefix']
+        thin_roots = [
+            '--undefined=fx_port_services',
+            '--undefined=fx_native_display_profile',
+            '--undefined=fx_native_ui_dispatch_profile',
+            '--undefined=fx_native_ptp_profile',
+            '--undefined=fx_native_linux_profile',
+            '--undefined=fx_native_rtos_profile',
+            f'--undefined=fx_{prefix}_rtos_printf',
+            f'--undefined=fx_{prefix}_menu_metadata',
+            f'--undefined=fx_{prefix}_startup_metadata',
+            f'--undefined=fx_{prefix}_ptp_metadata',
+        ]
+        from card_port_inputs import write as write_port_inputs
+        return write_port_inputs(out, target, original, compilations, thin_roots, hooks, ui_hooks.keys() | font_hooks.keys())
+
     elf = out / desc['elf_file']
     obj_rsp = out / 'objects.rsp'
     obj_rsp.write_text('\n'.join('"' + Path(o).as_posix() + '"' for o in objects) + '\n', encoding='utf-8')
     run([
         linker, '-m', 'aarch64elf',
-        *(['--defsym=__fx_code_limit=0x405a0000'] if card_port_inputs else []),
         '-T', spec['linker_script'], '--gc-sections',
         '--undefined=fx_c110_menu_page',
         '--undefined=fx_c110_rtos_printf', '--undefined=fx_native_rtos_metadata',
         '--undefined=fx_c110_system_dispatch', '--undefined=fx_c110_startup_metadata',
         '--undefined=fx_c110_ptp_lookup', '--undefined=fx_c110_ptp_session',
-        '--undefined=fx_c110_ptp_metadata', '--undefined=fx_c110_observation_metadata',
+        '--undefined=fx_c110_ptp_metadata',
         '--undefined=fx_native_scene_metadata',
         *['--undefined=' + name for name in sorted(set(hooks.values()))],
         *(['--undefined=fx_c110_file_test_metadata'] if native_file_test_backend else []),
-        *([f'--undefined={desc["card_port_attach"]}', *CARD_PORT_DEFSYMS] if card_port_inputs else []),
         '--undefined=fx_c110_menu_text', '--undefined=fx_c110_menu_metadata',
         *['--undefined=' + s for s in COMMON_META_SYMBOLS if s not in ('fx_native_rtos_metadata', 'fx_native_scene_metadata')],
         f'@{obj_rsp}', '-o', str(elf),
     ])
-    link = commands[-1]
     binary = out / desc['bin_file']
     run([objcopy, '-O', 'binary', '--only-section=.text', '--only-section=.rodata', str(elf), str(binary)])
     symbols = _nm_symbols(nm, elf)
@@ -636,9 +666,6 @@ def build_c110_menu(
         offset = symbols[trampoline] - CODE
         if original[address - BASE:address - BASE + 16] != expected or extension[offset:offset + 16] != expected:
             raise ValueError('ZR PTP displaced instructions differ')
-    if card_port_inputs:
-        from card_port_inputs import write as write_port_inputs
-        return write_port_inputs(out, target, original, compilations, link, hooks, ui_hooks.keys() | font_hooks.keys())
 
     reserved = 0x60000 if len(extension) > 0x20000 else 0x20000
     if not extension or len(extension) > reserved:
@@ -747,7 +774,6 @@ def build_c110_menu(
         'exchange': 'read-only services; copied and validated scenes', 'preemption_verified': False,
     }
     manifest['qemu_test_only'] = qemu_test
-    manifest['observation_metadata'] = list(struct.unpack_from('<17I', extension, symbols['fx_c110_observation_metadata'] - CODE))
     manifest['physical_activation_blocked'] = False
     manifest['activation_policy'] = 'local Activate or card-configured auto activation after native readiness; verified flag before activation; no Deactivate'
     manifest['internal_flash_write_policy'] = 'core has no automatic Flash writer; EL0 MMIO unmapped; explicit privileged debug writes/calls are unrestricted'
