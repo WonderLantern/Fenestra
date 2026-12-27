@@ -2079,8 +2079,8 @@
     },
     {
       "path": "src/ptp.c",
-      "bytes": 17112,
-      "sha256": "0eeab980986b38154f79683e1f1113ae595423dac1374b25d7a9cd018e95e172"
+      "bytes": 17914,
+      "sha256": "a89d9e45320fac59db2452d750b97214a0cc4d62d95888ada0e37330a82e5451"
     },
     {
       "path": "src/ptp_device_info.c",
@@ -4134,8 +4134,8 @@
     },
     {
       "path": "tests/test_r544_critical_fixes.py",
-      "bytes": 42276,
-      "sha256": "39ade77e91b5a33c5377059274c8fa7c5cda8bb2fbdb3a2138df054540cb41b1"
+      "bytes": 45686,
+      "sha256": "f105fa67dbe17b3faa3bfd0b6b59fff3e8636f3c729c6bb70f8cf5c000cd4314"
     },
     {
       "path": "tests/test_r544_independent_batch.py",
@@ -4369,5 +4369,5 @@
     }
   ],
   "file_count": 873,
-  "total_bytes": 8334989
+  "total_bytes": 8339201
 }

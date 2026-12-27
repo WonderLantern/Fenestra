@@ -50,6 +50,9 @@ static int ranges_overlap(const void *a,const void *b,uint32_t bytes) {
     if(pa>UINTPTR_MAX-bytes || pb>UINTPTR_MAX-bytes)return 1;
     return !(pa+bytes<=pb || pb+bytes<=pa);
 }
+static void reset(FxPtp *p,uint32_t generation);
+static uint32_t publish(FxPtp *p);
+
 uint32_t fx_ptp_attach_buffers(FxPtp *p,uint8_t *request_buf,uint8_t *response_buf,
                                uint8_t *completion_buf,uint32_t payload_bytes) {
     if(!p || !request_buf || !response_buf || !completion_buf ||
@@ -65,6 +68,15 @@ uint32_t fx_ptp_attach_buffers(FxPtp *p,uint8_t *request_buf,uint8_t *response_b
     memset(response_buf,0,fl);
     memset(completion_buf,0,fl);
     if(!lock(p)) return FX_PTP_BUSY;
+    uint32_t g=atomic_load_explicit(&p->generation,memory_order_acquire);
+    if(atomic_load_explicit(&p->completed,memory_order_acquire) &&
+       (p->completion_generation!=g || !atomic_load_explicit(&p->enabled,memory_order_acquire))) {
+        (void)publish(p);
+    }
+    if(g!=p->observed_generation && p->job!=FX_PTP_RUNNING &&
+       !atomic_load_explicit(&p->completed,memory_order_acquire)) {
+        reset(p,g);
+    }
     if(atomic_load_explicit(&p->ext_payload,memory_order_acquire)!=0u ||
        p->ext_request || p->ext_response || p->ext_completion ||
        p->job==FX_PTP_QUEUED || p->job==FX_PTP_RUNNING || p->job==FX_PTP_DONE ||
@@ -82,8 +94,15 @@ uint32_t fx_ptp_detach_buffers(FxPtp *p,uint8_t **request_out,uint8_t **response
     if(completion_out)*completion_out=0;
     if(!p)return FX_PTP_ARGUMENT;
     if(!lock(p))return FX_PTP_BUSY;
-    if(atomic_load_explicit(&p->enabled,memory_order_acquire) ||
-       p->job==FX_PTP_QUEUED || p->job==FX_PTP_RUNNING || p->job==FX_PTP_DONE ||
+    if(atomic_load_explicit(&p->enabled,memory_order_acquire)) {
+        unlock(p);return FX_PTP_BUSY;
+    }
+    if(atomic_load_explicit(&p->completed,memory_order_acquire))
+        (void)publish(p);
+    uint32_t g=atomic_load_explicit(&p->generation,memory_order_acquire);
+    if(g!=p->observed_generation && p->job!=FX_PTP_RUNNING)
+        reset(p,g);
+    if(p->job==FX_PTP_QUEUED || p->job==FX_PTP_RUNNING || p->job==FX_PTP_DONE ||
        atomic_load_explicit(&p->completed,memory_order_acquire)) {
         unlock(p);return FX_PTP_BUSY;
     }

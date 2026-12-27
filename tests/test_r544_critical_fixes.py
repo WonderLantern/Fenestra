@@ -779,6 +779,7 @@ static uint32_t g_alloc_log_count = 0u;
 static _Atomic int g_fail_allocs = 0;
 static _Atomic uint32_t g_hw_cap = FX_PTP_HEADER + 65536u;
 static _Atomic int g_stop = 0;
+static _Atomic int g_ptp_active = 1;
 
 static uint32_t stub_capacity(void) { return atomic_load(&g_hw_cap); }
 
@@ -819,7 +820,7 @@ const FxPortBoardProfile *fx_port_board(void) { return &g_board; }
 FxPortState *fx_port_state(void) { return &g_state; }
 FxPtp *fx_port_core_ptp(FxPortState *s) { (void)s; return &g_ptp; }
 FxPtp *fx_port_menu_ptp(void) { return &g_ptp; }
-int fx_port_menu_ptp_active(void) { return 1; }
+int fx_port_menu_ptp_active(void) { return atomic_load(&g_ptp_active); }
 int fx_port_menu_modules_active(void) { return 0; }
 FxStartupFiles *fx_port_core_startup_files(FxPortState *s) { (void)s; return 0; }
 int32_t fx_port_raw_card_open(const char *p, uint32_t f, uint32_t a) { (void)p;(void)f;(void)a; return -1; }
@@ -943,6 +944,81 @@ int main(void) {
     uint32_t leaked = g_live_count;
     pthread_mutex_unlock(&g_alloc_mu);
     assert(leaked == 0u);
+
+    /* 4a. #282 Regression: disconnect try-lock miss leaving stale QUEUED & DONE jobs + !active shutdown! */
+    for (int mode = 0; mode < 2; ++mode) {
+        atomic_store(&g_ptp_active, 1);
+        fx_port_ptp_set_enabled(&g_state, 1);
+        assert(atomic_load(&g_state.ptp_ext_attached) == 1u);
+        uint8_t h[64], rq[64];
+        assert(fx_ptp_hello(&g_ptp, h) == FX_PTP_OK);
+        uint64_t sess = fx_ptp_get64(h + 8u);
+        memset(rq, 0, sizeof(rq));
+        memcpy(rq, "FXP2", 4u);
+        rq[4] = FX_PTP_VERSION;
+        rq[6] = FX_PTP_ECHO;
+        fx_ptp_put64(rq + 8u, sess);
+        fx_ptp_put32(rq + 16u, (uint32_t)(1000 + mode));
+        fx_ptp_put32(rq + 20u, 4u);
+        memcpy(rq + 32u, "W282", 4u);
+        fx_ptp_put32(rq + 28u, fx_ptp_crc(rq, 36u));
+        assert(fx_ptp_submit(&g_ptp, rq, 36u) == FX_PTP_OK);
+        if (mode == 1) {
+            fx_port_ptp_poll();
+            assert(g_ptp.job == FX_PTP_DONE);
+        } else {
+            assert(g_ptp.job == FX_PTP_QUEUED);
+        }
+        /* Hold p->locked so fx_ptp_enable(0)->fx_ptp_disconnect() misses lock(p) and bumps generation only! */
+        atomic_store(&g_ptp.locked, 1u);
+        fx_ptp_enable(&g_ptp, 0);
+        atomic_store(&g_ptp.locked, 0u);
+        assert(atomic_load(&g_ptp.generation) != g_ptp.observed_generation);
+        /* Shutdown transitions active=0 so fx_port_ptp_poll takes early !active branch without calling fx_ptp_poll. */
+        atomic_store(&g_ptp_active, 0);
+        fx_port_ptp_poll();
+        assert(atomic_load(&g_state.ptp_ext_attached) == 0u);
+        pthread_mutex_lock(&g_alloc_mu);
+        assert(g_live_count == 0u);
+        pthread_mutex_unlock(&g_alloc_mu);
+    }
+
+    /* 4b. #282 Regression: deferred completed=1 (backend exited, missed lock) + !active -> immediate detach! */
+    atomic_store(&g_ptp_active, 1);
+    fx_port_ptp_set_enabled(&g_state, 1);
+    assert(atomic_load(&g_state.ptp_ext_attached) == 1u);
+    g_ptp.job = FX_PTP_RUNNING;
+    g_ptp.completion_bytes = FX_PTP_HEADER;
+    g_ptp.completion_generation = g_ptp.observed_generation;
+    atomic_store(&g_ptp.completed, 1u);
+    atomic_store(&g_ptp.locked, 1u);
+    fx_ptp_enable(&g_ptp, 0);
+    atomic_store(&g_ptp.locked, 0u);
+    atomic_store(&g_ptp_active, 0);
+    fx_port_ptp_poll();
+    assert(atomic_load(&g_state.ptp_ext_attached) == 0u);
+    assert(atomic_load(&g_ptp.completed) == 0u);
+    pthread_mutex_lock(&g_alloc_mu);
+    assert(g_live_count == 0u);
+    pthread_mutex_unlock(&g_alloc_mu);
+
+    /* 4c. #282 Regression: genuinely RUNNING (!completed) MUST still return FX_PTP_BUSY, while stale-gen QUEUED allows attach! */
+    atomic_store(&g_ptp_active, 1);
+    fx_port_ptp_set_enabled(&g_state, 1);
+    g_ptp.job = FX_PTP_RUNNING;
+    atomic_store(&g_ptp.completed, 0u);
+    fx_ptp_enable(&g_ptp, 0);
+    assert(fx_ptp_detach_buffers(&g_ptp, &dq, 0, 0) == FX_PTP_BUSY);
+    g_ptp.job = FX_PTP_IDLE;
+    atomic_store(&g_ptp_active, 0);
+    fx_port_ptp_poll();
+    assert(atomic_load(&g_state.ptp_ext_attached) == 0u);
+    /* Stale-generation QUEUED job reconciled cleanly on fx_ptp_attach_buffers */
+    g_ptp.job = FX_PTP_QUEUED;
+    atomic_fetch_add(&g_ptp.generation, 1u);
+    assert(fx_ptp_attach_buffers(&g_ptp, a1, a2, a3, 2048u) == FX_PTP_OK);
+    assert(fx_ptp_detach_buffers(&g_ptp, &dq, 0, 0) == FX_PTP_OK && dq == a1);
+
     puts("PTP_SLAB_TSAN_3THREAD_PASS");
     return 0;
 }
