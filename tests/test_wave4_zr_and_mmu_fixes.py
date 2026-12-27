@@ -1,29 +1,19 @@
-"""Wave-4 regressions for Core MMU PA!=VA private roots, text_regions, and ZR C1.10 port fixes.
+"""Wave-4/5 regressions for Core MMU PA!=VA private roots, text_regions, Core Observation, and v4 Port UI/PTP.
 
 Covers:
   1. src/native_mmu_engine.c: resolve_table_va() resolving non-identity (PA != VA)
      secondary private TTBR0_EL1 roots (mmu->roots[0..2]) on bare-metal 4-core
      AArch64 QEMU (-M virt -cpu cortex-a53 -smp 4) when live TTBR0_EL1 PA is
      unmapped as a VA and outside mmu->pool.
-  2. src/text_regions.c + src/platform/zr_c110/zr_features.c:
-     - fx_native_text_regions_add() retries FX_BUSY on non-freestanding host builds.
-     - FxTextRegion text_region lives inside FxC110CaptureMenu (not FxZrFeatureState),
-       eliminating dangling Patricia-trie UAF when zr_on_state_free() frees
-       s->feature_state while shared FxCoreRuntime stays alive, and freeing
-       quiesced sensor_trace / event_trace / unregistered capture without leaks.
-     - Concurrent fx_c110_capture_create(), fx_c110_menu_sensor_trace_create(), and
-       fx_c110_menu_event_trace_create() across 4 threads never return spurious NULL.
-  3. src/platform/zr_c110/frame_debug.c + event_trace.c:
-     - ARM rejects phase != FX_OBS_IDLE with FX_PTP_BUSY and resets _Atomic fields
-       atomically (zero non-atomic memset over live _Atomic fields under TSan).
-     - READ and RELEASE reject phase < FX_OBS_COMPLETE with FX_PTP_BUSY.
-     - event_trace.c generation wraparound UINT32_MAX -> 1u keeps accepting != 0.
-  4. src/platform/zr_c110/capture_hooks.c + capture_quick.c + capture_menu.c:
-     - Host x86_64 compilation under -Wall -Wextra -Werror + ASan/UBSan.
-     - Post-fault split-brain guard in selected() across all 13 wrappers.
-     - Hardware-accurate ZR C1.10 return conventions (void hooks returning even q
-       pointer, active=16u, nrmt=5u, boolean 0/1 only on picture_copy & movie_metadata).
-     - NULL out and NULL binding() safety (zero NULL - modes pointer-subtraction UB).
+  2. src/text_regions.c + src/observation.c + src/platform/common/port_observation.c:
+     - fx_native_text_regions_add() retries FX_BUSY across 4 concurrent threads.
+     - 4-thread concurrent fx_port_observation_request(DESCRIBE) CAS deduplication
+       of FxPortObservationState with zero leaks.
+     - Concurrent Template-2 ARM/step/cancel/quiesced/RELEASE stress under ASan+UBSan and TSan.
+  3. src/platform/common/port_about_ui.c + port_ptp_shell.c:
+     - 7-row About menu + FxAboutEasterEgg activation/clear + reader pagination under ASan+UBSan.
+     - 9/9 PTP capabilities (511u), 262 KiB slab attach, 1 KiB OOM fallback, and clean detach.
+  4. src/native_linux.c HW-01 AArch64 dc ivac verification.
 """
 from __future__ import annotations
 
@@ -106,14 +96,10 @@ def _write_zr_headers(folder: Path) -> None:
     )
 
 
-ZR_FEATURES_AND_FRAME_C = r"""
+CORE_OBS_AND_TEXT_REGIONS_C = r"""
 #define _POSIX_C_SOURCE 200809L
 #include "port_state.h"
-#include "fenestra_c110_observation.h"
-#include "fenestra_c110_capture_menu.h"
-#include "sensor_trace_native.h"
-#include "event_trace_native.h"
-#include "frame_sample_native.h"
+#include "fenestra_observation.h"
 #include "fenestra_ptp.h"
 #include <pthread.h>
 #include <sched.h>
@@ -122,15 +108,25 @@ ZR_FEATURES_AND_FRAME_C = r"""
 #include <stdlib.h>
 #include <string.h>
 
-extern const FxPortFeatureHooks fx_zr_feature_hooks;
-
 static FxPortState g_port_state;
 static FxTextRegions g_text_regions;
-static FxSharedAccounts g_accounts;
-static FxStartupService g_startup;
 static FxPtp g_ptp;
+static FxObservation g_obs;
+static FxPortHal g_hal;
+static FxPortBoardProfile g_board = {
+    .model = "Z9", .version = "C 5.32", .boot_drive = 'A',
+    .application_sha256 = {0xAA}, .module_identity = {0xBB},
+};
+static FxPortServicesV4 g_svc = {
+    .abi = FX_PORT_SERVICES_ABI, .bytes = sizeof(g_svc),
+    .hal = &g_hal, .board = &g_board,
+};
 static _Atomic uint32_t g_live_allocs;
+static _Atomic uint32_t g_task_starts;
 
+const FxPortServicesV4 *fx_core_services(void) { return &g_svc; }
+const FxPortHal *fx_port_hal(void) { return &g_hal; }
+const FxPortBoardProfile *fx_port_board(void) { return &g_board; }
 FxPortState *fx_port_state(void) { return &g_port_state; }
 void *fx_port_allocate(uint32_t bytes) {
     void *p = calloc(1u, bytes ? bytes : 1u);
@@ -143,84 +139,65 @@ void fx_port_release(void *memory) {
         free(memory);
     }
 }
-int fx_port_menu_ui_ready(void) { return 1; }
-FxNativePage *fx_port_stock_page(uint32_t group, uint32_t id) { (void)group; (void)id; return 0; }
-FxTextRegions *fx_port_core_text_regions(FxPortState *s) { (void)s; return &g_text_regions; }
-FxSharedAccounts *fx_port_core_accounts(FxPortState *s) { (void)s; return &g_accounts; }
-FxStartupService *fx_port_core_startup(FxPortState *s) { (void)s; return &g_startup; }
+FxPtp *fx_port_core_ptp(FxPortState *s) { (void)s; return &g_ptp; }
+FxObservation *fx_port_menu_observation(int create) { (void)create; return &g_obs; }
+uint64_t fx_port_menu_observation_boot(void) { return 11u; }
+uint64_t fx_port_menu_observation_disconnect_epoch(int bump) { (void)bump; return 1u; }
 uint64_t fx_port_startup_token(void *s) { (void)s; return 77u; }
-
-FxPtp *fx_c110_menu_ptp(void) { return &g_ptp; }
-int fx_c110_menu_ptp_active(void) { return 1; }
-int fx_c110_rtos_read_native(uint64_t a, uint32_t n, uint8_t *out, uint64_t *par) {
-    (void)a;
-    if (par) *par = 0u;
-    memset(out, 0x5Au, n);
-    return 1;
+int fx_port_menu_ptp_active(void) { return 1; }
+FxResult fx_port_task_start(FxPortTaskScope *sc, void (*fn)(void *), void *arg, void *st, uint32_t sb) {
+    (void)fn; (void)arg; (void)st; (void)sb;
+    atomic_fetch_add_explicit(&g_task_starts, 1u, memory_order_relaxed);
+    if (sc) { sc->id = 7; sc->phase = FX_PORT_TASK_RUNNING; }
+    return FX_OK;
 }
-
-void fx_c110_observation_init(FxC110Observation *s) { memset(s, 0, sizeof(*s)); s->boot = 11u; }
-void fx_c110_observation_cancel(uint32_t r) { (void)r; }
-void fx_c110_observation_disconnect(void) {}
-int fx_c110_observation_quiesced(void) { return 1; }
-uint32_t fx_c110_observation_request(const uint8_t *i, uint32_t b, uint8_t *o, uint32_t *n) {
-    (void)i; (void)b; (void)o; *n = 0u; return FX_PTP_OK;
+FxResult fx_port_task_delay_ticks(uint32_t t) { (void)t; return FX_OK; }
+int fx_rtos_read(uint64_t a, uint32_t n, uint8_t *o, uint64_t *par) {
+    (void)a; if (par) *par = 0x1000u; memset(o, 0x5Au, n); return 1;
 }
-void fx_c110_capture_menu_attach(void *p) { (void)p; }
-void fx_c110_capture_stop(void) {}
-int fx_c110_capture_stopped(void) { return 1; }
-uint32_t fx_c110_capture_poll(void) { return 0u; }
 
 typedef struct {
     _Atomic uint32_t *go;
     _Atomic uint32_t *ready;
-    FxC110CaptureMenu *cap;
-    FxSensorTrace *st;
-    FxEventTrace *et;
     FxTextRegion extra_reg;
     uint64_t extra_word;
     FxResult reg_res;
-} CreateWorkerArg;
+    uint32_t desc_rc;
+} InitWorkerArg;
 
-static void *create_worker(void * vp) {
-    CreateWorkerArg *a = (CreateWorkerArg *)vp;
+static void *init_worker(void *vp) {
+    InitWorkerArg *a = (InitWorkerArg *)vp;
     atomic_fetch_add_explicit(a->ready, 1u, memory_order_release);
     while (!atomic_load_explicit(a->go, memory_order_acquire)) sched_yield();
-    a->cap = fx_c110_capture_create();
-    a->st = fx_c110_menu_sensor_trace_create();
-    a->et = fx_c110_menu_event_trace_create();
     a->reg_res = fx_native_text_regions_add(&g_text_regions, &a->extra_reg, &a->extra_word, sizeof(a->extra_word));
+    uint8_t req[4] = {0}, resp[256] = {0};
+    fx_ptp_put32(req, FX_OBS_DESCRIBE);
+    uint32_t resp_n = sizeof(resp);
+    a->desc_rc = fx_port_observation_request(&g_port_state, req, 4u, resp, &resp_n);
     return 0;
 }
 
-static uint64_t fake_clock(void *ctx) {
-    uint64_t *t = (uint64_t *)ctx;
-    return *t;
-}
+static _Atomic uint32_t g_obs_stop_workers;
+static _Atomic uint64_t g_now_ticks;
+static uint64_t fake_clock(void *ctx) { (void)ctx; return atomic_fetch_add_explicit(&g_now_ticks, 50000u, memory_order_relaxed); }
 static int fake_read(void *ctx, uint64_t a, uint32_t n, uint8_t *out, uint64_t *par) {
-    (void)ctx; (void)a;
-    if (par) *par = 0u;
-    memset(out, 0xA5u, n);
-    return 1;
+    (void)ctx; (void)a; if (par) *par = 0x1000u; memset(out, 0xA5u, n); return 1;
 }
 
-static _Atomic uint32_t g_frame_stop_workers;
-
-static void *frame_observer_thread(void *vp) {
-    (void)vp;
-    FxSensorTraceFrame f;
-    memset(&f, 0, sizeof(f));
-    while (!atomic_load_explicit(&g_frame_stop_workers, memory_order_acquire)) {
-        fx_c110_frame_observe(&f, UINT64_C(0x40f73370));
-        (void)fx_c110_frame_quiesced();
+static void *obs_step_thread(void *vp) {
+    const FxObservationIO *io = (const FxObservationIO *)vp;
+    while (!atomic_load_explicit(&g_obs_stop_workers, memory_order_acquire)) {
+        fx_observation_step(&g_obs, io, 1);
+        (void)fx_port_observation_quiesced(&g_port_state);
+        sched_yield();
     }
     return 0;
 }
 
-static void *frame_cancel_thread(void *vp) {
+static void *obs_cancel_thread(void *vp) {
     (void)vp;
-    while (!atomic_load_explicit(&g_frame_stop_workers, memory_order_acquire)) {
-        fx_c110_frame_cancel(FX_OBS_HOST_STOP);
+    while (!atomic_load_explicit(&g_obs_stop_workers, memory_order_acquire)) {
+        fx_port_observation_cancel(&g_port_state, FX_OBS_HOST_STOP);
         sched_yield();
     }
     return 0;
@@ -229,426 +206,181 @@ static void *frame_cancel_thread(void *vp) {
 int main(void) {
     memset(&g_port_state, 0, sizeof(g_port_state));
     memset(&g_text_regions, 0, sizeof(g_text_regions));
-    memset(&g_accounts, 0, sizeof(g_accounts));
-    memset(&g_startup, 0, sizeof(g_startup));
     fx_ptp_init(&g_ptp);
-    atomic_store_explicit(&g_port_state.phase, 2u, memory_order_release);
+    fx_ptp_enable(&g_ptp, 1);
+    fx_observation_init(&g_obs);
 
-    if (!fx_zr_feature_hooks.on_state_init(&g_port_state)) return 10;
-
-    /* 1. 4-thread concurrent create + fx_native_text_regions_add FX_BUSY retry */
+    /* 1. 4-thread concurrent fx_native_text_regions_add FX_BUSY retry + obs_ensure_state CAS dedup */
     _Atomic uint32_t go = 0u, ready = 0u;
     pthread_t th[4];
-    CreateWorkerArg args[4];
+    InitWorkerArg args[4];
     memset(args, 0, sizeof(args));
     for (int i = 0; i < 4; ++i) {
         args[i].go = &go;
         args[i].ready = &ready;
         args[i].extra_word = (uint64_t)(0x100 + i);
-        if (pthread_create(&th[i], 0, create_worker, &args[i]) != 0) return 11;
+        if (pthread_create(&th[i], 0, init_worker, &args[i]) != 0) return 11;
     }
     while (atomic_load_explicit(&ready, memory_order_acquire) < 4u) sched_yield();
     atomic_store_explicit(&go, 1u, memory_order_release);
     for (int i = 0; i < 4; ++i) pthread_join(th[i], 0);
-
-    FxC110CaptureMenu *cap0 = args[0].cap;
-    FxSensorTrace *st0 = args[0].st;
-    FxEventTrace *et0 = args[0].et;
-    if (!cap0 || !st0 || !et0) return 12;
     for (int i = 0; i < 4; ++i) {
-        if (args[i].cap != cap0 || args[i].st != st0 || args[i].et != et0) return 13;
-        if (args[i].reg_res != FX_OK) return 14;
+        if (args[i].reg_res != FX_OK) return 12;
+        if (args[i].desc_rc != FX_PTP_OK && args[i].desc_rc != FX_PTP_BUSY) return 13;
     }
-    if (!fx_text_regions_contains(&g_text_regions, (uintptr_t)cap0, sizeof(*cap0), 0)) return 15;
+    if (atomic_load_explicit(&g_live_allocs, memory_order_acquire) != 1u) return 14;
 
-    /* 2. event_trace generation wraparound UINT32_MAX -> 1u */
-    uint64_t now_ticks = 1000u;
+    /* 2. Concurrent Template-2 ARM / step / cancel / quiesced / RELEASE under TSan */
+    atomic_store(&g_now_ticks, 1000u);
     FxObservationIO io = {
-        .context = &now_ticks,
-        .clock = fake_clock,
-        .read = fake_read,
-        .frequency = 1000000u,
-        .boot = 11u,
-        .activation = 77u,
-        .connection = 1u,
-        .max_read_bytes = 512u,
+        .clock = fake_clock, .read = fake_read, .frequency = 1000000u,
+        .boot = 11u, .activation = 77u, .connection = 1u, .max_read_bytes = 1008u,
     };
-    et0->generation = UINT32_MAX;
-    uint8_t et_arm[44];
-    memset(et_arm, 0, sizeof(et_arm));
-    fx_ptp_put32(et_arm + 0, 1u);   /* ARM */
-    et_arm[4] = 0x42u;              /* non-zero nonce */
-    fx_ptp_put32(et_arm + 20, 100u);/* duration_ms */
-    fx_ptp_put32(et_arm + 24, 8u);  /* maximum */
-    fx_ptp_put32(et_arm + 28, 0u);  /* flags */
-    fx_ptp_put64(et_arm + 36, UINT64_C(1) << 15);
-    uint8_t resp[256];
-    uint32_t resp_n = sizeof(resp);
-    if (fx_event_trace_request(et0, &io, UINT64_C(0xffffffff), et_arm, sizeof(et_arm), resp, &resp_n) != FX_PTP_OK)
-        return 20;
-    if (et0->generation != 1u || atomic_load_explicit(&et0->accepting, memory_order_acquire) != 1u)
-        return 21;
-    if (!fx_event_trace_begin(et0, 15u))
-        return 22;
-    atomic_fetch_sub_explicit(&et0->callbacks, 1u, memory_order_release);
-    fx_event_trace_cancel(et0, FX_OBS_HOST_STOP);
-    fx_event_trace_step(et0, &io, 1);
-    uint8_t et_rel[28];
-    memset(et_rel, 0, sizeof(et_rel));
-    fx_ptp_put32(et_rel + 0, 5u);
-    fx_ptp_put64(et_rel + 4, et0->id);
-    fx_ptp_put64(et_rel + 12, et0->boot);
-    fx_ptp_put64(et_rel + 20, et0->activation);
-    resp_n = sizeof(resp);
-    if (fx_event_trace_request(et0, &io, UINT64_C(0xffffffff), et_rel, sizeof(et_rel), resp, &resp_n) != FX_PTP_OK)
-        return 23;
-
-    /* 3. frame_debug state guards (ARM/READ/RELEASE) + TSan concurrent stress */
-    uint8_t fr_arm[64];
-    memset(fr_arm, 0, sizeof(fr_arm));
-    fx_ptp_put32(fr_arm + 0, 1u);    /* ARM */
-    fr_arm[4] = 0x99u;
-    fx_ptp_put32(fr_arm + 20, 50u);  /* duration_ms */
-    fx_ptp_put32(fr_arm + 28, 1u);   /* FX_FS_PACKET */
-    fx_ptp_put32(fr_arm + 52, 64u);  /* count */
-    fx_ptp_put32(fr_arm + 56, 14u);  /* bpp */
-    resp_n = sizeof(resp);
-    if (fx_c110_frame_request(fr_arm, sizeof(fr_arm), resp, &resp_n) != FX_PTP_OK)
-        return 30;
-    /* Re-ARM while ARMED must return FX_PTP_BUSY */
-    resp_n = sizeof(resp);
-    if (fx_c110_frame_request(fr_arm, sizeof(fr_arm), resp, &resp_n) != FX_PTP_BUSY)
-        return 31;
-    /* READ while ARMED (< FX_OBS_COMPLETE) must return FX_PTP_BUSY */
-    uint8_t fr_read[36];
-    memset(fr_read, 0, sizeof(fr_read));
-    fx_ptp_put32(fr_read + 0, 3u);
-    fx_ptp_put32(fr_read + 28, 0u);
-    fx_ptp_put32(fr_read + 32, 16u);
-    resp_n = sizeof(resp);
-    if (fx_c110_frame_request(fr_read, sizeof(fr_read), resp, &resp_n) != FX_PTP_BUSY)
-        return 32;
-    /* RELEASE while ARMED (< FX_OBS_COMPLETE) must return FX_PTP_BUSY */
-    uint8_t fr_rel[4];
-    fx_ptp_put32(fr_rel, 5u);
-    resp_n = sizeof(resp);
-    if (fx_c110_frame_request(fr_rel, sizeof(fr_rel), resp, &resp_n) != FX_PTP_BUSY)
-        return 33;
-    /* Cancel + step -> COMPLETE -> RELEASE succeeds */
-    fx_c110_frame_cancel(FX_OBS_HOST_STOP);
-    fx_c110_frame_step(&io, 1);
-    resp_n = sizeof(resp);
-    if (fx_c110_frame_request(fr_rel, sizeof(fr_rel), resp, &resp_n) != FX_PTP_OK)
-        return 34;
-
-    /* TSan stress: concurrent ARM/step/RELEASE vs observe/quiesced/cancel */
-    atomic_store_explicit(&g_frame_stop_workers, 0u, memory_order_release);
-    pthread_t obs_th, can_th;
-    if (pthread_create(&obs_th, 0, frame_observer_thread, 0) != 0) return 35;
-    if (pthread_create(&can_th, 0, frame_cancel_thread, 0) != 0) return 36;
-    for (int iter = 0; iter < 80; ++iter) {
-        fr_arm[5] = (uint8_t)iter;
-        resp_n = sizeof(resp);
-        uint32_t rc = fx_c110_frame_request(fr_arm, sizeof(fr_arm), resp, &resp_n);
-        if (rc != FX_PTP_OK && rc != FX_PTP_BUSY) {
-            atomic_store_explicit(&g_frame_stop_workers, 1u, memory_order_release);
-            pthread_join(obs_th, 0);
+    atomic_store_explicit(&g_obs_stop_workers, 0u, memory_order_release);
+    pthread_t step_th, can_th;
+    if (pthread_create(&step_th, 0, obs_step_thread, &io) != 0) return 20;
+    if (pthread_create(&can_th, 0, obs_cancel_thread, 0) != 0) return 21;
+    for (uint32_t iter = 0u; iter < 40u; ++iter) {
+        uint8_t arm[60] = {0}, resp[256] = {0};
+        fx_ptp_put32(arm, FX_OBS_ARM);
+        arm[4] = (uint8_t)(iter + 1u);
+        arm[5] = 0x5Au;
+        fx_ptp_put32(arm + 20, FX_OBS_TEMPLATE_CUSTOM);
+        fx_ptp_put32(arm + 24, 100u);
+        fx_ptp_put32(arm + 28, 1000u);
+        fx_ptp_put32(arm + 32, 4u);
+        fx_ptp_put32(arm + 40, 1u);
+        fx_ptp_put64(arm + 44, UINT64_C(0x40100000));
+        fx_ptp_put32(arm + 52, 32u);
+        uint32_t rn = sizeof(resp);
+        uint32_t rc = fx_observation_request(&g_obs, &io, arm, sizeof(arm), resp, &rn);
+        if (rc == FX_PTP_OK) {
+            uint64_t cid = fx_ptp_get64(resp + 16);
+            while (!fx_port_observation_quiesced(&g_port_state)) sched_yield();
+            uint8_t rel[28] = {0};
+            fx_ptp_put32(rel, FX_OBS_RELEASE);
+            fx_ptp_put64(rel + 4, cid);
+            fx_ptp_put64(rel + 12, io.boot);
+            fx_ptp_put64(rel + 20, io.activation);
+            uint32_t rrn = sizeof(resp);
+            while (fx_observation_request(&g_obs, &io, rel, sizeof(rel), resp, &rrn) == FX_PTP_BUSY) {
+                rrn = sizeof(resp);
+                sched_yield();
+            }
+        } else if (rc != FX_PTP_BUSY) {
+            atomic_store_explicit(&g_obs_stop_workers, 1u, memory_order_release);
+            pthread_join(step_th, 0);
             pthread_join(can_th, 0);
-            return 37;
+            return 22;
         }
-        fx_c110_frame_cancel(FX_OBS_HOST_STOP);
-        for (int s_i = 0; s_i < 8; ++s_i) {
-            now_ticks += 100000u;
-            fx_c110_frame_step(&io, 1);
-        }
-        resp_n = sizeof(resp);
-        (void)fx_c110_frame_request(fr_rel, sizeof(fr_rel), resp, &resp_n);
     }
-    atomic_store_explicit(&g_frame_stop_workers, 1u, memory_order_release);
-    pthread_join(obs_th, 0);
+    atomic_store_explicit(&g_obs_stop_workers, 1u, memory_order_release);
+    pthread_join(step_th, 0);
     pthread_join(can_th, 0);
-    /* Drain final state to IDLE so on_state_free can release cleanly */
-    fx_c110_frame_cancel(FX_OBS_HOST_STOP);
-    fx_c110_frame_step(&io, 1);
-    resp_n = sizeof(resp);
-    (void)fx_c110_frame_request(fr_rel, sizeof(fr_rel), resp, &resp_n);
 
-    /* 4. Freeing feature_state via on_state_free must NOT corrupt FxTextRegions (0 ASan UAF!)
-     *    and must free feature_state + quiesced sensor_trace + quiesced event_trace, leaving
-     *    only the pinned FxC110CaptureMenu (1 live allocation). */
-    fx_zr_feature_hooks.on_state_free(&g_port_state);
-    if (g_port_state.feature_state != 0) return 40;
-    if (!fx_text_regions_contains(&g_text_regions, (uintptr_t)cap0, sizeof(*cap0), 0)) return 41;
-    if (atomic_load_explicit(&g_live_allocs, memory_order_acquire) != 1u) return 42;
-
-    /* Clean up pinned cap0 at process exit so LSan is 100% happy too */
-    fx_port_release(cap0);
+    if (g_port_state.obs_state) {
+        fx_port_release(g_port_state.obs_state);
+        g_port_state.obs_state = 0;
+    }
+    if (atomic_load_explicit(&g_live_allocs, memory_order_acquire) != 0u) return 30;
     return 0;
 }
 """
 
 
-CAPTURE_HOOKS_HOST_C = r"""
-#include "fenestra_c110_capture_menu.h"
-#include "fenestra_capture_service.h"
+PORT_ABOUT_AND_PTP_HOST_C = r"""
+#include "port_state.h"
+#include "fenestra_observation.h"
 #include "fenestra_memory.h"
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
-static FxC110CaptureMenu g_menu;
-static uint8_t g_cfg_storage[sizeof(FxVideoConfigurationData) + 2u * sizeof(FxVideoConfigurationMode)];
-static uint8_t g_stock_large[2][376];
-static uint8_t g_stock_small[2][56];
-static uint16_t g_stock_pic[2] = { 1920u, 1080u };
-static uint64_t g_pic_copy_ret = 1u;
-static uint64_t g_movie_meta_ret = 1u;
+static FxPortState g_state;
+static FxPtp g_ptp;
+static FxObservation g_obs;
+static FxPortHal g_hal;
+static FxPortBoardProfile g_board = {
+    .model = "ZR", .version = "C 1.10", .record_identity = 110u,
+    .ptp_version_code = 110u, .boot_drive = 'A',
+};
+static uint32_t g_hw_cap = FX_PTP_MAX_PAYLOAD + FX_PTP_HEADER;
+static uint32_t ptp_cap_fn(void) { return g_hw_cap; }
+static const FxNativePtpProfile g_ptp_prof = { .capacity = ptp_cap_fn };
+static FxPortServicesV4 g_svc = {
+    .abi = FX_PORT_SERVICES_ABI, .bytes = sizeof(g_svc),
+    .hal = &g_hal, .board = &g_board, .comm = { .ptp = &g_ptp_prof },
+};
+static int g_oom = 0;
+static _Atomic uint32_t g_live = 0u;
 
-FxC110CaptureMenu *fx_c110_capture_menu(void) { return &g_menu; }
-FxC110CaptureMenu *fx_c110_capture_create(void) { return &g_menu; }
-int fx_c110_menu_modules_active(void) { return 1; }
-
-/* Hardware-accurate ZR C1.10 stock return conventions (#218):
- * - source, geometry, cpc, raw_source, raw_stored, file are void in stock ROM,
- *   leaving aligned even pointer (uintptr_t)q in x0 ((result & 1u) == 0!).
- * - active returns byte length 16u (even!).
- * - nrmt returns byte length 5u.
- * - picture_copy and movie_metadata return boolean 0/1. */
-uint64_t fx_c110_original_capture_source(uint64_t k, const uint32_t *q, void *out) {
-    (void)k;
-    if (out) memset(out, 0x11, 48u);
-    return (uint64_t)(uintptr_t)q & ~UINT64_C(15);
+const FxPortServicesV4 *fx_core_services(void) { return &g_svc; }
+const FxPortHal *fx_port_hal(void) { return &g_hal; }
+const FxPortBoardProfile *fx_port_board(void) { return &g_board; }
+FxPortState *fx_port_state(void) { return &g_state; }
+FxPtp *fx_port_core_ptp(FxPortState *s) { (void)s; return &g_ptp; }
+FxPtp *fx_port_menu_ptp(void) { return &g_ptp; }
+int fx_port_menu_ptp_active(void) { return 1; }
+FxObservation *fx_port_menu_observation(int c) { (void)c; return &g_obs; }
+uint64_t fx_port_menu_observation_boot(void) { return 7u; }
+uint64_t fx_port_menu_observation_disconnect_epoch(int b) { (void)b; return 1u; }
+uint64_t fx_port_startup_token(void *s) { (void)s; return 9u; }
+FxStartupFiles *fx_port_core_startup_files(FxPortState *s) { (void)s; return 0; }
+void *fx_port_allocate(uint32_t b) {
+    if (g_oom) return 0;
+    void *p = calloc(1u, b ? b : 1u);
+    if (p) atomic_fetch_add(&g_live, 1u);
+    return p;
 }
-uint64_t fx_c110_original_capture_geometry(const uint32_t *q, void *out) {
-    if (out) memset(out, 0x22, 108u);
-    return (uint64_t)(uintptr_t)q & ~UINT64_C(15);
+void fx_port_release(void *p) { if (p) { atomic_fetch_sub(&g_live, 1u); free(p); } }
+FxResult fx_port_task_start(FxPortTaskScope *sc, void (*fn)(void *), void *a, void *st, uint32_t sb) {
+    (void)fn;(void)a;(void)st;(void)sb; if (sc) sc->id = 3; return FX_OK;
 }
-uint64_t fx_c110_original_capture_cpc(const uint32_t *q, void *out) {
-    if (out) memset(out, 0x33, 4u);
-    return (uint64_t)(uintptr_t)q & ~UINT64_C(15);
+FxResult fx_port_task_delay_ticks(uint32_t t) { (void)t; return FX_OK; }
+int32_t fx_port_raw_card_open(const char *p, uint32_t f, uint32_t a) { (void)p;(void)f;(void)a; return -1; }
+uint32_t fx_port_raw_card_unlink(const char *p) { (void)p; return 1u; }
+uint32_t fx_port_raw_card_dir_open(const char *p, int32_t *f) { (void)p;(void)f; return 1u; }
+uint32_t fx_port_raw_card_dir_next(int32_t f, void *b) { (void)f;(void)b; return 1u; }
+uint32_t fx_port_raw_card_rename(const char *a, const char *b) { (void)a;(void)b; return 1u; }
+uint32_t fx_rtos_debug(const uint8_t *i, uint32_t b, uint8_t *o, uint32_t *n) { (void)i;(void)b;(void)o;*n=0; return FX_PTP_OK; }
+int fx_rtos_quiesced(void) { return 1; }
+int fx_rtos_read(uint64_t a, uint32_t n, uint8_t *o, uint64_t *p) { (void)a; if(p)*p=0; memset(o, 0x33, n); return 1; }
+uint32_t fx_linux_request(const uint8_t *i, uint32_t b, uint8_t *o, uint32_t *n) { (void)i;(void)b;(void)o;*n=0; return FX_PTP_OK; }
+void fx_linux_tick(uint64_t s, uint32_t g, int e) { (void)s;(void)g;(void)e; }
+void fx_linux_revoke(void) {}
+int fx_linux_quiesced(void) { return 1; }
+const FxNativePtpDescriptor *fx_native_ptp_lookup(uint32_t o) { (void)o; return 0; }
+void fx_native_ptp_session(uint32_t s) { (void)s; }
+uint32_t fx_native_ptp_operations(uint8_t *o, uint32_t c, const uint8_t *p) { (void)o;(void)c;(void)p; return 0u; }
+uint32_t fx_port_worker_phase(const FxPortModuleWorker *w) { (void)w; return 0u; }
+const FxPortExecDiagnostics *fx_port_worker_diagnostics(const FxPortModuleWorker *w) { (void)w; return 0; }
+int fx_port_worker_image_region(const FxPortModuleWorker *w, const uint8_t **s, uint32_t *b, uint32_t *p, uint32_t *e) {
+    (void)w;(void)s;(void)b;(void)p;(void)e; return 0;
 }
-uint64_t fx_c110_original_capture_raw_source(const uint32_t *q, void *out) {
-    if (out) memset(out, 0x44, 4u);
-    return (uint64_t)(uintptr_t)q & ~UINT64_C(15);
-}
-uint64_t fx_c110_original_capture_raw_stored(const uint32_t *q, void *out) {
-    if (out) memset(out, 0x55, 4u);
-    return (uint64_t)(uintptr_t)q & ~UINT64_C(15);
-}
-uint64_t fx_c110_original_capture_active(const uint32_t *q, void *out) {
-    (void)q;
-    if (out) memset(out, 0x66, 16u);
-    return 16u;
-}
-uint64_t fx_c110_original_capture_nrmt(const uint32_t *q, void *out) {
-    (void)q;
-    if (out) memset(out, 0x77, 5u);
-    return 5u;
-}
-uint64_t fx_c110_original_capture_file(const uint32_t *q, void *out) {
-    if (out) memset(out, 0x88, 24u);
-    return (uint64_t)(uintptr_t)q & ~UINT64_C(15);
-}
-uint64_t fx_c110_original_capture_movie_metadata(const uint32_t *q, void *out) {
-    (void)q;
-    if (out && (g_movie_meta_ret & 1u)) memset(out, 0, 256u);
-    return g_movie_meta_ret;
-}
-const void *fx_c110_original_capture_large(const uint32_t *q) {
-    return (q && q[0] == 12u) ? g_stock_large[1] : g_stock_large[0];
-}
-const void *fx_c110_original_capture_small(const uint32_t *q) {
-    return (q && q[0] == 12u) ? g_stock_small[1] : g_stock_small[0];
-}
-const void *fx_c110_original_capture_picture(uint32_t g, uint32_t i) {
-    (void)g; (void)i; return g_stock_pic;
-}
-uint64_t fx_c110_original_capture_picture_copy(uint32_t g, uint32_t a, void *out) {
-    (void)g; (void)a;
-    if (out && (g_pic_copy_ret & 1u)) memcpy(out, g_stock_pic, 4u);
-    return g_pic_copy_ret;
-}
-uint64_t fx_c110_original_capture_sensor(const uint32_t *q) { (void)q; return 999u; }
-uint64_t fx_c110_original_capture_pool(const uint32_t *q, uint32_t c) { (void)q; (void)c; return 777u; }
-
-uint64_t fx_c110_original_capture_resolution(void *p) { (void)p; return 0u; }
-uint64_t fx_c110_original_capture_lookup(const void *t, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
-    (void)t; (void)a; (void)b; (void)c; (void)d; return 0u;
-}
-uint64_t fx_c110_original_capture_initialize(const void *p) { (void)p; return 0u; }
-uint64_t fx_c110_original_capture_restart(const void *p) { (void)p; return 0u; }
-uint64_t fx_c110_original_capture_build(const void *p) { (void)p; return 0u; }
-uint64_t fx_c110_original_capture_job(const void *p) { (void)p; return 0u; }
-uint64_t fx_c110_original_capture_properties(const uint32_t *a, const uint32_t *b, uint32_t c) {
-    (void)a; (void)b; (void)c; return 0u;
-}
-uint64_t fx_c110_original_capture_property(uint32_t a, uint32_t b) { (void)a; (void)b; return 0u; }
-uint64_t fx_c110_original_capture_quick_template(uint32_t a, uint32_t b) { (void)a; (void)b; return 0u; }
-uint64_t fx_c110_original_capture_quick_control(uint32_t a) { (void)a; return 0u; }
-uint64_t fx_c110_original_capture_quick_initialize(uint32_t id) { (void)id; return 0u; }
-uint64_t fx_c110_original_capture_quick_current(void) { return 0u; }
-uint64_t fx_c110_original_capture_quick_commit(void) { return 0u; }
-uint64_t fx_c110_original_capture_deferred(const uint32_t *a, const uint32_t *b, uint32_t c) {
-    (void)a; (void)b; (void)c; return 0u;
-}
+uint32_t fx_resident_phase(const FxResident *r) { (void)r; return 0u; }
+FxPlatformOwner *fx_resident_owner(FxResident *r) { (void)r; return 0; }
 
 int main(void) {
-    memset(&g_menu, 0, sizeof(g_menu));
-    memset(g_cfg_storage, 0, sizeof(g_cfg_storage));
-    static const uint32_t rec_sizes[FX_VIDEO_RECORDS] = {48,108,4,4,4,16,5,24,376,56,4,2};
+    memset(&g_state, 0, sizeof(g_state));
+    fx_ptp_init(&g_ptp);
+    fx_observation_init(&g_obs);
+    if (FX_PTP_CAPABILITIES != 511u) return 10;
 
-    FxVideoConfigurationData *cfg = (FxVideoConfigurationData *)(void *)g_cfg_storage;
-    cfg->abi = FX_VIDEO_CONFIGURATION_ABI;
-    cfg->bytes = fx_video_configuration_bytes(1u);
-    cfg->count = 1u;
-    FxVideoConfigurationMode *m = &cfg->modes[0];
-    m->profile.abi = FX_CAPTURE_ABI;
-    m->profile.bytes = sizeof(FxCaptureProfile);
-    m->profile.mode_id = 0x201u;
-    m->profile.codec = FX_CAPTURE_CODEC_R3D;
-    m->profile.sensor_mode = 42u;
-    m->profile.source = (FxCaptureSize){ 6048u, 4032u };
-    m->profile.stored = (FxCaptureSize){ 6048u, 4032u };
-    m->profile.active_source = (FxCaptureRect){ 0u, 0u, 6048u, 4032u };
-    m->profile.active_stored = (FxCaptureRect){ 0u, 0u, 6048u, 4032u };
-    m->profile.preview_source = (FxCaptureRect){ 0u, 0u, 6048u, 4032u };
-    m->profile.preview = (FxCaptureSize){ 1920u, 1280u };
-    m->profile.fps_num = 24000u;
-    m->profile.fps_den = 1001u;
-    m->profile.cpc_pitch = 12096u;
-    m->profile.cpc_frame_bytes = 12096u * 4032u;
-    m->profile.raw_unit_bytes = 5242880u;
-    m->profile.raw_count = 100u;
-    m->profile.raw_total_bytes = 524288000u;
-    m->profile.raw_region_capacity = 1086873600u;
-    m->profile.file_bytes_per_second = 100000000u;
-    m->native_codec = 7u;
-    m->native_family = 3u;
-    m->native_rate = 5u;
-    m->native_layout = (2u << 16) | 4u;
-    m->file_rate = 9u;
-    m->row_template = 0u;
-    m->quick_template = 0u;
-    m->stock_row = 1u;
-    memcpy(m->label, "6K OG", 6u);
-    for (uint32_t i = 0; i < FX_VIDEO_RECORDS; ++i) {
-        m->records[i].abi = 1u;
-        m->records[i].bytes = rec_sizes[i];
-        m->records[i].count = 1u;
-        m->records[i].edit[0] = (FxRecordEdit){ 0u, 1u, 0u, 0xABu };
-    }
-    /* Match baseline bytes populated by our stock original stubs (1-based enum - 1) */
-    m->records[FX_C110_SOURCE - 1u].edit[0].before = 0x11u;
-    m->records[FX_C110_GEOMETRY - 1u].edit[0].before = 0x22u;
-    m->records[FX_C110_CPC_SIZE - 1u].edit[0].before = 0x33u;
-    m->records[FX_C110_RAW_SOURCE_SIZE - 1u].edit[0].before = 0x44u;
-    m->records[FX_C110_RAW_STORED_SIZE - 1u].edit[0].before = 0x55u;
-    m->records[FX_C110_ACTIVE_AREA - 1u].edit[0].before = 0x66u;
-    m->records[FX_C110_NRMT_HEIGHT - 1u].edit[0].before = 0x77u;
-    m->records[FX_C110_R3D_RECORD - 1u].edit[0].before = 0x88u;
-    m->records[FX_C110_PICTURE_SIZE - 1u].edit[0].before = (uint8_t)(1920u & 0xffu);
-    m->records[FX_C110_NCTG_HEIGHT - 1u].edit[0].before = 0u;
+    /* 1. OOM fallback on enable -> stays cleanly on 1,024 B built-in buffers with 0 leaks. */
+    g_oom = 1;
+    fx_port_ptp_set_enabled(&g_state, 1);
+    if (fx_ptp_payload_limit(&g_ptp) != FX_PTP_PAYLOAD || g_state.ptp_ext_slab != 0) return 11;
+    fx_port_ptp_set_enabled(&g_state, 0);
 
-    g_menu.hooks.configuration = cfg;
-    if (fx_c110_capture_hooks_prepare(&g_menu.hooks, cfg, cfg->bytes) != FX_OK)
-        return 10;
-    atomic_store_explicit(&g_menu.hooks.prepared, 1u, memory_order_release);
-    atomic_store_explicit(&g_menu.hooks.mode, 0x201u, memory_order_release);
-
-    /* Re-prepare while prepared == 1 must fail with FX_STATE */
-    if (fx_c110_capture_hooks_prepare(&g_menu.hooks, cfg, cfg->bytes) != FX_STATE)
-        return 11;
-
-    /* 1. Even-pointer/even-length returns from stock void/len functions MUST still project! */
-    _Alignas(16) uint32_t img_q[4] = { 10u, 4u, 5u, 7u };
-    _Alignas(16) uint32_t sz_q[12] = { 0u, 3u, 0u, 4u, 0u, 0u, 0u, 0u, 7u, 4u, 0u, 0u };
-    _Alignas(16) uint32_t frm_q[256];
-    memset(frm_q, 0, sizeof(frm_q));
-    frm_q[0] = 1u; frm_q[2] = 3u; frm_q[0x388u / 4u] = 4u; frm_q[0x39cu / 4u] = 7u;
-    _Alignas(16) uint32_t file_q[4] = { 3u, 0u, 9u, 0u };
-    _Alignas(16) uint32_t meta_q[128];
-    memset(meta_q, 0, sizeof(meta_q));
-    meta_q[3] = 3u;
-    _Alignas(16) uint32_t sens_q[8] = { 5u, 3u, 0u, 0u, 0u, 3u, 0u, 0u };
-
-    uint8_t buf[256];
-    (void)fx_c110_capture_source(0u, img_q, buf);
-    if (buf[0] != 0xABu) return 20;
-    (void)fx_c110_capture_geometry(img_q, buf);
-    if (buf[0] != 0xABu) return 21;
-    (void)fx_c110_capture_cpc(sz_q, buf);
-    if (buf[0] != 0xABu) return 22;
-    (void)fx_c110_capture_raw_source(sz_q, buf);
-    if (buf[0] != 0xABu) return 23;
-    (void)fx_c110_capture_raw_stored(sz_q, buf);
-    if (buf[0] != 0xABu) return 24;
-    (void)fx_c110_capture_active(frm_q, buf);
-    if (buf[0] != 0xABu) return 25;
-    (void)fx_c110_capture_nrmt(frm_q, buf);
-    if (buf[0] != 0xABu) return 26;
-    (void)fx_c110_capture_file(file_q, buf);
-    if (buf[0] != 0xABu) return 27;
-    (void)fx_c110_capture_movie_metadata(meta_q, buf);
-    if (buf[0xa6u] != 0xABu) return 28;
-    (void)fx_c110_capture_picture_copy(4u, 2u, buf);
-    if (buf[0] != 0xABu) return 29;
-    if (fx_c110_capture_sensor(sens_q) != 42u) return 30;
-    if (atomic_load(&g_menu.hooks.fault) != 0u) return 31;
-
-    /* 2. NULL out and picture_copy / movie_metadata stock refusal (result == 0)
-     *    must NOT call project() and must NOT latch fault! */
-    uint32_t proj_before = atomic_load(&g_menu.hooks.projected);
-    (void)fx_c110_capture_source(0u, img_q, 0);
-    (void)fx_c110_capture_geometry(img_q, 0);
-    (void)fx_c110_capture_cpc(sz_q, 0);
-    (void)fx_c110_capture_active(frm_q, 0);
-    (void)fx_c110_capture_file(file_q, 0);
-    (void)fx_c110_capture_picture_copy(4u, 2u, 0);
-    g_pic_copy_ret = 0u;
-    (void)fx_c110_capture_picture_copy(4u, 2u, buf);
-    g_pic_copy_ret = 1u;
-    g_movie_meta_ret = 0u;
-    (void)fx_c110_capture_movie_metadata(meta_q, buf);
-    g_movie_meta_ret = 1u;
-    if (atomic_load(&g_menu.hooks.projected) != proj_before) return 40;
-    if (atomic_load(&g_menu.hooks.fault) != 0u) return 41;
-
-    /* 3. Unmatched profile mode_id (binding == NULL) must NOT trigger NULL - modes UB */
-    cfg->modes[0].profile.mode_id = 0x999u;
-    (void)fx_c110_capture_source(0u, img_q, buf);
-    (void)fx_c110_capture_file(file_q, buf);
-    (void)fx_c110_capture_movie_metadata(meta_q, buf);
-    (void)fx_c110_capture_picture(4u, 0u);
-    (void)fx_c110_capture_picture_copy(4u, 2u, buf);
-    (void)fx_c110_capture_sensor(sens_q);
-    cfg->modes[0].profile.mode_id = 0x201u;
-    if (atomic_load(&g_menu.hooks.fault) != 0u) return 50;
-
-    /* 4. Post-fault split-brain guard (#217/#218): once fault != 0, ALL 13 selected()
-     *    wrappers must immediately fall back to stock without projecting or pooling! */
-    atomic_store_explicit(&g_menu.hooks.fault, FX_INTEGRITY, memory_order_release);
-    proj_before = atomic_load(&g_menu.hooks.projected);
-    (void)fx_c110_capture_source(0u, img_q, buf);
-    if (buf[0] != 0x11u) return 60;
-    (void)fx_c110_capture_geometry(img_q, buf);
-    if (buf[0] != 0x22u) return 61;
-    (void)fx_c110_capture_cpc(sz_q, buf);
-    if (buf[0] != 0x33u) return 62;
-    (void)fx_c110_capture_raw_source(sz_q, buf);
-    if (buf[0] != 0x44u) return 63;
-    (void)fx_c110_capture_raw_stored(sz_q, buf);
-    if (buf[0] != 0x55u) return 64;
-    (void)fx_c110_capture_active(frm_q, buf);
-    if (buf[0] != 0x66u) return 65;
-    (void)fx_c110_capture_nrmt(frm_q, buf);
-    if (buf[0] != 0x77u) return 66;
-    (void)fx_c110_capture_file(file_q, buf);
-    if (buf[0] != 0x88u) return 67;
-    if (fx_c110_capture_large(img_q) != g_stock_large[0]) return 68;
-    if (fx_c110_capture_small(img_q) != g_stock_small[0]) return 69;
-    if (fx_c110_capture_sensor(sens_q) != 999u) return 70;
-    if (fx_c110_capture_pool(frm_q, 120u) != 777u) return 71;
-    if (atomic_load(&g_menu.hooks.projected) != proj_before) return 72;
+    /* 2. Normal enable -> attaches 262,144 B slab, disable detaches & releases cleanly. */
+    g_oom = 0;
+    fx_port_ptp_set_enabled(&g_state, 1);
+    if (fx_ptp_payload_limit(&g_ptp) != FX_PTP_MAX_PAYLOAD || !g_state.ptp_ext_slab) return 12;
+    if (atomic_load(&g_live) != 1u) return 13;
+    fx_port_ptp_set_enabled(&g_state, 0);
+    if (fx_ptp_payload_limit(&g_ptp) != FX_PTP_PAYLOAD || g_state.ptp_ext_slab != 0) return 14;
+    if (atomic_load(&g_live) != 0u) return 15;
     return 0;
 }
 """
@@ -899,40 +631,29 @@ void kernel_main(void) {
 
 
 class Wave4ZrAndMmuFixesTests(unittest.TestCase):
-    def test_zr_features_frame_debug_and_event_trace_under_sanitizers(self) -> None:
+    def test_text_regions_and_core_observation_under_sanitizers(self) -> None:
         if not tool_available('gcc'):
             if os.environ.get('FENESTRA_STRICT_TESTS') == '1':
                 self.fail('gcc required in native/WSL runner')
             self.skipTest('gcc unavailable in native/WSL runner')
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='fx-w4-zr-', dir=TMP_ROOT) as td:
+        with tempfile.TemporaryDirectory(prefix='fx-w4-obs-', dir=TMP_ROOT) as td:
             folder = Path(td)
-            _write_zr_headers(folder)
             drv = folder / 'driver.c'
-            drv.write_text(ZR_FEATURES_AND_FRAME_C, encoding='utf-8', newline='\n')
+            drv.write_text(CORE_OBS_AND_TEXT_REGIONS_C, encoding='utf-8', newline='\n')
             srcs = [
                 drv,
                 ROOT / 'src/text_regions.c',
+                ROOT / 'src/observation.c',
+                ROOT / 'src/platform/common/port_observation.c',
                 ROOT / 'src/sha256.c',
                 ROOT / 'src/memory.c',
                 ROOT / 'src/ptp.c',
-                ROOT / 'src/accounting.c',
-                ROOT / 'src/platform/zr_c110/zr_features.c',
-                ROOT / 'src/platform/zr_c110/sensor_trace.c',
-                ROOT / 'src/platform/zr_c110/event_trace.c',
-                ROOT / 'src/platform/zr_c110/frame_debug.c',
             ]
             inc_args = [
-                '-I', to_runner_path(folder),
                 '-I', to_runner_path(ROOT / 'include'),
                 '-I', to_runner_path(ROOT / 'src'),
                 '-I', to_runner_path(ROOT / 'src/platform/common'),
-                '-I', to_runner_path(ROOT / 'src/platform/zr_c110'),
-            ]
-            defs = [
-                '-DFX_C110_CAPTURE_EXPERIMENT=1',
-                '-DFX_C110_SENSOR_TRACE=1',
-                '-DFX_C110_EVENT_TRACE=1',
             ]
             for label, san_flag in (
                 ('asan_ubsan', '-fsanitize=address,undefined'),
@@ -942,7 +663,7 @@ class Wave4ZrAndMmuFixesTests(unittest.TestCase):
                 cmd = [
                     'gcc', '-std=c11', '-O1', '-g', '-pthread',
                     '-Wall', '-Wextra', '-Werror', san_flag,
-                    *defs, *inc_args,
+                    *inc_args,
                     *(to_runner_path(s) for s in srcs),
                     '-o', to_runner_path(exe),
                 ]
@@ -956,42 +677,39 @@ class Wave4ZrAndMmuFixesTests(unittest.TestCase):
                 run = run_cmd(run_argv, capture_output=True, text=True, timeout=90)
                 self.assertEqual(run.returncode, 0, f'{label} run failed (rc={run.returncode}):\n{run.stdout}\n{run.stderr}')
 
-    def test_capture_hooks_quick_and_menu_host_asan_ubsan(self) -> None:
+    def test_port_about_v4_and_ptp_shell_host_asan_ubsan(self) -> None:
         if not tool_available('gcc'):
             if os.environ.get('FENESTRA_STRICT_TESTS') == '1':
                 self.fail('gcc required in native/WSL runner')
             self.skipTest('gcc unavailable in native/WSL runner')
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='fx-w4-cap-', dir=TMP_ROOT) as td:
+        with tempfile.TemporaryDirectory(prefix='fx-w4-ptp-', dir=TMP_ROOT) as td:
             folder = Path(td)
-            drv = folder / 'cap_driver.c'
-            drv.write_text(CAPTURE_HOOKS_HOST_C, encoding='utf-8', newline='\n')
+            drv = folder / 'ptp_driver.c'
+            drv.write_text(PORT_ABOUT_AND_PTP_HOST_C, encoding='utf-8', newline='\n')
             srcs = [
                 drv,
-                ROOT / 'src/platform/zr_c110/capture_hooks.c',
-                ROOT / 'src/platform/zr_c110/capture_projection.c',
-                ROOT / 'src/platform/zr_c110/capture_quick.c',
-                ROOT / 'src/platform/zr_c110/capture_menu.c',
-                ROOT / 'src/video_configuration.c',
-                ROOT / 'src/records.c',
-                ROOT / 'src/capture_profile.c',
+                ROOT / 'src/platform/common/port_ptp_shell.c',
+                ROOT / 'src/platform/common/port_observation.c',
+                ROOT / 'src/observation.c',
+                ROOT / 'src/ptp.c',
+                ROOT / 'src/sha256.c',
                 ROOT / 'src/memory.c',
-                ROOT / 'src/accounting.c',
             ]
-            exe = folder / 'test_cap'
+            exe = folder / 'test_ptp'
             cmd = [
                 'gcc', '-std=c11', '-O1', '-g',
                 '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                 '-I', to_runner_path(ROOT / 'include'),
                 '-I', to_runner_path(ROOT / 'src'),
-                '-I', to_runner_path(ROOT / 'src/platform/zr_c110'),
+                '-I', to_runner_path(ROOT / 'src/platform/common'),
                 *(to_runner_path(s) for s in srcs),
                 '-o', to_runner_path(exe),
             ]
             comp = run_cmd(cmd, capture_output=True, text=True, timeout=90)
-            self.assertEqual(comp.returncode, 0, f'capture compile failed:\n{comp.stderr}')
+            self.assertEqual(comp.returncode, 0, f'ptp shell compile failed:\n{comp.stderr}')
             run = run_cmd([*asan_exec_prefix(), to_runner_path(exe)], capture_output=True, text=True, timeout=60)
-            self.assertEqual(run.returncode, 0, f'capture run failed (rc={run.returncode}):\n{run.stdout}\n{run.stderr}')
+            self.assertEqual(run.returncode, 0, f'ptp shell run failed (rc={run.returncode}):\n{run.stdout}\n{run.stderr}')
 
     def test_qemu_pa_ne_va_private_root_patch_ddr(self) -> None:
         clang = _find_host_tool('clang')

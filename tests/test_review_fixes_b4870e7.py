@@ -186,9 +186,15 @@ static int32_t resume_stub(int32_t id) { (void)id; return 0; }
 static int32_t delay_stub(uint32_t ms) { (void)ms; return 0; }
 
 const FxNativeRtosProfile fx_native_rtos_profile = {
-    get_rtos, get_ptp, cmd_stub, fmt_stub, create_stub, resume_stub, delay_stub,
-    0, 0, 0, 0, 0,
+    .state = get_rtos, .ptp = get_ptp, .command = cmd_stub, .format = fmt_stub,
+    .create = create_stub, .resume = resume_stub, .delay = delay_stub,
 };
+int32_t fx_native_mmu_query_attr_locked(const void *c, uintptr_t a, uint64_t va, uint32_t *out) {
+    (void)c; (void)a; (void)va; (void)out; return -1;
+}
+int32_t fx_native_mmu_protect_all_roots(const void *c, uintptr_t p, uintptr_t a, uint64_t va, uint64_t sz, uint32_t attr) {
+    (void)c; (void)p; (void)a; (void)va; (void)sz; (void)attr; return -1;
+}
 
 extern void ext_target(void);
 __asm__(
@@ -456,8 +462,15 @@ static int32_t create_stub(const FxRtosNativeTask *t) { (void)t; return 9; }
 static int32_t resume_stub(int32_t id) { (void)id; return 0; }
 static int32_t delay_stub(uint32_t ms) { (void)ms; return 0; }
 const FxNativeRtosProfile fx_native_rtos_profile = {
-    get_rtos, get_ptp, cmd_stub, fmt_stub, create_stub, resume_stub, delay_stub, 0,0,0,0,0
+    .state = get_rtos, .ptp = get_ptp, .command = cmd_stub, .format = fmt_stub,
+    .create = create_stub, .resume = resume_stub, .delay = delay_stub,
 };
+int32_t fx_native_mmu_query_attr_locked(const void *c, uintptr_t a, uint64_t va, uint32_t *out) {
+    (void)c; (void)a; (void)va; (void)out; return -1;
+}
+int32_t fx_native_mmu_protect_all_roots(const void *c, uintptr_t p, uintptr_t a, uint64_t va, uint64_t sz, uint32_t attr) {
+    (void)c; (void)p; (void)a; (void)va; (void)sz; (void)attr; return -1;
+}
 static uint64_t target_fn(uint64_t a, uint64_t b, uint64_t c, uint64_t d,
                           uint64_t e, uint64_t f, uint64_t g, uint64_t h) {
     (void)c;(void)d;(void)e;(void)f;(void)g;(void)h;
@@ -545,8 +558,15 @@ static int32_t create_stub(const FxRtosNativeTask *t) { (void)t; return 9; }
 static int32_t resume_stub(int32_t id) { (void)id; return 0; }
 static int32_t delay_stub(uint32_t ms) { (void)ms; return 0; }
 const FxNativeRtosProfile fx_native_rtos_profile = {
-    get_rtos, get_ptp, cmd_stub, fmt_stub, create_stub, resume_stub, delay_stub, 0,0,0,0,0
+    .state = get_rtos, .ptp = get_ptp, .command = cmd_stub, .format = fmt_stub,
+    .create = create_stub, .resume = resume_stub, .delay = delay_stub,
 };
+int32_t fx_native_mmu_query_attr_locked(const void *c, uintptr_t a, uint64_t va, uint32_t *out) {
+    (void)c; (void)a; (void)va; (void)out; return -1;
+}
+int32_t fx_native_mmu_protect_all_roots(const void *c, uintptr_t p, uintptr_t a, uint64_t va, uint64_t sz, uint32_t attr) {
+    (void)c; (void)p; (void)a; (void)va; (void)sz; (void)attr; return -1;
+}
 static _Atomic int g_round;
 static _Atomic int g_done_count;
 static _Atomic int g_bad;
@@ -695,8 +715,15 @@ static int32_t create_stub(const FxRtosNativeTask *t) { (void)t; return 9; }
 static int32_t resume_stub(int32_t id) { (void)id; return 0; }
 static int32_t delay_stub(uint32_t ms) { (void)ms; return 0; }
 const FxNativeRtosProfile fx_native_rtos_profile = {
-    get_rtos, get_ptp, cmd_stub, fmt_stub, create_stub, resume_stub, delay_stub, 0,0,0,0,0
+    .state = get_rtos, .ptp = get_ptp, .command = cmd_stub, .format = fmt_stub,
+    .create = create_stub, .resume = resume_stub, .delay = delay_stub,
 };
+int32_t fx_native_mmu_query_attr_locked(const void *c, uintptr_t a, uint64_t va, uint32_t *out) {
+    (void)c; (void)a; (void)va; (void)out; return -1;
+}
+int32_t fx_native_mmu_protect_all_roots(const void *c, uintptr_t p, uintptr_t a, uint64_t va, uint64_t sz, uint32_t attr) {
+    (void)c; (void)p; (void)a; (void)va; (void)sz; (void)attr; return -1;
+}
 int main(void) {
     fx_ptp_init(&g_ptp);
     fx_ptp_enable(&g_ptp, 1);
@@ -906,12 +933,24 @@ int main(void) {
 
                 pu = pref.upper()
                 harness = f"""
+#include "platform_port_profile.h"
 #include "port_worker.h"
+#include "fenestra_port_services.h"
 #include "fenestra_services.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static const FxPortBoardProfile g_board = {{
+    .boot_drive = (uint32_t)(uint8_t)FX_PORT_BOOT_DRIVE,
+    .ddr_min = FX_PORT_DDR_MIN,
+    .ddr_max = FX_PORT_DDR_MAX,
+    .heap_allocate = FX_PORT_HEAP_ALLOCATE,
+    .heap_release = FX_PORT_HEAP_RELEASE,
+    .module_identity = FX_PORT_TARGET_IDENTITY,
+}};
+const FxPortBoardProfile *fx_port_board(void) {{ return &g_board; }}
 
 static uint8_t g_pkg[8192];
 static uint32_t g_pkg_len, g_pos;
@@ -1043,6 +1082,7 @@ int main(void) {{
         )
         harness = r"""
 #define _DEFAULT_SOURCE
+#include "platform_port_profile.h"
 #include "port_state.h"
 #include "fenestra_resident.h"
 #include "fenestra_platform.h"
@@ -1064,13 +1104,26 @@ static _Atomic int g_go = 0;
 int32_t test_delay(uint32_t ms) { (void)ms; return 0; }
 void *test_alloc(uint32_t n, uint32_t f) { (void)f; return calloc(1u, n ? n : 1u); }
 void test_free(void *p) { free(p); }
-const FxPortHal *fx_port_hal(void) { return &g_hal; }
+static const FxPortBoardProfile g_board = {
+    .model = FX_TARGET_MODEL, .version = FX_TARGET_VERSION,
+    .record_identity = FX_TARGET_RECORD_IDENTITY, .ptp_version_code = FX_PORT_PTP_VERSION_CODE,
+    .ddr_min = FX_PORT_DDR_MIN, .ddr_max = FX_PORT_DDR_MAX,
+    .setup_page_id = FX_PORT_SETUP_PAGE_ID, .setup_stock_row_count = FX_PORT_SETUP_STOCK_ROW_COUNT,
+    .stock_text_count = FX_PORT_STOCK_TEXT_COUNT, .stock_language_count = FX_PORT_STOCK_LANGUAGE_COUNT,
+    .heap_allocate = FX_PORT_HEAP_ALLOCATE, .heap_release = FX_PORT_HEAP_RELEASE,
+    .task_delay = FX_PORT_TASK_DELAY,
+};
+const FxPortServicesV4 fx_port_services = {
+    .abi = FX_PORT_SERVICES_ABI, .bytes = sizeof(fx_port_services),
+    .hal = &g_hal, .board = &g_board,
+};
+const FxPortServicesV4 *fx_core_services(void) { return &fx_port_services; }
 uintptr_t fx_card_port_state_get(void) { return (uintptr_t)&g_state; }
 uintptr_t fx_card_port_state_publish(uintptr_t c) { return c; }
 int fx_card_port_nvm_on_latch(void) { return FX_OK; }
 void *fx_core_subsys(FxCoreRuntime *r, uint32_t sub) { (void)r; return sub == FX_CORE_SUB_LOADER_WAIT ? &g_loader_wait : NULL; }
 FxModuleBus *fx_core_module_bus(void) { return NULL; }
-FxCoreRuntime *fx_core_runtime_acquire(const FxPortServicesV3 *s, int *o) { (void)s; if (o) *o = 0; return NULL; }
+FxCoreRuntime *fx_core_runtime_acquire(const FxPortServicesV4 *s, int *o) { (void)s; if (o) *o = 0; return NULL; }
 void fx_core_runtime_release(FxCoreRuntime *r) { (void)r; }
 void fx_core_image_bounds(FxImageBounds *b) { if (b) memset(b, 0, sizeof(*b)); }
 void fx_observation_init(FxObservation *o) { (void)o; }
@@ -1092,14 +1145,7 @@ FxResult fx_native_apps_flush_native(void) { return FX_OK; }
 FxResult fx_native_ui_flush_owner(FxPlatformOwner *o) { (void)o; return FX_OK; }
 void fx_native_text_bank_destroy(FxIndexMemory m, FxNativeTextBank *b) { (void)m;(void)b; }
 void fx_startup_service_init(FxStartupService *s, uint32_t id, FxStartupBackend b) { (void)s;(void)id;(void)b; }
-const FxNativeDisplayProfile fx_native_display_profile = {0};
-const FxNativeUiDispatchProfile fx_native_ui_dispatch_profile = {0};
-const FxNativeFontProfile fx_port_font_profile = {0};
-const FxNativePtpProfile fx_native_ptp_profile = {0};
-const FxNativeLinuxProfile fx_native_linux_profile = {0};
-const FxNativeRtosProfile fx_native_rtos_profile = {0};
-const FxStartupFileProfile fx_port_startup_file_profile = {0};
-const FxNorCpuNativeProfile fx_card_nor_cpu_profile = {0};
+const FxStartupFileProfile *fx_port_startup_file_profile(FxPortState *s) { (void)s; return 0; }
 
 static void wake_cb(void *ctx) { (void)ctx; atomic_fetch_add(&g_wakes, 1u); }
 static void *racer_quiesce(void *arg) {
@@ -2074,8 +2120,8 @@ int main(void) {
             c.read_region(2, 0, 16385)
         self.assertIn('16384', str(ctx.exception))
 
-    def test_item10_frame_debug_no_unsigned_overflow(self) -> None:
-        """Compile unmodified src/platform/zr_c110/frame_debug.c with -fsanitize=unsigned-integer-overflow + mutant."""
+    def test_item10_observation_no_unsigned_overflow(self) -> None:
+        """Compile unmodified src/observation.c with -fsanitize=unsigned-integer-overflow + mutant."""
         host_clang: str | None = None
         if not tool_available('clang'):
             host_clang = shutil.which('clang') if os.name == 'nt' else None
@@ -2083,63 +2129,103 @@ int main(void) {
                 ensure_clang_ready(self)
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
         harness = r"""
+#include "fenestra_observation.h"
 #include "fenestra_ptp.h"
 #include "fenestra_memory.h"
-#include "fenestra_c110_observation.h"
-#include "frame_sample_native.h"
-#include "event_trace_native.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
-static FxEventTrace g_ev;
-const uint8_t fx_c110_debug_identity[32] = {0};
-const uint8_t fx_c110_debug_application[32] = {0};
-const uint8_t fx_c110_debug_module[32] = {0};
-const uint8_t fx_c110_debug_build[32] = {0};
-FxEventTrace *fx_c110_menu_event_trace(void) { return &g_ev; }
-FxEventTrace *fx_c110_menu_event_trace_create(void) { return &g_ev; }
-FxC110Observation *fx_c110_menu_observation(void) { return 0; }
-FxPtp *fx_c110_menu_ptp(void) { return 0; }
-uint64_t fx_c110_observation_activation(void) { return 1u; }
-int fx_c110_rtos_read_native(uint64_t a, uint32_t n, uint8_t *o, uint64_t *p) { (void)a;(void)n;(void)o;(void)p; return 0; }
-uint32_t fx_c110_frame_request(const uint8_t *in, uint32_t bytes, uint8_t *out, uint32_t *n);
+static uint64_t obs_clk(void *c) { (void)c; return 1000u; }
+static int obs_rd(void *c, uint64_t a, uint32_t n, uint8_t *o, uint64_t *p) {
+    (void)c; (void)a; if (p) *p = 0x1000u; memset(o, 0x5Au, n); return 1;
+}
 
 int main(void) {
-    memset(&g_ev, 0, sizeof(g_ev));
-    uint8_t in[64] = {0}, out[256] = {0};
-    fx_ptp_put32(in, 1u);
-    fx_ptp_put32(in + 28, 2u);
-    fx_ptp_put32(in + 40, UINT32_C(0x20000000));
-    fx_ptp_put32(in + 44, 1u);
-    fx_ptp_put32(in + 56, 8u);
-    uint32_t n = 224u;
-    assert(fx_c110_frame_request(in, 64u, out, &n) == FX_PTP_ARGUMENT);
+    FxObservation *obs = (FxObservation *)calloc(1u, sizeof(*obs));
+    assert(obs != NULL);
+    fx_observation_init(obs);
+    FxObservationIO io = {
+        .clock = obs_clk, .read = obs_rd, .frequency = 1000000u,
+        .boot = 7u, .activation = 9u, .connection = 1u, .max_read_bytes = 1008u,
+    };
+    uint8_t in[60] = {0}, out[256] = {0};
+    uint32_t n = sizeof(out);
+
+    /* 1. Template-2 segment address wraparound (UINT64_MAX - 8 + 64) must fail without unsigned overflow. */
+    fx_ptp_put32(in, FX_OBS_ARM);
+    in[4] = 0x11u;
+    fx_ptp_put32(in + 20, FX_OBS_TEMPLATE_CUSTOM);
+    fx_ptp_put32(in + 24, 100u);
+    fx_ptp_put32(in + 28, 1000u);
+    fx_ptp_put32(in + 32, 1u);
+    fx_ptp_put32(in + 40, 1u);
+    fx_ptp_put64(in + 44, UINT64_MAX - 8u);
+    fx_ptp_put32(in + 52, 64u);
+    assert(fx_observation_request(obs, &io, in, sizeof(in), out, &n) == FX_PTP_ARGUMENT);
+
+    /* 2. Valid Template-2 capture -> complete -> READ with at=UINT32_MAX-4, count=16 must reject without wrap! */
+    in[4] = 0x22u;
+    fx_ptp_put64(in + 44, UINT64_C(0x40100000));
+    fx_ptp_put32(in + 52, 32u);
+    n = sizeof(out);
+    assert(fx_observation_request(obs, &io, in, sizeof(in), out, &n) == FX_PTP_OK);
+    uint64_t cid = fx_ptp_get64(out + 16);
+    fx_observation_step(obs, &io, 1);
+    assert(obs->phase == FX_OBS_COMPLETE && obs->used > 0u);
+
+    uint8_t rd[36] = {0};
+    fx_ptp_put32(rd, FX_OBS_READ);
+    fx_ptp_put64(rd + 4, cid);
+    fx_ptp_put64(rd + 12, io.boot);
+    fx_ptp_put64(rd + 20, io.activation);
+    fx_ptp_put32(rd + 28, UINT32_MAX - 4u);
+    fx_ptp_put32(rd + 32, 16u);
+    n = sizeof(out);
+    assert(fx_observation_request(obs, &io, rd, sizeof(rd), out, &n) == FX_PTP_ARGUMENT);
+    free(obs);
     puts("ITEM10_PASS");
     return 0;
 }
 """
-        def _compile_and_run_clang(c_path: Path, fd_src: Path, inc_dir: Path, exe_base: Path) -> tuple[subprocess.CompletedProcess[str], subprocess.CompletedProcess[str]]:
+        def _compile_and_run_clang(c_path: Path, obs_src: Path, inc_dir: Path, exe_base: Path) -> tuple[subprocess.CompletedProcess[str], subprocess.CompletedProcess[str]]:
+            sha_obj = exe_base.with_suffix('.sha256.o')
             if host_clang:
                 exe_path = exe_base.with_suffix('.exe')
+                # FIPS 180-4 SHA-256 uses intentional mod-2^32 unsigned addition; compile sha256.c with UBSan only.
+                sha_p = subprocess.run([
+                    host_clang, '-std=c11', '-Werror', '-D_CRT_SECURE_NO_WARNINGS',
+                    '-fsanitize=undefined', '-fsanitize-trap=undefined',
+                    '-I', str(inc_dir), '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
+                    '-c', str(ROOT / 'src/sha256.c'), '-o', str(sha_obj),
+                ], capture_output=True, text=True, timeout=60)
+                self.assertEqual(sha_p.returncode, 0, sha_p.stdout + sha_p.stderr)
                 comp_p = subprocess.run([
                     host_clang, '-std=c11', '-Werror', '-D_CRT_SECURE_NO_WARNINGS',
                     '-fsanitize=undefined,unsigned-integer-overflow',
                     '-fsanitize-trap=undefined,unsigned-integer-overflow',
                     '-I', str(inc_dir), '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
-                    '-I', str(ROOT / 'src/platform/zr_c110'),
-                    str(c_path), str(fd_src), str(ROOT / 'src/ptp.c'), str(ROOT / 'src/sha256.c'), str(ROOT / 'src/memory.c'), '-o', str(exe_path),
+                    str(c_path), str(obs_src), str(ROOT / 'src/ptp.c'), str(ROOT / 'src/memory.c'),
+                    str(sha_obj), '-o', str(exe_path),
                 ], capture_output=True, text=True, timeout=60)
                 self.assertEqual(comp_p.returncode, 0, comp_p.stdout + comp_p.stderr)
                 run_p = subprocess.run([str(exe_path)], capture_output=True, text=True, timeout=30)
                 return comp_p, run_p
+            sha_p = run_cmd([
+                'clang', '-std=c11', '-Werror',
+                '-fsanitize=undefined', '-fsanitize-trap=undefined',
+                '-I', _to_wsl(inc_dir), '-I', _to_wsl(ROOT / 'include'), '-I', _to_wsl(ROOT / 'src'),
+                '-c', _to_wsl(ROOT / 'src/sha256.c'), '-o', _to_wsl(sha_obj),
+            ], capture_output=True, text=True, timeout=60)
+            self.assertEqual(sha_p.returncode, 0, sha_p.stdout + sha_p.stderr)
             comp_p = run_cmd([
                 'clang', '-std=c11', '-Werror',
                 '-fsanitize=undefined,unsigned-integer-overflow',
                 '-fsanitize-trap=undefined,unsigned-integer-overflow',
                 '-I', _to_wsl(inc_dir), '-I', _to_wsl(ROOT / 'include'), '-I', _to_wsl(ROOT / 'src'),
-                '-I', _to_wsl(ROOT / 'src/platform/zr_c110'),
-                _to_wsl(c_path), _to_wsl(fd_src), _to_wsl(ROOT / 'src/ptp.c'), _to_wsl(ROOT / 'src/sha256.c'), _to_wsl(ROOT / 'src/memory.c'), '-o', _to_wsl(exe_base),
+                _to_wsl(c_path), _to_wsl(obs_src), _to_wsl(ROOT / 'src/ptp.c'), _to_wsl(ROOT / 'src/memory.c'),
+                _to_wsl(sha_obj), '-o', _to_wsl(exe_base),
             ], capture_output=True, text=True, timeout=60)
             self.assertEqual(comp_p.returncode, 0, comp_p.stdout + comp_p.stderr)
             run_p = run_cmd([_to_wsl(exe_base)], capture_output=True, text=True, timeout=30)
@@ -2147,18 +2233,17 @@ int main(void) {
 
         with tempfile.TemporaryDirectory(prefix='fenestra-rfix9-i10-', dir=TMP_ROOT) as td:
             d = Path(td)
-            (d / 'c110_debug_identity.h').write_text('extern const uint8_t fx_c110_debug_identity[32];\n', encoding='ascii')
             hp = d / 'i10.c'
             hp.write_text(harness, encoding='ascii', newline='\n')
-            _, run = _compile_and_run_clang(hp, ROOT / 'src/platform/zr_c110/frame_debug.c', d, d / 'i10.elf')
+            _, run = _compile_and_run_clang(hp, ROOT / 'src/observation.c', d, d / 'i10.elf')
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn('ITEM10_PASS', run.stdout)
-            fd_txt = (ROOT / 'src/platform/zr_c110/frame_debug.c').read_text(encoding='utf-8')
-            bad_txt = fd_txt.replace('w>FX_FS_MAX_ROI || ', '')
-            self.assertNotEqual(bad_txt, fd_txt)
-            fd_bad = d / 'frame_debug_bad.c'
-            fd_bad.write_text(bad_txt, encoding='utf-8', newline='\n')
-            _, run_bad = _compile_and_run_clang(hp, fd_bad, d, d / 'i10_bad.elf')
+            obs_txt = (ROOT / 'src/observation.c').read_text(encoding='utf-8')
+            bad_txt = obs_txt.replace('at>s->used || count>s->used-at', 'at+count>s->used', 1)
+            self.assertNotEqual(bad_txt, obs_txt)
+            obs_bad = d / 'observation_bad.c'
+            obs_bad.write_text(bad_txt, encoding='utf-8', newline='\n')
+            _, run_bad = _compile_and_run_clang(hp, obs_bad, d, d / 'i10_bad.elf')
             self.assertNotEqual(run_bad.returncode, 0, 'positive control did not trap on unsigned overflow')
 
     def test_m13_utf8_backoff_and_m18_mapping_reclaim_tail(self) -> None:
