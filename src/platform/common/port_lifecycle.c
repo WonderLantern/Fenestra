@@ -5,7 +5,7 @@
 #include "fenestra_native_scene.h"
 #include "fenestra_resources.h"
 
-#ifdef FX_CARD_PORT_INPUTS
+#if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
 extern int fx_card_port_boot_aborted(void);
 extern int fx_card_port_card_mounted(void);
 extern void fx_card_port_wait_boot(void);
@@ -17,25 +17,29 @@ extern uint32_t fx_card_port_nvm_status(int clearing);
 #endif
 
 static uint32_t current_nvm_status(FxPortState *s) {
-#ifdef FX_CARD_PORT_INPUTS
-    return fx_card_port_nvm_status((int)atomic_load_explicit(&s->clear_nvm_requested, memory_order_acquire));
-#else
+#if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
+    const FxPortServicesV4 *svc = fx_core_services();
+    if (svc && svc->nvm)
+        return fx_card_port_nvm_status((int)atomic_load_explicit(&s->clear_nvm_requested, memory_order_acquire));
+#endif
     (void)s;
     return (uint32_t)fx_port_nvm_guard_active();
-#endif
 }
 
 static void loader_step_nvm_and_settle(FxPortState *s, FxStartupService *startup, int card_mounted) {
-#ifdef FX_CARD_PORT_INPUTS
-    int sd_now = fx_startup_service_shutting_down(startup);
-    if (!sd_now && atomic_exchange_explicit(&s->clear_nvm_requested, 0u, memory_order_acq_rel)) {
-        if (fx_card_port_nvm_clear() == FX_BUSY)
-            atomic_store_explicit(&s->clear_nvm_requested, 1u, memory_order_release);
-    }
-    if (atomic_load_explicit(&s->nvm_guard_latched, memory_order_acquire) == 1u) {
-        uint32_t sd_ep = atomic_load_explicit(&startup->shutdown_epoch, memory_order_acquire);
-        if (!fx_sd_is_active_word(sd_ep) && (!sd_ep || card_mounted))
-            (void)fx_card_port_nvm_poll(0u, 0);
+#if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
+    const FxPortServicesV4 *svc = fx_core_services();
+    if (svc && svc->nvm) {
+        int sd_now = fx_startup_service_shutting_down(startup);
+        if (!sd_now && atomic_exchange_explicit(&s->clear_nvm_requested, 0u, memory_order_acq_rel)) {
+            if (fx_card_port_nvm_clear() == FX_BUSY)
+                atomic_store_explicit(&s->clear_nvm_requested, 1u, memory_order_release);
+        }
+        if (atomic_load_explicit(&s->nvm_guard_latched, memory_order_acquire) == 1u) {
+            uint32_t sd_ep = atomic_load_explicit(&startup->shutdown_epoch, memory_order_acquire);
+            if (!fx_sd_is_active_word(sd_ep) && (!sd_ep || card_mounted))
+                (void)fx_card_port_nvm_poll(0u, 0);
+        }
     }
 #endif
     if (!atomic_load_explicit(&s->boot_settled, memory_order_relaxed)) {
@@ -93,12 +97,12 @@ static void loader(void *context) {
     FxPortState *s = context;
     FxStartupService *startup = fx_port_core_startup(s);
     FxWorkerWait *lw = fx_port_core_loader_wait(s);
-    const FxPortHal *hal = fx_port_hal();
     uint32_t last_ptp_exec = 0u, ptp_hot = 0u, last_sd_ep = 0u;
     for (;;) {
         uint64_t loop_ticket = fx_worker_wait_ticket(lw);
-#ifdef FX_CARD_PORT_INPUTS
-        int card_mounted = fx_card_port_card_mounted();
+#if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
+        const FxPortServicesV4 *svc = fx_core_services();
+        int card_mounted = (svc && svc->install) ? fx_card_port_card_mounted() : 0;
 #else
         int card_mounted = 0;
 #endif
@@ -113,8 +117,6 @@ static void loader(void *context) {
             fx_port_try_install_menu();
         fx_port_ptp_poll();
         int loop_yield = loader_step_modules(s, startup);
-        if (hal->features && hal->features->on_loader_tick)
-            hal->features->on_loader_tick(s);
         uint32_t cur_sd_ep = atomic_load_explicit(&startup->shutdown_epoch, memory_order_acquire);
         if (!fx_startup_service_shutting_down(startup)) {
             if (cur_sd_ep != last_sd_ep) {
@@ -171,7 +173,7 @@ void fx_port_ensure_loader_started(FxPortState *s) {
     }
 }
 
-#ifdef FX_CARD_PORT_INPUTS
+#if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
 static FxResult wait_boot_ready(void) {
     FxPortState *s = fx_port_state();
     if (!s) return FX_STATE;
@@ -210,10 +212,12 @@ FxResult fx_port_card_port_attach(void) {
 #endif
 
 uint64_t fx_port_system_dispatch(void *message, uint32_t sync) {
+    const FxPortBoardProfile *b = fx_port_board();
+    const FxPortServicesV4 *svc = fx_core_services();
     uint32_t event = message ? *(const uint32_t *)((const uint8_t *)message + 32u) : UINT32_MAX;
-    if (event == FX_PORT_EVT_SHUTDOWN) {
-#ifdef FX_CARD_PORT_INPUTS
-        fx_card_port_notify_shutdown();
+    if (b && event == b->evt_shutdown) {
+#if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
+        if (svc && svc->install) fx_card_port_notify_shutdown();
 #endif
         FxPortState *s = fx_port_state();
         if (s) {
@@ -228,9 +232,9 @@ uint64_t fx_port_system_dispatch(void *message, uint32_t sync) {
             }
             fx_startup_service_end_cleanup(startup, ep);
         }
-    } else if (event == FX_PORT_EVT_SHUTDOWN_CANCEL) {
-#ifdef FX_CARD_PORT_INPUTS
-        fx_card_port_cancel_shutdown();
+    } else if (b && event == b->evt_shutdown_cancel) {
+#if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
+        if (svc && svc->install) fx_card_port_cancel_shutdown();
 #endif
         FxPortState *s = fx_port_state();
         if (s) {
@@ -242,21 +246,21 @@ uint64_t fx_port_system_dispatch(void *message, uint32_t sync) {
             if (m) fx_module_manager_resume(&m->manager);
         }
     }
-#ifdef FX_CARD_PORT_INPUTS
-    if (event == FX_PORT_EVT_ALL_APP_READY || event == FX_PORT_EVT_APP_READY_SYNC ||
-        event == FX_PORT_EVT_APP_READY || event == FX_PORT_EVT_CARD_MOUNT)
+    int is_ready_evt = b && (event == b->evt_all_app_ready || event == b->evt_app_ready_sync ||
+                             event == b->evt_app_ready || event == b->evt_card_mount);
+#if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
+    if (is_ready_evt && svc && svc->install)
         fx_card_port_wait_boot();
 #endif
     uint64_t r = fx_port_hal()->comm.system_original(message, sync);
-#ifdef FX_CARD_PORT_INPUTS
-    if (event == FX_PORT_EVT_ALL_APP_READY || event == FX_PORT_EVT_APP_READY_SYNC ||
-        event == FX_PORT_EVT_APP_READY || event == FX_PORT_EVT_CARD_MOUNT)
+#if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
+    if (is_ready_evt)
         fx_port_try_install_menu();
 #else
-    if (event == FX_PORT_EVT_APP_READY)
+    if (b && event == b->evt_app_ready)
         fx_port_try_install_menu();
 #endif
-    if (event == FX_PORT_EVT_CARD_MOUNT) {
+    if (b && event == b->evt_card_mount) {
         FxPortState *s = fx_port_state();
         if (s) atomic_store(&fx_port_core_startup(s)->inspect_requested, 1u);
     }

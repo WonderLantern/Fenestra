@@ -52,7 +52,7 @@ typedef struct {
     _Atomic uint64_t backend_session;
     const FxPtpIdentity *identity;
     uint32_t cancel_requested; /* Under locked; RUNNING storage remains owned. */
-    uint32_t ext_payload;      /* Optional negotiated payload ceiling (>1024, <=262144, multiple of 64). */
+    _Atomic uint32_t ext_payload; /* Optional negotiated payload ceiling (>1024, <=262144, multiple of 64). */
     uint8_t *ext_request,*ext_response,*ext_completion;
 } FxPtp;
 
@@ -61,6 +61,8 @@ void fx_ptp_init_target(FxPtp *,const FxPtpIdentity *);
 uint32_t fx_ptp_payload_limit(const FxPtp *);
 uint32_t fx_ptp_attach_buffers(FxPtp *,uint8_t *request_buf,uint8_t *response_buf,
                                uint8_t *completion_buf,uint32_t payload_bytes);
+uint32_t fx_ptp_detach_buffers(FxPtp *,uint8_t **request_out,uint8_t **response_out,
+                               uint8_t **completion_out);
 uint32_t fx_ptp_identity(const FxPtp *,const uint8_t *,uint32_t,uint8_t *,uint32_t *);
 void fx_ptp_enable(FxPtp *,int);
 void fx_ptp_disconnect(FxPtp *);

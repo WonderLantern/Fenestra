@@ -5,15 +5,17 @@
 #include "fenestra_native_namespace.h"
 #include "fenestra_platform_native.h"
 
-FxResult fx_native_apps_flush_native(void) {
+FxResult fx_port_apps_flush_native(void) {
     if (!fx_port_menu_ui_ready()) return FX_EMPTY;
     const FxPortHal *hal = fx_port_hal();
-    void *mutex = (void *)(uintptr_t)FX_PORT_GUI_MUTEX;
-    FX_PORT_FN(FX_PORT_GUI_LOCK_FN, void (*)(void *))(mutex);
+    const FxPortBoardProfile *b = fx_port_board();
+    if (!hal || !b || !b->gui_lock_fn || !b->gui_unlock_fn) return FX_EMPTY;
+    void *mutex = (void *)b->gui_mutex;
+    FX_PORT_FN(b->gui_lock_fn, void (*)(void *))(mutex);
     FxNativePage *page = (FxNativePage *)hal->ui.current_page();
     uint32_t destination = 0u;
     FxResult result = fx_native_apps_prepare_navigation(fx_native_apps_domain(), page, &destination);
-    FX_PORT_FN(FX_PORT_GUI_UNLOCK_FN, void (*)(void *))(mutex);
+    FX_PORT_FN(b->gui_unlock_fn, void (*)(void *))(mutex);
     if (destination) { (void)fx_port_menu_navigate(destination); return FX_OK; }
     return result;
 }
@@ -38,7 +40,8 @@ static int flush_apply_structure(const FxPortHal *hal, FxNativeUi *ui, FxNativeP
     return ok;
 }
 
-static int flush_repaint_rows(const FxPortHal *hal, FxNativeUi *ui, FxNativePage *page,
+static int flush_repaint_rows(const FxPortHal *hal, const FxPortBoardProfile *b,
+                              FxNativeUi *ui, FxNativePage *page,
                               const FxNativeDescriptor *d, const FxNativeRow *rows,
                               uint32_t changed, uint32_t *painted) {
     uint32_t repaint_rows = fx_native_ui_repaint_rows(ui, page, changed);
@@ -55,22 +58,24 @@ static int flush_repaint_rows(const FxPortHal *hal, FxNativeUi *ui, FxNativePage
             ok = 0;
             continue;
         }
-        void *row = FX_PORT_FN(FX_PORT_GUI_FIND_ROW, void *(*)(uint32_t, void *))(row_id, fx_native_page_rows(page));
+        void *row = FX_PORT_FN(b->gui_find_row, void *(*)(uint32_t, void *))(row_id, fx_native_page_rows(page));
         if (row) {
-            FX_PORT_FN(FX_PORT_GUI_MARK_DIRTY, void (*)(void *, uint32_t))(row, 1u);
-            void *value = FX_PORT_FN(FX_PORT_GUI_ROW_CHILD, void *(*)(void *, uint32_t))(row, FX_PORT_GUI_VALUE_CHILD_ID);
-            if (value) FX_PORT_FN(FX_PORT_GUI_MARK_DIRTY, void (*)(void *, uint32_t))(value, 1u);
+            FX_PORT_FN(b->gui_mark_dirty, void (*)(void *, uint32_t))(row, 1u);
+            void *value = FX_PORT_FN(b->gui_row_child, void *(*)(void *, uint32_t))(row, b->gui_value_child_id);
+            if (value) FX_PORT_FN(b->gui_mark_dirty, void (*)(void *, uint32_t))(value, 1u);
             *painted = 1u;
         }
     }
     return ok;
 }
 
-FxResult fx_native_ui_flush_owner(FxPlatformOwner *owner) {
+FxResult fx_port_ui_flush_owner(FxPlatformOwner *owner) {
     if (!fx_port_menu_ui_ready()) return FX_EMPTY;
     const FxPortHal *hal = fx_port_hal();
-    void *mutex = (void *)(uintptr_t)FX_PORT_GUI_MUTEX;
-    FX_PORT_FN(FX_PORT_GUI_LOCK_FN, void (*)(void *))(mutex);
+    const FxPortBoardProfile *b = fx_port_board();
+    if (!hal || !b || !b->gui_lock_fn || !b->gui_unlock_fn) return FX_EMPTY;
+    void *mutex = (void *)b->gui_mutex;
+    FX_PORT_FN(b->gui_lock_fn, void (*)(void *))(mutex);
     FxNativePage *page = (FxNativePage *)hal->ui.current_page();
     FxNativeUi *ui = page ? fx_native_ui_find_page(page->identity >> 16) : 0;
     if (ui && ui->owner == owner) {
@@ -78,7 +83,7 @@ FxResult fx_native_ui_flush_owner(FxPlatformOwner *owner) {
         FxResult redirect = fx_native_ui_retirement_target(ui, page->identity >> 16, &destination);
         if (redirect == FX_EMPTY) redirect = fx_native_ui_prepare_navigation(ui, page, &destination);
         if (redirect != FX_EMPTY) {
-            FX_PORT_FN(FX_PORT_GUI_UNLOCK_FN, void (*)(void *))(mutex);
+            FX_PORT_FN(b->gui_unlock_fn, void (*)(void *))(mutex);
             if (redirect != FX_OK) return redirect;
             (void)fx_port_menu_navigate(destination);
             fx_native_ui_refresh_owner(owner);
@@ -103,7 +108,7 @@ FxResult fx_native_ui_flush_owner(FxPlatformOwner *owner) {
         if (repaint && (changed & FX_NATIVE_UI_STRUCTURE))
             repaint = flush_apply_structure(hal, ui, page, d, rows);
         if (repaint)
-            repaint = flush_repaint_rows(hal, ui, page, d, rows, changed, &painted);
+            repaint = flush_repaint_rows(hal, b, ui, page, d, rows, changed, &painted);
         if (repaint && painted) {
             FxNativeMenuDrawProfile draw = hal->ui.menu_draw;
             draw.restore = (changed & FX_NATIVE_UI_STRUCTURE)
@@ -113,12 +118,17 @@ FxResult fx_native_ui_flush_owner(FxPlatformOwner *owner) {
     }
     uint32_t revision = repaint ? ui->revision : 0u;
     if (repaint && painted)
-        FX_PORT_FN(FX_PORT_GUI_COMPOSITOR_SUBMIT, void (*)(void *, uint32_t, uint32_t))(
-            (void *)(uintptr_t)FX_PORT_GUI_COMPOSITOR_CTX, 3u, 7u);
+        FX_PORT_FN(b->gui_compositor_submit, void (*)(void *, uint32_t, uint32_t))(
+            (void *)b->gui_compositor_ctx, 3u, 7u);
     if (repaint) (void)fx_native_ui_trace(ui, 10u, 0u, fx_native_ui_presented(ui, revision));
-    FX_PORT_FN(FX_PORT_GUI_UNLOCK_FN, void (*)(void *))(mutex);
+    FX_PORT_FN(b->gui_unlock_fn, void (*)(void *))(mutex);
     return repaint ? FX_OK : refreshed == FX_OK ? FX_BUSY : refreshed;
 }
+
+#ifndef FX_UNIVERSAL_CORE
+FxResult fx_native_apps_flush_native(void) { return fx_port_apps_flush_native(); }
+FxResult fx_native_ui_flush_owner(FxPlatformOwner *owner) { return fx_port_ui_flush_owner(owner); }
+#endif
 
 FxNativeUi *fx_port_module_ui(uint32_t index, int create) {
     (void)create;

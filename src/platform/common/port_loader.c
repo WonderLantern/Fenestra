@@ -5,7 +5,7 @@
 #include "fenestra_native_scene.h"
 #include "fenestra_resources.h"
 
-#ifdef FX_CARD_PORT_INPUTS
+#if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
 extern int fx_card_port_nvm_poll(uint64_t now_ms, int force_all);
 #endif
 
@@ -42,18 +42,22 @@ static FxResult dir_next(void *context, FxModuleDirectoryEntry *out) {
 
 static FxResult dir_close(void *context) {
     Directory *d = context;
-    uint32_t r = FX_PORT_FN(FX_PORT_CARD_DIR_CLOSE, uint32_t (*)(int32_t))(d->fd);
+    const FxPortBoardProfile *b = fx_port_board();
+    if (!b || !b->card_dir_close) { d->fd = -1; return FX_CLOSE; }
+    uint32_t r = FX_PORT_FN(b->card_dir_close, uint32_t (*)(int32_t))(d->fd);
     d->fd = -1;
     return r ? FX_CLOSE : FX_OK;
 }
 
 static uint32_t card_read_loop(int32_t fd, uint8_t *out, uint32_t target,
                                uint32_t *bytes, uint32_t max_calls) {
+    const FxPortBoardProfile *b = fx_port_board();
+    if (!b || !b->card_read) return 1u;
     uint32_t calls = 0u;
     while (*bytes < target) {
         if (++calls > max_calls) return 1u;
         uint32_t done = 0u, room = target - *bytes;
-        uint32_t err = FX_PORT_FN(FX_PORT_CARD_READ, uint32_t (*)(int32_t, void *, uint32_t, uint32_t *))(
+        uint32_t err = FX_PORT_FN(b->card_read, uint32_t (*)(int32_t, void *, uint32_t, uint32_t *))(
             fd, out + *bytes, room, &done);
         if (err || done > room) return 1u;
         *bytes += done;
@@ -65,8 +69,9 @@ static uint32_t card_read_loop(int32_t fd, uint8_t *out, uint32_t target,
 static FxResult module_read(void *context, const char *file, uint8_t *out, uint32_t capacity,
                             uint32_t *bytes) {
     Directory *directory = context;
+    const FxPortBoardProfile *b = fx_port_board();
     *bytes = 0u;
-    if (!fx_service_name(file, FX_MODULE_FILE_BYTES, 1) || !capacity ||
+    if (!b || !b->card_close || !fx_service_name(file, FX_MODULE_FILE_BYTES, 1) || !capacity ||
         capacity > FX_NATIVE_MODULE_PACKAGE_LIMIT + 1u)
         return FX_ARGUMENT;
     char path[96] = "A:\\FENESTRA\\";
@@ -78,7 +83,7 @@ static FxResult module_read(void *context, const char *file, uint8_t *out, uint3
     FxCapacityClaim claim = fx_file_observe_open(directory->observer, fd);
     if (fd < 0) return FX_IO;
     uint32_t error = card_read_loop(fd, out, capacity, bytes, FX_READ_CALL_LIMIT * 64u);
-    uint32_t closed = FX_PORT_FN(FX_PORT_CARD_CLOSE, uint32_t (*)(int32_t))(fd);
+    uint32_t closed = FX_PORT_FN(b->card_close, uint32_t (*)(int32_t))(fd);
     fx_file_observe_close(directory->observer, &claim, closed);
     return closed ? FX_CLOSE : error ? FX_IO : FX_OK;
 }
@@ -95,7 +100,9 @@ typedef struct {
 /* R20-01: propagate native CARD_CLOSE failure (FX_CLOSE) instead of silently swallowing it. */
 static FxResult single_open_close(SingleOpenCtx *sc) {
     if (sc->fd >= 0) {
-        uint32_t closed = FX_PORT_FN(FX_PORT_CARD_CLOSE, uint32_t (*)(int32_t))(sc->fd);
+        const FxPortBoardProfile *b = fx_port_board();
+        uint32_t closed = (b && b->card_close)
+            ? FX_PORT_FN(b->card_close, uint32_t (*)(int32_t))(sc->fd) : 1u;
         fx_file_observe_close(sc->dir->observer, &sc->claim, closed);
         sc->fd = -1;
         if (closed) return FX_CLOSE;
@@ -420,9 +427,6 @@ void fx_port_load_once(FxPortState *s) {
         (void)atomic_compare_exchange_strong(&s->phase, &loading, 2u);
     }
     fx_modules_destroy(&inventory);
-    const FxPortHal *hal = fx_port_hal();
-    if (hal->features && hal->features->on_modules_started)
-        hal->features->on_modules_started(s);
     if (!fx_startup_service_shutting_down(fx_port_core_startup(s))) fx_port_refresh_core(s);
 }
 
@@ -467,17 +471,8 @@ FxResult fx_port_startup_stop(void *context, uint32_t ep) {
     if (!fx_sd_same_active(&startup->shutdown_epoch, ep)) return FX_BUSY;
     FxNativeModules *m = atomic_load_explicit(&s->management, memory_order_acquire);
     if (m) fx_module_manager_shutdown(&m->manager);
-    fx_ptp_enable(fx_port_core_ptp(s), 0);
-    FxObservation *obs = fx_port_menu_observation(0);
-    if (obs) fx_observation_cancel(obs, FX_OBS_LOCAL_REVOKE);
-    const FxPortHal *hal = fx_port_hal();
-    if (hal->features && hal->features->on_shutdown_stop)
-        hal->features->on_shutdown_stop(s);
-    fx_linux_revoke();
-    int extra_busy = (hal->features && hal->features->extra_quiesced)
-        ? !hal->features->extra_quiesced(s) : 0;
-    int pending = !fx_rtos_quiesced() || !fx_linux_quiesced() ||
-                  (obs && !fx_observation_quiesced(obs)) || extra_busy;
+    fx_port_ptp_set_enabled(s, 0);
+    int pending = !fx_rtos_quiesced() || !fx_linux_quiesced() || !fx_port_observation_quiesced(s);
     for (uint32_t i = 0u; i < atomic_load(&s->modules); ++i) {
         if (s->residents[i]) {
             FxResident *res = s->residents[i];
@@ -498,8 +493,9 @@ FxResult fx_port_startup_stop(void *context, uint32_t ep) {
         if (!fx_port_worker_quiesced(s->workers[i])) pending = 1;
     }
     if (pending) return FX_BUSY;
-#ifdef FX_CARD_PORT_INPUTS
-    if (atomic_load_explicit(&s->nvm_guard_latched, memory_order_acquire) == 1u) {
+#if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
+    const FxPortServicesV4 *svc = fx_core_services();
+    if (svc && svc->nvm && atomic_load_explicit(&s->nvm_guard_latched, memory_order_acquire) == 1u) {
         if (!fx_sd_cleanup_open(&startup->shutdown_epoch, ep)) return FX_TIMEOUT;
         int nvm_rc = FX_BUSY;
         for (uint32_t i = 0u; i < 250u && fx_sd_cleanup_open(&startup->shutdown_epoch, ep); ++i) {

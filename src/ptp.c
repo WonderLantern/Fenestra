@@ -25,14 +25,26 @@ static int lock(FxPtp *p) {
 }
 static void unlock(FxPtp *p) { atomic_store_explicit(&p->locked,0u,memory_order_release); }
 static uint32_t payload_limit(const FxPtp *p) {
-    return (p && p->ext_payload>=FX_PTP_PAYLOAD && p->ext_payload<=FX_PTP_MAX_PAYLOAD &&
-            p->ext_request && p->ext_response && p->ext_completion) ? p->ext_payload : FX_PTP_PAYLOAD;
+    if(!p)return FX_PTP_PAYLOAD;
+    uint32_t ext=atomic_load_explicit(&p->ext_payload,memory_order_acquire);
+    return (ext>=FX_PTP_PAYLOAD && ext<=FX_PTP_MAX_PAYLOAD &&
+            p->ext_request && p->ext_response && p->ext_completion) ? ext : FX_PTP_PAYLOAD;
 }
 static uint32_t frame_limit(const FxPtp *p) { return FX_PTP_HEADER + payload_limit(p); }
-static uint8_t *req_buf(FxPtp *p) { return p->ext_payload && p->ext_request ? p->ext_request : p->request; }
-static uint8_t *resp_buf(FxPtp *p) { return p->ext_payload && p->ext_response ? p->ext_response : p->response; }
-static uint8_t *comp_buf(FxPtp *p) { return p->ext_payload && p->ext_completion ? p->ext_completion : p->completion; }
-uint32_t fx_ptp_payload_limit(const FxPtp *p) { return payload_limit(p); }
+static uint8_t *req_buf(FxPtp *p) {
+    return atomic_load_explicit(&p->ext_payload,memory_order_acquire) && p->ext_request ? p->ext_request : p->request;
+}
+static uint8_t *resp_buf(FxPtp *p) {
+    return atomic_load_explicit(&p->ext_payload,memory_order_acquire) && p->ext_response ? p->ext_response : p->response;
+}
+static uint8_t *comp_buf(FxPtp *p) {
+    return atomic_load_explicit(&p->ext_payload,memory_order_acquire) && p->ext_completion ? p->ext_completion : p->completion;
+}
+uint32_t fx_ptp_payload_limit(const FxPtp *p) {
+    if(!p)return FX_PTP_PAYLOAD;
+    uint32_t ext=atomic_load_explicit(&p->ext_payload,memory_order_acquire);
+    return (ext>=FX_PTP_PAYLOAD && ext<=FX_PTP_MAX_PAYLOAD) ? ext : FX_PTP_PAYLOAD;
+}
 static int ranges_overlap(const void *a,const void *b,uint32_t bytes) {
     uintptr_t pa=(uintptr_t)a,pb=(uintptr_t)b;
     if(pa>UINTPTR_MAX-bytes || pb>UINTPTR_MAX-bytes)return 1;
@@ -53,11 +65,36 @@ uint32_t fx_ptp_attach_buffers(FxPtp *p,uint8_t *request_buf,uint8_t *response_b
        atomic_load_explicit(&p->completed,memory_order_acquire)) {
         unlock(p);return FX_PTP_BUSY;
     }
-    p->ext_request=request_buf;p->ext_response=response_buf;p->ext_completion=completion_buf;
-    p->ext_payload=payload_bytes;
     memset(request_buf,0,fl);
     memset(response_buf,0,fl);
     memset(completion_buf,0,fl);
+    p->ext_request=request_buf;p->ext_response=response_buf;p->ext_completion=completion_buf;
+    atomic_store_explicit(&p->ext_payload,payload_bytes,memory_order_release);
+    unlock(p);return FX_PTP_OK;
+}
+uint32_t fx_ptp_detach_buffers(FxPtp *p,uint8_t **request_out,uint8_t **response_out,
+                               uint8_t **completion_out) {
+    if(request_out)*request_out=0;
+    if(response_out)*response_out=0;
+    if(completion_out)*completion_out=0;
+    if(!p)return FX_PTP_ARGUMENT;
+    if(!lock(p))return FX_PTP_BUSY;
+    if(atomic_load_explicit(&p->enabled,memory_order_acquire) ||
+       p->job==FX_PTP_QUEUED || p->job==FX_PTP_RUNNING || p->job==FX_PTP_DONE ||
+       atomic_load_explicit(&p->completed,memory_order_acquire)) {
+        unlock(p);return FX_PTP_BUSY;
+    }
+    uint32_t cur=atomic_load_explicit(&p->ext_payload,memory_order_acquire);
+    uint8_t *req=p->ext_request,*resp=p->ext_response,*comp=p->ext_completion;
+    atomic_store_explicit(&p->ext_payload,0u,memory_order_release);
+    p->ext_request=0;p->ext_response=0;p->ext_completion=0;
+    if(cur && req && resp && comp) {
+        uint32_t fl=FX_PTP_HEADER+cur;
+        memset(req,0,fl);memset(resp,0,fl);memset(comp,0,fl);
+    }
+    if(request_out)*request_out=req;
+    if(response_out)*response_out=resp;
+    if(completion_out)*completion_out=comp;
     unlock(p);return FX_PTP_OK;
 }
 /* Call only after the worker relinquishes RUNNING storage. */
@@ -87,6 +124,7 @@ void fx_ptp_init_target(FxPtp *p,const FxPtpIdentity *identity) {
     atomic_init(&p->generation,1u);atomic_init(&p->locked,0u);atomic_init(&p->completed,0u);
     p->observed_generation=1u;
     atomic_init(&p->backend_session,0u);
+    atomic_init(&p->ext_payload,0u);
     p->identity=identity;
 }
 void fx_ptp_init(FxPtp *p) {fx_ptp_init_target(p,0);}
@@ -154,12 +192,12 @@ uint32_t fx_ptp_hello(FxPtp *p,uint8_t out[64]) {
     unlock(p);return r;
 }
 uint32_t fx_ptp_submit(FxPtp *p,const uint8_t *in,uint32_t bytes) {
-    uint32_t fl=frame_limit(p);
-    if(!in || bytes<FX_PTP_HEADER || bytes>fl || memcmp(in,"FXP2",4u) ||
+    if(!in || bytes<FX_PTP_HEADER || bytes>FX_PTP_MAX_FRAME || memcmp(in,"FXP2",4u) ||
        in[4]!=FX_PTP_VERSION || in[5] || fx_ptp_get32(in+20)!=bytes-FX_PTP_HEADER ||
        fx_ptp_get32(in+24)!=0u || !fx_ptp_get32(in+16)) return FX_PTP_ARGUMENT;
     if(fx_ptp_crc(in,bytes)!=fx_ptp_get32(in+28)) return FX_PTP_INTEGRITY;
     if(!lock(p)) return FX_PTP_BUSY;
+    if(bytes>frame_limit(p)) { unlock(p); return FX_PTP_ARGUMENT; }
     uint32_t r=sync_gate(p),id=fx_ptp_get32(in+16);
     if(r==FX_PTP_OK && (!p->session || fx_ptp_get64(in+8)!=p->session)) r=FX_PTP_STALE;
     if(r==FX_PTP_OK && id==p->request_id) {
@@ -179,9 +217,9 @@ uint32_t fx_ptp_submit(FxPtp *p,const uint8_t *in,uint32_t bytes) {
 uint32_t fx_ptp_fetch(FxPtp *p,uint64_t session,uint32_t id,uint32_t offset,
                       uint8_t *out,uint32_t capacity,uint32_t *bytes) {
     if(bytes) *bytes=0;
-    uint32_t fl=frame_limit(p);
-    if(!out || !bytes || !capacity || capacity>fl) return FX_PTP_ARGUMENT;
+    if(!out || !bytes || !capacity || capacity>FX_PTP_MAX_FRAME) return FX_PTP_ARGUMENT;
     if(!lock(p)) return FX_PTP_BUSY;
+    if(capacity>frame_limit(p)) { unlock(p); return FX_PTP_ARGUMENT; }
     uint32_t r=sync_gate(p);
     if(r==FX_PTP_OK && (!session || session!=p->session || !id || id!=p->request_id)) r=FX_PTP_STALE;
     if(r==FX_PTP_OK && (p->job==FX_PTP_CANCELLED || p->job==FX_PTP_RELEASED))r=FX_PTP_STALE;
@@ -251,7 +289,8 @@ uint32_t fx_ptp_poll(FxPtp *p,FxPtpBackend backend,void *context) {
     uint8_t stack_in[FX_PTP_FRAME],stack_out[FX_PTP_FRAME];
     const uint8_t *input;
     uint8_t *output;
-    if(p->ext_payload && p->ext_request && p->ext_response && p->ext_completion) {
+    if(atomic_load_explicit(&p->ext_payload,memory_order_acquire) &&
+       p->ext_request && p->ext_response && p->ext_completion) {
         input=p->ext_request;
         output=p->ext_completion;
     } else {
