@@ -13,7 +13,7 @@
 
 static inline int fx_native_ram_contains(const void *ptr, uint32_t bytes, uintptr_t alignment) {
 #ifdef FX_UNIVERSAL_CORE
-    const FxPortServicesV3 *svc = fx_core_services();
+    const FxPortServicesV4 *svc = fx_core_services();
     const FxNativeDisplayProfile *profile = svc ? svc->display_ui.display : 0;
     if (!profile) return 0;
     uint64_t begin = profile->ram_begin, end = profile->ram_end;

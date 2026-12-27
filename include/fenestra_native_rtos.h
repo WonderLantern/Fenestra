@@ -53,6 +53,8 @@ typedef struct {
     int32_t (*mmu_attributes)(uint64_t,uint32_t *);
     int32_t (*mmu_protect)(uint64_t,uint64_t,uint32_t);
     void (*mmu_invalidate)(void);
+    /* Pure-data ROM MMU addresses used by Core when mmu_attributes/mmu_protect are NULL (v4). */
+    uintptr_t mmu_ctx,spin_try,spin_unlock,ctx_attributes,ctx_protect;
 } FxNativeRtosProfile;
 extern const FxNativeRtosProfile fx_native_rtos_profile;
 uint32_t fx_rtos_debug(const uint8_t *,uint32_t,uint8_t *,uint32_t *);

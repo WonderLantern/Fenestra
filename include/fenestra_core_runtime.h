@@ -65,13 +65,13 @@ enum {
 };
 
 /* Lifecycle & service binding. */
-FxResult fx_core_runtime_init(const FxPortServicesV3 *services);
-FxCoreRuntime *fx_core_runtime_acquire(const FxPortServicesV3 *services, int *owned_out);
-FxCoreRuntime *fx_core_runtime_ensure(const FxPortServicesV3 *services);
+FxResult fx_core_runtime_init(const FxPortServicesV4 *services);
+FxCoreRuntime *fx_core_runtime_acquire(const FxPortServicesV4 *services, int *owned_out);
+FxCoreRuntime *fx_core_runtime_ensure(const FxPortServicesV4 *services);
 void fx_core_runtime_release(FxCoreRuntime *runtime);
-void fx_core_runtime_bind(FxCoreRuntime *runtime, const FxPortServicesV3 *services);
+void fx_core_runtime_bind(FxCoreRuntime *runtime, const FxPortServicesV4 *services);
 FxCoreRuntime *fx_core_runtime(void);
-const FxPortServicesV3 *fx_core_services(void);
+const FxPortServicesV4 *fx_core_services(void);
 uint32_t fx_core_runtime_bytes(void);
 void *fx_core_subsys(FxCoreRuntime *runtime, uint32_t kind);
 

@@ -1,13 +1,20 @@
 #ifndef FENESTRA_CORE_RUNTIME_INTERNAL_H
 #define FENESTRA_CORE_RUNTIME_INTERNAL_H
 #include "fenestra_core_runtime.h"
+#include "fenestra_nor_sdk.h"
 
 struct FxCoreRuntime {
-    const FxPortServicesV3 *services;
+    const FxPortServicesV4 *services;
     void *raw_alloc;
     uint32_t heap_owned;
     FxCorePatchDdrFn patch_ddr_override;
     void *patch_context_override;
+    _Atomic uint32_t target_platform_state;
+    FxNorNative nor_native;
+    FxNorRedirectPort nor_redirect_port;
+    FxNamedBinding *target_bindings;
+    FxPlatform target_platform;
+    FxStartupFileProfile startup_file_profile;
     FxNativeMenu menu_core, menu_wonder;
     FxHookRegistry hooks;
     FxNorRedirectRegistry nor_redirect;
