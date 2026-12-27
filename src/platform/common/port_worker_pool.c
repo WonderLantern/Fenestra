@@ -50,8 +50,6 @@ static void reclaim_job_memory(const FxPortPoolJob *job) {
     if (job->session_alloc)
         job->alloc_mem.release(job->alloc_mem.context, job->session_alloc);
     if (job->services) {
-        uint64_t total = (uint64_t)fx_port_worker_bytes() + job->session_bytes + sizeof(*job->services);
-        (void)fx_account_release(&job->services->accounting.allocation, total, 3u, 1u);
         FxPlatformOwner *ow = &job->services->platform;
         int can_free_services = !job->ui_registered &&
             atomic_load_explicit(&ow->native_ui, memory_order_acquire) == 0u &&
@@ -59,6 +57,10 @@ static void reclaim_job_memory(const FxPortPoolJob *job) {
             atomic_load_explicit(&ow->tick_subscriptions, memory_order_acquire) == 0u &&
             !ow->native_resources &&
             !atomic_load_explicit(&ow->provider_contexts, memory_order_acquire);
+        uint64_t rel_bytes = (uint64_t)fx_port_worker_bytes() + job->session_bytes +
+            (can_free_services ? sizeof(*job->services) : 0u);
+        (void)fx_account_release(&job->services->accounting.allocation, rel_bytes,
+            can_free_services ? 3u : 2u, 1u);
         if (can_free_services) {
             fx_platform_destroy(ow);
             (void)fx_account_destroy(&job->services->accounting.state);
@@ -165,7 +167,8 @@ FxResult fx_port_pool_submit(FxPortWorkerPool *pool, const FxPortPoolJob *job) {
         if (atomic_compare_exchange_strong_explicit(&slot->state, &expected, FX_POOL_CLAIMED,
                 memory_order_acq_rel, memory_order_acquire)) {
             if (atomic_load_explicit(&pool->shutting_down, memory_order_acquire)) {
-                atomic_store_explicit(&slot->state, FX_POOL_IDLE, memory_order_release);
+                atomic_store_explicit(&slot->state, FX_POOL_STOPPING, memory_order_release);
+                fx_worker_wait_signal(&slot->job_wait);
                 return FX_STATE;
             }
             slot->job = *job;

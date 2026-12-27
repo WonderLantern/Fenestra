@@ -204,9 +204,9 @@
       "max_fn_cc": 72
     },
     "src/services.c": {
-      "sloc": 662,
-      "max_fn_lines": 136,
-      "max_fn_cc": 80
+      "sloc": 661,
+      "max_fn_lines": 135,
+      "max_fn_cc": 78
     },
     "src/tasks.c": {
       "max_fn_cc": 45

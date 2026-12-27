@@ -228,18 +228,18 @@ void fx_modules_apply_load_order(FxModuleInventory *inv,const uint8_t *loadord_d
     }
     fx_module_index_rehash(&inv->index);
 }
-FxResult fx_modules_discover(const FxModuleDirectory *io,const uint8_t firmware[32],
-        uint32_t capabilities,uint8_t *scratch,uint32_t capacity,FxModuleInventory *out,FxIndexMemory memory) {
+FxResult fx_modules_discover(const FxModuleDirectory *io,const uint8_t firmware[32],uint32_t capabilities,uint8_t *scratch,uint32_t capacity,FxModuleInventory *out,FxIndexMemory memory) {
     return fx_modules_discover_accounted_ex(io,firmware,capabilities,scratch,capacity,out,memory,(FxAllocationObserver){0},(FxAllocationObserver){0},0u);
 }
-FxResult fx_modules_discover_preflight(const FxModuleDirectory *io,const uint8_t firmware[32],
-        uint32_t capabilities,uint8_t *scratch,uint32_t capacity,FxModuleInventory *out,FxIndexMemory memory) {
+FxResult fx_modules_discover_preflight(const FxModuleDirectory *io,const uint8_t firmware[32],uint32_t capabilities,uint8_t *scratch,uint32_t capacity,FxModuleInventory *out,FxIndexMemory memory) {
     return fx_modules_discover_accounted_ex(io,firmware,capabilities,scratch,capacity,out,memory,(FxAllocationObserver){0},(FxAllocationObserver){0},FX_DISCOVER_PREFLIGHT);
 }
-FxResult fx_modules_discover_accounted(const FxModuleDirectory *io,const uint8_t firmware[32],
-        uint32_t capabilities,uint8_t *scratch,uint32_t capacity,FxModuleInventory *out,FxIndexMemory memory,
-        FxAllocationObserver indexes,FxAllocationObserver packages) {
+FxResult fx_modules_discover_accounted(const FxModuleDirectory *io,const uint8_t firmware[32],uint32_t capabilities,uint8_t *scratch,uint32_t capacity,FxModuleInventory *out,FxIndexMemory memory,FxAllocationObserver indexes,FxAllocationObserver packages) {
     return fx_modules_discover_accounted_ex(io,firmware,capabilities,scratch,capacity,out,memory,indexes,packages,0u);
+}
+static uint32_t disabled_suffix(const char *name,uint32_t n) {
+    if(n>9u && !memcmp(name+n-9u,".disabled",9u))return 9u;
+    return (n>4u && !memcmp(name+n-4u,".off",4u))?4u:0u;
 }
 FxResult fx_modules_discover_accounted_ex(const FxModuleDirectory *io,const uint8_t firmware[32],
         uint32_t capabilities,uint8_t *scratch,uint32_t capacity,FxModuleInventory *out,FxIndexMemory memory,
@@ -276,8 +276,7 @@ FxResult fx_modules_discover_accounted_ex(const FxModuleDirectory *io,const uint
                 continue;
             }
         }
-        uint32_t disabled=n>9u && !memcmp(item.name+n-9u,".disabled",9u);
-        uint32_t end=n-(disabled?9u:0u);
+        uint32_t disabled=disabled_suffix(item.name,n),end=n-disabled;
         if(end<5u || memcmp(item.name+end-4u,".wlm",4u))continue;
         /* Skip unrelated/FAT32 SFN-mangled or overly long .wlm filenames
          * instead of aborting discovery of all valid modules on the card. */
