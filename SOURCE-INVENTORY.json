@@ -434,8 +434,8 @@
     },
     {
       "path": "host/run_auto_mutation_sweep.py",
-      "bytes": 130608,
-      "sha256": "2e038c23d041613aad6788a17ae702f74d54484948d6f3bd28a8eadebc4453a7"
+      "bytes": 129963,
+      "sha256": "1c307ea82526969c101b18c15f3cfa07e00f3f150031df7c70b0772ed968e099"
     },
     {
       "path": "host/run_binary_chaos_preempt.py",

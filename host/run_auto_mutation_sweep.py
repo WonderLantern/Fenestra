@@ -752,22 +752,22 @@ EQUIVALENT_PROOFS: dict[tuple[str, str, str, str], str] = {
     (
         'src/native_linux.c',
         'SKIP',
-        'clean(s->shared+64,64u);',
+        'clean(sh+64,64u);',
         '(void)0;',
     ): (
-        'src/native_linux.c:116-125,315: on host C11 (!defined(__aarch64__)), static '
-        'clean(p, n) compiles to an empty no-op body {(void)p; (void)n;} and s->shared+64 '
+        'src/native_linux.c:139-148: on host C11 (!defined(__aarch64__)), static '
+        'clean(p, n) compiles to an empty no-op body {(void)p; (void)n;} and sh+64 '
         'is side-effect-free (hardware DC CVAC cacheline flush is explicitly tracked under HW-01).'
     ),
     (
         'src/native_linux.c',
         'SKIP',
-        'invalidate(s->shared+FX_LINUX_RES_OFF,64u);',
+        'invalidate(sh+FX_LINUX_RES_OFF,64u);',
         '(void)0;',
     ): (
-        'src/native_linux.c:126-135,492: on host C11 (!defined(__aarch64__)), static '
+        'src/native_linux.c:149-158: on host C11 (!defined(__aarch64__)), static '
         'invalidate(p, n) compiles to an empty no-op body {(void)p; (void)n;} and '
-        's->shared+FX_LINUX_RES_OFF is side-effect-free (hardware DC IVAC cacheline '
+        'sh+FX_LINUX_RES_OFF is side-effect-free (hardware DC IVAC cacheline '
         'invalidation is explicitly tracked under HW-01).'
     ),
     (
@@ -931,17 +931,6 @@ EQUIVALENT_PROOFS: dict[tuple[str, str, str, str], str] = {
         'is only called at L79, L114, and L116 after L77 rejects !s and L79/L111 prove the '
         'second argument non-NULL (failed CAS loads non-NULL s->about into zero), so !s == 0 '
         'and !ab == 0 at every call site.'
-    ),
-    (
-        'src/platform/common/port_about_ui.c',
-        'LOG',
-        'if (!ab || !atomic_load_explicit(&ab->initialized, memory_order_acquire)) return;',
-        'if (!ab && !atomic_load_explicit(&ab->initialized, memory_order_acquire)) return;',
-    ): (
-        'src/platform/common/port_about_ui.c:33-34,63-66,157-162: static sync_easter_egg_row '
-        'is only called at L65 (guarded by L63 if (ab && atomic_load(&ab->initialized))) and '
-        'L160-161 (guarded by L157 if (ab && atomic_load(&ab->initialized))), so both operands '
-        'are unconditionally 0 at every call site.'
     ),
     (
         'src/platform/common/port_about_ui.c',
