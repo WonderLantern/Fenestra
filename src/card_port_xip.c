@@ -38,10 +38,12 @@ static void xip_sync_icache(void) { __asm__ volatile("dsb ish; ic ialluis; dsb i
 #else
 static uint64_t g_xip_host_tcr = UINT64_C(0x200803519), g_xip_host_mmfr0 = UINT64_C(2), g_xip_host_mair = UINT64_C(0xff);
 static uint32_t g_xip_host_tlbi_count = 0u;
+static uint32_t g_xip_host_ic_count = 0u;
 static void (*g_xip_host_before_enter_hook)(void) = 0;
 void fxi_card_port_set_host_mmu_regs(uint64_t tcr, uint64_t mmfr0, uint64_t mair) { g_xip_host_tcr = tcr; g_xip_host_mmfr0 = mmfr0; g_xip_host_mair = mair; }
 void fxi_card_port_set_host_toctou_hook(void (*fn)(void)) { g_xip_host_before_enter_hook = fn; }
 uint32_t fxi_card_port_host_tlbi_count(void) { return g_xip_host_tlbi_count; }
+uint32_t fxi_card_port_host_ic_count(void) { return g_xip_host_ic_count; }
 static uint64_t xip_bbm_enter(void) { if (g_xip_host_before_enter_hook) g_xip_host_before_enter_hook(); return 0u; }
 static void xip_bbm_tlbi(void) { ++g_xip_host_tlbi_count; }
 static void xip_bbm_leave(uint64_t d) { (void)d; }
@@ -49,7 +51,7 @@ static uint64_t xip_read_tcr(void) { return g_xip_host_tcr; }
 static uint64_t xip_read_mmfr0(void) { return g_xip_host_mmfr0; }
 static uint64_t xip_read_mair(void) { return g_xip_host_mair; }
 static void xip_clean(uintptr_t alias, uint32_t bytes) { (void)alias; (void)bytes; }
-static void xip_sync_icache(void) {}
+static void xip_sync_icache(void) { ++g_xip_host_ic_count; }
 #endif
 
 static void *xip_alloc(const FxPortInstallSpec *spec, uint32_t bytes) {

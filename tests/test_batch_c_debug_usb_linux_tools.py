@@ -29,12 +29,9 @@ import module_manifest  # noqa: E402
 import nor_file  # noqa: E402
 import ptp_client  # noqa: E402
 import ptp_contract  # noqa: E402
-import ptp_event_trace  # noqa: E402
-import ptp_frame_sample  # noqa: E402
 import ptp_observe  # noqa: E402
 import ptp_pipe_protocol  # noqa: E402
 import ptp_rtos  # noqa: E402
-import ptp_sensor_trace  # noqa: E402
 import ptp_transport  # noqa: E402
 import ptp_usb  # noqa: E402
 import ptp_wpd  # noqa: E402
@@ -120,10 +117,18 @@ static void free_bin(void *p) { free(p); }
 static int32_t mmu_attrs(uint64_t addr, uint32_t *out) { (void)addr; *out = 0x100u; return 0; }
 static int32_t mmu_prot(uint64_t addr, uint64_t len, uint32_t attr) { (void)addr; (void)len; (void)attr; return 0; }
 static void mmu_inv(void) {}
+int32_t fx_native_mmu_query_attr_locked(const void *c, uintptr_t a, uint64_t va, uint32_t *out) {
+    (void)c; (void)a; (void)va; (void)out; return -1;
+}
+int32_t fx_native_mmu_protect_all_roots(const void *c, uintptr_t p, uintptr_t a, uint64_t va, uint64_t sz, uint32_t attr) {
+    (void)c; (void)p; (void)a; (void)va; (void)sz; (void)attr; return -1;
+}
 
 const FxNativeRtosProfile fx_native_rtos_profile = {
-    get_rtos, get_ptp, run_cmd, fake_format, fake_create, fake_resume, fake_delay,
-    alloc_bin, free_bin, mmu_attrs, mmu_prot, mmu_inv
+    .state = get_rtos, .ptp = get_ptp, .command = run_cmd, .format = fake_format,
+    .create = fake_create, .resume = fake_resume, .delay = fake_delay,
+    .allocate = alloc_bin, .release = free_bin,
+    .mmu_attributes = mmu_attrs, .mmu_protect = mmu_prot, .mmu_invalidate = mmu_inv,
 };
 
 static uint64_t add_fn(uint64_t a, uint64_t b, uint64_t c, uint64_t d,
@@ -571,38 +576,24 @@ int main(void) {
             self.assertIn('SL31_OVERLAY_OK', e2.stdout)
 
     def test_sl33_sl34_locate_variants_observation_ring_traces_frame_debug_zplugin_exfat(self):
-        """SL-33 + SL-34: circular nonce rings (>140 jobs), 256B SPI TX, Z9 obs, debug/exFAT, zplugin, locator variants."""
+        """SL-33 + SL-34: circular nonce rings (>140 jobs Template 1 & Template 2), debug/exFAT, zplugin, locator variants."""
         harness = r'''
 #include "fenestra_observation.h"
 #include "fenestra_debug.h"
 #include "fenestra_exfat.h"
 #include "fenestra_ptp.h"
 #include "fenestra_memory.h"
-#include "sensor_trace.h"
-#include "event_trace.h"
-#include "frame_sample.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 
 static uint64_t g_clock = 1000000u;
 static uint64_t fake_clock(void *ctx) { (void)ctx; return g_clock; }
-static uint8_t g_spi_tx[512];
-static uint8_t g_spi_desc[24];
-static uint64_t g_spi_stack = 0u;
 
 static int fake_read(void *ctx, uint64_t addr, uint32_t bytes, uint8_t *out, uint64_t *par) {
     (void)ctx;
-    if (par) *par = 0x400u;
-    if (addr == g_spi_stack && bytes == 24u) {
-        memcpy(out, g_spi_desc, 24u);
-        return 1;
-    }
-    if (addr == UINT64_C(0xa057af9ec) && bytes <= sizeof(g_spi_tx)) {
-        memcpy(out, g_spi_tx, bytes);
-        return 1;
-    }
-    memset(out, 0x5a, bytes);
+    if (par) *par = (addr & ~UINT64_C(0xfff)) | 0x400u;
+    for (uint32_t i = 0u; i < bytes; ++i) out[i] = (uint8_t)((addr + i) ^ 0x5au);
     return 1;
 }
 
@@ -611,14 +602,7 @@ int main(void) {
     assert(FX_OBS_BYTES == 524288u);
     assert(FX_OBS_RECORDS == 256u);
     assert(FX_OBS_MAX_DURATION_MS == 300000u);
-    assert(FX_SENSOR_TRACE_PAIRS == 256u);
-    assert(FX_SENSOR_TRACE_TX_BYTES == 256u);
-    assert(FX_SENSOR_TRACE_RECORD == 512u);
-    assert(FX_ET_RECORDS == 1024u);
-    assert(FX_ET_SCOPES == 128u);
-    assert(FX_FS_BYTES == 131072u);
-    assert(FX_FS_MAX_ROI == 256u);
-    assert(FX_FS_MAX_PACKET == 65536u);
+    assert(FX_OBS_MAX_SEGMENTS == 16u);
     assert(FX_DEBUG_PAYLOAD == 1024u);
     assert(FX_DEBUG_LOG_COUNT == 64u);
     assert(FX_DEBUG_LOG_BYTES == 128u);
@@ -626,12 +610,8 @@ int main(void) {
     assert(FX_EXFAT_DIRECTORY_LIMIT == 65536u);
 
     FxObservation *obs = calloc(1u, sizeof(*obs));
-    FxSensorTrace *st = calloc(1u, sizeof(*st));
-    FxEventTrace *et = calloc(1u, sizeof(*et));
-    assert(obs && st && et);
+    assert(obs != NULL);
     fx_observation_init(obs);
-    fx_sensor_trace_init(st);
-    fx_event_trace_init(et);
 
     FxObservationSegment custom_seg[1] = {{0x12340000u, 32u, 0u}};
     FxObservationIO io;
@@ -648,15 +628,16 @@ int main(void) {
     io.io_flags = FX_OBS_IO_PARAMETERIZED;
     io.max_read_bytes = 65520u;
 
-    uint8_t in[64], out[4096];
+    uint8_t in[80], out[4096];
     uint32_t on = sizeof(out);
 
-    /* 1. Observation DESCRIBE + >140 sequential jobs (never bricks at 128!) */
+    /* 1. Observation DESCRIBE + >140 sequential Template-1 jobs (never bricks at 128!) */
     fx_ptp_put32(in, FX_OBS_DESCRIBE);
     assert(fx_observation_request(obs, &io, in, 4u, out, &on) == FX_PTP_OK);
     assert(on == 224u && memcmp(out, "FXOV", 4u) == 0);
+    assert((fx_ptp_get32(out + 12u) & FX_OBS_CAP_TEMPLATE2) != 0u);
     assert(fx_ptp_get32(out + 24u) == 300000u);
-    assert(fx_ptp_get32(out + 28u) == 1u);
+    assert(fx_ptp_get32(out + 28u) == 10u);
     assert(fx_ptp_get32(out + 44u) == 128u + 48u + 32u);
 
     for (uint32_t j = 0; j < 140u; ++j) {
@@ -664,8 +645,8 @@ int main(void) {
         fx_ptp_put32(in, FX_OBS_ARM);
         fx_ptp_put32(in + 4u, j + 1u);
         in[19u] = 0x77u;
-        fx_ptp_put32(in + 20u, 1u);
-        fx_ptp_put32(in + 24u, 1000u);
+        fx_ptp_put32(in + 20u, FX_OBS_TEMPLATE_FIXED);
+        fx_ptp_put32(in + 24u, 100u);
         fx_ptp_put32(in + 28u, 300000u);
         fx_ptp_put32(in + 32u, 1u);
         on = sizeof(out);
@@ -684,88 +665,68 @@ int main(void) {
     fx_ptp_put32(in, FX_OBS_ARM);
     fx_ptp_put32(in + 4u, 140u);
     in[19u] = 0x77u;
-    fx_ptp_put32(in + 20u, 1u);
-    fx_ptp_put32(in + 24u, 1000u);
+    fx_ptp_put32(in + 20u, FX_OBS_TEMPLATE_FIXED);
+    fx_ptp_put32(in + 24u, 100u);
     fx_ptp_put32(in + 28u, 1000u);
     fx_ptp_put32(in + 32u, 1u);
     on = sizeof(out);
     assert(fx_observation_request(obs, &io, in, 44u, out, &on) == FX_PTP_STALE);
 
-    /* 2. SensorTrace >140 jobs + 256-byte SPI TX without truncation */
+    /* 2. Generic Template-2 >140 jobs with multi-segment 256-byte read (works with NULL Template-1 profile too) */
+    io.segments = NULL;
+    io.segment_count = 0u;
+    io.io_flags = 0u;
     for (uint32_t j = 0; j < 140u; ++j) {
         memset(in, 0, sizeof(in));
-        fx_ptp_put32(in, FX_ST_ARM);
+        fx_ptp_put32(in, FX_OBS_ARM);
         fx_ptp_put32(in + 4u, j + 1u);
         in[19u] = 0x88u;
-        fx_ptp_put32(in + 20u, 300000u);
-        fx_ptp_put32(in + 24u, 256u);
+        fx_ptp_put32(in + 20u, FX_OBS_TEMPLATE_CUSTOM);
+        fx_ptp_put32(in + 24u, 100u);
+        fx_ptp_put32(in + 28u, 300000u);
+        fx_ptp_put32(in + 32u, 1u);
+        fx_ptp_put32(in + 40u, 2u);
+        fx_ptp_put64(in + 44u, UINT64_C(0x40100000) + j * 16u);
+        fx_ptp_put32(in + 52u, 256u);
+        fx_ptp_put64(in + 60u, UINT64_C(0x40200000));
+        fx_ptp_put32(in + 68u, 32u);
         on = sizeof(out);
-        assert(fx_sensor_trace_request(st, &io, in, 36u, out, &on) == FX_PTP_OK);
+        assert(fx_observation_request(obs, &io, in, 76u, out, &on) == FX_PTP_OK);
         uint64_t cid = fx_ptp_get64(out + 16u);
+        fx_observation_step(obs, &io, 1);
+        assert(obs->phase == FX_OBS_COMPLETE && obs->used == 128u + (48u + 256u) + (48u + 32u));
         if (j == 139u) {
-            FxSensorTraceFrame f;
-            memset(&f, 0, sizeof(f));
-            g_spi_stack = (uint64_t)(uintptr_t)&f + FX_SENSOR_TRACE_FRAME;
-            f.x[1] = g_spi_stack;
-            f.x[29] = 128u; /* 128 words = 256 bytes, must fit with ZERO truncation! */
-            fx_ptp_put64(g_spi_desc, UINT64_C(0xa057af9ec));
-            fx_ptp_put64(g_spi_desc + 8u, 0u);
-            fx_ptp_put32(g_spi_desc + 16u, 128u);
-            fx_ptp_put32(g_spi_desc + 20u, 128u);
-            for (uint32_t k = 0; k < 256u; ++k) g_spi_tx[k] = (uint8_t)(k ^ 0x55u);
-            uint64_t tok = fx_sensor_trace_enter(st, &io, &f, 1);
-            assert(tok != 0u);
-            f.token = tok;
-            fx_sensor_trace_leave(st, &io, &f);
-            assert(fx_ptp_get32(st->data + 144u) == FX_ST_SOFTWARE_ONLY);
-            assert(fx_ptp_get32(st->data + 148u) == 256u);
-            assert(fx_ptp_get32(st->data + 152u) == 256u);
-            assert(memcmp(st->data + 160u, g_spi_tx, 256u) == 0);
+            uint8_t rd[36];
+            fx_ptp_put32(rd, FX_OBS_READ);
+            fx_ptp_put64(rd + 4u, cid);
+            fx_ptp_put64(rd + 12u, io.boot);
+            fx_ptp_put64(rd + 20u, io.activation);
+            fx_ptp_put32(rd + 28u, 0u);
+            fx_ptp_put32(rd + 32u, obs->used);
+            on = sizeof(out);
+            assert(fx_observation_request(obs, &io, rd, sizeof(rd), out, &on) == FX_PTP_OK);
+            assert(on == obs->used && memcmp(out, "FXOR", 4u) == 0);
+            assert(fx_ptp_get32(out + 68u) == FX_OBS_TEMPLATE_CUSTOM);
+            assert(fx_ptp_get32(out + 72u) == 2u);
         }
-        fx_ptp_put32(in, FX_ST_STOP);
-        fx_ptp_put64(in + 4u, cid); fx_ptp_put64(in + 12u, io.boot); fx_ptp_put64(in + 20u, io.activation);
+        fx_ptp_put32(in, FX_OBS_RELEASE);
+        fx_ptp_put64(in + 4u, cid);
+        fx_ptp_put64(in + 12u, io.boot);
+        fx_ptp_put64(in + 20u, io.activation);
         on = sizeof(out);
-        assert(fx_sensor_trace_request(st, &io, in, 28u, out, &on) == FX_PTP_OK);
-        fx_sensor_trace_step(st, &io, 1);
-        fx_ptp_put32(in, FX_ST_RELEASE);
-        on = sizeof(out);
-        assert(fx_sensor_trace_request(st, &io, in, 28u, out, &on) == FX_PTP_OK);
+        assert(fx_observation_request(obs, &io, in, 28u, out, &on) == FX_PTP_OK);
+        g_clock += 100u;
     }
 
-    /* 3. EventTrace >140 jobs */
-    for (uint32_t j = 0; j < 140u; ++j) {
-        memset(in, 0, sizeof(in));
-        fx_ptp_put32(in, 1u);
-        fx_ptp_put32(in + 4u, j + 1u);
-        in[19u] = 0x99u;
-        fx_ptp_put32(in + 20u, 300000u);
-        fx_ptp_put32(in + 24u, 1024u);
-        fx_ptp_put64(in + 36u, 1u);
-        on = sizeof(out);
-        assert(fx_event_trace_request(et, &io, 0xffffffffu, in, 44u, out, &on) == FX_PTP_OK);
-        uint64_t cid = fx_ptp_get64(out + 16u);
-        fx_ptp_put32(in, 4u);
-        fx_ptp_put64(in + 4u, cid); fx_ptp_put64(in + 12u, io.boot); fx_ptp_put64(in + 20u, io.activation);
-        on = sizeof(out);
-        assert(fx_event_trace_request(et, &io, 0xffffffffu, in, 28u, out, &on) == FX_PTP_OK);
-        fx_event_trace_step(et, &io, 1);
-        fx_ptp_put32(in, 5u);
-        on = sizeof(out);
-        assert(fx_event_trace_request(et, &io, 0xffffffffu, in, 28u, out, &on) == FX_PTP_OK);
-    }
-
-    free(obs); free(st); free(et);
+    free(obs);
     printf("SL34_OK\n");
     return 0;
 }
 '''
         out = _compile_and_run(
             self, 'batch-c-sl34-',
-            ['src/observation.c', 'src/platform/zr_c110/sensor_trace.c',
-             'src/platform/zr_c110/event_trace.c', 'src/debug.c', 'src/ptp.c',
-             'src/memory.c', 'src/sha256.c'],
+            ['src/observation.c', 'src/debug.c', 'src/ptp.c', 'src/memory.c', 'src/sha256.c'],
             harness,
-            extra_includes=['src/platform/zr_c110'],
         )
         self.assertIn('SL34_OK', out)
 

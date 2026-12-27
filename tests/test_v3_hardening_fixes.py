@@ -230,7 +230,7 @@ static FxResult plat_call_u64(void *ctx, const FxNamedBinding *b, const uint64_t
 }
 
 int main(void) {
-    FxPortServicesV3 svc = {
+    FxPortServicesV4 svc = {
         .abi = FX_PORT_SERVICES_ABI,
         .bytes = (uint32_t)sizeof(svc),
         .callbacks = {.allocate = t_alloc, .release = t_free},
@@ -238,7 +238,7 @@ int main(void) {
 
     /* 1. fx_core_runtime_init ABI validation (M02) + 16B alignment on 8-mod-16 heap + lazy bus + bind(0, 0) zero-leak. */
     heap_reset(0u);
-    FxPortServicesV3 bad_svc = svc;
+    FxPortServicesV4 bad_svc = svc;
     bad_svc.abi = FX_PORT_SERVICES_ABI + 1u;
     assert(fx_core_runtime_init(&bad_svc) == FX_ARGUMENT);
     bad_svc.abi = 1u;
@@ -617,7 +617,7 @@ static void build_valid_port(const uint8_t app[32], const uint8_t abi[32],
     hdr.dispatch = bad_dispatch ? bad_dispatch : 264u;
     hdr.services = 512u;
 
-    FxPortServicesV3 svc = {0};
+    FxPortServicesV4 svc = {0};
     svc.abi = FX_PORT_SERVICES_ABI;
     svc.bytes = sizeof(svc);
     svc.callbacks.allocate = (void *(*)(uint32_t, uint32_t))(uintptr_t)300u;
@@ -628,6 +628,8 @@ static void build_valid_port(const uint8_t app[32], const uint8_t abi[32],
     svc.callbacks.ui_flush_owner = (FxResult (*)(FxPlatformOwner *))(uintptr_t)320u;
     if (bad_opt_cb)
         svc.callbacks.delay_ms = (int32_t (*)(uint32_t))(uintptr_t)bad_opt_cb;
+    svc.hal = (const FxPortHal *)(uintptr_t)4608u;
+    svc.board = (const FxPortBoardProfile *)(uintptr_t)5120u;
     svc.display_ui.display = (const FxNativeDisplayProfile *)(uintptr_t)1024u;
     svc.display_ui.ui_dispatch = (const FxNativeUiDispatchProfile *)(uintptr_t)1536u;
     svc.display_ui.font = (const FxNativeFontProfile *)(uintptr_t)(bad_font_off ? bad_font_off : 2048u);
@@ -642,24 +644,26 @@ static void build_valid_port(const uint8_t app[32], const uint8_t abi[32],
     uint32_t rc = 0u;
     for (uint32_t i = 0u; i < 4u; ++i)
         relocs[rc++] = (uint32_t)offsetof(FxCorePort, install) + i * 8u;
-    /* Relocate mandatory callbacks & profiles (skip bad_opt_cb if testing unrelocated raw non-NULL offset!). */
+    /* Relocate mandatory callbacks & profiles in ascending offset order (skip bad_opt_cb if testing raw non-NULL offset!). */
     const uint32_t svc_ptrs[] = {
-        (uint32_t)(512u + offsetof(FxPortServicesV3, callbacks.allocate)),
-        (uint32_t)(512u + offsetof(FxPortServicesV3, callbacks.release)),
-        (uint32_t)(512u + offsetof(FxPortServicesV3, callbacks.module_fault)),
-        (uint32_t)(512u + offsetof(FxPortServicesV3, callbacks.module_loaded)),
-        (uint32_t)(512u + offsetof(FxPortServicesV3, callbacks.apps_flush_native)),
-        (uint32_t)(512u + offsetof(FxPortServicesV3, callbacks.ui_flush_owner)),
-        (uint32_t)(512u + offsetof(FxPortServicesV3, display_ui.display)),
-        (uint32_t)(512u + offsetof(FxPortServicesV3, display_ui.ui_dispatch)),
-        (uint32_t)(512u + offsetof(FxPortServicesV3, display_ui.font)),
-        (uint32_t)(512u + offsetof(FxPortServicesV3, comm.ptp)),
-        (uint32_t)(512u + offsetof(FxPortServicesV3, comm.linux_ipc)),
-        (uint32_t)(512u + offsetof(FxPortServicesV3, comm.rtos)),
-        (uint32_t)(512u + offsetof(FxPortServicesV3, comm.startup_files)),
+        (uint32_t)(512u + offsetof(FxPortServicesV4, callbacks.allocate)),
+        (uint32_t)(512u + offsetof(FxPortServicesV4, callbacks.release)),
+        (uint32_t)(512u + offsetof(FxPortServicesV4, callbacks.module_fault)),
+        (uint32_t)(512u + offsetof(FxPortServicesV4, callbacks.module_loaded)),
+        (uint32_t)(512u + offsetof(FxPortServicesV4, callbacks.apps_flush_native)),
+        (uint32_t)(512u + offsetof(FxPortServicesV4, callbacks.ui_flush_owner)),
+        (uint32_t)(512u + offsetof(FxPortServicesV4, hal)),
+        (uint32_t)(512u + offsetof(FxPortServicesV4, board)),
+        (uint32_t)(512u + offsetof(FxPortServicesV4, display_ui.display)),
+        (uint32_t)(512u + offsetof(FxPortServicesV4, display_ui.ui_dispatch)),
+        (uint32_t)(512u + offsetof(FxPortServicesV4, display_ui.font)),
+        (uint32_t)(512u + offsetof(FxPortServicesV4, comm.ptp)),
+        (uint32_t)(512u + offsetof(FxPortServicesV4, comm.linux_ipc)),
+        (uint32_t)(512u + offsetof(FxPortServicesV4, comm.rtos)),
+        (uint32_t)(512u + offsetof(FxPortServicesV4, comm.startup_files)),
     };
     for (uint32_t i = 0u; i < sizeof(svc_ptrs) / sizeof(svc_ptrs[0]); ++i) {
-        if (bad_font_off == UINT64_MAX && svc_ptrs[i] == 512u + offsetof(FxPortServicesV3, display_ui.font))
+        if (bad_font_off == UINT64_MAX && svc_ptrs[i] == 512u + offsetof(FxPortServicesV4, display_ui.font))
             continue;
         relocs[rc++] = svc_ptrs[i];
     }
@@ -670,7 +674,7 @@ static void build_valid_port(const uint8_t app[32], const uint8_t abi[32],
     g_port_blob_len = rx + rc * 4u;
     if (bad_font_off == UINT64_MAX) {
         uint64_t z = 0u;
-        memcpy(g_port_blob + 512u + offsetof(FxPortServicesV3, display_ui.font), &z, 8u);
+        memcpy(g_port_blob + 512u + offsetof(FxPortServicesV4, display_ui.font), &z, 8u);
     }
     uint32_t crc = fx_core_port_crc32(g_port_blob, g_port_blob_len);
     memcpy(g_port_blob + 12u, &crc, 4u);
@@ -684,7 +688,7 @@ int main(void) {
     /* A. Reloc addend > total_mem (wraparound payload) MUST be rejected by fx_core_port_validate with FX_BOUNDS. */
     build_valid_port(app, abi, 0u, 0u, 0u);
     uint64_t wrap_addend = UINT64_C(0xfffffffffffff000);
-    memcpy(g_port_blob + 512u + offsetof(FxPortServicesV3, display_ui.display), &wrap_addend, 8u);
+    memcpy(g_port_blob + 512u + offsetof(FxPortServicesV4, display_ui.display), &wrap_addend, 8u);
     uint32_t crc = fx_core_port_crc32(g_port_blob, g_port_blob_len);
     memcpy(g_port_blob + 12u, &crc, 4u);
     assert(fx_core_port_validate(g_port_blob, g_port_blob_len, app, abi) == FX_BOUNDS);
@@ -905,11 +909,11 @@ static FxNativeLinuxProfile g_linux_prof = {
     0u, 0u, 0x1f000u, "FXL3", lx_send, lx_alloc, lx_free, lx_offset,
     lx_try_lock, lx_unlock, lx_enqueue, lx_notify, 4u, 0u
 };
-static FxPortServicesV3 g_test_svc = {
+static FxPortServicesV4 g_test_svc = {
     .display_ui = {.display = &g_disp_prof},
     .comm = {.linux_ipc = &g_linux_prof},
 };
-const FxPortServicesV3 *fx_core_services(void) { return &g_test_svc; }
+const FxPortServicesV4 *fx_core_services(void) { return &g_test_svc; }
 
 int main(void) {
     /* A. R20-02: About reader advances smoothly across >20 pages via real fx_about_reader_refresh! */
@@ -1036,7 +1040,20 @@ int main(void) {
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include "platform_port_profile.h"
 #include "port_state.h"
+
+static FxPortBoardProfile g_board = {
+    .setup_stock_row_count = FX_PORT_SETUP_STOCK_ROW_COUNT,
+    .setup_template_row_index = FX_PORT_SETUP_TEMPLATE_ROW_INDEX,
+};
+static FxPortServicesV4 g_svc = {
+    .abi = FX_PORT_SERVICES_ABI,
+    .bytes = sizeof(g_svc),
+    .board = &g_board,
+};
+const FxPortServicesV4 *fx_core_services(void) { return &g_svc; }
+const FxPortBoardProfile *fx_port_board(void) { return &g_board; }
 
 int main(void) {
     static FxPortState s;
@@ -1205,13 +1222,13 @@ extern const FxPortRoute fx_card_port_routes[4];
         kernel_c = r"""
 #include "card_boot_profile.h"
 #include "card_boot_native.h"
+#include "fenestra_port_services.h"
 #include "fenestra_native_mmu.h"
 #include "fenestra_memory.h"
 #include "native_translation_impl.h"
 #include <stdatomic.h>
 #include <stdint.h>
 
-typedef struct { uint64_t gate; uint32_t site, before, link, reserved; } FxPortRoute;
 extern void gate_pop_unmap(void);
 extern void gate_pop_map(void);
 extern void gate_pop_protect(void);
@@ -1219,7 +1236,47 @@ extern void gate_pop_normal(void);
 
 _Atomic uint32_t fx_card_port_phase = 0u;
 FxResult fx_card_port_install(const FxCardPayloadBoot *boot);
-FxResult fx_port_card_attach(void) { return FX_OK; }
+FxResult fx_port_card_port_attach(void) { return FX_OK; }
+
+static const FxPortRoute g_routes[4] = {
+    { (uint64_t)(uintptr_t)gate_pop_unmap,   FX_BOOT_CTX_UNMAP,   UINT32_C(0xd503201f), 0u, 0u },
+    { (uint64_t)(uintptr_t)gate_pop_map,     FX_BOOT_CTX_MAP,     UINT32_C(0xd503201f), 0u, 0u },
+    { (uint64_t)(uintptr_t)gate_pop_protect, FX_BOOT_CTX_PROTECT, UINT32_C(0xd503201f), 0u, 0u },
+    { (uint64_t)(uintptr_t)gate_pop_normal,  0x40180100u,         UINT32_C(0xd503201f), 0u, 0u },
+};
+static const FxPortInstallSpec g_install_spec = {
+    .routes = g_routes,
+    .route_count = 4u,
+    .max_drive_index = 7u,
+    .phase_word = &fx_card_port_phase,
+    .ddr_min = FX_BOOT_DDR_MIN,
+    .ddr_max = FX_BOOT_DDR_MAX,
+    .control_address = FX_BOOT_CONTROL_ADDRESS,
+    .alias_address = FX_BOOT_ALIAS_ADDRESS,
+    .alias_slot_address = FX_BOOT_CONTROL_ADDRESS + 40u,
+    .progress_address = FX_BOOT_CONTROL_ADDRESS + 36u,
+    .mmu_context = FX_BOOT_MMU_CONTEXT,
+    .ctx_map = FX_BOOT_CTX_MAP,
+    .ctx_unmap = FX_BOOT_CTX_UNMAP,
+    .ctx_protect = FX_BOOT_CTX_PROTECT,
+    .ctx_attributes = FX_BOOT_CTX_ATTRIBUTES,
+    .boot_map = FX_BOOT_MAP,
+    .boot_unmap = FX_BOOT_UNMAP,
+    .boot_attributes = FX_BOOT_ATTRIBUTES,
+    .invalidate_all = FX_BOOT_INVALIDATE_ALL,
+    .drive_index = FX_BOOT_DRIVE_INDEX,
+    .drive_status = FX_BOOT_DRIVE_STATUS,
+    .heap_allocate = FX_BOOT_ALLOCATE,
+    .heap_release = FX_BOOT_FREE,
+    .task_delay = FX_BOOT_DELAY,
+    .boot_drive = (uint32_t)'A',
+};
+static const FxPortServicesV4 g_svc = {
+    .abi = FX_PORT_SERVICES_ABI,
+    .bytes = sizeof(g_svc),
+    .install = &g_install_spec,
+};
+const FxPortServicesV4 *fx_core_services(void) { return &g_svc; }
 
 uint64_t fx_native_mmu_lock_enter(int32_t (*s)(void *), FxNativeMmuContext *a, FxNativeMmuContext *b) {
     (void)s; (void)a; (void)b; return 1u;
@@ -1338,13 +1395,6 @@ static void emit_xip_tramp(uintptr_t site, void *target) {
     w[4] = (uint32_t)(tgt & UINT32_C(0xffffffff));
     w[5] = (uint32_t)(tgt >> 32u);
 }
-
-const FxPortRoute fx_card_port_routes[4] = {
-    { (uint64_t)(uintptr_t)gate_pop_unmap,   FX_BOOT_CTX_UNMAP,   UINT32_C(0xd503201f), 0u, 0u },
-    { (uint64_t)(uintptr_t)gate_pop_map,     FX_BOOT_CTX_MAP,     UINT32_C(0xd503201f), 0u, 0u },
-    { (uint64_t)(uintptr_t)gate_pop_protect, FX_BOOT_CTX_PROTECT, UINT32_C(0xd503201f), 0u, 0u },
-    { (uint64_t)(uintptr_t)gate_pop_normal,  0x40180100u,         UINT32_C(0xd503201f), 0u, 0u },
-};
 
 void kernel_main(void) {
     /* Place real AArch64 stubs on XIP pages 0x4016f000, 0x40172000, 0x40173000, 0x40180000 BEFORE MMU on. */
@@ -1494,6 +1544,7 @@ SECTIONS {
             for idx, src in enumerate((
                 d / "kernel.c",
                 ROOT / "src/card_port_install.c",
+                ROOT / "src/card_port_xip.c",
                 ROOT / "src/card_boot_native.c",
                 ROOT / "src/native_mmu_engine.c",
                 ROOT / "src/mmu_geometry.c",
@@ -1566,8 +1617,8 @@ static uint32_t p_recv(uint32_t op, const uint8_t *d) { (void)op; (void)d; retur
 
 static FxNativeDisplayProfile g_disp;
 static FxNativeLinuxProfile g_lprof;
-static FxPortServicesV3 g_svc;
-const FxPortServicesV3 *fx_core_services(void) { return &g_svc; }
+static FxPortServicesV4 g_svc;
+const FxPortServicesV4 *fx_core_services(void) { return &g_svc; }
 
 void fx_rtos_revoke(void) {}
 

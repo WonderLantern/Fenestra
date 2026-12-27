@@ -78,9 +78,9 @@ MUTANTS: tuple[MutantSpec, ...] = (
         mutant_id='M02_core_runtime_services_abi_bypass',
         subsystem='core_runtime',
         rel_path='src/core_runtime.c',
-        description='Accept arbitrary non-zero FxPortServicesV3 ABI version in services_valid',
-        target='return svc && svc->abi == FX_PORT_SERVICES_ABI &&',
-        replacement='return svc && svc->abi != 0u &&',
+        description='Accept arbitrary non-zero FxPortServicesV4 ABI version in services_valid',
+        target='if (!svc || svc->abi != FX_PORT_SERVICES_ABI || svc->bytes < (uint32_t)sizeof(FxPortServicesV4))',
+        replacement='if (!svc || svc->abi == 0u || svc->bytes < (uint32_t)sizeof(FxPortServicesV4))',
         test_modules=(
             '?test_systematic_fault_injection.SystematicFaultInjectionTests.test_01_core_v3_runtime_port_and_owner_kth_fault_sweep',
             '?test_v3_hardening_fixes',

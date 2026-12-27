@@ -66,9 +66,11 @@ extern FxPortRoute fx_card_port_routes[2];
 HOST_EXHAUSTIVE_HARNESS_C = r"""
 #define _GNU_SOURCE
 #include "card_boot_profile.h"
-#include "card_boot_native.h"
+#include "fenestra_boot_control.h"
+#include "fenestra_port_services.h"
 #include "fenestra_native_mmu.h"
 #include "fenestra_memory.h"
+#include "native_translation_impl.h"
 #include <assert.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -76,13 +78,8 @@ HOST_EXHAUSTIVE_HARNESS_C = r"""
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct {
-    uint64_t gate;
-    uint32_t site, before, link, reserved;
-} FxPortRoute;
-
-FxPortRoute fx_card_port_routes[2];
-_Atomic uint32_t fx_card_port_phase = 0u;
+static FxPortRoute fx_card_port_routes[2];
+static _Atomic uint32_t fx_card_port_phase = 0u;
 
 FxResult fx_card_port_install(const FxCardPayloadBoot *boot);
 uintptr_t fx_card_port_state_get(void);
@@ -93,13 +90,15 @@ int fx_card_port_boot_aborted(void);
 int fx_card_port_card_mounted(void);
 void fx_card_port_wait_boot(void);
 FxResult fx_card_port_attach(void);
+FxResult fxi_card_port_xip_swap_mmu_page(uintptr_t page);
 
 extern FxNativeL3Pool *fxi_card_port_xip_l3_pool(void);
 extern void fxi_card_port_set_host_mmu_regs(uint64_t tcr, uint64_t mmfr0, uint64_t mair);
 extern void fxi_card_port_set_host_toctou_hook(void (*fn)(void));
 extern uint32_t fxi_card_port_host_tlbi_count(void);
+extern uint32_t fxi_card_port_host_ic_count(void);
 
-/* Globals backing card_boot_profile.h macros on 64-bit host */
+/* Globals backing simulated low-4GiB VA arena & DDR heap so 32-bit route->site addresses are real host pointers! */
 uintptr_t g_test_mmu_ctx_addr = 0u;
 uintptr_t g_test_ctrl_addr = 0u;
 uintptr_t g_test_alias_addr = 0u;
@@ -107,7 +106,6 @@ uintptr_t g_test_arena_addr = 0u;
 uintptr_t g_test_ddr_min = 0u;
 uintptr_t g_test_ddr_max = 0u;
 
-/* Simulated low-4GiB VA arena & DDR heap so 32-bit route->site addresses are real host pointers! */
 #if defined(__linux__)
 #include <sys/mman.h>
 #endif
@@ -117,6 +115,9 @@ static uint8_t *g_low_region = NULL;
 #define LOW_REGION_BYTES (16u * 1024u * 1024u) /* 0x40000000 .. 0x41000000 */
 
 static FxNativeMmuContext g_mmu_ctx;
+static FxPortInstallSpec g_install_spec;
+static FxPortServicesV4 g_svc;
+const FxPortServicesV4 *fx_core_services(void) { return &g_svc; }
 
 /* Up to 4 roots (root 0 + 3 private roots): 39-bit 3-level L1 -> L2 -> L3 */
 __attribute__((aligned(4096))) static uint64_t g_l1[4][512];
@@ -140,26 +141,21 @@ static uint32_t g_alloc_calls = 0u;
 static int g_fail_alloc_at = -1;
 static uint32_t g_live_allocs = 0u;
 static uint32_t g_live_bytes = 0u;
-static uint32_t g_sync_ic_count = 0u;
 static uint32_t g_tlb_inv_count = 0u;
-static uint32_t g_clean_count = 0u;
-static FxCardMountState g_mount_state = FX_CARD_MOUNT_READY;
+static uint32_t g_mount_status = 0u;
 static uint64_t g_now_ms = 1000u;
 static FxResult g_attach_rc = FX_OK;
 
-FxResult fx_port_card_attach(void) { return g_attach_rc; }
+FxResult fx_port_card_port_attach(void) { return g_attach_rc; }
 
-uintptr_t fx_card_boot_active_alias(void) { return g_test_alias_addr; }
-
-void *fx_card_boot_allocate(void *ctx, uint32_t bytes) {
-    (void)ctx;
+static void *test_heap_alloc(uint32_t bytes, uint32_t flags) {
+    (void)flags;
     uint32_t call_idx = ++g_alloc_calls;
     if (g_fail_alloc_at > 0 && (int)call_idx == g_fail_alloc_at) return NULL;
     uint32_t aligned_sz = (bytes + 4095u) & ~4095u;
     if (!aligned_sz) aligned_sz = 4096u;
     /* Allocate inside g_low_region heap slice [0x40400000 .. 0x40f00000) so VAs are < 39-bit limit and identity-mapped! */
     static uint32_t heap_cursor = 0x400000u;
-    /* Reuse freed slot if exact/larger */
     for (uint32_t i = 0u; i < 128u; ++i) {
         if (g_allocs[i].ptr && !g_allocs[i].in_use && g_allocs[i].bytes >= aligned_sz) {
             g_allocs[i].in_use = 1;
@@ -184,8 +180,7 @@ void *fx_card_boot_allocate(void *ctx, uint32_t bytes) {
     return NULL;
 }
 
-void fx_card_boot_release(void *ctx, void *ptr) {
-    (void)ctx;
+static void test_heap_free(void *ptr) {
     if (!ptr) return;
     for (uint32_t i = 0u; i < 128u; ++i) {
         if (g_allocs[i].ptr == ptr && g_allocs[i].in_use) {
@@ -196,78 +191,130 @@ void fx_card_boot_release(void *ctx, void *ptr) {
             return;
         }
     }
-    assert(!"double or unknown fx_card_boot_release!");
+    assert(!"double or unknown heap free!");
 }
 
-void fx_card_boot_clean(uintptr_t addr, uint32_t bytes) { (void)addr; (void)bytes; ++g_clean_count; }
-void fx_card_boot_sync_instructions(void) { ++g_sync_ic_count; }
-void fx_card_boot_invalidate_tlb(void) { ++g_tlb_inv_count; }
+static void test_inv_all(void) { ++g_tlb_inv_count; }
+static int32_t test_delay(uint32_t ms) { g_now_ms += ms; return 0; }
+static uint32_t test_drive_index(const char *s) { (void)s; return 0u; }
+static uint32_t test_drive_status(uint32_t d) { (void)d; return g_mount_status; }
 
-/* Alias window mapping: in host mode, point route aliases directly by copying/syncing or direct page mapping.
- * Even simpler: map alias slots at g_test_alias_addr + 0x10000 + idx*0x1000 and mirror writes back on unmap/clean,
- * OR test xip_swap_mmu_page directly via migrate_route_page before map_alias_raw! */
-static uintptr_t g_alias_targets[16];
+/* Host alias mapping table: tracks ctx_map(alias -> pa) and mirrors writes back to the real backing page. */
 static uintptr_t g_alias_addrs[16];
-static int g_fail_map_alias = 0;
-static int g_fail_unmap_alias = 0;
+static uint64_t g_alias_pas[16];
+static uintptr_t g_alias_backs[16];
+
+static uint64_t *g_l2_ptrs[4];
+static uint64_t *g_l3_ptrs[4];
+static uint32_t g_ensure_ddr_calls = 0u;
 
 static void sync_alias_to_target(uintptr_t alias) {
     for (int i = 0; i < 16; ++i) {
-        if (g_alias_addrs[i] == alias && g_alias_targets[i]) {
-            memcpy((void *)g_alias_targets[i], (const void *)alias, FX_BOOT_PAGE);
+        if (g_alias_addrs[i] == alias && g_alias_backs[i]) {
+            memcpy((void *)g_alias_backs[i], (const void *)alias, FX_BOOT_PAGE);
         }
     }
 }
 
-FxResult fx_card_boot_ensure_alias(uintptr_t target, uintptr_t alias) {
-    if (g_fail_map_alias) return FX_IO;
-    memcpy((void *)alias, (const void *)target, FX_BOOT_PAGE);
+/* Simulate AArch64 AT S1E1R / AT S1E1W over root 0 page tables + active alias slots. */
+uint64_t test_host_translate(uintptr_t va, uint32_t write_access) {
+    uintptr_t page = va & ~(uintptr_t)(FX_BOOT_PAGE - 1u);
+    /* Control page is pre-migrated to DDR RO+X by Frozen Loader. */
+    if (page == g_test_ctrl_addr) {
+        if (write_access) return 1u;
+        return (uint64_t)(g_test_ddr_min + 0x2000u);
+    }
+    /* Active alias slots mapped by ctx_map(). */
     for (int i = 0; i < 16; ++i) {
-        if (!g_alias_addrs[i] || g_alias_addrs[i] == alias) {
-            g_alias_addrs[i] = alias;
-            g_alias_targets[i] = target;
-            break;
-        }
+        if (g_alias_addrs[i] == page && g_alias_pas[i])
+            return g_alias_pas[i];
     }
-    return FX_OK;
+    /* Unmapped alias window pages fault on AT S1E1R/W. */
+    if (page >= g_test_alias_addr && page < g_test_alias_addr + 0x40000u)
+        return 1u;
+    /* Route window [0x40000000..0x40200000): walk root 0 L2/L3! */
+    if (page >= LOW_BASE_ADDR && page < LOW_BASE_ADDR + 0x200000u) {
+        uint64_t l2 = g_l2_ptrs[0][0];
+        uint64_t pte = 0u;
+        if ((l2 & 3u) == 1u) {
+            pte = l2;
+            uint64_t pa = (pte & FX_MMU_PA_MASK) + (page - LOW_BASE_ADDR);
+            if (write_access && (pte & (UINT64_C(1) << 7u))) return 1u;
+            return pa;
+        }
+        if ((l2 & 3u) == 3u) {
+            uint64_t l3_pa = l2 & FX_MMU_PA_MASK;
+            uint64_t *l3 = (uint64_t *)(uintptr_t)fx_native_l3_pool_find_va(fxi_card_port_xip_l3_pool(), l3_pa);
+            if (!l3) l3 = (uint64_t *)(uintptr_t)l3_pa;
+            pte = l3[(page - LOW_BASE_ADDR) >> 12u];
+            if ((pte & 3u) != 3u) return 1u;
+            if (write_access && (pte & (UINT64_C(1) << 7u))) return 1u;
+            return pte & FX_MMU_PA_MASK;
+        }
+        return 1u;
+    }
+    /* DDR heap [ddr_min..ddr_max) is identity-mapped RW. */
+    if (page >= g_test_ddr_min && page < g_test_ddr_max)
+        return (uint64_t)page;
+    return 1u;
 }
 
-int fx_card_boot_alias_live(uintptr_t target, uintptr_t alias) {
-    for (int i = 0; i < 16; ++i)
-        if (g_alias_addrs[i] == alias && g_alias_targets[i] == target) return 1;
+static int32_t emu_ctx_attr(FxNativeMmuContext *v, uint64_t va, uint32_t *out, int32_t fl) {
+    (void)v; (void)fl;
+    if (!out) return -1;
+    uint64_t par = test_host_translate((uintptr_t)va, 0u);
+    if (par & 1u) return -26;
+    *out = 0x103u; /* Normal DDR RO+X */
     return 0;
 }
 
-FxResult fx_card_boot_map_alias_raw(uintptr_t target, uintptr_t alias) {
-    return fx_card_boot_ensure_alias(target, alias);
+static int32_t emu_ctx_map(FxNativeMmuContext *v, uint64_t va, uint64_t len, uint64_t pa,
+                           uint32_t mode, uint32_t dev, int32_t fl) {
+    (void)len; (void)mode; (void)dev; (void)fl;
+    /* Only update host alias table once per mapping (when called on primary root 0). */
+    if (v->root != g_mmu_ctx.root) return 0;
+    uintptr_t alias = (uintptr_t)(va & ~(uint64_t)(FX_BOOT_PAGE - 1u));
+    uintptr_t back = 0u;
+    if (pa == g_test_ddr_min + 0x2000u) {
+        back = g_test_ctrl_addr;
+    } else {
+        /* Locate route site or DDR backing page matching PA. */
+        back = (uintptr_t)pa;
+        if (test_host_translate(FX_BOOT_CTX_UNMAP & ~4095ULL, 0u) == pa) back = (uintptr_t)(FX_BOOT_CTX_UNMAP & ~4095ULL);
+        else if (test_host_translate(FX_BOOT_CTX_PROTECT & ~4095ULL, 0u) == pa) back = (uintptr_t)(FX_BOOT_CTX_PROTECT & ~4095ULL);
+    }
+    memcpy((void *)alias, (const void *)back, FX_BOOT_PAGE);
+    for (int i = 0; i < 16; ++i) {
+        if (!g_alias_addrs[i] || g_alias_addrs[i] == alias) {
+            g_alias_addrs[i] = alias;
+            g_alias_pas[i] = pa;
+            g_alias_backs[i] = back;
+            return 0;
+        }
+    }
+    return -1;
 }
 
-FxResult fx_card_boot_map_alias(uintptr_t target, uintptr_t alias) {
-    return fx_card_boot_ensure_alias(target, alias);
-}
-
-FxResult fx_card_boot_unmap_alias_raw(uintptr_t alias) {
+static int32_t emu_ctx_unmap(FxNativeMmuContext *v, uint64_t va, uint64_t len, uint32_t f, int32_t fl) {
+    (void)len; (void)f; (void)fl;
+    if (v->root != g_mmu_ctx.root) return 0;
+    uintptr_t alias = (uintptr_t)(va & ~(uint64_t)(FX_BOOT_PAGE - 1u));
     sync_alias_to_target(alias);
-    if (g_fail_unmap_alias) return FX_IO;
-    for (int i = 0; i < 16; ++i)
-        if (g_alias_addrs[i] == alias) { g_alias_addrs[i] = 0u; g_alias_targets[i] = 0u; }
-    return FX_OK;
+    for (int i = 0; i < 16; ++i) {
+        if (g_alias_addrs[i] == alias) {
+            g_alias_addrs[i] = 0u;
+            g_alias_pas[i] = 0u;
+            g_alias_backs[i] = 0u;
+        }
+    }
+    return 0;
 }
 
-FxResult fx_card_boot_unmap_alias(uintptr_t alias) {
-    return fx_card_boot_unmap_alias_raw(alias);
+static int32_t emu_ctx_protect(FxNativeMmuContext *v, uint64_t va, uint64_t len,
+                               uint32_t mode, uint32_t u, int32_t fl) {
+    (void)v; (void)va; (void)len; (void)mode; (void)u; (void)fl;
+    return 0;
 }
-
-static uint32_t g_ensure_ddr_calls = 0u;
-FxResult fx_card_boot_ensure_ddr_copy(uintptr_t addr, uint32_t bytes, uint32_t executable) {
-    (void)addr; (void)bytes; (void)executable;
-    ++g_ensure_ddr_calls;
-    return FX_OK;
-}
-
-FxCardMountState fx_card_boot_mount_state(void *ctx) { (void)ctx; return g_mount_state; }
-uint64_t fx_card_boot_clock_ms(void *ctx) { (void)ctx; return g_now_ms; }
-FxResult fx_card_boot_wait_ms(void *ctx, uint32_t ms) { (void)ctx; g_now_ms += ms; return FX_OK; }
 
 static FxResult copy_veneers_cb(uint32_t off, const void *src, uint32_t bytes) {
     memcpy((uint8_t *)g_test_arena_addr + off, src, bytes);
@@ -289,19 +336,12 @@ static void reset_pool_completely(uint32_t max_tables) {
     FxNativeL3Chunk *c = atomic_load(&pool->chunks);
     while (c) {
         FxNativeL3Chunk *next = c->next;
-        fx_card_boot_release(0, c->raw_alloc);
-        fx_card_boot_release(0, c);
+        test_heap_free(c->raw_alloc);
+        test_heap_free(c);
         c = next;
     }
     fx_native_l3_pool_init(pool, max_tables);
 }
-
-/* Setup `num_roots` (1..4) distinct page-table roots in g_table_pool so resolve_table_va()
- * resolves every L2/L3 table via mmu->pool / mmu->physical_pool!
- * use_l2_block_mask: bit r == 1 means root r maps [0x40000000..0x40200000) as a 2 MiB L2 block!
- * bit r == 0 means root r maps [0x40000000..0x40200000) via a pre-split 4 KiB L3 table. */
-static uint64_t *g_l2_ptrs[4];
-static uint64_t *g_l3_ptrs[4];
 
 static void setup_mmu_world(uint32_t num_roots, uint32_t use_l2_block_mask, uint32_t pool_max_tables) {
     assert(num_roots >= 1u && num_roots <= 4u);
@@ -311,23 +351,20 @@ static void setup_mmu_world(uint32_t num_roots, uint32_t use_l2_block_mask, uint
     assert(g_live_allocs == 0u && g_live_bytes == 0u);
 
     g_fail_alloc_at = -1;
-    g_fail_map_alias = 0;
-    g_fail_unmap_alias = 0;
     g_ensure_ddr_calls = 0u;
     atomic_store(&fx_card_port_phase, 0u);
     memset((void *)g_test_ctrl_addr, 0, FX_BOOT_PAGE);
     memset((void *)g_test_alias_addr, 0, 8u * FX_BOOT_PAGE);
     memset(g_alias_addrs, 0, sizeof(g_alias_addrs));
-    memset(g_alias_targets, 0, sizeof(g_alias_targets));
+    memset(g_alias_pas, 0, sizeof(g_alias_pas));
+    memset(g_alias_backs, 0, sizeof(g_alias_backs));
     memset(g_l1, 0, sizeof(g_l1));
     memset(g_table_pool, 0, sizeof(g_table_pool));
 
-    /* Allocate L2[0..3] in g_table_pool[0..3] and L3[0..3] in g_table_pool[4..7] */
     for (uint32_t r = 0u; r < num_roots; ++r) {
         g_l2_ptrs[r] = g_table_pool[r];
         g_l3_ptrs[r] = g_table_pool[4u + r];
         g_l1[r][1] = ((uint64_t)(uintptr_t)g_l2_ptrs[r]) | 3u;
-        /* L2[0] = [0x40000000..0x40200000): XIP ROM / control window */
         if ((use_l2_block_mask >> r) & 1u) {
             g_l2_ptrs[r][0] = PTE_XIP_RX | UINT64_C(0x40000000) | 1u;
         } else {
@@ -335,7 +372,6 @@ static void setup_mmu_world(uint32_t num_roots, uint32_t use_l2_block_mask, uint
             for (uint32_t p = 0u; p < 512u; ++p)
                 g_l3_ptrs[r][p] = PTE_XIP_RX | (UINT64_C(0x40000000) + ((uint64_t)p << 12u)) | 3u;
         }
-        /* L2[1..7] = [0x40200000..0x41000000): writable WBWA DDR heap! */
         for (uint32_t i = 1u; i < 8u; ++i) {
             uint64_t pa = UINT64_C(0x40000000) + ((uint64_t)i << 21u);
             g_l2_ptrs[r][i] = PTE_DDR_RW | pa | 1u;
@@ -356,8 +392,6 @@ static void setup_mmu_world(uint32_t num_roots, uint32_t use_l2_block_mask, uint
         }
     }
 
-    /* Seed route preimages: Route 0 sits on FX_BOOT_CTX_UNMAP (MMU primitive page!),
-     * Route 1 sits on FX_BOOT_CTX_PROTECT (a second distinct MMU primitive page!). */
     *(uint32_t *)FX_BOOT_CTX_UNMAP = UINT32_C(0xd503201f);
     *(uint32_t *)FX_BOOT_CTX_PROTECT = UINT32_C(0xd503201f);
     fx_card_port_routes[0] = (FxPortRoute){
@@ -372,6 +406,39 @@ static void setup_mmu_world(uint32_t num_roots, uint32_t use_l2_block_mask, uint
         .before = UINT32_C(0xd503201f),
         .link = 1u,
     };
+
+    memset(&g_install_spec, 0, sizeof(g_install_spec));
+    g_install_spec.routes = fx_card_port_routes;
+    g_install_spec.route_count = 2u;
+    g_install_spec.max_drive_index = 7u;
+    g_install_spec.phase_word = &fx_card_port_phase;
+    g_install_spec.ddr_min = g_test_ddr_min;
+    g_install_spec.ddr_max = g_test_ddr_max;
+    g_install_spec.control_address = g_test_ctrl_addr;
+    g_install_spec.alias_address = g_test_alias_addr;
+    g_install_spec.alias_slot_address = g_test_ctrl_addr + 40u;
+    g_install_spec.progress_address = g_test_ctrl_addr + 36u;
+    g_install_spec.mmu_context = (uintptr_t)&g_mmu_ctx;
+    g_install_spec.ctx_map = (uintptr_t)emu_ctx_map;
+    g_install_spec.ctx_unmap = (uintptr_t)emu_ctx_unmap;
+    g_install_spec.ctx_protect = (uintptr_t)emu_ctx_protect;
+    g_install_spec.ctx_attributes = (uintptr_t)emu_ctx_attr;
+    /* Route 0 (FX_BOOT_CTX_UNMAP) and Route 1 (FX_BOOT_CTX_PROTECT) sit on XIP MMU-primitive pages;
+     * when has_ctx==1, boot_unmap/boot_map are only checked as MMU-primitive page addresses in op_ensure_ddr_copy(). */
+    g_install_spec.boot_unmap = FX_BOOT_CTX_UNMAP;
+    g_install_spec.boot_map = FX_BOOT_CTX_PROTECT;
+    g_install_spec.invalidate_all = (uintptr_t)test_inv_all;
+    g_install_spec.drive_index = (uintptr_t)test_drive_index;
+    g_install_spec.drive_status = (uintptr_t)test_drive_status;
+    g_install_spec.heap_allocate = (uintptr_t)test_heap_alloc;
+    g_install_spec.heap_release = (uintptr_t)test_heap_free;
+    g_install_spec.task_delay = (uintptr_t)test_delay;
+    g_install_spec.boot_drive = (uint32_t)'A';
+
+    memset(&g_svc, 0, sizeof(g_svc));
+    g_svc.abi = FX_PORT_SERVICES_ABI;
+    g_svc.bytes = sizeof(g_svc);
+    g_svc.install = &g_install_spec;
 }
 
 static FxCardPayloadBoot make_boot(void) {
@@ -452,7 +519,7 @@ int main(void) {
             uint64_t orig_l2[4];
             for (uint32_t r = 0u; r < nroots; ++r) orig_l2[r] = g_l2_ptrs[r][0];
             uint32_t tlbi_before = fxi_card_port_host_tlbi_count();
-            uint32_t ic_before = g_sync_ic_count;
+            uint32_t ic_before = fxi_card_port_host_ic_count();
 
             FxResult rc = fx_card_port_install(&boot);
             assert(rc == FX_BUDGET);
@@ -464,7 +531,7 @@ int main(void) {
             if (fail_k > 0u) {
                 /* Each prior split took 2 TLBIs + rollback took 2 TLBIs and 1 sync_instructions! */
                 assert(fxi_card_port_host_tlbi_count() >= tlbi_before + 2u * fail_k + 2u);
-                assert(g_sync_ic_count >= ic_before + 1u);
+                assert(fxi_card_port_host_ic_count() >= ic_before + 1u);
             }
             if (fail_k == 0u) {
                 atomic_store(&pool->chunks, NULL);
@@ -488,7 +555,7 @@ int main(void) {
         g_toctou_target_root = fail_k;
         fxi_card_port_set_host_toctou_hook(toctou_mutator);
         uint32_t tlbi_before = fxi_card_port_host_tlbi_count();
-        uint32_t ic_before = g_sync_ic_count;
+        uint32_t ic_before = fxi_card_port_host_ic_count();
 
         FxResult rc = fx_card_port_install(&boot);
         assert(rc == FX_CAPABILITY);
@@ -497,7 +564,7 @@ int main(void) {
         }
         if (fail_k > 0u) {
             assert(fxi_card_port_host_tlbi_count() >= tlbi_before + 2u * fail_k + 2u);
-            assert(g_sync_ic_count >= ic_before + 1u);
+            assert(fxi_card_port_host_ic_count() >= ic_before + 1u);
         }
         assert(fx_native_l3_pool_total(fxi_card_port_xip_l3_pool()) == 0u);
         assert(g_live_allocs == 0u && g_live_bytes == 0u);
@@ -577,9 +644,9 @@ int main(void) {
             else if (dcase == 2) g_l2_ptrs[0][i] = (g_l2_ptrs[0][i] & ~(UINT64_C(7) << 2u)) | (UINT64_C(1) << 2u); /* Device */
             else if (dcase == 3) g_l2_ptrs[0][i] = (g_l2_ptrs[0][i] & ~(UINT64_C(7) << 2u)) | (UINT64_C(2) << 2u); /* Normal NC != wbwa_mair_idx */
         }
-        if (dcase == 4) g_test_ddr_max = g_test_ddr_min + 0x1000u; /* Heap above FX_BOOT_DDR_MAX */
+        if (dcase == 4) g_install_spec.ddr_max = g_test_ddr_min + 0x1000u; /* Heap above FX_BOOT_DDR_MAX */
         assert(fx_card_port_install(&boot) == FX_CAPABILITY);
-        g_test_ddr_max = (uintptr_t)(g_low_region + LOW_REGION_BYTES);
+        g_install_spec.ddr_max = g_test_ddr_max;
         assert(g_live_allocs == 0u && g_live_bytes == 0u);
     }
 
@@ -633,9 +700,13 @@ int main(void) {
     atomic_store(&fx_card_port_phase, 0u);
     memset((void *)g_test_ctrl_addr, 0, FX_BOOT_PAGE);
     uint32_t allocs_before_reentry = g_alloc_calls;
+    uint32_t live_before_reentry = g_live_allocs;
+    uint32_t bytes_before_reentry = g_live_bytes;
     uint32_t tlbi_before_reentry = fxi_card_port_host_tlbi_count();
     assert(fx_card_port_install(&boot) == FX_OK);
-    assert(g_alloc_calls == allocs_before_reentry);
+    /* Exactly 1 temporary FxInstallScratch alloc (freed before return), 0 new DDR/L3 blocks, 0 BBM TLBIs! */
+    assert(g_alloc_calls == allocs_before_reentry + 1u);
+    assert(g_live_allocs == live_before_reentry && g_live_bytes == bytes_before_reentry);
     assert(fxi_card_port_host_tlbi_count() == tlbi_before_reentry);
 
     /* =========================================================================
@@ -678,9 +749,12 @@ int main(void) {
             g_l3_ptrs[r][pp] = pa_p | UINT64_C(0x7cf);
         }
         uint32_t al_pre = g_alloc_calls;
+        uint32_t live_pre = g_live_allocs;
+        uint32_t bytes_pre = g_live_bytes;
         uint32_t tl_pre = fxi_card_port_host_tlbi_count();
         assert(fx_card_port_install(&boot) == FX_OK);
-        assert(g_alloc_calls == al_pre);
+        assert(g_alloc_calls == al_pre + 1u);
+        assert(g_live_allocs == live_pre && g_live_bytes == bytes_pre);
         assert(fxi_card_port_host_tlbi_count() == tl_pre);
 
         /* Also verify already-in-DDR CONTIG L3 leaf and 2 MiB DDR L2 block succeed idempotently (#221) */
@@ -693,7 +767,8 @@ int main(void) {
             g_l3_ptrs[r][pp] |= (UINT64_C(1) << 52u);
         }
         assert(fx_card_port_install(&boot) == FX_OK);
-        assert(g_alloc_calls == al_pre);
+        assert(g_alloc_calls == al_pre + 2u);
+        assert(g_live_allocs == live_pre && g_live_bytes == bytes_pre);
         assert(fxi_card_port_host_tlbi_count() == tl_pre);
     }
 
@@ -713,7 +788,7 @@ int main(void) {
     sync_alias_to_target(g_test_alias_addr);
     assert(fx_card_port_state_publish(0x99990000u) == 0x12340000u);
     *(uint32_t *)g_test_ctrl_addr = 1u; /* PHASE_R = 1 */
-    (void)fx_card_boot_ensure_alias(g_test_ctrl_addr, g_test_alias_addr);
+    *(uint32_t *)g_test_alias_addr = 1u;
     fx_card_port_notify_shutdown();
     sync_alias_to_target(g_test_alias_addr);
     assert(fx_card_port_boot_aborted() == 1);
@@ -730,13 +805,14 @@ int main(void) {
 
     /* fx_card_port_attach once -> FX_OK + READY, second time -> FX_BUSY */
     *(uint32_t *)(g_test_ctrl_addr + 4u) = 0u;
+    *(uint32_t *)(g_test_alias_addr + 4u) = 0u;
     assert(fx_card_port_attach() == FX_OK);
     sync_alias_to_target(g_test_alias_addr);
     assert(fx_card_port_attach() == FX_BUSY);
 
     reset_pool_completely(16u);
     printf("XIP_HOST_EXHAUSTIVE_OK tlbi=%u ic=%u\n",
-           fxi_card_port_host_tlbi_count(), g_sync_ic_count);
+           fxi_card_port_host_tlbi_count(), fxi_card_port_host_ic_count());
     return 0;
 }
 """
@@ -873,13 +949,13 @@ static const uint8_t fx_boot_application_sha[32] = {0};
 SMP_KERNEL_C = r"""
 #include "card_boot_profile.h"
 #include "card_boot_native.h"
+#include "fenestra_port_services.h"
 #include "fenestra_native_mmu.h"
 #include "fenestra_memory.h"
 #include "native_translation_impl.h"
 #include <stdatomic.h>
 #include <stdint.h>
 
-typedef struct { uint64_t gate; uint32_t site, before, link, reserved; } FxPortRoute;
 extern void secondary_entry(void);
 extern int64_t psci_cpu_on(uint64_t fid, uint64_t target_cpu, uint64_t entry, uint64_t ctx_id);
 extern void gate_pop_unmap(void);
@@ -889,7 +965,47 @@ extern void gate_pop_normal(void);
 
 _Atomic uint32_t fx_card_port_phase = 0u;
 FxResult fx_card_port_install(const FxCardPayloadBoot *boot);
-FxResult fx_port_card_attach(void) { return FX_OK; }
+FxResult fx_port_card_port_attach(void) { return FX_OK; }
+
+static const FxPortRoute g_smp_routes[4] = {
+    { (uint64_t)(uintptr_t)gate_pop_unmap,   FX_BOOT_CTX_UNMAP,   UINT32_C(0xd503201f), 0u, 0u },
+    { (uint64_t)(uintptr_t)gate_pop_map,     FX_BOOT_CTX_MAP,     UINT32_C(0xd503201f), 0u, 0u },
+    { (uint64_t)(uintptr_t)gate_pop_protect, FX_BOOT_CTX_PROTECT, UINT32_C(0xd503201f), 0u, 0u },
+    { (uint64_t)(uintptr_t)gate_pop_normal,  0x40180100u,         UINT32_C(0xd503201f), 0u, 0u },
+};
+static const FxPortInstallSpec g_smp_install_spec = {
+    .routes = g_smp_routes,
+    .route_count = 4u,
+    .max_drive_index = 7u,
+    .phase_word = &fx_card_port_phase,
+    .ddr_min = FX_BOOT_DDR_MIN,
+    .ddr_max = FX_BOOT_DDR_MAX,
+    .control_address = FX_BOOT_CONTROL_ADDRESS,
+    .alias_address = FX_BOOT_ALIAS_ADDRESS,
+    .alias_slot_address = FX_BOOT_CONTROL_ADDRESS + 40u,
+    .progress_address = FX_BOOT_CONTROL_ADDRESS + 36u,
+    .mmu_context = FX_BOOT_MMU_CONTEXT,
+    .ctx_map = FX_BOOT_CTX_MAP,
+    .ctx_unmap = FX_BOOT_CTX_UNMAP,
+    .ctx_protect = FX_BOOT_CTX_PROTECT,
+    .ctx_attributes = FX_BOOT_CTX_ATTRIBUTES,
+    .boot_map = FX_BOOT_MAP,
+    .boot_unmap = FX_BOOT_UNMAP,
+    .boot_attributes = FX_BOOT_ATTRIBUTES,
+    .invalidate_all = FX_BOOT_INVALIDATE_ALL,
+    .drive_index = FX_BOOT_DRIVE_INDEX,
+    .drive_status = FX_BOOT_DRIVE_STATUS,
+    .heap_allocate = FX_BOOT_ALLOCATE,
+    .heap_release = FX_BOOT_FREE,
+    .task_delay = FX_BOOT_DELAY,
+    .boot_drive = (uint32_t)'A',
+};
+static const FxPortServicesV4 g_smp_svc = {
+    .abi = FX_PORT_SERVICES_ABI,
+    .bytes = sizeof(g_smp_svc),
+    .install = &g_smp_install_spec,
+};
+const FxPortServicesV4 *fx_core_services(void) { return &g_smp_svc; }
 
 uint64_t fx_native_mmu_lock_enter(int32_t (*s)(void *), FxNativeMmuContext *a, FxNativeMmuContext *b) {
     (void)s; (void)a; (void)b; return 1u;
@@ -1049,13 +1165,6 @@ static void enable_el1_mmu(uint64_t root_pa) {
     );
 }
 
-const FxPortRoute fx_card_port_routes[4] = {
-    { (uint64_t)(uintptr_t)gate_pop_unmap,   FX_BOOT_CTX_UNMAP,   UINT32_C(0xd503201f), 0u, 0u },
-    { (uint64_t)(uintptr_t)gate_pop_map,     FX_BOOT_CTX_MAP,     UINT32_C(0xd503201f), 0u, 0u },
-    { (uint64_t)(uintptr_t)gate_pop_protect, FX_BOOT_CTX_PROTECT, UINT32_C(0xd503201f), 0u, 0u },
-    { (uint64_t)(uintptr_t)gate_pop_normal,  0x40180100u,         UINT32_C(0xd503201f), 0u, 0u },
-};
-
 /* Cores 1..3 run live on g_l1_a (Core 1) and private root g_l1_b (Cores 2 & 3),
  * continuously executing & reading adjacent 4 KiB L3 pages (0x40171000, 0x40174000, 0x40175000)
  * in the EXACT SAME L3 page tables while Core 0 performs xip_swap_mmu_page() BBM on 0x40172000 & 0x40173000! */
@@ -1198,7 +1307,15 @@ class XipMmuBbmFaultExhaustionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=tmp_root, prefix="fx-3b1-host-") as td:
             d = Path(td)
             (d / "card_boot_profile.h").write_text(HOST_EXHAUSTIVE_PROFILE_H, encoding="utf-8", newline="\n")
-            (d / "card_port_routes.h").write_text(HOST_EXHAUSTIVE_ROUTES_H, encoding="utf-8", newline="\n")
+            (d / "native_translation_impl.h").write_text(
+                "#ifndef FENESTRA_NATIVE_TRANSLATION_IMPL_H\n#define FENESTRA_NATIVE_TRANSLATION_IMPL_H\n"
+                "#include <stdint.h>\n#include \"fenestra_translation.h\"\n"
+                "extern uint64_t test_host_translate(uintptr_t va, uint32_t write_access);\n"
+                "static inline uint64_t fx_translation_probe(uint64_t va, uint64_t w) {\n"
+                "    return test_host_translate((uintptr_t)va, (uint32_t)w);\n"
+                "}\n#endif\n",
+                encoding="ascii", newline="\n",
+            )
             (d / "harness.c").write_text(HOST_EXHAUSTIVE_HARNESS_C, encoding="utf-8", newline="\n")
 
             w_d = to_runner_path(d)
@@ -1209,8 +1326,10 @@ class XipMmuBbmFaultExhaustionTests(unittest.TestCase):
                     "gcc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
                     "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                     f"-I{w_d}", f"-I{w_r}/include", f"-I{w_r}/src",
+                    "-include", f"{w_d}/native_translation_impl.h",
                     f"{w_d}/harness.c",
                     f"{w_r}/src/card_port_install.c",
+                    f"{w_r}/src/card_port_xip.c",
                     f"{w_r}/src/native_mmu_engine.c",
                     f"{w_r}/src/mmu_geometry.c",
                     f"{w_r}/src/memory.c",
@@ -1269,6 +1388,7 @@ class XipMmuBbmFaultExhaustionTests(unittest.TestCase):
             for idx, csrc in enumerate([
                 d / "kernel.c",
                 ROOT / "src/card_port_install.c",
+                ROOT / "src/card_port_xip.c",
                 ROOT / "src/card_boot_native.c",
                 ROOT / "src/native_mmu_engine.c",
                 ROOT / "src/mmu_geometry.c",
