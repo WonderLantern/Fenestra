@@ -622,6 +622,16 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
             '?test_usb_debug_9of9_parity_e2e.UsbDebug9Of9ParityE2eTests.test_02_real_python_clients_all_9of9_v4_core_ops_inline_and_256k_e2e',
         ),
     ),
+    # --- Wave-6 Expansion: Reusable EL0 Worker Pool (50 TUs total) ---
+    ModuleTarget(
+        rel_path='src/platform/common/port_worker_pool.c',
+        subsystem='port_worker_pool',
+        compile_kind='port_common_host',
+        test_targets=(
+            '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_08_oneshot_0b_reclaim_and_ondemand_1000_cycle_pool',
+            'test_wave6_core_perf_lifecycle.Wave6CorePerfLifecycleTests.test_04_slice62b2b_worker_pool_reclaim_50_cycles_asan',
+        ),
+    ),
 )
 
 # Auditable registry for mathematically equivalent mutants ONLY.

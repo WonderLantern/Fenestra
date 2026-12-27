@@ -74,6 +74,7 @@ PORT_COMMON_HOST_O2_FILES = frozenset({
     'src/platform/common/port_safe_format_glue.c',
     'src/platform/common/port_services.c',
     'src/platform/common/port_task.c',
+    'src/platform/common/port_worker_pool.c',
 })
 
 RODATA_PROFILE_EXPECTED_SYMBOLS: dict[str, str] = {
