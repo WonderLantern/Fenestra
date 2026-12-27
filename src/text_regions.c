@@ -88,8 +88,6 @@ FxResult fx_native_text_regions_add(FxTextRegions *index,FxTextRegion *r,const v
     do{result=fx_text_regions_add(index,r,base,bytes);}while(result==FX_BUSY);
     __asm__ volatile("msr daif,%0"::"r"(saved):"memory");return result;
 #else
-    FxResult result;
-    do{result=fx_text_regions_add(index,r,base,bytes);}while(result==FX_BUSY);
-    return result;
+    return fx_text_regions_add(index,r,base,bytes);
 #endif
 }

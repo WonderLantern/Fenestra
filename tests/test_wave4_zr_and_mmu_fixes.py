@@ -169,7 +169,12 @@ static void *init_worker(void *vp) {
     InitWorkerArg *a = (InitWorkerArg *)vp;
     atomic_fetch_add_explicit(a->ready, 1u, memory_order_release);
     while (!atomic_load_explicit(a->go, memory_order_acquire)) sched_yield();
-    a->reg_res = fx_native_text_regions_add(&g_text_regions, &a->extra_reg, &a->extra_word, sizeof(a->extra_word));
+    /* Hosted builds keep fx_native_text_regions_add nonblocking (fenestra_text_regions.h:28);
+     * retry transient FX_BUSY under 4-thread TSan contention and assert all 4 nodes register. */
+    do {
+        a->reg_res = fx_native_text_regions_add(&g_text_regions, &a->extra_reg, &a->extra_word, sizeof(a->extra_word));
+        if (a->reg_res == FX_BUSY) sched_yield();
+    } while (a->reg_res == FX_BUSY);
     uint8_t req[4] = {0}, resp[256] = {0};
     fx_ptp_put32(req, FX_OBS_DESCRIBE);
     uint32_t resp_n = sizeof(resp);
@@ -226,8 +231,10 @@ int main(void) {
     for (int i = 0; i < 4; ++i) pthread_join(th[i], 0);
     for (int i = 0; i < 4; ++i) {
         if (args[i].reg_res != FX_OK) return 12;
+        if (!fx_text_regions_contains(&g_text_regions, (uintptr_t)&args[i].extra_word, sizeof(args[i].extra_word), 0)) return 15;
         if (args[i].desc_rc != FX_PTP_OK && args[i].desc_rc != FX_PTP_BUSY) return 13;
     }
+    if (atomic_load_explicit(&g_text_regions.count, memory_order_acquire) != 4u) return 16;
     if (atomic_load_explicit(&g_live_allocs, memory_order_acquire) != 1u) return 14;
 
     /* 2. Concurrent Template-2 ARM / step / cancel / quiesced / RELEASE under TSan */

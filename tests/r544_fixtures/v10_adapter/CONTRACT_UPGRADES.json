@@ -162,6 +162,28 @@
       "semantic_equivalence_proof": "Exact same 9-seed x 100 manager queued search/paging/toggle/projection contention assertions; only redirects white-box lock contention injection from m.ui.ui_lock to fxi_owner_ui(&m.ui)->ui_lock."
     },
     {
+      "round_id": "R332",
+      "commit_id": "5146fba",
+      "track": "Wave-5 v4 Thin Port (purge non-generic zr_c110/event_trace.c -> Core src/observation.c)",
+      "overlay_files": [
+        "R332/reproduce.sh",
+        "R332/tests/event_trace.c"
+      ],
+      "upgrade_reason": "Wave-5 purged non-generic camera-specific hook src/platform/zr_c110/event_trace.c and consolidated read-only observation into Core src/observation.c (Template-1 parameterized + generic Template-2).",
+      "semantic_equivalence_proof": "Preserves 900 independent capture/verify/bounds cycles and true concurrent pthread lock-contention assertions (pthread_barrier inside clock_fn holding atomic s.lock while concurrent fx_observation_request returns FX_PTP_BUSY and fx_observation_quiesced returns 0), plus Template-1 verify gates and Template-2 idempotency/stale-nonce invariants."
+    },
+    {
+      "round_id": "R333",
+      "commit_id": "5146fba",
+      "track": "Wave-5 v4 Thin Port (purge non-generic zr_c110/event_trace.c -> Core src/observation.c)",
+      "overlay_files": [
+        "R333/reproduce.sh",
+        "R333/tests/event_trace.c"
+      ],
+      "upgrade_reason": "Wave-5 purged non-generic camera-specific hook src/platform/zr_c110/event_trace.c and consolidated read-only observation into Core src/observation.c with circular 128-slot nonce ring.",
+      "semantic_equivalence_proof": "Preserves 180 complete 128-slot capacity/eviction/reclamation cycles (FX_OBS_JOBS circular nonce ring + FX_OBS_MAX_SEGMENTS cap) and 900 (180x5) asynchronous stop/identity/read-fault/disconnect/time controls including true-thread pinned read_fn async cancel and quiesce verification."
+    },
+    {
       "round_id": "R341",
       "commit_id": "d6653fa",
       "track": "Track A7b (src/native_display.c TU split)",
