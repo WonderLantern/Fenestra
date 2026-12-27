@@ -82,7 +82,7 @@ fx_card_nor_copy_submit_original:
 .section .data.rel.ro.card_nor_copy,"aw",%progbits
 .p2align 3
 fx_card_nor_copy_submit_profile:
-    .quad fx_card_nor_copy_submit_original,\alloc_fn,\release_fn,fx_native_nor_source,fx_native_nor_destination
+    .quad fx_card_nor_copy_submit_original,\alloc_fn,\release_fn,0,0
     .quad \ram0,\ram1,\ram2,\ram3,\code_begin,\nor_end,\xlate_fn
 .section .text.card_port_routes,"ax",%progbits
 .endm
@@ -173,7 +173,7 @@ fx_card_nor_mmu_\kind\()_original:
     .quad \next_addr
 .endm
 
-.macro FX_CARD_NVM_WRITE_GATE gate_name,handler_sym,before_inst,next_addr
+.macro FX_CARD_NVM_WRITE_GATE gate_name,op_imm,before_inst,next_addr
 .p2align 2
 .global \gate_name
 \gate_name:
@@ -182,7 +182,12 @@ fx_card_nor_mmu_\kind\()_original:
     stp x2,x3,[sp,#32]
     stp x4,x5,[sp,#48]
     stp x6,x7,[sp,#64]
-    bl \handler_sym
+    mov w3,w2
+    mov x2,x1
+    mov w1,w0
+    mov w0,#\op_imm
+    mov w4,#0
+    bl fx_card_port_nvm_gate
     cbz w0,\gate_name\()_pass
     mov w0,#1
     ldp x29,x30,[sp],#80
@@ -211,7 +216,12 @@ fx_card_nvm_read_schema_gate:
     stp x2,x3,[sp,#48]
     stp x4,x5,[sp,#64]
     stp x6,x7,[sp,#80]
-    bl fx_card_port_nvm_read_pre
+    mov w1,w0
+    mov w0,#3
+    mov x2,#0
+    mov w3,#0
+    mov w4,#0
+    bl fx_card_port_nvm_gate
     cbnz w0,fx_card_nvm_read_schema_erased
     ldp x0,x1,[sp,#32]
     ldp x2,x3,[sp,#48]
@@ -220,10 +230,12 @@ fx_card_nvm_read_schema_gate:
     mov w19,w0
     mov x20,x1
     bl fx_card_nvm_read_schema_original
-    mov w2,w0
-    mov w0,w19
-    mov x1,x20
-    bl fx_card_port_nvm_read_schema_post
+    mov w3,w0
+    mov x2,x20
+    mov w1,w19
+    mov w0,#4
+    mov w4,#0
+    bl fx_card_port_nvm_gate
     ldp x19,x20,[sp,#16]
     ldp x29,x30,[sp],#96
     ret
@@ -253,7 +265,12 @@ fx_card_nvm_read_block_gate:
     stp x2,x3,[sp,#64]
     stp x4,x5,[sp,#80]
     stp x6,x7,[sp,#96]
-    bl fx_card_port_nvm_read_pre
+    mov w1,w0
+    mov w0,#3
+    mov x2,#0
+    mov w3,#0
+    mov w4,#0
+    bl fx_card_port_nvm_gate
     cbnz w0,fx_card_nvm_read_block_erased
     ldp x0,x1,[sp,#48]
     ldp x2,x3,[sp,#64]
@@ -263,11 +280,12 @@ fx_card_nvm_read_block_gate:
     mov x20,x1
     mov w21,w2
     bl fx_card_nvm_read_block_original
-    mov w3,w0
-    mov w0,w19
-    mov x1,x20
-    mov w2,w21
-    bl fx_card_port_nvm_read_block_post
+    mov w4,w0
+    mov w3,w21
+    mov x2,x20
+    mov w1,w19
+    mov w0,#5
+    bl fx_card_port_nvm_gate
     ldp x21,x22,[sp,#32]
     ldp x19,x20,[sp,#16]
     ldp x29,x30,[sp],#112

@@ -1,11 +1,16 @@
-/* Thin Nikon Z6III C2.01 HAL profile and target symbol adapters.
- * All runtime logic lives in src/platform/common/port_*.c. */
+/* Pure-data Nikon Z6III C2.01 HAL & FxPortServicesV4 descriptor.
+ * All shared runtime logic (menu, lifecycle, PTP, observation, installer,
+ * safe-format, NVM guard) lives once in Core (BOOT.BIN). */
+#include "platform_port_profile.h"
 #include "port_state.h"
 #include "z63_debug_identity.h"
-
-#define Z63_PTP_CAPS ((1u << (FX_PTP_STATUS - 1u)) | (1u << (FX_PTP_ECHO - 1u)) | \
-                      (1u << (FX_PTP_IDENTITY - 1u)) | (1u << (FX_PTP_RTOS_MONITOR - 1u)) | \
-                      (1u << (FX_PTP_LINUX_BRIDGE - 1u)))
+#ifdef FX_CARD_PORT_INPUTS
+#include "platform_bindings.h"
+extern const FxPortInstallSpec fx_card_port_install_spec;
+extern const FxPortSafeFormatSpec fx_card_port_safe_format_spec;
+extern const FxPortNvmSpec fx_card_port_nvm_spec;
+extern const FxNorCpuNativeProfile fx_card_nor_cpu_profile;
+#endif
 
 extern void *fx_z63_current_page(void);
 FX_PORT_DECLARE_TRAMPOLINES(z63);
@@ -57,7 +62,7 @@ static const FxNativeDialogStyle z63_ui_dialog = {
     (const FxNativeRow *)(uintptr_t)UINT64_C(0x43b35004), 340u, 2u
 };
 
-FX_PORT_DEFINE_PTP_IDENTITY(z63_ptp_identity, Z63_PTP_CAPS,
+FX_PORT_DEFINE_PTP_IDENTITY(z63_ptp_identity, FX_PTP_CAPABILITIES,
                             fx_z63_debug_application, fx_z63_debug_module, fx_z63_debug_build);
 
 FX_PORT_DEFINE_PTP_PROFILE(z63, UINT64_C(0x40831300), UINT64_C(0x4083133c), UINT64_C(0x408313e4),
@@ -79,7 +84,7 @@ static const FxPortHal z63_hal = {
         .nav_select_events = {0x2b3u, 0x2b8u, 0x2ccu, 0x2dbu},
         .nav_compact_prefix = 14u, .nav_compact_terminal_index = 55u,
         .page_close_cb = UINT64_C(0x403c32c8), .entry_link_action = 0u,
-        .setup_row_id_fenestra = 0x7ff0u, .setup_row_id_wonder = 0x7ff1u,
+        .setup_row_id_fenestra = 0x7ff0u, .setup_row_id_wonder = 0x7ff1u, .reserved0 = 0u,
     },
     .ui = {
         .current_page = fx_z63_current_page, .layout = &z63_ui_layout, .visibility = &z63_ui_visibility,
@@ -88,11 +93,48 @@ static const FxPortHal z63_hal = {
         .menu_draw = {0x4040a4b0u, 0x40332240u, 0x40404a08u, 0x404087acu, 0x40c79d80u,
                       FX_PORT_GUI_FIND_ROW, FX_PORT_GUI_TITLE_CHILD_ID, 0u},
     },
-    .comm = FX_PORT_COMM_BUNDLE(z63, Z63_PTP_CAPS, &z63_ptp_identity),
-    .features = 0,
+    .comm = FX_PORT_COMM_BUNDLE(z63, FX_PTP_CAPABILITIES, &z63_ptp_identity),
 };
 
-const FxPortHal *fx_port_hal(void) { return &z63_hal; }
+FX_PORT_DEFINE_BOARD_PROFILE(z63_board, FX_ABOUT_FENESTRA_AUTHOR, "Copyright (c) 2026 Xizhe Wang", 0);
+FX_PORT_DEFINE_FONT_PROFILE(z63_font);
+
+const FxPortServicesV4 fx_port_services = {
+    .abi = FX_PORT_SERVICES_ABI,
+    .bytes = (uint32_t)sizeof(FxPortServicesV4),
+    .callbacks = {0},
+    .hal = &z63_hal,
+    .board = &z63_board,
+#ifdef FX_CARD_PORT_INPUTS
+    .install = &fx_card_port_install_spec,
+    .safe_format = &fx_card_port_safe_format_spec,
+    .nvm = &fx_card_port_nvm_spec,
+    .nor_board = &fx_port_nor_board_spec,
+    .rom_bindings = fx_port_rom_bindings,
+    .rom_binding_count = FX_PORT_ROM_BINDING_COUNT,
+    .nor = {.nor_cpu = &fx_card_nor_cpu_profile},
+#else
+    .install = 0,
+    .safe_format = 0,
+    .nvm = 0,
+    .nor_board = 0,
+    .rom_bindings = 0,
+    .rom_binding_count = 0u,
+    .nor = {0},
+#endif
+    .observation = 0,
+    .display_ui = {
+        .display = &fx_native_display_profile,
+        .ui_dispatch = &fx_native_ui_dispatch_profile,
+        .font = &z63_font,
+    },
+    .comm = {
+        .ptp = &fx_native_ptp_profile,
+        .linux_ipc = &fx_native_linux_profile,
+        .rtos = &fx_native_rtos_profile,
+        .startup_files = 0,
+    },
+};
 
 FX_PORT_DEFINE_TARGET_EXPORTS(z63)
 

@@ -62,9 +62,12 @@ static FxOwnerUi *fxi_owner_ui_alloc(FxPlatformOwner *s, uint32_t *kind_out, voi
         raw = s->bindings.memory.allocate(s->bindings.memory.context, need);
         if (raw) *kind_out = 2u;
     } else {
-        const FxPortServicesV3 *svc = fx_core_services();
+        const FxPortServicesV4 *svc = fx_core_services();
         if (svc && svc->callbacks.allocate && svc->callbacks.release) {
             raw = svc->callbacks.allocate(need, 0u);
+            if (raw) *kind_out = 3u;
+        } else if (svc && svc->board && svc->board->heap_allocate && svc->board->heap_release) {
+            raw = ((void *(*)(uint32_t, uint32_t))(uintptr_t)svc->board->heap_allocate)(need, 0u);
             if (raw) *kind_out = 3u;
         }
     }
@@ -81,8 +84,10 @@ static void fxi_owner_ui_free(FxPlatformOwner *s, FxOwnerUi *ui, uint32_t kind) 
     if (kind == 2u && s && s->bindings.memory.release) {
         s->bindings.memory.release(s->bindings.memory.context, raw);
     } else if (kind == 3u) {
-        const FxPortServicesV3 *svc = fx_core_services();
+        const FxPortServicesV4 *svc = fx_core_services();
         if (svc && svc->callbacks.release) svc->callbacks.release(raw);
+        else if (svc && svc->board && svc->board->heap_release)
+            ((void (*)(void *))(uintptr_t)svc->board->heap_release)(raw);
     }
 }
 #endif

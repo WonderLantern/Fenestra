@@ -1,16 +1,19 @@
-/* Thin Nikon ZR C1.10/C2.00 HAL profile and target symbol adapters.
- * All shared runtime logic lives in src/platform/common/port_*.c;
- * ZR-specific observation/capture/trace hooks live in zr_features.c. */
+/* Pure-data Nikon ZR C1.10/C2.00 HAL & FxPortServicesV4 descriptor.
+ * All shared runtime logic (menu, lifecycle, PTP, observation, installer,
+ * safe-format, NVM guard) lives once in Core (BOOT.BIN). */
+#include "platform_port_profile.h"
 #include "port_state.h"
 #include "zr_target_addrs.h"
 #include "c110_debug_identity.h"
+#ifdef FX_CARD_PORT_INPUTS
+#include "platform_bindings.h"
+extern const FxPortInstallSpec fx_card_port_install_spec;
+extern const FxPortSafeFormatSpec fx_card_port_safe_format_spec;
+extern const FxPortNvmSpec fx_card_port_nvm_spec;
+extern const FxNorCpuNativeProfile fx_card_nor_cpu_profile;
+#endif
 
-extern const FxPortFeatureHooks fx_zr_feature_hooks;
 FX_PORT_DECLARE_TRAMPOLINES(c110);
-
-static void *zr_current_page(void) {
-    return FX_PORT_FN(FX_PORT_GUI_CURRENT_PAGE, void *(*)(void))();
-}
 
 static const FxNativeLayoutProfile zr_ui_layout = {
     (uintptr_t)FX_PORT_FN(FX_PORT_GUI_CURRENT_PAGE, void *(*)(void)),
@@ -78,40 +81,49 @@ static const FxNativeDialogStyle zr_ui_dialog = {
     (const FxNativeRow *)(uintptr_t)FX_ZR_U64(FX_ZR_DIALOG_ROWS), 340u, 2u
 };
 
+static const FxObservationSegment zr_obs_segments[FX_OBS_SEGMENTS] = {
+    {FX_ZR_U64(FX_ZR_OBS_SEG0), 408u, 0u}, {FX_ZR_U64(FX_ZR_OBS_SEG1), 100u, 0u},
+    {FX_ZR_U64(FX_ZR_OBS_SEG2), 4u, 0u},   {FX_ZR_U64(FX_ZR_OBS_SEG3), 32u, 0u},
+    {FX_ZR_U64(FX_ZR_OBS_SEG4), 192u, 0u}, {FX_ZR_U64(FX_ZR_OBS_SEG5), 64u, 0u},
+    {FX_ZR_U64(FX_ZR_OBS_SEG6), 128u, 0u}, {FX_ZR_U64(FX_ZR_OBS_SEG7), 18u, 0u},
+    {FX_ZR_U64(FX_ZR_OBS_SEG0), 408u, 0u}, {FX_ZR_U64(FX_ZR_OBS_SEG4), 192u, 0u}
+};
+
+static const FxPortObservationProfile zr_obs_profile = {
+    .segments = zr_obs_segments,
+    .segment_count = FX_OBS_SEGMENTS,
+    .io_flags = FX_OBS_IO_PARAMETERIZED | FX_OBS_IO_VERIFY_PAIR,
+    .describe_caps = 15u,
+    .reserved = 0u,
+    .pool_start = UINT64_C(0x8af5d9c00),
+    .pool_end = UINT64_C(0x8f025fc00),
+    .verify_mgr_entry = FX_ZR_U64(FX_ZR_OBS_MGR_ENTRY),
+    .verify_pool_stride = 0x8a3400u,
+    .verify_pool_w0 = 512u,
+    .verify_pool_w1 = 0x40c86000u,
+    .verify_pool_count = 120u,
+    .verify_seg_a0 = 0u, .verify_seg_a1 = 8u,
+    .verify_seg_b0 = 4u, .verify_seg_b1 = 9u,
+};
+
 FX_PORT_DEFINE_PTP_IDENTITY(zr_ptp_identity, FX_PTP_CAPABILITIES,
                             fx_c110_debug_base, fx_c110_debug_package, fx_c110_debug_identity);
 
-const FxNativePtpProfile fx_native_ptp_profile = {
-    fx_port_menu_ptp, fx_port_menu_ptp_active,
-    FX_PORT_FN(FX_ZR_U64(FX_ZR_PTP_BUF_FN), uint8_t *(*)(void)),
-    FX_PORT_FN(FX_ZR_U64(FX_ZR_PTP_LEN_FN), uint32_t (*)(void)),
-    FX_PORT_FN(FX_ZR_U64(FX_ZR_PTP_HDR_FN), const uint8_t *(*)(void)),
-    FX_PORT_FN(FX_ZR_U64(FX_ZR_PTP_SEND_FN), void (*)(const uint8_t *, uint32_t, uint32_t, const void *, uint32_t)),
-    FX_PORT_FN(FX_ZR_U64(FX_ZR_PTP_RECV_FN), uint32_t (*)(const uint8_t *, const uint8_t *, uint32_t, uint32_t)),
-    fx_c110_ptp_original_lookup, fx_c110_ptp_original_session, fx_c110_ptp_original_operations,
-    fx_port_ptp_disconnect,
-    (const volatile uint32_t *)(uintptr_t)FX_ZR_U64(FX_ZR_PTP_STATE_PTR),
-    (const uint8_t *)(uintptr_t)FX_ZR_U64(FX_ZR_PTP_RESP_BUF), 0x200u
-};
+FX_PORT_DEFINE_PTP_PROFILE(c110,
+                           FX_ZR_U64(FX_ZR_PTP_BUF_FN), FX_ZR_U64(FX_ZR_PTP_LEN_FN),
+                           FX_ZR_U64(FX_ZR_PTP_HDR_FN), FX_ZR_U64(FX_ZR_PTP_SEND_FN),
+                           FX_ZR_U64(FX_ZR_PTP_RECV_FN), FX_ZR_U64(FX_ZR_PTP_STATE_PTR),
+                           FX_ZR_U64(FX_ZR_PTP_RESP_BUF), 0x200u);
 
-const FxNativeLinuxProfile fx_native_linux_profile = {
-    fx_port_menu_linux, fx_port_menu_ptp,
-    FX_PORT_FN(FX_ZR_U64(FX_ZR_USB_READY_PTR), const volatile uint8_t *),
-    FX_PORT_FN(FX_ZR_U64(FX_ZR_USB_ADDR_PTR), const volatile uint64_t *),
-    FX_PORT_FN(FX_ZR_U64(FX_ZR_USB_STATE_PTR), const volatile uint32_t *),
-    FX_PORT_FN(FX_ZR_U64(FX_ZR_USB_CHAN_PTR), _Atomic uintptr_t *),
-    FX_PORT_FN(FX_ZR_U64(FX_ZR_USB_BASE_PTR), const volatile uintptr_t *),
-    FX_ZR_U64(FX_ZR_USB_IPC_START), FX_ZR_U64(FX_ZR_USB_IPC_END), 0xfff000u, FX_ZR_USB_VER_STR,
-    FX_PORT_FN(FX_ZR_U64(FX_ZR_USB_SEND_FN), uint32_t (*)(uint32_t, const uint8_t *)),
-    FX_PORT_FN(FX_ZR_U64(FX_ZR_USB_ALLOC_FN), uint8_t *(*)(uint32_t)),
-    FX_PORT_FN(FX_ZR_U64(FX_ZR_USB_FREE_FN), void (*)(void *)),
-    FX_PORT_FN(FX_ZR_U64(FX_ZR_USB_SUBMIT_FN), int32_t (*)(const void *)),
-    FX_PORT_FN(FX_ZR_U64(FX_ZR_USB_HELPER1_FN), int32_t (*)(void *)),
-    FX_PORT_FN(FX_ZR_U64(FX_ZR_USB_HELPER2_FN), int32_t (*)(void *)),
-    FX_PORT_FN(FX_ZR_U64(FX_ZR_USB_HELPER3_FN), int32_t (*)(uintptr_t, const void *, uint32_t)),
-    FX_PORT_FN(FX_ZR_U64(FX_ZR_USB_HELPER4_FN), int32_t (*)(uintptr_t)),
-    4u, 0u
-};
+FX_PORT_DEFINE_LINUX_PROFILE(FX_ZR_U64(FX_ZR_USB_READY_PTR), FX_ZR_U64(FX_ZR_USB_ADDR_PTR),
+                             FX_ZR_U64(FX_ZR_USB_STATE_PTR), FX_ZR_U64(FX_ZR_USB_CHAN_PTR),
+                             FX_ZR_U64(FX_ZR_USB_BASE_PTR), FX_ZR_U64(FX_ZR_USB_IPC_START),
+                             FX_ZR_U64(FX_ZR_USB_IPC_END), 0xfff000u, FX_ZR_USB_VER_STR,
+                             FX_ZR_U64(FX_ZR_USB_SEND_FN), FX_ZR_U64(FX_ZR_USB_ALLOC_FN),
+                             FX_ZR_U64(FX_ZR_USB_FREE_FN), FX_ZR_U64(FX_ZR_USB_SUBMIT_FN),
+                             FX_ZR_U64(FX_ZR_USB_HELPER1_FN), FX_ZR_U64(FX_ZR_USB_HELPER2_FN),
+                             FX_ZR_U64(FX_ZR_USB_HELPER3_FN), FX_ZR_U64(FX_ZR_USB_HELPER4_FN),
+                             4u, 0u);
 
 static const FxPortHal zr_hal = {
     .menu = {
@@ -127,10 +139,10 @@ static const FxPortHal zr_hal = {
         .entry_link_action = FX_PORT_MENU_BACK_CALLBACK,
         .setup_row_id_fenestra = 0x7ff0u,
         .setup_row_id_wonder = 0x7ff7u,
-        .feature_text_slots = 0u,
+        .reserved0 = 0u,
     },
     .ui = {
-        .current_page = zr_current_page,
+        .current_page = FX_PORT_FN(FX_PORT_GUI_CURRENT_PAGE, void *(*)(void)),
         .layout = &zr_ui_layout,
         .visibility = &zr_ui_visibility,
         .text = &zr_ui_text,
@@ -143,10 +155,47 @@ static const FxPortHal zr_hal = {
                       FX_PORT_GUI_TITLE_CHILD_ID, 0u},
     },
     .comm = FX_PORT_COMM_BUNDLE(c110, FX_PTP_CAPABILITIES, &zr_ptp_identity),
-    .features = &fx_zr_feature_hooks,
 };
 
-const FxPortHal *fx_port_hal(void) { return &zr_hal; }
+FX_PORT_DEFINE_BOARD_PROFILE(zr_board, FX_ABOUT_FENESTRA_AUTHOR, "Copyright (c) 2026 Xizhe Wang", 0);
+FX_PORT_DEFINE_FONT_PROFILE(zr_font);
+
+const FxPortServicesV4 fx_port_services = {
+    .abi = FX_PORT_SERVICES_ABI,
+    .bytes = (uint32_t)sizeof(FxPortServicesV4),
+    .callbacks = {0},
+    .hal = &zr_hal,
+    .board = &zr_board,
+#ifdef FX_CARD_PORT_INPUTS
+    .install = &fx_card_port_install_spec,
+    .safe_format = &fx_card_port_safe_format_spec,
+    .nvm = &fx_card_port_nvm_spec,
+    .nor_board = &fx_port_nor_board_spec,
+    .rom_bindings = fx_port_rom_bindings,
+    .rom_binding_count = FX_PORT_ROM_BINDING_COUNT,
+    .nor = {.nor_cpu = &fx_card_nor_cpu_profile},
+#else
+    .install = 0,
+    .safe_format = 0,
+    .nvm = 0,
+    .nor_board = 0,
+    .rom_bindings = 0,
+    .rom_binding_count = 0u,
+    .nor = {0},
+#endif
+    .observation = &zr_obs_profile,
+    .display_ui = {
+        .display = &fx_native_display_profile,
+        .ui_dispatch = &fx_native_ui_dispatch_profile,
+        .font = &zr_font,
+    },
+    .comm = {
+        .ptp = &fx_native_ptp_profile,
+        .linux_ipc = &fx_native_linux_profile,
+        .rtos = &fx_native_rtos_profile,
+        .startup_files = 0,
+    },
+};
 
 FX_PORT_DEFINE_TARGET_EXPORTS(c110)
 
