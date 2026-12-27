@@ -65,9 +65,10 @@ struct FxPortState {
     _Atomic(FxObservation *) observation;
     _Atomic uint64_t observation_boot, observation_disconnect;
     _Atomic uint32_t boot_settled, task_start_error, loader_started;
+    _Atomic uint32_t ptp_ext_lock;
     void *ptp_ext_slab;
-    uint32_t ptp_ext_payload, ptp_ext_tried;
-    _Atomic uint32_t ptp_ext_detach_pending;
+    uint32_t ptp_ext_payload;
+    _Atomic uint32_t ptp_ext_attached, ptp_ext_tried, ptp_ext_detach_pending;
     FxPortObservationState *obs_state;
     FxCoreRuntime *runtime;
 };

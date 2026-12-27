@@ -65,6 +65,25 @@ void fx_observation_cancel(FxObservation *s,uint32_t reason) {
     uint32_t zero=0;(void)atomic_compare_exchange_strong_explicit(&s->stop,&zero,reason,
         memory_order_release,memory_order_relaxed);
 }
+void fx_observation_abort_arm(FxObservation *s) {
+    if(!s)return;
+    for(uint32_t i=0u;i<1024u;++i) {
+        if(lock(s)) {
+            if(s->phase==FX_OBS_ARMED) {
+                s->phase=FX_OBS_IDLE;
+                s->id=0u;s->reason=0u;s->error=0u;s->records=0u;s->used=0u;
+                memset(s->nonce,0,sizeof(s->nonce));
+                if(s->jobs) {
+                    --s->jobs;
+                    memset(s->nonces[s->jobs%FX_OBS_JOBS],0,16u);
+                }
+                atomic_store_explicit(&s->stop,0u,memory_order_release);
+            }
+            unlock(s);
+            return;
+        }
+    }
+}
 static void finish(FxObservation *s,uint32_t phase,uint32_t reason,uint64_t now) {
     s->phase=FX_OBS_STOPPING;s->reason=reason;s->end=now;
     if(s->used>FX_OBS_BYTES)s->used=0u;

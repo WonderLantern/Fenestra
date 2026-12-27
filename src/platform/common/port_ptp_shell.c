@@ -41,35 +41,68 @@ const FxStartupFileProfile *fx_port_startup_file_profile(FxPortState *s) {
     return p;
 }
 
-void fx_port_ptp_ensure_buffers(FxPortState *s) {
-    if (!s || s->ptp_ext_slab || s->ptp_ext_tried) return;
-    FxPtp *p = fx_port_core_ptp(s);
+static int ptp_ext_lock_acquire(FxPortState *s, int wait) {
+    if (!s) return 0;
+    uint32_t expected = 0u;
+    if (atomic_compare_exchange_strong_explicit(&s->ptp_ext_lock, &expected, 1u,
+            memory_order_acquire, memory_order_relaxed))
+        return 1;
+    if (!wait) return 0;
+    const FxPortBoardProfile *b = fx_port_board();
+    uint32_t limit = (b && b->task_delay) ? 500u : 65536u;
+    for (uint32_t i = 0u; i < limit; ++i) {
+        if (b && b->task_delay) (void)FX_PORT_FN(b->task_delay, int32_t (*)(uint32_t))(1u);
+        expected = 0u;
+        if (atomic_compare_exchange_weak_explicit(&s->ptp_ext_lock, &expected, 1u,
+                memory_order_acquire, memory_order_relaxed))
+            return 1;
+    }
+    return 0;
+}
+
+static void ptp_ext_unlock(FxPortState *s) {
+    atomic_store_explicit(&s->ptp_ext_lock, 0u, memory_order_release);
+}
+
+static uint32_t ptp_ext_max_payload(void) {
     const FxPortServicesV4 *svc = fx_core_services();
     const FxNativePtpProfile *prof = svc ? svc->comm.ptp : 0;
-    if (!p || !prof || !prof->capacity) {
-        s->ptp_ext_tried = 1u;
-        return;
-    }
+    if (!prof || !prof->capacity) return 0u;
     /* Query ONLY capacity() (pure constant getter on all EXPEED 7 ROMs);
      * NEVER call payload() outside active USB PTP callback. */
     uint32_t hw_cap = prof->capacity();
-    if (hw_cap <= FX_PTP_FRAME) {
-        s->ptp_ext_tried = 1u;
-        return;
-    }
+    if (hw_cap <= FX_PTP_FRAME) return 0u;
     uint32_t max_pay = hw_cap - FX_PTP_HEADER;
     if (max_pay > FX_PTP_MAX_PAYLOAD) max_pay = FX_PTP_MAX_PAYLOAD;
     max_pay &= ~63u;
-    if (max_pay <= FX_PTP_PAYLOAD) {
-        s->ptp_ext_tried = 1u;
+    return max_pay > FX_PTP_PAYLOAD ? max_pay : 0u;
+}
+
+static void ptp_ensure_buffers_impl(FxPortState *s, int wait) {
+    if (!s || atomic_load_explicit(&s->ptp_ext_attached, memory_order_acquire) ||
+        atomic_load_explicit(&s->ptp_ext_tried, memory_order_acquire))
+        return;
+    FxPtp *p = fx_port_core_ptp(s);
+    if (!p) return;
+    if (!ptp_ext_lock_acquire(s, wait)) return;
+    if (s->ptp_ext_slab || atomic_load_explicit(&s->ptp_ext_tried, memory_order_acquire)) {
+        ptp_ext_unlock(s);
+        return;
+    }
+    uint32_t max_pay = ptp_ext_max_payload();
+    if (!max_pay) {
+        atomic_store_explicit(&s->ptp_ext_tried, 1u, memory_order_release);
+        ptp_ext_unlock(s);
         return;
     }
     static const uint32_t ladder[3] = { FX_PTP_MAX_PAYLOAD, 65536u, 16384u };
+    uint32_t prev_pay = UINT32_MAX;
     for (uint32_t i = 0u; i < 3u; ++i) {
         uint32_t pay = ladder[i] < max_pay ? ladder[i] : max_pay;
         pay &= ~63u;
         if (pay <= FX_PTP_PAYLOAD) break;
-        if (i > 0u && pay >= ladder[i - 1u]) continue;
+        if (pay >= prev_pay) continue;
+        prev_pay = pay;
         uint32_t stride = (FX_PTP_HEADER + pay + 63u) & ~63u;
         uint32_t total = stride * 3u + 64u;
         void *slab = fx_port_allocate(total);
@@ -82,36 +115,66 @@ void fx_port_ptp_ensure_buffers(FxPortState *s) {
         if (rc == FX_PTP_OK) {
             s->ptp_ext_slab = slab;
             s->ptp_ext_payload = pay;
-            s->ptp_ext_tried = 1u;
+            atomic_store_explicit(&s->ptp_ext_attached, 1u, memory_order_release);
+            atomic_store_explicit(&s->ptp_ext_tried, 1u, memory_order_release);
+            ptp_ext_unlock(s);
             return;
         }
+        if (rc == FX_PTP_BUSY) {
+            ptp_ext_unlock(s);
+            fx_port_release(slab);
+            return; /* retry on next poll */
+        }
         fx_port_release(slab);
-        if (rc == FX_PTP_BUSY) return; /* retry on next poll */
     }
     /* Graceful OOM fallback: stay on built-in 1,024 B buffers. */
-    s->ptp_ext_tried = 1u;
+    atomic_store_explicit(&s->ptp_ext_tried, 1u, memory_order_release);
+    ptp_ext_unlock(s);
 }
 
-void fx_port_ptp_try_detach_buffers(FxPortState *s) {
+void fx_port_ptp_ensure_buffers(FxPortState *s) {
+    ptp_ensure_buffers_impl(s, 1);
+}
+
+static void ptp_try_detach_buffers_impl(FxPortState *s, int wait) {
     if (!s || !atomic_load_explicit(&s->ptp_ext_detach_pending, memory_order_acquire)) return;
     FxPtp *p = fx_port_core_ptp(s);
     if (!p || atomic_load_explicit(&p->enabled, memory_order_acquire)) {
         atomic_store_explicit(&s->ptp_ext_detach_pending, 0u, memory_order_release);
         return;
     }
-    if (!s->ptp_ext_slab) {
-        s->ptp_ext_tried = 0u;
+    if (!ptp_ext_lock_acquire(s, wait)) return;
+    if (!atomic_load_explicit(&s->ptp_ext_detach_pending, memory_order_acquire) ||
+        atomic_load_explicit(&p->enabled, memory_order_acquire)) {
         atomic_store_explicit(&s->ptp_ext_detach_pending, 0u, memory_order_release);
+        ptp_ext_unlock(s);
         return;
     }
-    if (fx_ptp_detach_buffers(p, 0, 0, 0) == FX_PTP_OK) {
-        void *slab = s->ptp_ext_slab;
+    if (!s->ptp_ext_slab) {
+        atomic_store_explicit(&s->ptp_ext_attached, 0u, memory_order_release);
+        atomic_store_explicit(&s->ptp_ext_tried, 0u, memory_order_release);
+        atomic_store_explicit(&s->ptp_ext_detach_pending, 0u, memory_order_release);
+        ptp_ext_unlock(s);
+        return;
+    }
+    uintptr_t expected_req = ((uintptr_t)s->ptp_ext_slab + 63u) & ~(uintptr_t)63u;
+    uint8_t *detached_req = 0;
+    if (fx_ptp_detach_buffers(p, &detached_req, 0, 0) == FX_PTP_OK) {
+        void *slab = (detached_req && (uintptr_t)detached_req == expected_req) ? s->ptp_ext_slab : 0;
         s->ptp_ext_slab = 0;
         s->ptp_ext_payload = 0u;
-        s->ptp_ext_tried = 0u;
+        atomic_store_explicit(&s->ptp_ext_attached, 0u, memory_order_release);
+        atomic_store_explicit(&s->ptp_ext_tried, 0u, memory_order_release);
         atomic_store_explicit(&s->ptp_ext_detach_pending, 0u, memory_order_release);
-        fx_port_release(slab);
+        ptp_ext_unlock(s);
+        if (slab) fx_port_release(slab);
+        return;
     }
+    ptp_ext_unlock(s);
+}
+
+void fx_port_ptp_try_detach_buffers(FxPortState *s) {
+    ptp_try_detach_buffers_impl(s, 1);
 }
 
 void fx_port_ptp_set_enabled(FxPortState *s, int enabled) {
@@ -119,8 +182,14 @@ void fx_port_ptp_set_enabled(FxPortState *s, int enabled) {
     FxPtp *p = fx_port_core_ptp(s);
     if (!p) return;
     if (enabled) {
-        atomic_store_explicit(&s->ptp_ext_detach_pending, 0u, memory_order_release);
-        if (!s->ptp_ext_slab) s->ptp_ext_tried = 0u;
+        if (ptp_ext_lock_acquire(s, 1)) {
+            atomic_store_explicit(&s->ptp_ext_detach_pending, 0u, memory_order_release);
+            if (!s->ptp_ext_slab)
+                atomic_store_explicit(&s->ptp_ext_tried, 0u, memory_order_release);
+            ptp_ext_unlock(s);
+        } else {
+            atomic_store_explicit(&s->ptp_ext_detach_pending, 0u, memory_order_release);
+        }
         fx_port_ptp_ensure_buffers(s);
         fx_ptp_enable(p, 1);
     } else {
@@ -389,20 +458,23 @@ void fx_port_ptp_poll(void) {
                 fx_port_observation_cancel(s, FX_OBS_LOCAL_REVOKE);
                 fx_linux_revoke();
             }
-            if (s && s->ptp_ext_slab) {
+            if (s && atomic_load_explicit(&s->ptp_ext_attached, memory_order_acquire)) {
                 atomic_store_explicit(&s->ptp_ext_detach_pending, 1u, memory_order_release);
-                fx_port_ptp_try_detach_buffers(s);
+                ptp_try_detach_buffers_impl(s, 0);
             }
         }
         return;
     }
     if (enabled) {
-        if (s && !s->ptp_ext_slab && !s->ptp_ext_tried) fx_port_ptp_ensure_buffers(s);
+        if (s && !atomic_load_explicit(&s->ptp_ext_attached, memory_order_acquire) &&
+            !atomic_load_explicit(&s->ptp_ext_tried, memory_order_acquire))
+            ptp_ensure_buffers_impl(s, 0);
     } else if (s) {
-        if (s->ptp_ext_slab) atomic_store_explicit(&s->ptp_ext_detach_pending, 1u, memory_order_release);
-        fx_port_ptp_try_detach_buffers(s);
+        if (atomic_load_explicit(&s->ptp_ext_attached, memory_order_acquire))
+            atomic_store_explicit(&s->ptp_ext_detach_pending, 1u, memory_order_release);
+        ptp_try_detach_buffers_impl(s, 0);
     }
     (void)fx_ptp_poll(p, ptp_backend, 0);
     if (s && atomic_load_explicit(&s->ptp_ext_detach_pending, memory_order_acquire))
-        fx_port_ptp_try_detach_buffers(s);
+        ptp_try_detach_buffers_impl(s, 0);
 }

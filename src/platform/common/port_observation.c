@@ -216,9 +216,7 @@ uint32_t fx_port_observation_request(FxPortState *s, const uint8_t *in, uint32_t
     *count = out_cap;
     uint32_t result = fx_observation_request(rec, &current, in, bytes, out, count);
     if (result == FX_PTP_OK && (op == FX_OBS_ARM || op == FX_OBS_SNAPSHOT) && !obs_start_worker(os)) {
-        rec->error = FX_PTP_UNSUPPORTED;
-        fx_observation_cancel(rec, FX_OBS_SOURCE_ERROR);
-        fx_observation_step(rec, &current, 0);
+        fx_observation_abort_arm(rec);
         *count = 0u;
         return FX_PTP_UNSUPPORTED;
     }

@@ -65,7 +65,9 @@ uint32_t fx_ptp_attach_buffers(FxPtp *p,uint8_t *request_buf,uint8_t *response_b
     memset(response_buf,0,fl);
     memset(completion_buf,0,fl);
     if(!lock(p)) return FX_PTP_BUSY;
-    if(p->job==FX_PTP_QUEUED || p->job==FX_PTP_RUNNING || p->job==FX_PTP_DONE ||
+    if(atomic_load_explicit(&p->ext_payload,memory_order_acquire)!=0u ||
+       p->ext_request || p->ext_response || p->ext_completion ||
+       p->job==FX_PTP_QUEUED || p->job==FX_PTP_RUNNING || p->job==FX_PTP_DONE ||
        atomic_load_explicit(&p->completed,memory_order_acquire)) {
         unlock(p);return FX_PTP_BUSY;
     }
@@ -334,7 +336,7 @@ uint32_t fx_ptp_poll(FxPtp *p,FxPtpBackend backend,void *context) {
     fx_ptp_put32(output+28,fx_ptp_crc(output,FX_PTP_HEADER+n));
     /* Never spin: a preempted lower-priority USB owner must be able to run.
      * Completion survives contention and the next poll publishes it once. */
-    if(output!=comp_buf(p)) memcpy(comp_buf(p),output,FX_PTP_HEADER+n);
+    if(!using_ext) memcpy(p->completion,output,FX_PTP_HEADER+n);
     p->completion_bytes=FX_PTP_HEADER+n;p->completion_generation=generation;
     atomic_store_explicit(&p->completed,1u,memory_order_release);
     if(!lock(p)) return FX_PTP_BUSY;

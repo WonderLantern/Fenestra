@@ -48,6 +48,7 @@ typedef struct {
 } FxObservation;
 void fx_observation_init(FxObservation *);
 void fx_observation_cancel(FxObservation *,uint32_t);
+void fx_observation_abort_arm(FxObservation *);
 void fx_observation_step(FxObservation *,const FxObservationIO *,int);
 int fx_observation_quiesced(FxObservation *);
 uint32_t fx_observation_request(FxObservation *,const FxObservationIO *,
