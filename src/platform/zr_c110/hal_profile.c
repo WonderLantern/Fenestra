@@ -4,9 +4,6 @@
 #include "port_state.h"
 #include "zr_target_addrs.h"
 #include "c110_debug_identity.h"
-#ifdef FX_C110_CAPTURE_EXPERIMENT
-#include "fenestra_c110_capture_menu.h"
-#endif
 
 extern const FxPortFeatureHooks fx_zr_feature_hooks;
 FX_PORT_DECLARE_TRAMPOLINES(c110);
@@ -130,11 +127,7 @@ static const FxPortHal zr_hal = {
         .entry_link_action = FX_PORT_MENU_BACK_CALLBACK,
         .setup_row_id_fenestra = 0x7ff0u,
         .setup_row_id_wonder = 0x7ff7u,
-#ifdef FX_C110_CAPTURE_EXPERIMENT
-        .feature_text_slots = FX_VIDEO_MAX_MODES,
-#else
         .feature_text_slots = 0u,
-#endif
     },
     .ui = {
         .current_page = zr_current_page,

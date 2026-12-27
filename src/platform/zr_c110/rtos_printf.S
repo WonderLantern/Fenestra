@@ -4,7 +4,7 @@
 #include "../../native_rtos_printf.inc"
 #include "zr_target_addrs.h"
 .text
-FX_RTOS_PRINTF fx_c110_rtos_printf,fx_c110_rtos_vprintf,fx_c110_rtos_original_printf
+FX_RTOS_PRINTF fx_c110_rtos_printf,fx_rtos_vprintf,fx_c110_rtos_original_printf
 .global fx_c110_rtos_original_printf
 .type fx_c110_rtos_original_printf,%function
 fx_c110_rtos_original_printf:

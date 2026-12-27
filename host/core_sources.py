@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 # Canonical universal PIE Core sources (BOOT.BIN).
-# Dead unbacked src/audio.c is excluded from Core SHARED (SL-22; kept in repo/SDK for modules).
+# Dead unbacked src/audio.c and capture-specific codecs (capture_profile.c,
+# records.c, video_configuration.c) are excluded from framework runtime
+# (kept in repo/SDK as standalone module utilities only).
 CORE_SHARED_SOURCES = tuple('src/' + name for name in '''
-    accounting.c binding_store.c capacity.c capture_profile.c card.c core_runtime.c exec.c
+    accounting.c binding_store.c capacity.c card.c core_runtime.c exec.c
     extensions.c extensions_native.c extensions_providers.c extensions_streams.c file_card.c hook_vm.c hooks.c loader.c machine.c memory.c module.c module_bus.c
     module_load_buffer.c module_manager.c native_apps.c native_call.c
     native_call_a64.S native_display.c native_display_restore.c native_display_vg.c native_editor.c native_font.c
@@ -16,18 +18,10 @@ CORE_SHARED_SOURCES = tuple('src/' + name for name in '''
     overlay_bulk.c overlay_file.c overlay_ranges.c overlay_service.c nor.c native_nor.c
     nor_redirect.c nor_redirect_spans.c nor_redirect_dma.c nor_redirect_shadow.c nor_redirect_file.c native_nor_redirect.c nor_cpu.c native_nor_cpu.c
     platform.c platform_bindings.c platform_ui_events.c platform_ui_snapshot.c platform_ui_store.c ptp.c
-    ptp_device_info.c records.c resident.c resident_native.c runtime.c scene.c services.c sha256.c slot_pool.c
+    ptp_device_info.c resident.c resident_native.c runtime.c scene.c services.c sha256.c slot_pool.c
     startup.c startup_files.c startup_service.c stream.c tasks.c text_fit.c text_page.c text_regions.c
-    transfers.c ui_dispatch.c ui_document.c video_configuration.c worker_wait.c
+    transfers.c ui_dispatch.c ui_document.c worker_wait.c
 '''.split())
-
-# Optional capture-configuration Core modules (always linked in universal Core & Z9/Z6III;
-# conditionally linked when --native-capture is active in legacy ZR embedded builds).
-CORE_CAPTURE_SOURCES = (
-    'src/capture_profile.c',
-    'src/records.c',
-    'src/video_configuration.c',
-)
 
 # Card-boot-only Core modules (not linked into standalone NOR embedded builds).
 CORE_CARD_ONLY_SOURCES = (
@@ -42,13 +36,12 @@ CORE_CARD_ONLY_SOURCES = (
 # Core modules shared unconditionally across universal Core and all 3 embedded camera builders.
 CORE_COMMON_SOURCES = tuple(
     src for src in CORE_SHARED_SOURCES
-    if src not in CORE_CAPTURE_SOURCES and src not in CORE_CARD_ONLY_SOURCES
+    if src not in CORE_CARD_ONLY_SOURCES
 )
 
 # Embedded Core translation units shared across all 3 camera builders (Z9, Z6III, ZR).
 EMBEDDED_CORE_SOURCES = (
     *CORE_COMMON_SOURCES,
-    *CORE_CAPTURE_SOURCES,
     'src/platform_native.c',
 )
 
