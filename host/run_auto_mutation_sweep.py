@@ -44,12 +44,21 @@ import tempfile
 import time
 import uuid
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from core_sources import CORE_SHARED_SOURCES as _CORE_SHARED_SOURCES  # noqa: E402
+
+_CORE_PATH_BY_STEM: dict[str, str] = {Path(p).stem: p for p in _CORE_SHARED_SOURCES}
+
+
+def _core_rel(stem: str) -> str:
+    return _CORE_PATH_BY_STEM.get(stem, f'src/{stem}.c')
+
 
 @dataclass(frozen=True)
 class ModuleTarget:
     rel_path: str
     subsystem: str
-    compile_kind: str  # 'core', 'universal_core', 'card_port_install', 'port_common'
+    compile_kind: str  # 'core', 'universal_core', 'linux', 'port_common_host', 'card_port_install', 'port_common'
     test_targets: tuple[str, ...]
 
 
@@ -60,6 +69,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         compile_kind='universal_core',
         test_targets=(
             '?test_branch_and_mutant_closure.BranchAndMutantClosureTests.test_01_core_port_and_runtime_branches',
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_15_wave5_core_port_ext_platform_branch_closure',
             'test_systematic_fault_injection.SystematicFaultInjectionTests.test_01_core_v3_runtime_port_and_owner_kth_fault_sweep',
             'test_stage4_core_closure_rtos_linux_port',
         ),
@@ -70,6 +80,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         compile_kind='universal_core',
         test_targets=(
             '?test_branch_and_mutant_closure.BranchAndMutantClosureTests.test_01_core_port_and_runtime_branches',
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_16_wave5_ui_doc_snapshot_core_runtime_branch_closure',
             'test_systematic_fault_injection.SystematicFaultInjectionTests.test_01_core_v3_runtime_port_and_owner_kth_fault_sweep',
             'test_v3_core_coverage_closure_part2.V3CoreCoverageClosurePart2Tests.test_02_platform_bindings_snapshot_events_and_core_runtime_closure',
             'test_v3_core_coverage_closure_part2.V3CoreCoverageClosurePart2Tests.test_07_resident_memory_runtime_lifecycle_and_ui_navigation_closure',
@@ -83,6 +94,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         test_targets=(
             '?test_branch_and_mutant_closure.BranchAndMutantClosureTests.test_02_card_port_install_xip_and_route_branches',
             '?test_xip_mmu_bbm_fault_exhaustion',
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_08_port_common_el1_unicorn_closure',
             'test_card_payload',
         ),
     ),
@@ -92,10 +104,10 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         compile_kind='core',
         test_targets=(
             '?test_branch_and_mutant_closure.BranchAndMutantClosureTests.test_03_nvm_virtual_and_codec_branches',
+            'test_stage4_core_closure_resident_platform_nvm',
             'test_torn_write_crash_consistency.TornWriteCrashConsistencyTests.test_05_torn_clear_and_torn_reset_no_time_travel_resurrection',
             'test_torn_write_crash_consistency.TornWriteCrashConsistencyTests.test_02_fx_nvm_virtual_exhaustive_byte_level_power_cut_multi_block_and_next_slot_targeting',
             'test_systematic_fault_injection.SystematicFaultInjectionTests.test_02_startup_nvm_virtual_and_safe_format_kth_fault_sweep',
-            'test_stage4_core_closure_resident_platform_nvm',
             'test_batch_a_mmu_nor_nvm',
             'test_stateful_fuzz_torture.StatefulFuzzAndTsanTortureTests.test_03_nvm_virtual_and_startup_12k_stateful_fuzz_and_tsan_torture',
         ),
@@ -156,13 +168,14 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         compile_kind='core',
         test_targets=(
             '?test_branch_and_mutant_closure.BranchAndMutantClosureTests.test_05_frame_broker_nor_redirect_and_linux_branches',
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_17_wave5_final_branch_closure',
             'test_frame_broker_v2',
             'test_systematic_fault_injection.SystematicFaultInjectionTests.test_06_frame_broker_rtos_linux_ptp_obs_kth_fault_sweep',
             'test_stateful_fuzz_torture.StatefulFuzzAndTsanTortureTests.test_01_frame_broker_v2_15k_stateful_fuzz_and_8thread_tsan_torture',
         ),
     ),
     ModuleTarget(
-        rel_path='src/nor_redirect.c',
+        rel_path=_core_rel('nor_redirect'),
         subsystem='nor_redirect',
         compile_kind='core',
         test_targets=(
@@ -180,6 +193,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         compile_kind='core',
         test_targets=(
             '?test_branch_and_mutant_closure.BranchAndMutantClosureTests.test_05_frame_broker_nor_redirect_and_linux_branches',
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_17_wave5_final_branch_closure',
             'test_layer2_pure_units',
             'test_stage4_core_closure_nor_redirect_res',
             'test_batch_a_mmu_nor_nvm',
@@ -206,6 +220,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         compile_kind='port_common',
         test_targets=(
             '?test_branch_and_mutant_closure.BranchAndMutantClosureTests.test_06_port_common_el1_unicorn_branches',
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_08_port_common_el1_unicorn_closure',
             'test_stage4_port_common_el1_unicorn.Stage4PortCommonEl1UnicornTests.test_port_common_shell_6_modules_el1_unicorn',
         ),
     ),
@@ -215,6 +230,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         compile_kind='port_common',
         test_targets=(
             '?test_branch_and_mutant_closure.BranchAndMutantClosureTests.test_06_port_common_el1_unicorn_branches',
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_08_port_common_el1_unicorn_closure',
             'test_stage4_port_common_el1_unicorn.Stage4PortCommonEl1UnicornTests.test_port_common_shell_6_modules_el1_unicorn',
         ),
     ),
@@ -224,7 +240,379 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         compile_kind='port_common',
         test_targets=(
             '?test_branch_and_mutant_closure.BranchAndMutantClosureTests.test_06_port_common_el1_unicorn_branches',
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_08_port_common_el1_unicorn_closure',
             'test_stage4_port_common_el1_unicorn.Stage4PortCommonEl1UnicornTests.test_port_common_shell_6_modules_el1_unicorn',
+        ),
+    ),
+    # --- Wave-4 Expansion: 21 Additional Core TUs ---
+    ModuleTarget(
+        rel_path=_core_rel('hooks'),
+        subsystem='hooks',
+        compile_kind='core',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_01_hooks_resident_extensions_and_mmu_nor_closure',
+            'test_stage4_core_closure_ext_hooks_misc',
+            'test_v3_core_coverage_closure_part2.V3CoreCoverageClosurePart2Tests.test_03_display_vg_restore_display_and_hooks_vm_closure',
+            'test_systematic_fault_injection.SystematicFaultInjectionTests.test_05_display_scene_hooks_resident_and_extensions_bus_kth_fault_sweep',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/resident.c',
+        subsystem='resident',
+        compile_kind='core',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_01_hooks_resident_extensions_and_mmu_nor_closure',
+            'test_review_fixes_7f7f183.ReviewFixes7f7f183Tests.test_real_resident_wake_isolation_owner_fault_and_busy_retry',
+            'test_v3_core_coverage_closure_part2.V3CoreCoverageClosurePart2Tests.test_07_resident_memory_runtime_lifecycle_and_ui_navigation_closure',
+            'test_model_resident_wake.ModelResidentWakeTests.test_m1_exhaustive_ctrl_state_space',
+            'test_model_resident_wake.ModelResidentWakeTests.test_m1_green_and_positive_control_mutants',
+            'test_stage4_core_closure_resident_platform_nvm',
+            'test_systematic_fault_injection.SystematicFaultInjectionTests.test_05_display_scene_hooks_resident_and_extensions_bus_kth_fault_sweep',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/module.c',
+        subsystem='module',
+        compile_kind='core',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_02_module_manager_bus_runtime_and_capture_closure',
+            'test_model_segments_and_text_lock.ModelSegmentsAndTextLockTests.test_b6_segment_perm_mask_differential_and_mutant',
+            'test_batch_b_runtime_video_ui.BatchBRuntimeVideoUiTests.test_domain3_elf_relro_relr_init_array_schedule_and_portable_nor',
+            'test_batch_b_runtime_video_ui.BatchBRuntimeVideoUiTests.test_domain3_discovery_single_pass_loadord_31b_ids_and_manager_utf8',
+            'test_multi_camera_card.MultiCameraCardTests.test_shared_card_discovery_coexistence_and_fail_closed',
+            'test_stage4_core_closure_loader_exec',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/module_manager.c',
+        subsystem='module_manager',
+        compile_kind='core',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_02_module_manager_bus_runtime_and_capture_closure',
+            'test_r544_stage2_core.Stage2CoreTests.test_5b_core_module_manager_resume_and_tsan',
+            'test_batch_b_runtime_video_ui.BatchBRuntimeVideoUiTests.test_domain3_discovery_single_pass_loadord_31b_ids_and_manager_utf8',
+            'test_stage4_core_closure_loader_exec',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/module_bus.c',
+        subsystem='module_bus',
+        compile_kind='core',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_02_module_manager_bus_runtime_and_capture_closure',
+            'test_batch_b_runtime_video_ui.BatchBRuntimeVideoUiTests.test_domain3_ipc_bus_hooks_tasks_logs_overlay_startup_machine_bindings',
+            'test_systematic_fault_injection.SystematicFaultInjectionTests.test_05_display_scene_hooks_resident_and_extensions_bus_kth_fault_sweep',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/extensions.c',
+        subsystem='extensions',
+        compile_kind='core',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_01_hooks_resident_extensions_and_mmu_nor_closure',
+            'test_review_fixes_b4870e7.ReviewFixesB4870e7Tests.test_item8_extensions_no_owner_uaf_and_locked_stream_check',
+            'test_stage4_core_closure_ext_hooks_misc',
+            'test_systematic_fault_injection.SystematicFaultInjectionTests.test_05_display_scene_hooks_resident_and_extensions_bus_kth_fault_sweep',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/native_mmu_engine.c',
+        subsystem='native_mmu_engine',
+        compile_kind='core',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_01_hooks_resident_extensions_and_mmu_nor_closure',
+            '?test_wave4_zr_and_mmu_fixes',
+            'test_batch_a_mmu_nor_nvm.BatchAMmuNorNvmTests.test_unified_mmu_engine_geometry_bbm_ddr_patch_and_locked_roots',
+            'test_v3_core_coverage_closure_part2.V3CoreCoverageClosurePart2Tests.test_05_linux_rtos_nor_cpu_mmu_engine_resident_native_and_observation_closure',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/native_nor_cpu.c',
+        subsystem='native_nor_cpu',
+        compile_kind='core',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_01_hooks_resident_extensions_and_mmu_nor_closure',
+            'test_nor_cpu',
+            'test_batch_a_mmu_nor_nvm.BatchAMmuNorNvmTests.test_unified_mmu_engine_geometry_bbm_ddr_patch_and_locked_roots',
+            'test_v3_core_coverage_closure_part2.V3CoreCoverageClosurePart2Tests.test_05_linux_rtos_nor_cpu_mmu_engine_resident_native_and_observation_closure',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/native_scene.c',
+        subsystem='native_scene',
+        compile_kind='core',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_03_scene_display_ui_and_reader_closure',
+            'test_review_fixes_7f7f183.ReviewFixes7f7f183Tests.test_real_native_scene_global_active_isolation_and_image_cap',
+            'test_review_fixes_e033e54.ReviewFixesE033e54Tests.test_h05_partial_evict_rnull_ownership_submit_once_and_zorder_rollback',
+            'test_r9_fixes.R9FixesTests.test_high2_deferred_scene_cleanup_and_worker_poll_contracts',
+            'test_systematic_fault_injection.SystematicFaultInjectionTests.test_05_display_scene_hooks_resident_and_extensions_bus_kth_fault_sweep',
+        ),
+    ),
+    ModuleTarget(
+        rel_path=_core_rel('native_display'),
+        subsystem='native_display',
+        compile_kind='core',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_03_scene_display_ui_and_reader_closure',
+            'test_r14_fixes.R14FixesTests.test_display_sticky_error_baseline_and_atomics_asan_tsan',
+            'test_r544_stage2_defensive.Stage2DefensiveHardeningTests.test_r337_and_r46_native_display_restore_and_ungated_detach',
+            'test_v3_core_coverage_closure_part2.V3CoreCoverageClosurePart2Tests.test_03_display_vg_restore_display_and_hooks_vm_closure',
+            'test_systematic_fault_injection.SystematicFaultInjectionTests.test_05_display_scene_hooks_resident_and_extensions_bus_kth_fault_sweep',
+        ),
+    ),
+    ModuleTarget(
+        rel_path=_core_rel('native_ui'),
+        subsystem='native_ui',
+        compile_kind='core',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_03_scene_display_ui_and_reader_closure',
+            'test_r17_perf_and_about.PerfAndAboutTests.test_native_ui_repaint_rows_32_row_full_mask_m22',
+            'test_r544_stage1_ui_concurrency',
+            'test_batch_b_runtime_video_ui.BatchBRuntimeVideoUiTests.test_domain5_sl19_ui_v2_utf8_32_options_editor_and_pager',
+            'test_systematic_fault_injection.SystematicFaultInjectionTests.test_07_resident_native_resources_and_ui_pager_reader_kth_fault_sweep',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/native_ui_reader.c',
+        subsystem='native_ui_reader',
+        compile_kind='core',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_03_scene_display_ui_and_reader_closure',
+            'test_batch_b_runtime_video_ui.BatchBRuntimeVideoUiTests.test_domain5_sl19_ui_v2_utf8_32_options_editor_and_pager',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/native_rtos.c',
+        subsystem='native_rtos',
+        compile_kind='core',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_04_rtos_observation_services_stream_tasks_closure',
+            'test_batch_c_debug_usb_linux_tools.BatchCDebugUsbLinuxToolsTests.test_sl23_rtos_debug_16_slots_16mib_64k_out_2048_cmd_recover_and_call_ext',
+            'test_pre_v10_freeze_audit.PreV10FreezeAuditTests.test_startup_service_and_rtos_revoke_c_contracts',
+            'test_v3_core_coverage_closure_part2.V3CoreCoverageClosurePart2Tests.test_05_linux_rtos_nor_cpu_mmu_engine_resident_native_and_observation_closure',
+            'test_model_debug_bridges',
+        ),
+    ),
+    ModuleTarget(
+        rel_path=_core_rel('platform'),
+        subsystem='platform',
+        compile_kind='core',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_05_platform_and_ui_store_closure',
+            'test_stage4_core_closure_resident_platform_nvm',
+            'test_v3_core_coverage_closure_part2.V3CoreCoverageClosurePart2Tests.test_02_platform_bindings_snapshot_events_and_core_runtime_closure',
+            'test_systematic_fault_injection.SystematicFaultInjectionTests.test_03_platform_owner_ui_672b_module_manager_and_ui_doc_kth_fault_sweep',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/platform_ui_store.c',
+        subsystem='platform_ui_store',
+        compile_kind='core',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_05_platform_and_ui_store_closure',
+            'test_batch_b_runtime_video_ui.BatchBRuntimeVideoUiTests.test_domain5_sl19_ui_v2_utf8_32_options_editor_and_pager',
+            'test_stage4_core_closure_resident_platform_nvm',
+            'test_systematic_fault_injection.SystematicFaultInjectionTests.test_03_platform_owner_ui_672b_module_manager_and_ui_doc_kth_fault_sweep',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/services.c',
+        subsystem='services',
+        compile_kind='core',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_04_rtos_observation_services_stream_tasks_closure',
+            'test_stage4_core_closure_nor_debug_services',
+            'test_systematic_fault_injection.SystematicFaultInjectionTests.test_03_platform_owner_ui_672b_module_manager_and_ui_doc_kth_fault_sweep',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/stream.c',
+        subsystem='stream',
+        compile_kind='core',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_04_rtos_observation_services_stream_tasks_closure',
+            'test_stage4_core_closure_nor_debug_services',
+            'test_batch_b_runtime_video_ui.BatchBRuntimeVideoUiTests.test_domain3_ipc_bus_hooks_tasks_logs_overlay_startup_machine_bindings',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/tasks.c',
+        subsystem='tasks',
+        compile_kind='core',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_04_rtos_observation_services_stream_tasks_closure',
+            'test_batch_b_runtime_video_ui.BatchBRuntimeVideoUiTests.test_domain3_ipc_bus_hooks_tasks_logs_overlay_startup_machine_bindings',
+            'test_v3_core_coverage_closure_part2.V3CoreCoverageClosurePart2Tests.test_01_native_resources_mapping_files_events_critical_and_memory',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/observation.c',
+        subsystem='observation',
+        compile_kind='core',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_04_rtos_observation_services_stream_tasks_closure',
+            '?test_usb_debug_9of9_parity_e2e.UsbDebug9Of9ParityE2eTests.test_02_real_python_clients_all_9of9_v4_core_ops_inline_and_256k_e2e',
+            'test_batch_c_debug_usb_linux_tools.BatchCDebugUsbLinuxToolsTests.test_sl33_sl34_locate_variants_observation_ring_traces_frame_debug_zplugin_exfat',
+            'test_v3_core_coverage_closure_part2.V3CoreCoverageClosurePart2Tests.test_05_linux_rtos_nor_cpu_mmu_engine_resident_native_and_observation_closure',
+            'test_systematic_fault_injection.SystematicFaultInjectionTests.test_06_frame_broker_rtos_linux_ptp_obs_kth_fault_sweep',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/runtime.c',
+        subsystem='runtime',
+        compile_kind='core',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_02_module_manager_bus_runtime_and_capture_closure',
+            'test_v3_core_coverage_closure_part2.V3CoreCoverageClosurePart2Tests.test_07_resident_memory_runtime_lifecycle_and_ui_navigation_closure',
+            'test_loader_lifecycle',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/capture_profile.c',
+        subsystem='capture_profile',
+        compile_kind='core',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_02_module_manager_bus_runtime_and_capture_closure',
+            'test_batch_b_runtime_video_ui.BatchBRuntimeVideoUiTests.test_domain4_video_protocol_7_codecs_64_modes_and_utf8_labels',
+        ),
+    ),
+    # --- Wave-4 Expansion: 3 Linux TUs ---
+    ModuleTarget(
+        rel_path='linux/fenestra_file_overlay.c',
+        subsystem='linux_file_overlay',
+        compile_kind='linux',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_06_linux_overlay_recipe_and_agent_closure',
+            'test_linux_overlay_exhaustive.LinuxOverlayExhaustiveTests.test_01_overlay_cli_recipe_and_fault_injection_exhaustive',
+            'test_linux_file_overlay',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='linux/overlay_recipe.c',
+        subsystem='linux_overlay_recipe',
+        compile_kind='linux',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_06_linux_overlay_recipe_and_agent_closure',
+            'test_linux_overlay_exhaustive.LinuxOverlayExhaustiveTests.test_01_overlay_cli_recipe_and_fault_injection_exhaustive',
+            'test_linux_file_overlay',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='linux/fenestra_agent.c',
+        subsystem='linux_agent',
+        compile_kind='linux',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_06_linux_overlay_recipe_and_agent_closure',
+            'test_linux_overlay_exhaustive.LinuxOverlayExhaustiveTests.test_02_linux_agent_dispatcher_and_shared_ipc_exhaustive',
+        ),
+    ),
+    # --- Wave-4 Expansion: 7 Additional port_common TUs ---
+    ModuleTarget(
+        rel_path='src/platform/common/port_about_ui.c',
+        subsystem='port_about_ui',
+        compile_kind='port_common_host',
+        test_targets=(
+            '?test_usb_debug_9of9_parity_e2e.UsbDebug9Of9ParityE2eTests.test_04_scale4_about_page_7row_and_easter_egg_asan_ubsan',
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_07_port_common_host_closure',
+            'test_stage4_port_common_host_ui.Stage4PortCommonHostUiTests.test_port_about_ui_full_callbacks_reader_and_cas_race_asan',
+            'test_port_common_shell.PortCommonShellSanitizerTests.test_port_about_ui_and_font_gate_asan',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/platform/common/port_address_space.c',
+        subsystem='port_address_space',
+        compile_kind='port_common_host',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_07_port_common_host_closure',
+            'test_v3_core_coverage_closure.V3CoreCoverageClosureTests.test_03_port_common_ptp_shell_address_space_and_module_stage_closure',
+            'test_port_common_shell.PortCommonShellSanitizerTests.test_port_address_space_contract_and_poisoning_asan',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/platform/common/port_module_stage.c',
+        subsystem='port_module_stage',
+        compile_kind='port_common_host',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_07_port_common_host_closure',
+            'test_v3_core_coverage_closure.V3CoreCoverageClosureTests.test_03_port_common_ptp_shell_address_space_and_module_stage_closure',
+            'test_port_common_shell.PortCommonShellSanitizerTests.test_port_card_and_module_stage_canary_and_close_fault_asan',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/platform/common/port_state.c',
+        subsystem='port_state',
+        compile_kind='port_common',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_08_port_common_el1_unicorn_closure',
+            'test_stage4_port_common_el1_unicorn.Stage4PortCommonEl1UnicornTests.test_port_common_shell_6_modules_el1_unicorn',
+            '?test_camera_ports_and_profiles_exhaustive.CameraPortsAndProfilesExhaustiveTests.test_02_port_common_core_shell_el1_modules_exhaustive_closure_unicorn',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/platform/common/port_module_session.c',
+        subsystem='port_module_session',
+        compile_kind='port_common',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_08_port_common_el1_unicorn_closure',
+            'test_stage4_port_common_el1_unicorn.Stage4PortCommonEl1UnicornTests.test_port_common_shell_6_modules_el1_unicorn',
+            '?test_camera_ports_and_profiles_exhaustive.CameraPortsAndProfilesExhaustiveTests.test_02_port_common_core_shell_el1_modules_exhaustive_closure_unicorn',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/platform/common/port_module_worker.c',
+        subsystem='port_module_worker',
+        compile_kind='port_common',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_08_port_common_el1_unicorn_closure',
+            'test_stage4_port_common_el1_unicorn.Stage4PortCommonEl1UnicornTests.test_port_common_shell_6_modules_el1_unicorn',
+            '?test_camera_ports_and_profiles_exhaustive.CameraPortsAndProfilesExhaustiveTests.test_02_port_common_core_shell_el1_modules_exhaustive_closure_unicorn',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/platform/common/port_nvm_guard_glue.c',
+        subsystem='port_nvm_guard_glue',
+        compile_kind='port_common',
+        test_targets=(
+            '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_08_port_common_el1_unicorn_closure',
+            'test_stage4_port_common_el1_unicorn.Stage4PortCommonEl1UnicornTests.test_port_nvm_guard_glue_and_exec_context_el1_unicorn',
+            '?test_camera_ports_and_profiles_exhaustive.CameraPortsAndProfilesExhaustiveTests.test_02_port_common_core_shell_el1_modules_exhaustive_closure_unicorn',
+        ),
+    ),
+    # --- Wave-5 FxCorePort v4 Expansion: Core PTP + Shared PTP Shell & Generic Observation (49 TUs total) ---
+    ModuleTarget(
+        rel_path='src/ptp.c',
+        subsystem='ptp',
+        compile_kind='core',
+        test_targets=(
+            '?test_usb_debug_9of9_parity_e2e.UsbDebug9Of9ParityE2eTests.test_01_c_v4_core_ptp_shell_attach_oom_pre_usb_hazard_and_detach_self_verify',
+            'test_ptp.PtpTests.test_protocol',
+            'test_r544_critical_fixes.R544CriticalFixesTests.test_05_ptp_ext_slab_multithread_tsan_and_ladder_dedup',
+            '?test_usb_debug_9of9_parity_e2e.UsbDebug9Of9ParityE2eTests.test_02_real_python_clients_all_9of9_v4_core_ops_inline_and_256k_e2e',
+            'test_systematic_fault_injection.SystematicFaultInjectionTests.test_06_frame_broker_rtos_linux_ptp_obs_kth_fault_sweep',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/platform/common/port_ptp_shell.c',
+        subsystem='port_ptp_shell',
+        compile_kind='port_common_host',
+        test_targets=(
+            '?test_usb_debug_9of9_parity_e2e.UsbDebug9Of9ParityE2eTests.test_01_c_v4_core_ptp_shell_attach_oom_pre_usb_hazard_and_detach_self_verify',
+            'test_stage4_port_common_host_ui.Stage4PortCommonHostUiTests.test_port_ptp_shell_remaining_wrappers_asan',
+            'test_r544_critical_fixes.R544CriticalFixesTests.test_05_ptp_ext_slab_multithread_tsan_and_ladder_dedup',
+            '?test_usb_debug_9of9_parity_e2e.UsbDebug9Of9ParityE2eTests.test_02_real_python_clients_all_9of9_v4_core_ops_inline_and_256k_e2e',
+            'test_port_common_shell.PortCommonShellSanitizerTests.test_port_ptp_shell_canary_dispatch_and_tsan',
+            'test_v3_core_coverage_closure.V3CoreCoverageClosureTests.test_03_port_common_ptp_shell_address_space_and_module_stage_closure',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/platform/common/port_observation.c',
+        subsystem='port_observation',
+        compile_kind='port_common_host',
+        test_targets=(
+            '?test_usb_debug_9of9_parity_e2e.UsbDebug9Of9ParityE2eTests.test_01_c_v4_core_ptp_shell_attach_oom_pre_usb_hazard_and_detach_self_verify',
+            'test_r544_critical_fixes.R544CriticalFixesTests.test_04_r35_01_observation_failed_worker_retryable',
+            '?test_usb_debug_9of9_parity_e2e.UsbDebug9Of9ParityE2eTests.test_02_real_python_clients_all_9of9_v4_core_ops_inline_and_256k_e2e',
         ),
     ),
 )
@@ -381,6 +769,482 @@ EQUIVALENT_PROOFS: dict[tuple[str, str, str, str], str] = {
         'invalidate(p, n) compiles to an empty no-op body {(void)p; (void)n;} and '
         's->shared+FX_LINUX_RES_OFF is side-effect-free (hardware DC IVAC cacheline '
         'invalidation is explicitly tracked under HW-01).'
+    ),
+    (
+        'src/capture_profile.c',
+        'REL',
+        'return r.width && r.height && r.x<=s.width && r.y<=s.height &&',
+        'return r.width && r.height && r.x<s.width && r.y<=s.height &&',
+    ): (
+        'src/capture_profile.c:3-4: preceded in the conjunction by r.width (r.width >= 1u) '
+        'and followed by r.width <= s.width - r.x; at r.x == s.width, s.width - r.x == 0u '
+        'so r.width <= 0u is unconditionally false.'
+    ),
+    (
+        'src/capture_profile.c',
+        'REL',
+        'p->receiver_x>p->source.width || p->receiver_y>p->source.height ||',
+        'p->receiver_x>=p->source.width || p->receiver_y>p->source.height ||',
+    ): (
+        'src/capture_profile.c:11,17,20: L11 inside(p->active_source, p->source) enforces '
+        'active_source.width >= 1u and active_source.x <= source.width - active_source.width '
+        '< source.width, and L17 rejects receiver_x > active_source.x, so at L20 '
+        'receiver_x <= active_source.x < source.width strictly.'
+    ),
+    (
+        'src/capture_profile.c',
+        'REL',
+        'p->receiver_x>p->source.width || p->receiver_y>p->source.height ||',
+        'p->receiver_x>p->source.width || p->receiver_y>=p->source.height ||',
+    ): (
+        'src/capture_profile.c:11,17,20: L11 inside(p->active_source, p->source) enforces '
+        'active_source.height >= 1u and active_source.y <= source.height - active_source.height '
+        '< source.height, and L17 rejects receiver_y > active_source.y, so at L20 '
+        'receiver_y <= active_source.y < source.height strictly.'
+    ),
+    (
+        'src/hooks.c',
+        'REL',
+        'while(peak<old+bytes && !atomic_compare_exchange_weak(&r->peak,&peak,old+bytes)){}',
+        'while(peak<=old+bytes && !atomic_compare_exchange_weak(&r->peak,&peak,old+bytes)){}',
+    ): (
+        'src/hooks.c:101-102: monotonic CAS-max update of r->peak; at peak == old + bytes, '
+        'CAS either stores the identical value old + bytes and exits or reloads a larger '
+        'concurrent peak > old + bytes and exits.'
+    ),
+    (
+        'src/hooks.c',
+        'REL',
+        'if(b->kind!=FX_BIND_TABLE || !(b->flags&FX_BIND_WRITE) || u->offset>b->bytes ||',
+        'if(b->kind!=FX_BIND_TABLE || !(b->flags&FX_BIND_WRITE) || u->offset>=b->bytes ||',
+    ): (
+        'src/hooks.c:209-210: immediately followed in the disjunction by '
+        '8u > b->bytes - u->offset; at u->offset == b->bytes, 8u > 0u is unconditionally true.'
+    ),
+    (
+        'src/module_bus.c',
+        'REL',
+        'if(b->budget.used>b->budget.limit || bytes>b->budget.limit-b->budget.used)return 0;',
+        'if(b->budget.used>=b->budget.limit || bytes>b->budget.limit-b->budget.used)return 0;',
+    ): (
+        'src/module_bus.c:8,70,95: static allocate() is only called at L70 (count * 4u >= 128u) '
+        'and L95 (guarded by capacity != 0u so capacity * sizeof(FxModuleMessage) >= '
+        'sizeof(FxModuleMessage) > 0u); thus bytes >= 1u always and at used == limit the '
+        'second disjunct bytes > 0u is unconditionally true.'
+    ),
+    (
+        'src/module_bus.c',
+        'REL',
+        'if(b->queued>b->queued_peak)b->queued_peak=b->queued;',
+        'if(b->queued>=b->queued_peak)b->queued_peak=b->queued;',
+    ): (
+        'src/module_bus.c:178: max(queued_peak, queued) clamp under lock(b); at '
+        'queued == queued_peak the assignment writes the identical value.'
+    ),
+    (
+        'src/native_mmu_engine.c',
+        'OBO',
+        'uintptr_t start = addr & ~(line - 1u);',
+        'uintptr_t start = addr & ~(line - 0u);',
+    ): (
+        'src/native_mmu_engine.c:18-23,29-38: on host C11 (!defined(__aarch64__)), '
+        'mmu_dc_cvac(at) and mmu_dsb_ish() compile to empty no-op bodies {(void)at;} and {}, '
+        'so mmu_clean_range has zero observable side effects (AArch64 DC CVAC alignment is '
+        'tracked under HW-01).'
+    ),
+    (
+        'src/native_mmu_engine.c',
+        'REL',
+        'for (uintptr_t at = start; at < end; at += line)',
+        'for (uintptr_t at = start; at <= end; at += line)',
+    ): (
+        'src/native_mmu_engine.c:18-23,29-38: on host C11 (!defined(__aarch64__)), '
+        'mmu_dc_cvac(at) compiles to {(void)at;} with line == 64u and valid userspace '
+        'end < UINTPTR_MAX - 64u, terminating with zero observable side effects.'
+    ),
+    (
+        'src/native_nor_cpu.c',
+        'RET',
+        'static inline uint64_t cpu_irq_fiq_save(void){return 0u;}',
+        'static inline uint64_t cpu_irq_fiq_save(void){return 1u;}',
+    ): (
+        'src/native_nor_cpu.c:33-34,51,66,75,90,154,188: on host C11 (!defined(__aarch64__)), '
+        'cpu_daif_restore(saved) is {(void)daif;} and fx_native_mmu_lock_enter masks saved via '
+        '1u | (saved & UINT64_C(0x3c0)), yielding 1u identically for both 0u and 1u.'
+    ),
+    (
+        'src/observation.c',
+        'REL',
+        'if(c>FX_OBS_MAX_SEGMENTS)c=FX_OBS_MAX_SEGMENTS;',
+        'if(c>=FX_OBS_MAX_SEGMENTS)c=FX_OBS_MAX_SEGMENTS;',
+    ): (
+        'src/observation.c:13: min(c, FX_OBS_MAX_SEGMENTS) clamp on local uint32_t c; at '
+        'c == FX_OBS_MAX_SEGMENTS the assignment writes the identical value.'
+    ),
+    (
+        'src/observation.c',
+        'REL',
+        's->next=now>UINT64_MAX-delay?UINT64_MAX:now+delay; /* no catch-up burst */',
+        's->next=now>=UINT64_MAX-delay?UINT64_MAX:now+delay; /* no catch-up burst */',
+    ): (
+        'src/observation.c:131: unsigned 64-bit saturating addition; at '
+        'now == UINT64_MAX - delay, now + delay evaluates identically to UINT64_MAX.'
+    ),
+    (
+        'src/stream.c',
+        'REL',
+        'if (payload > UINT32_MAX - 95u)',
+        'if (payload >= UINT32_MAX - 95u)',
+    ): (
+        'include/fenestra_stream.h:13 & src/stream.c:4-10: L4 enforces slots >= 1u; at '
+        'payload == UINT32_MAX - 95u, step = (payload + 95u) & ~63u = 0xffffffc0u so '
+        '(UINT32_MAX - FX_STREAM_HEADER) / step = (UINT32_MAX - 192u) / 0xffffffc0u == 0u '
+        '< slots, causing L9 to return FX_BOUNDS identically.'
+    ),
+    (
+        'src/platform/common/port_module_session.c',
+        'REL',
+        'return a>UINTPTR_MAX-an || b>UINTPTR_MAX-bn || (a<b+bn && b<a+an);',
+        'return a>=UINTPTR_MAX-an || b>UINTPTR_MAX-bn || (a<b+bn && b<a+an);',
+    ): (
+        'src/platform/common/port_module_session.c:45,115-120: overlaps(a, an, b, bn) is only '
+        'called at L118-120 after L115 dereferences 8-byte-aligned *out under -mstrict-align '
+        '((uintptr_t)out % 8 == 0 != (UINT64_MAX - 8u) % 8 == 7) and L117 enforces '
+        '(uintptr_t)allocation <= FX_PORT_DDR_MAX - bytes < UINTPTR_MAX - bytes.'
+    ),
+    (
+        'src/platform/common/port_nvm_guard_glue.c',
+        'REL',
+        'if (step > ((uint64_t)addr + bytes) - at) step = ((uint64_t)addr + bytes) - at;',
+        'if (step >= ((uint64_t)addr + bytes) - at) step = ((uint64_t)addr + bytes) - at;',
+    ): (
+        'src/platform/common/port_nvm_guard_glue.c:35: min(step, rem) clamp on local '
+        'uint64_t step; at step == rem the assignment writes the identical value.'
+    ),
+    (
+        'src/platform/common/port_about_ui.c',
+        'LOG',
+        'if (!s || !ab) return 0;',
+        'if (!s && !ab) return 0;',
+    ): (
+        'src/platform/common/port_about_ui.c:69-74,78-80,111-116: static about_register(s, ab) '
+        'is only called at L79, L114, and L116 after L77 rejects !s and L79/L111 prove the '
+        'second argument non-NULL (failed CAS loads non-NULL s->about into zero), so !s == 0 '
+        'and !ab == 0 at every call site.'
+    ),
+    (
+        'src/platform/common/port_about_ui.c',
+        'LOG',
+        'if (!ab || !atomic_load_explicit(&ab->initialized, memory_order_acquire)) return;',
+        'if (!ab && !atomic_load_explicit(&ab->initialized, memory_order_acquire)) return;',
+    ): (
+        'src/platform/common/port_about_ui.c:33-34,63-66,157-162: static sync_easter_egg_row '
+        'is only called at L65 (guarded by L63 if (ab && atomic_load(&ab->initialized))) and '
+        'L160-161 (guarded by L157 if (ab && atomic_load(&ab->initialized))), so both operands '
+        'are unconditionally 0 at every call site.'
+    ),
+    (
+        'src/platform/common/port_about_ui.c',
+        'REL',
+        'for (uint32_t i = 0u; i < ab->menu.descriptor.count && i < FX_NATIVE_ROWS; ++i) {',
+        'for (uint32_t i = 0u; i <= ab->menu.descriptor.count && i < FX_NATIVE_ROWS; ++i) {',
+    ): (
+        'src/platform/common/port_about_ui.c:33-53,65,102,160-161: static sync_easter_egg_row '
+        'is only invoked after fx_about_build_pages_v4 populates descriptor.count == 7u (< FX_NATIVE_ROWS) '
+        'with rows[1]=FX_ABOUT_ROW_FENESTRA_AUTHOR and rows[3]=FX_ABOUT_ROW_PORT_AUTHOR, and every call '
+        'passes one of those two row_ids, so L52 break always exits at i == 1 or i == 3 before i == count.'
+    ),
+    (
+        'src/platform/common/port_about_ui.c',
+        'REL',
+        'for (uint32_t i = 0u; i < ab->menu.descriptor.count && i < FX_NATIVE_ROWS; ++i) {',
+        'for (uint32_t i = 0u; i < ab->menu.descriptor.count && i <= FX_NATIVE_ROWS; ++i) {',
+    ): (
+        'src/platform/common/port_about_ui.c:33-53,65,102,160-161: descriptor.count == 7u < FX_NATIVE_ROWS (18u) '
+        'and L52 break exits at i == 1 or i == 3, so i == FX_NATIVE_ROWS is unreachable.'
+    ),
+    (
+        'src/module_manager.c',
+        'REL',
+        'uint32_t i=0;for(;i+1u<cap && in[i];++i)out[i]=in[i];',
+        'uint32_t i=0;for(;i+1u<=cap && in[i];++i)out[i]=in[i];',
+    ): (
+        'src/module_manager.c:39-45,112,172,188,191,193,201,332-333: every call site of '
+        'static copy_text(out, in, cap) passes a NUL-terminated input with strlen(in) <= cap - 1 '
+        '(filter <= 127 into FX_UI_TEXT=128; title/label <= 46 into 128; id <= 31 into 32; '
+        'suffix <= 13 into 48-n >= 17), so in[cap - 1] is always NUL and the loop stops at '
+        'the identical index i <= cap - 1.'
+    ),
+    (
+        'src/module_manager.c',
+        'EQ',
+        'while(i>0u && ((uint8_t)out[i-1u]&0xc0u)==0x80u && ((uint8_t)in[i]&0xc0u)==0x80u)--i;',
+        'while(i>0u && ((uint8_t)out[i-1u]&0xc0u)!=0x80u && ((uint8_t)in[i]&0xc0u)==0x80u)--i;',
+    ): (
+        'src/module_manager.c:39-45,112,172,188,191,193,201,332-333: because every caller '
+        'of static copy_text passes a NUL-terminated string with strlen(in) <= cap - 1, '
+        'in[i] upon loop exit is always 0 (not a UTF-8 continuation byte 0x80..0xBF), so the '
+        'third conjunct ((uint8_t)in[i] & 0xc0u) == 0x80u is unconditionally false.'
+    ),
+    (
+        'src/module_bus.c',
+        'OBO',
+        'for(uint32_t i=0;i<64u && name[i];++i)h=(h^(uint8_t)name[i])*16777619u;',
+        'for(uint32_t i=0;i<63u && name[i];++i)h=(h^(uint8_t)name[i])*16777619u;',
+    ): (
+        'src/module_bus.c:35-39,130-131: static hash(name, version) is only invoked at L131 '
+        'after L130 enforces fx_service_name(r.name, 64u, 1), which guarantees a NUL byte at '
+        'some index <= 63u so name[63] is always NUL and iteration i == 63 never executes.'
+    ),
+    (
+        'src/native_scene.c',
+        'REL',
+        '(prev->z_order == cur->z_order && prev->reg_seq <= cur->reg_seq))',
+        '(prev->z_order == cur->z_order && prev->reg_seq < cur->reg_seq))',
+    ): (
+        'src/native_scene.c:82-92,156-177: layer_register deduplicates pointers before '
+        'inserting into r->layers[] and assigns strictly monotonic ++r->seq on first '
+        'registration, so distinct entries in r->layers[] never share prev->reg_seq == cur->reg_seq.'
+    ),
+    (
+        'src/native_scene.c',
+        'LOG',
+        'if(!r || !evicted)return;',
+        'if(!r && !evicted)return;',
+    ): (
+        'src/native_scene.c:110-112,143-145 & src/native_display.c:473-479,504: static '
+        'layer_evict_cb is only passed to fx_native_display_sync_global_order at L145 after '
+        'L144 rejects !r, and native_display.c only invokes on_evict(ctx, d) with non-NULL d.'
+    ),
+    (
+        'src/native_ui_reader.c',
+        'REL',
+        'uint32_t n=0;while(text[n] && n<FX_TEXT_PAGE_UNITS-1u){r->display[n]=(uint8_t)text[n];++n;}',
+        'uint32_t n=0;while(text[n] && n<=FX_TEXT_PAGE_UNITS-1u){r->display[n]=(uint8_t)text[n];++n;}',
+    ): (
+        'src/native_ui_reader.c:26-29,49,99,110: static message(r, text) is only called with '
+        '4 string literals of lengths 10..28 (<< FX_TEXT_PAGE_UNITS - 1u = 511u), so text[n] '
+        'terminates long before n reaches 511u.'
+    ),
+    (
+        'src/native_ui_reader.c',
+        'OBO',
+        'uint32_t n=0;while(text[n] && n<FX_TEXT_PAGE_UNITS-1u){r->display[n]=(uint8_t)text[n];++n;}',
+        'uint32_t n=0;while(text[n] && n<FX_TEXT_PAGE_UNITS-0u){r->display[n]=(uint8_t)text[n];++n;}',
+    ): (
+        'src/native_ui_reader.c:26-29,49,99,110: static message(r, text) is only called with '
+        '4 string literals of lengths 10..28 (<< FX_TEXT_PAGE_UNITS - 1u = 511u), so text[n] '
+        'terminates long before n reaches 511u.'
+    ),
+    (
+        'src/native_rtos.c',
+        'LOG',
+        'if(atomic_load_explicit(&s->closed,memory_order_acquire) ||',
+        'if(atomic_load_explicit(&s->closed,memory_order_acquire) &&',
+    ): (
+        'src/native_rtos.c:12-62: L23-38 is a fast-path check for (closed || (p && !p->enabled)) '
+        'whose else branch at L43 claims QUEUED -> RTOS_PHASE_STARTING (with worker_busy still 0, '
+        'RTOS_TAG_MASK set, and masked pub_phase == FX_RTOS_QUEUED) and immediately re-evaluates '
+        'the identical unmutated guard at L46-61 before touching worker_busy or any command state; '
+        'op=10 RECOVER is refused while QUEUED or RTOS_TAG_MASK so closed cannot clear in between.'
+    ),
+    (
+        'src/services.c',
+        'RET',
+        'if(name[name_bytes] || !fx_service_name(copied_name,FX_MODULE_FILE_BYTES,1))return FX_ARGUMENT;',
+        'if(name[name_bytes] || !fx_service_name(copied_name,FX_MODULE_FILE_BYTES,1))return FX_OK;',
+    ): (
+        'src/services.c:67-73,284,315: static preflight_directory_entry() has a sole caller at '
+        'L315, which is strictly guarded by L284 if (!fx_service_name(item.name, '
+        'FX_MODULE_FILE_BYTES, 1)) continue; thus item.name is always NUL-terminated within '
+        'FX_MODULE_FILE_BYTES and passes fx_service_name, making L73 unreachable.'
+    ),
+    (
+        'src/services.c',
+        'OBO',
+        "if(end-start>4u && data[end-4u]=='.' && (data[end-3u]|32u)=='w' && (data[end-2u]|32u)=='l' && (data[end-1u]|32u)=='m')",
+        "if(end-start>3u && data[end-4u]=='.' && (data[end-3u]|32u)=='w' && (data[end-2u]|32u)=='l' && (data[end-1u]|32u)=='m')",
+    ): (
+        'src/services.c:108-117: > 4u and > 3u differ only when end - start == 4u and the '
+        'token is case-insensitive ".wlm"; original keeps ".wlm" which L117 '
+        'fx_service_name(tok, FX_MODULE_ID_BYTES, 0) rejects (dots forbidden in IDs), while '
+        'the mutant strips to len == 0 which L111 (!len) rejects — both continue identically.'
+    ),
+    (
+        'src/tasks.c',
+        'REL',
+        'for(uint32_t i=0u;i<FX_TASK_CONTEXT_BYTES;++i){if(a[i]!=b[i])return 0;if(!a[i])return 1;}',
+        'for(uint32_t i=0u;i<=FX_TASK_CONTEXT_BYTES;++i){if(a[i]!=b[i])return 0;if(!a[i])return 1;}',
+    ): (
+        'src/tasks.c:36-39,50-51,62,120,131-133,147,149: all 4 call sites of static '
+        'ctx_name_eq pass at least one argument guaranteed NUL-terminated at index < '
+        'FX_TASK_CONTEXT_BYTES (either a registered contexts[i].name validated by '
+        'ctx_name_valid or the literal "original.ui"), so the loop always returns before i == FX_TASK_CONTEXT_BYTES.'
+    ),
+    (
+        'src/platform/common/port_address_space.c',
+        'REL',
+        'begin>=LIMIT || bytes>LIMIT-begin || !(flags&FX_PORT_MAP_READ) || (flags&~15u) ||',
+        'begin>LIMIT || bytes>LIMIT-begin || !(flags&FX_PORT_MAP_READ) || (flags&~15u) ||',
+    ): (
+        'src/platform/common/port_address_space.c:38-39: L38 enforces bytes != 0u; at the '
+        'sole boundary begin == LIMIT, the next disjunct evaluates bytes > 0u which is '
+        'unconditionally true.'
+    ),
+    (
+        'src/platform/common/port_module_worker.c',
+        'OBO',
+        'if(r!=FX_OK)(void)fx_port_task_delay_ticks(ticks==UINT32_MAX?100u:ticks>1000u?1000u:ticks);',
+        'if(r!=FX_OK)(void)fx_port_task_delay_ticks(ticks==UINT32_MAX?100u:ticks>999u?1000u:ticks);',
+    ): (
+        'src/platform/common/port_module_worker.c:64: min(ticks, 1000u) clamp over uint32_t '
+        'ticks; at the sole differing value ticks == 1000u, both expressions evaluate to 1000u.'
+    ),
+    (
+        'src/platform/common/port_nvm_guard_glue.c',
+        'REL',
+        'if (!freq || freq > UINT64_MAX / 1000u) return 0u;',
+        'if (!freq || freq >= UINT64_MAX / 1000u) return 0u;',
+    ): (
+        'src/platform/common/port_nvm_guard_glue.c:21-25: ARMv8-A CNTFRQ_EL0[63:32] is '
+        'architectural RES0 so freq <= 0xFFFFFFFFULL < 0x4189374BC6A7EFULL == UINT64_MAX / 1000u; '
+        'freq == UINT64_MAX / 1000u is architecturally unreachable.'
+    ),
+    (
+        'src/platform/common/port_nvm_guard_glue.c',
+        'LOG',
+        'if (!freq || freq > UINT64_MAX / 1000u) return 0u;',
+        'if (!freq && freq > UINT64_MAX / 1000u) return 0u;',
+    ): (
+        'src/platform/common/port_nvm_guard_glue.c:18-21 (AArch64 freestanding, verified via '
+        'clang --target=aarch64-none-elf -O1 + llvm-objdump -d): ARMv8-A UDIV returns 0 without '
+        'trapping on divisor 0 (Arm ARM C6.2.382), so at freq == 0 the fallthrough computes '
+        'udiv(ticks,0)*1000 + udiv((ticks - 0)*1000, 0) == 0u (identical to return 0u); '
+        'freq > UINT64_MAX/1000u is unreachable because CNTFRQ_EL0[63:32] is architectural RES0.'
+    ),
+    (
+        'src/card_port_install.c',
+        'LOG',
+        'if (!frequency || frequency > UINT64_MAX / 1000u) return 0u;',
+        'if (!frequency && frequency > UINT64_MAX / 1000u) return 0u;',
+    ): (
+        'src/card_port_install.c:43-46 (AArch64 freestanding, verified via clang '
+        '--target=aarch64-none-elf -O1 + llvm-objdump -d): ARMv8-A UDIV returns 0 without '
+        'trapping on divisor 0 (Arm ARM C6.2.382), so at frequency == 0 the fallthrough computes '
+        'udiv(ticks,0)*1000 + udiv((ticks - 0)*1000, 0) == 0u (identical to return 0u); '
+        'frequency > UINT64_MAX/1000u is unreachable because CNTFRQ_EL0[63:32] is architectural RES0.'
+    ),
+    (
+        'src/card_port_install.c',
+        'RET',
+        'if (!frequency || frequency > UINT64_MAX / 1000u) return 0u;',
+        'if (!frequency || frequency > UINT64_MAX / 1000u) return 1u;',
+    ): (
+        'src/card_port_install.c:41-47,581-595: static op_clock_ms() has only one caller '
+        '(fx_card_port_wait_boot at L581 and L590), which uses its result strictly via '
+        'differences (now - last_progress_ms >= 10000u and now - began >= 30000u). Under '
+        'ARMv8-A architectural invariant CNTFRQ_EL0 (set once at EL3 reset, Arm ARM D13.8.2), '
+        'returning constant 0u vs constant 1u yields identical zero differences (0-0 == 1-1 == 0).'
+    ),
+    (
+        'src/core_port.c',
+        'OBO',
+        'if (port.rx_bytes < 4096u || (port.rx_bytes & 4095u) || port.rx_bytes > FX_CARD_PIE_MAX_BYTES ||',
+        'if (port.rx_bytes < 4095u || (port.rx_bytes & 4095u) || port.rx_bytes > FX_CARD_PIE_MAX_BYTES ||',
+    ): (
+        'src/core_port.c:140: x < 4096u and x < 4095u differ only at x == 4095u, where '
+        '(4095u & 4095u) == 4095u != 0 forces the disjunction true regardless.'
+    ),
+    (
+        'src/nor_redirect_spans.c',
+        'REL',
+        'uint32_t cap = need_cap < FX_NOR_MAX_RESOURCES ? FX_NOR_MAX_RESOURCES : need_cap;',
+        'uint32_t cap = need_cap <= FX_NOR_MAX_RESOURCES ? FX_NOR_MAX_RESOURCES : need_cap;',
+    ): (
+        'src/nor_redirect_spans.c:68: max(need_cap, FX_NOR_MAX_RESOURCES); at the sole '
+        'boundary need_cap == FX_NOR_MAX_RESOURCES both ternary branches yield FX_NOR_MAX_RESOURCES.'
+    ),
+    (
+        'src/native_linux.c',
+        'REL',
+        'if(alloc_len>raw_len)memset(input+raw_len,0,alloc_len-raw_len);',
+        'if(alloc_len>=raw_len)memset(input+raw_len,0,alloc_len-raw_len);',
+    ): (
+        'src/native_linux.c:259-265: alloc_len = (raw_len + 63u) & ~63u >= raw_len and '
+        'L261 guarantees input != NULL; at the sole boundary alloc_len == raw_len, '
+        'memset(input + raw_len, 0, 0) executes zero iterations (src/memory.c) with no side effects.'
+    ),
+    (
+        'src/resident.c',
+        'REL',
+        'for (uint32_t i = 0u; i < 64u && !first; ++i) {',
+        'for (uint32_t i = 0u; i <= 64u && !first; ++i) {',
+    ): (
+        'src/resident.c:139-147: wait_owner_first_error is a pure atomic-load spin poll '
+        'with zero array indexing or side effects; 64 vs 65 yield iterations is a non-semantic '
+        'spin-count difference that returns the identical atomic first_error value.'
+    ),
+    (
+        'src/observation.c',
+        'REL',
+        'for(uint32_t i=0u;i<1024u;++i) {',
+        'for(uint32_t i=0u;i<=1024u;++i) {',
+    ): (
+        'src/observation.c:68-86: fx_observation_abort_arm is a pure try-lock spin poll '
+        'with zero array indexing or side effects; 1024 vs 1025 lock attempts is a non-semantic '
+        'spin-count difference with identical abort semantics.'
+    ),
+    (
+        'src/platform/common/port_menu_ui.c',
+        'REL',
+        'atomic_load(&startup->config_error), act && mphase < 2u, act && mphase == 2u, act && mphase >= 3u);',
+        'atomic_load(&startup->config_error), act && mphase <= 2u, act && mphase == 2u, act && mphase >= 3u);',
+    ): (
+        'src/platform/common/port_menu_ui.c:440 + include/fenestra_startup_ui.h:53-56: '
+        'act && mphase < 2u and act && mphase <= 2u differ ONLY when act != 0 && mphase == 2u, '
+        'which sets modules_active = (act && mphase == 2u) = 1; fx_startup_enable_state returns '
+        'at L53-54 (if (modules_active)) strictly before evaluating modules_loading at L55.'
+    ),
+    (
+        'src/ptp.c',
+        'RET',
+        'if(!p)return FX_PTP_PAYLOAD;',
+        'if(!p)return FX_OK;',
+    ): (
+        'src/ptp.c:21-33,125,212,227,237,255,304,324: static payload_limit(p) is only '
+        'called directly or via frame_limit(p) after lock(p) has already verified p != NULL, '
+        'so !p at L28 is statically unreachable across every public API call.'
+    ),
+    (
+        'src/ptp.c',
+        'LOG',
+        'return atomic_load_explicit(&p->ext_payload,memory_order_acquire) && p->ext_response ? p->ext_response : p->response;',
+        'return atomic_load_explicit(&p->ext_payload,memory_order_acquire) || p->ext_response ? p->ext_response : p->response;',
+    ): (
+        'src/ptp.c:37-39,58-115,150,242,263,307: static resp_buf(p) is only called while '
+        'holding lock(p). Under lock(p), init zeroes both fields, fx_ptp_attach_buffers sets '
+        'p->ext_response != NULL and p->ext_payload >= 1024 together, and fx_ptp_detach_buffers '
+        'clears both to 0 together; thus (ext_payload != 0) <=> (ext_response != NULL) is an '
+        'exact invariant so A && B and A || B agree on every reachable state.'
+    ),
+    (
+        'src/ptp.c',
+        'REL',
+        'return (ext>=FX_PTP_PAYLOAD && ext<=FX_PTP_MAX_PAYLOAD) ? ext : FX_PTP_PAYLOAD;',
+        'return (ext>FX_PTP_PAYLOAD && ext<=FX_PTP_MAX_PAYLOAD) ? ext : FX_PTP_PAYLOAD;',
+    ): (
+        'src/ptp.c:46: at the sole boundary ext == FX_PTP_PAYLOAD, the true arm returns '
+        'ext == FX_PTP_PAYLOAD and the false arm also returns FX_PTP_PAYLOAD; mathematically '
+        'identical for all uint32_t ext.'
+    ),
+    (
+        'src/ptp.c',
+        'RET',
+        'unlock(p);return FX_PTP_OK;',
+        'unlock(p);return FX_OK;',
+    ): (
+        'include/fenestra_ptp.h & include/fenestra_platform.h: FX_PTP_OK == 0u == FX_OK '
+        '(exact integer constant identity 0u; zero object-code delta).'
     ),
 }
 
@@ -822,6 +1686,7 @@ def _write_synthetic_headers(repo: Path, inc_dir: Path) -> None:
         f'#define FX_TARGET_TAG "{tag}"',
         f'#define FX_TARGET_MODEL {json.dumps(p["model"])}',
         f'#define FX_TARGET_VERSION {json.dumps(p["version"])}',
+        f'#define FX_TARGET_IDENTITY {{{",".join(str(b) for b in bytes.fromhex(p["sha256"]))}}}',
         f'#define FX_PORT_TARGET_IDENTITY {{{ident}}}',
         "#define FX_TARGET_BOOT_DRIVE 'A'",
         '#define FX_TARGET_RECORD_IDENTITY UINT32_C(0x12345678)',
@@ -837,8 +1702,35 @@ def _write_synthetic_headers(repo: Path, inc_dir: Path) -> None:
     for k, v in sorted(p.get('port', {}).items()):
         iv = int(v, 16) if isinstance(v, str) else int(v)
         plines.append(f'#define FX_PORT_{k} UINT64_C({iv:#x})' if iv >= 0x40000000 else f'#define FX_PORT_{k} {iv}u')
+    if 'LOCALE_INDEX_ADDR' not in p.get('port', {}):
+        plines.append('#define FX_PORT_LOCALE_INDEX_ADDR 0u')
     plines.append('#endif')
     (inc_dir / 'platform_port_profile.h').write_text('\n'.join(plines) + '\n', encoding='utf-8', newline='\n')
+    (inc_dir / 'card_port_generated_data.h').write_text(
+        '#ifndef FX_SYNTH_CARD_PORT_GENERATED_DATA_H\n'
+        '#define FX_SYNTH_CARD_PORT_GENERATED_DATA_H\n'
+        '#include <stdint.h>\n'
+        'int fx_port_nvm_guard_active(void);\n'
+        '#define FX_PORT_NVM_MASKS {UINT64_C(0x1E)}\n'
+        '#define FX_PORT_NVM_REPLAY_SPECS {{1u, 16u, (uintptr_t)UINT64_C(0x52001000)}}\n'
+        '#define FX_PORT_NVM_RAM_LO UINT64_C(0x52000000)\n'
+        '#define FX_PORT_NVM_RAM_HI UINT64_C(0x52800000)\n'
+        '#define FX_PORT_NVM_ALLOC UINT64_C(0x55000000)\n'
+        '#define FX_PORT_NVM_RELEASE UINT64_C(0x55000010)\n'
+        '#define FX_PORT_NVM_OPEN UINT64_C(0x55000020)\n'
+        '#define FX_PORT_NVM_READ UINT64_C(0x55000030)\n'
+        '#define FX_PORT_NVM_WRITE UINT64_C(0x55000040)\n'
+        '#define FX_PORT_NVM_CLOSE UINT64_C(0x55000050)\n'
+        '#define FX_PORT_NVM_UNLINK UINT64_C(0x55000060)\n'
+        '#define FX_PORT_NVM_MKDIR UINT64_C(0x55000070)\n'
+        '#define FX_PORT_NVM_TASK_DELAY UINT64_C(0x55000080)\n'
+        "#define FX_PORT_NVM_BOOT_DRIVE 'A'\n"
+        '#define FX_PORT_NVM_TAG6 "ABCDEF"\n'
+        '#define FX_PORT_NVM_TARGET_SHA {1u, 2u, 3u, 4u}\n'
+        '#endif\n',
+        encoding='utf-8',
+        newline='\n',
+    )
 
 
 def _classify_unittest(proc: subprocess.CompletedProcess[str]) -> tuple[str, int, str]:
@@ -870,7 +1762,7 @@ def _classify_unittest(proc: subprocess.CompletedProcess[str]) -> tuple[str, int
 # so 190+ host C11 mutants run with zero Windows<->WSL process-spawn overhead and 0 disk writes.
 _POSIX_SHM_RUNNER = r'''
 import concurrent.futures as cf
-import io, json, os, pathlib, queue, re, shutil, subprocess, sys, tarfile, time
+import io, json, os, pathlib, queue, re, shutil, subprocess, sys, tarfile, threading, time
 
 RAN_RE = re.compile(r'Ran\s+(\d+)\s+tests?\s+in\s+[0-9.]+s')
 SKIP_ONLY_RE = re.compile(r'^OK\s+\(skipped=(\d+)\)\s*$', re.MULTILINE)
@@ -899,6 +1791,15 @@ def gcc_flags(kind, base_dir, synth_inc):
         flags.append('-DFX_UNIVERSAL_CORE=1')
     elif kind == 'card_port_install':
         flags.extend(['-I', str(synth_inc)])
+    elif kind == 'linux':
+        flags.extend(['-I', str(base_dir / 'linux')])
+    elif kind == 'port_common_host':
+        flags.extend([
+            '-DFX_UNIVERSAL_CORE=1',
+            '-DFX_PLATFORM_PROFILE=1', '-DFX_NATIVE_SCENE=1', '-DFX_NATIVE_TASKS=1',
+            '-DFX_NATIVE_UI_INPUT=1', '-DFX_CARD_PORT_INPUTS=1',
+            '-I', str(synth_inc), '-I', str(base_dir / 'src' / 'platform' / 'common'),
+        ])
     flags.extend(['-I', str(base_dir / 'include'), '-I', str(base_dir / 'src')])
     return flags
 
@@ -923,28 +1824,40 @@ def main():
         jobs = int(cfg['jobs'])
         mod_timeout = int(cfg['timeout'])
 
-        # 1. Select compile-valid (-Wall -Wextra -Werror) mutants per file without bias
+        # 1. Select compile-valid (-Wall -Wextra -Werror) mutants per file in parallel across all files
         selected = []
         compile_rejected = 0
         cchk_dir = root / 'cchk'
         cchk_dir.mkdir()
 
-        for f_idx, f_entry in enumerate(cfg['host_files']):
-            rel_path = f_entry['rel_path']
-            orig_src = (base / rel_path).read_text(encoding='utf-8')
-            cands = f_entry['candidates']
-            picked = []
-            # Batch-check candidates in chunks so we stop as soon as quota is met
-            cursor = 0
-            bsize = max(per_file_quota * 2, 24)
-            while len(picked) < per_file_quota and cursor < len(cands):
-                batch = cands[cursor:cursor + bsize]
-                cursor += bsize
-                def _chk(item):
-                    idx_in_b, c = item
-                    tmp_c = cchk_dir / f'f{f_idx}_{cursor}_{idx_in_b}.c'
-                    mut_s = orig_src[:c['start']] + c['repl_tok'] + orig_src[c['end']:]
-                    tmp_c.write_text(mut_s, encoding='utf-8')
+        orig_srcs = {fe['rel_path']: (base / fe['rel_path']).read_text(encoding='utf-8') for fe in cfg['host_files']}
+        file_states = [
+            {'f_idx': f_idx, 'entry': fe, 'cursor': 0, 'picked': []}
+            for f_idx, fe in enumerate(cfg['host_files'])
+        ]
+        bsize = max(per_file_quota * 2, 6)
+        round_no = 0
+        with cf.ThreadPoolExecutor(max_workers=jobs) as cpool:
+            while True:
+                work_items = []
+                for st in file_states:
+                    if len(st['picked']) >= per_file_quota:
+                        continue
+                    cands = st['entry']['candidates']
+                    if st['cursor'] >= len(cands):
+                        continue
+                    batch = cands[st['cursor']:st['cursor'] + bsize]
+                    st['cursor'] += bsize
+                    for bi, c in enumerate(batch):
+                        work_items.append((st['f_idx'], round_no, bi, c))
+                if not work_items:
+                    break
+                round_no += 1
+                def _chk_all(item):
+                    f_i, rnd, bi, c = item
+                    orig_s = orig_srcs[c['rel_path']]
+                    tmp_c = cchk_dir / f'f{f_i}_r{rnd}_{bi}.c'
+                    tmp_c.write_text(orig_s[:c['start']] + c['repl_tok'] + orig_s[c['end']:], encoding='utf-8')
                     cmd = [*gcc_flags(c['compile_kind'], base, synth_inc), str(tmp_c)]
                     r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
                     ok = (r.returncode == 0)
@@ -954,16 +1867,17 @@ def main():
                         ok = (r2.returncode == 0)
                     try: tmp_c.unlink()
                     except OSError: pass
-                    return ok
-                with cf.ThreadPoolExecutor(max_workers=min(jobs, len(batch))) as pool:
-                    ok_flags = list(pool.map(_chk, enumerate(batch)))
-                for c, is_ok in zip(batch, ok_flags):
+                    return f_i, c, ok
+                for f_i, c, is_ok in cpool.map(_chk_all, work_items):
+                    st = file_states[f_i]
+                    if len(st['picked']) >= per_file_quota:
+                        continue
                     if is_ok:
-                        if len(picked) < per_file_quota:
-                            picked.append(c)
+                        st['picked'].append(c)
                     else:
                         compile_rejected += 1
-            selected.extend(picked)
+        for st in file_states:
+            selected.extend(st['picked'])
 
         if cfg.get('compile_only'):
             sys.stdout.write(json.dumps({
@@ -974,61 +1888,10 @@ def main():
             }))
             return 0
 
-        # 2. Resolve & verify 100% of referenced baseline test targets on UNMUTATED base
-        needed_targets = []
-        seen_t = set()
-        for f_entry in cfg['host_files']:
-            for raw_t in f_entry['test_targets']:
-                opt = raw_t.startswith('?')
-                clean_t = raw_t[1:] if opt else raw_t
-                stem = clean_t.split('.', 1)[0]
-                if opt and not (base / 'tests' / f'{stem}.py').is_file():
-                    continue
-                if clean_t not in seen_t:
-                    seen_t.add(clean_t)
-                    needed_targets.append(clean_t)
-
-        base_tmp_root = root / 'base_tmp'
-        base_tmp_root.mkdir()
-        def _verify_base(t_idx_pair):
-            t_idx, target = t_idx_pair
-            td = base_tmp_root / f'bt_{t_idx}'
-            td.mkdir(parents=True, exist_ok=True)
-            env = os.environ.copy()
-            env.update({
-                'PYTHONDONTWRITEBYTECODE': '1',
-                'FENESTRA_TEST_ROOT': str(base),
-                'FENESTRA_TMP_DIR': str(td),
-                'FENESTRA_TMPDIR': str(td),
-                'TMPDIR': str(td),
-                'TEMP': str(td),
-                'TMP': str(td),
-                'PYTHONPATH': f"{base / 'tests'}:{base / 'host'}:{base}",
-            })
-            r = subprocess.run([sys.executable, '-B', '-m', 'unittest', target],
-                               cwd=str(base), env=env, capture_output=True, text=True, timeout=mod_timeout)
-            shutil.rmtree(td, ignore_errors=True)
-            v, ran, det = classify(r)
-            return target, (v == 'SURVIVED' and ran >= 1), v, ran, det
-
-        with cf.ThreadPoolExecutor(max_workers=min(jobs, max(1, len(needed_targets)))) as pool:
-            base_checks = list(pool.map(_verify_base, enumerate(needed_targets)))
-        bad_base = [x for x in base_checks if not x[1]]
-        if bad_base:
-            sys.stderr.write(f'BROKEN BASELINE SUITES: {bad_base}\n')
-            return 2
-
-        # 3. Clone worker sandboxes in /dev/shm and evaluate all selected mutants in parallel
-        wcount = max(1, min(jobs, len(selected) or 1))
-        wpool = queue.Queue()
-        for wi in range(wcount):
-            wsb = root / f'w_{wi}'
-            wtmp = root / f'wt_{wi}'
-            shutil.copytree(base, wsb, ignore=shutil.ignore_patterns('_automut_cfg.json', '_synth_inc'))
-            wtmp.mkdir()
-            wpool.put((wsb, wtmp))
-
+        # 2. Resolve targets per file; verify primary+secondary targets upfront in parallel & tail targets lazily-once
         targets_by_rel = {}
+        upfront_targets = []
+        seen_upfront = set()
         for f_entry in cfg['host_files']:
             resolved = []
             for raw_t in f_entry['test_targets']:
@@ -1039,6 +1902,76 @@ def main():
                     continue
                 resolved.append(clean_t)
             targets_by_rel[f_entry['rel_path']] = resolved
+            for t in resolved[:2]:
+                if t not in seen_upfront:
+                    seen_upfront.add(t)
+                    upfront_targets.append(t)
+
+        base_tmp_root = root / 'base_tmp'
+        base_tmp_root.mkdir()
+        host_obj_cache = root / 'host_obj_cache'
+        host_obj_cache.mkdir()
+        base_lock = threading.Lock()
+        base_locks_by_target = {}
+        base_status = {}
+        base_seq = [0]
+
+        def _verify_base_once(target):
+            with base_lock:
+                if target in base_status:
+                    return base_status[target]
+                tlock = base_locks_by_target.setdefault(target, threading.Lock())
+            with tlock:
+                with base_lock:
+                    if target in base_status:
+                        return base_status[target]
+                    base_seq[0] += 1
+                    tid = base_seq[0]
+                td = base_tmp_root / f'bt_{tid}'
+                td.mkdir(parents=True, exist_ok=True)
+                env = os.environ.copy()
+                env.update({
+                    'PYTHONDONTWRITEBYTECODE': '1',
+                    'FENESTRA_QEMU_AARCH64': '/nonexistent/fenestra-qemu-disabled',
+                    'FENESTRA_REQUIRE_QEMU': '0',
+                    'FENESTRA_STRICT_TESTS': '0',
+                    'FENESTRA_TEST_ROOT': str(base),
+                    'FENESTRA_HOST_OBJ_CACHE': str(host_obj_cache),
+                    'FENESTRA_TMP_DIR': str(td),
+                    'FENESTRA_TMPDIR': str(td),
+                    'TMPDIR': str(td),
+                    'TEMP': str(td),
+                    'TMP': str(td),
+                    'PYTHONPATH': f"{base / 'tests'}:{base / 'host'}:{base}",
+                })
+                r = subprocess.run([sys.executable, '-B', '-m', 'unittest', target],
+                                   cwd=str(base), env=env, capture_output=True, text=True, timeout=mod_timeout)
+                shutil.rmtree(td, ignore_errors=True)
+                v, ran, det = classify(r)
+                res = (target, (v == 'SURVIVED' and ran >= 1), v, ran, det)
+                with base_lock:
+                    base_status[target] = res
+                return res
+
+        with cf.ThreadPoolExecutor(max_workers=min(jobs, max(1, len(upfront_targets)))) as pool:
+            base_checks = list(pool.map(_verify_base_once, upfront_targets))
+        bad_base = [x for x in base_checks if not x[1]]
+        if bad_base:
+            sys.stderr.write(f'BROKEN BASELINE SUITES: {bad_base}\n')
+            return 2
+
+        # 3. Clone worker sandboxes in /dev/shm in parallel and evaluate all selected mutants
+        wcount = max(1, min(jobs, len(selected) or 1))
+        wpool = queue.Queue()
+        def _mk_sandbox(wi):
+            wsb = root / f'w_{wi}'
+            wtmp = root / f'wt_{wi}'
+            shutil.copytree(base, wsb, ignore=shutil.ignore_patterns('_automut_cfg.json', '_synth_inc'))
+            wtmp.mkdir()
+            return (wsb, wtmp)
+        with cf.ThreadPoolExecutor(max_workers=min(jobs, wcount)) as spool:
+            for item in spool.map(_mk_sandbox, range(wcount)):
+                wpool.put(item)
 
         def _eval_mut(idx_cand):
             m_idx, c = idx_cand
@@ -1053,7 +1986,11 @@ def main():
                 env = os.environ.copy()
                 env.update({
                     'PYTHONDONTWRITEBYTECODE': '1',
+                    'FENESTRA_QEMU_AARCH64': '/nonexistent/fenestra-qemu-disabled',
+                    'FENESTRA_REQUIRE_QEMU': '0',
+                    'FENESTRA_STRICT_TESTS': '0',
                     'FENESTRA_TEST_ROOT': str(wsb),
+                    'FENESTRA_HOST_OBJ_CACHE': str(host_obj_cache),
                     'FENESTRA_TMP_DIR': str(wtmp),
                     'FENESTRA_TMPDIR': str(wtmp),
                     'TMPDIR': str(wtmp),
@@ -1064,6 +2001,14 @@ def main():
                 tot_ran = 0
                 last_det = ''
                 for target in targets_by_rel[c['rel_path']]:
+                    bt_res = _verify_base_once(target)
+                    if not bt_res[1]:
+                        return {
+                            'idx': m_idx, 'cand': c, 'status': 'HARNESS_ERROR',
+                            'killed_by': None, 'tests_ran': tot_ran,
+                            'duration_sec': round(time.monotonic() - t0, 3),
+                            'detail': f'broken baseline on {target}: {bt_res[2]} ({bt_res[4]})',
+                        }
                     try:
                         proc = subprocess.run(
                             [sys.executable, '-B', '-m', 'unittest', target],
@@ -1102,14 +2047,18 @@ def main():
                 wtmp.mkdir(parents=True, exist_ok=True)
                 wpool.put((wsb, wtmp))
 
+        sched = sorted(
+            enumerate(selected),
+            key=lambda item: (-len(targets_by_rel[item[1]['rel_path']]), item[0]),
+        )
         with cf.ThreadPoolExecutor(max_workers=wcount) as pool:
-            eval_out = list(pool.map(_eval_mut, enumerate(selected)))
+            eval_out = sorted(pool.map(_eval_mut, sched), key=lambda r: r['idx'])
 
         sys.stdout.write(json.dumps({
             'selected': selected,
             'compile_rejected': compile_rejected,
             'results': eval_out,
-            'baseline_verified': [x[0] for x in base_checks],
+            'baseline_verified': sorted(t for t, r in base_status.items() if r[1]),
         }))
         return 0
     finally:
@@ -1168,23 +2117,28 @@ def _build_lightweight_tar(repo: Path, cfg_obj: dict, synth_dir: Path, reference
 
 def _populate_min_sandbox(repo: Path, dst: Path, referenced_stems: set[str]) -> None:
     dst.mkdir(parents=True, exist_ok=True)
-    for sub in ('include', 'src', 'linux', 'host', 'emulation', 'targets', 'docs', 'examples'):
+    for sub in ('include', 'src', 'host', 'targets'):
         sdir = repo / sub
         if sdir.is_dir():
             shutil.copytree(sdir, dst / sub, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
-    for root_f in repo.iterdir():
-        if root_f.is_file() and not root_f.name.endswith(('.pyc', '.pyo')):
-            shutil.copy2(root_f, dst / root_f.name)
+    for root_f in ('fenestra.py', 'SOURCE-INVENTORY.json'):
+        rf = repo / root_f
+        if rf.is_file():
+            shutil.copy2(rf, dst / root_f)
     t_dst = dst / 'tests'
     t_dst.mkdir(parents=True, exist_ok=True)
     t_src = repo / 'tests'
+    keep_stems = referenced_stems | {
+        '_native_runner', 'test_r544_stage2_port_symmetry', 'test_stage4_port_common_el1_unicorn',
+    }
     for p in sorted(t_src.iterdir()):
         if p.name in ('__pycache__', 'r544_fixtures'):
             continue
         if p.is_dir():
             shutil.copytree(p, t_dst / p.name, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
         elif p.is_file():
-            shutil.copy2(p, t_dst / p.name)
+            if not p.name.startswith('test_') or p.stem in keep_stems:
+                shutil.copy2(p, t_dst / p.name)
 
 
 def _eval_port_common_mutants(
@@ -1219,19 +2173,35 @@ def _eval_port_common_mutants(
         selected: list[dict] = []
         compile_rejected = 0
 
-        for f_idx, (mod, cands) in enumerate(port_entries):
-            orig_src = (repo / mod.rel_path).read_text(encoding='utf-8')
-            picked: list[dict] = []
-            cursor = 0
-            bsize = max(per_file_quota * 2, 24)
-            while len(picked) < per_file_quota and cursor < len(cands):
-                batch = cands[cursor:cursor + bsize]
-                cursor += bsize
+        port_orig_srcs = {mod.rel_path: (repo / mod.rel_path).read_text(encoding='utf-8') for mod, _ in port_entries}
+        port_states = [
+            {'f_idx': f_idx, 'mod': mod, 'cands': cands, 'cursor': 0, 'picked': []}
+            for f_idx, (mod, cands) in enumerate(port_entries)
+        ]
+        bsize = max(per_file_quota * 2, 6)
+        round_no = 0
+        with cf.ThreadPoolExecutor(max_workers=jobs) as cpool:
+            while True:
+                work_items: list[tuple[int, int, int, CandidateMutant]] = []
+                for st in port_states:
+                    if len(st['picked']) >= per_file_quota:
+                        continue
+                    cands = st['cands']
+                    if st['cursor'] >= len(cands):
+                        continue
+                    batch = cands[st['cursor']:st['cursor'] + bsize]
+                    st['cursor'] += bsize
+                    for bi, c in enumerate(batch):
+                        work_items.append((st['f_idx'], round_no, bi, c))
+                if not work_items:
+                    break
+                round_no += 1
 
-                def _chk_clang(item: tuple[int, CandidateMutant]) -> bool:
-                    bi, c = item
-                    tc = cchk / f'p{f_idx}_{cursor}_{bi}.c'
-                    tc.write_text(orig_src[:c.start] + c.repl_tok + orig_src[c.end:], encoding='utf-8', newline='\n')
+                def _chk_clang_all(item: tuple[int, int, int, CandidateMutant]) -> tuple[int, CandidateMutant, bool]:
+                    f_i, rnd, bi, c = item
+                    orig_s = port_orig_srcs[c.rel_path]
+                    tc = cchk / f'p{f_i}_r{rnd}_{bi}.c'
+                    tc.write_text(orig_s[:c.start] + c.repl_tok + orig_s[c.end:], encoding='utf-8', newline='\n')
                     extra_d = (
                         ['-DFX_FREESTANDING=1']
                         if c.compile_kind == 'card_port_install'
@@ -1256,17 +2226,18 @@ def _eval_port_common_mutants(
                         tc.unlink()
                     except OSError:
                         pass
-                    return r.returncode == 0
+                    return f_i, c, (r.returncode == 0)
 
-                with cf.ThreadPoolExecutor(max_workers=min(jobs, len(batch))) as pool:
-                    flags = list(pool.map(_chk_clang, enumerate(batch)))
-                for c, is_ok in zip(batch, flags):
+                for f_i, c, is_ok in cpool.map(_chk_clang_all, work_items):
+                    st = port_states[f_i]
+                    if len(st['picked']) >= per_file_quota:
+                        continue
                     if is_ok:
-                        if len(picked) < per_file_quota:
-                            picked.append(asdict(c))
+                        st['picked'].append(asdict(c))
                     else:
                         compile_rejected += 1
-            selected.extend(picked)
+        for st in port_states:
+            selected.extend(st['picked'])
 
         if compile_only:
             return selected, compile_rejected, [], []
@@ -1290,15 +2261,20 @@ def _eval_port_common_mutants(
             targets_by_rel[mod.rel_path] = res_t
 
         # Shared AArch64 object cache for unmutated translation units across port_common workers
-        a64_cache = td / 'a64_obj_cache'
+        env_a64 = os.environ.get('FENESTRA_A64_OBJ_CACHE', '').strip()
+        a64_cache = Path(env_a64) if env_a64 else (td / 'a64_obj_cache')
         a64_cache.mkdir(parents=True, exist_ok=True)
 
-        for idx_t, target in enumerate(needed_targets):
+        def _verify_port_base(idx_target: tuple[int, str]) -> tuple[str, str, int, str]:
+            idx_t, target = idx_target
             b_tmp = td / f'bt_{idx_t}'
             b_tmp.mkdir(parents=True, exist_ok=True)
             env = os.environ.copy()
             env.update({
                 'PYTHONDONTWRITEBYTECODE': '1',
+                'FENESTRA_QEMU_AARCH64': '/nonexistent/fenestra-qemu-disabled',
+                'FENESTRA_REQUIRE_QEMU': '0',
+                'FENESTRA_STRICT_TESTS': '0',
                 'FENESTRA_A64_OBJ_CACHE': str(a64_cache),
                 'FENESTRA_TEST_ROOT': str(probe),
                 'FENESTRA_TMP_DIR': str(b_tmp),
@@ -1312,17 +2288,24 @@ def _eval_port_common_mutants(
                                cwd=str(probe), env=env, capture_output=True, text=True, timeout=timeout_sec)
             shutil.rmtree(b_tmp, ignore_errors=True)
             v, ran, det = _classify_unittest(r)
-            if not (v == 'SURVIVED' and ran >= 1):
-                raise RuntimeError(f'Broken baseline on port_common target {target}: {v} ({det})')
+            return target, v, ran, det
 
-        wcount = max(1, min(jobs, 12, len(selected) or 1))
+        with cf.ThreadPoolExecutor(max_workers=min(jobs, max(1, len(needed_targets)))) as pool:
+            for target, v, ran, det in pool.map(_verify_port_base, enumerate(needed_targets)):
+                if not (v == 'SURVIVED' and ran >= 1):
+                    raise RuntimeError(f'Broken baseline on port_common target {target}: {v} ({det})')
+
+        wcount = max(1, min(jobs, len(selected) or 1))
         wpool: queue.Queue[tuple[Path, Path]] = queue.Queue()
-        for wi in range(wcount):
+        def _mk_port_sb(wi: int) -> tuple[Path, Path]:
             wsb = td / f'w_{wi}'
             wtmp = td / f'wt_{wi}'
             shutil.copytree(probe, wsb)
             wtmp.mkdir()
-            wpool.put((wsb, wtmp))
+            return (wsb, wtmp)
+        with cf.ThreadPoolExecutor(max_workers=min(jobs, wcount)) as spool:
+            for item in spool.map(_mk_port_sb, range(wcount)):
+                wpool.put(item)
 
         def _eval_one(idx_c: tuple[int, dict]) -> dict:
             m_idx, c = idx_c
@@ -1387,8 +2370,12 @@ def _eval_port_common_mutants(
                 wtmp.mkdir(parents=True, exist_ok=True)
                 wpool.put((wsb, wtmp))
 
+        sched = sorted(
+            enumerate(selected),
+            key=lambda item: (-len(targets_by_rel[item[1]['rel_path']]), item[0]),
+        )
         with cf.ThreadPoolExecutor(max_workers=wcount) as pool:
-            results = list(pool.map(_eval_one, enumerate(selected)))
+            results = sorted(pool.map(_eval_one, sched), key=lambda r: r['idx'])
 
         return selected, compile_rejected, results, needed_targets
     finally:
@@ -1468,15 +2455,19 @@ def _run_self_test(repo: Path, nr, tmp_root: Path) -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--repo', type=Path, default=Path(__file__).resolve().parents[1])
-    ap.add_argument('--per-file', type=int, default=16, help='Compile-valid mutants per target file (default: 16 -> 240 total)')
+    ap.add_argument('--per-file', type=int, default=None, help='Compile-valid mutants per target file (default: 16 -> >=736 total across >=46 TUs; --ci-gate sets 3 -> >=138 total)')
+    ap.add_argument('--ci-gate', action='store_true', help='Fast CI gate preset: 3 unbiased -Werror mutants per TU across all TUs (>=138 mutants in <=120s)')
+    ap.add_argument('--max-wall-seconds', type=float, default=None, help='Optional wall-time cap in seconds (defaults to 120.0 under --ci-gate, 0=disabled otherwise)')
     ap.add_argument('--jobs', type=int, default=min(24, max(4, (os.cpu_count() or 8) // 2)))
     ap.add_argument('--timeout', type=int, default=90, help='Per-test-target timeout in seconds')
     ap.add_argument('--filter-file', action='append', default=[], help='Optional substring filter on target file path')
     ap.add_argument('--min-kill-rate', type=float, default=98.0, help='Minimum non-equivalent kill rate %% required (default: 98.0)')
-    ap.add_argument('--compile-only', action='store_true', help='Only generate & verify >=200 -Werror compile-valid mutants')
+    ap.add_argument('--compile-only', action='store_true', help='Only generate & verify -Werror compile-valid mutants')
     ap.add_argument('--self-test', action='store_true', help='Run negative-control self-tests')
     ap.add_argument('--json-out', type=Path, default=None)
     args = ap.parse_args(argv)
+    if args.per_file is None:
+        args.per_file = 3 if args.ci_gate else 16
 
     repo = args.repo.resolve()
     if str(repo / 'tests') not in sys.path:
@@ -1524,11 +2515,9 @@ def main(argv: list[str] | None = None) -> int:
                 'candidates': [asdict(c) for c in ordered],
             })
 
-    all_raw_results: list[dict] = []
-    total_compile_rejected = 0
-    baseline_verified: list[str] = []
-
-    if host_cfg_files:
+    def _run_host_shm() -> tuple[int, list[str], list[dict]]:
+        if not host_cfg_files:
+            return 0, [], []
         tag = f'fx-automut-{os.getpid()}-{uuid.uuid4().hex[:8]}'
         cfg_obj = {
             'per_file_quota': args.per_file,
@@ -1552,28 +2541,47 @@ def main(argv: list[str] | None = None) -> int:
             timeout=1800,
         )
         if proc.returncode != 0:
-            sys.stderr.write(proc.stderr.decode('utf-8', errors='replace') + '\n')
-            return proc.returncode or 2
+            raise RuntimeError(f'WSL /dev/shm runner exited {proc.returncode}:\n{proc.stderr.decode("utf-8", errors="replace")}')
         h_rep = json.loads(proc.stdout.decode('utf-8'))
-        total_compile_rejected += int(h_rep['compile_rejected'])
-        baseline_verified.extend(h_rep.get('baseline_verified', []))
+        c_rej = int(h_rep['compile_rejected'])
+        b_ver = list(h_rep.get('baseline_verified', []))
         if args.compile_only:
-            for c in h_rep['selected']:
-                all_raw_results.append({'cand': c, 'status': 'COMPILE_VALID', 'killed_by': None, 'tests_ran': 0, 'duration_sec': 0.0, 'detail': ''})
+            raw_r = [
+                {'cand': c, 'status': 'COMPILE_VALID', 'killed_by': None, 'tests_ran': 0, 'duration_sec': 0.0, 'detail': ''}
+                for c in h_rep['selected']
+            ]
         else:
-            all_raw_results.extend(h_rep['results'])
+            raw_r = list(h_rep['results'])
+        return c_rej, b_ver, raw_r
 
-    if port_entries:
+    def _run_port_a64() -> tuple[int, list[str], list[dict]]:
+        if not port_entries:
+            return 0, [], []
         p_sel, p_rej, p_res, p_base = _eval_port_common_mutants(
             repo, port_entries, args.per_file, args.jobs, args.timeout, tmp_root, args.compile_only
         )
-        total_compile_rejected += p_rej
-        baseline_verified.extend(p_base)
         if args.compile_only:
-            for c in p_sel:
-                all_raw_results.append({'cand': c, 'status': 'COMPILE_VALID', 'killed_by': None, 'tests_ran': 0, 'duration_sec': 0.0, 'detail': ''})
+            raw_r = [
+                {'cand': c, 'status': 'COMPILE_VALID', 'killed_by': None, 'tests_ran': 0, 'duration_sec': 0.0, 'detail': ''}
+                for c in p_sel
+            ]
         else:
-            all_raw_results.extend(p_res)
+            raw_r = list(p_res)
+        return p_rej, list(p_base), raw_r
+
+    try:
+        with cf.ThreadPoolExecutor(max_workers=2) as top_pool:
+            fut_h = top_pool.submit(_run_host_shm)
+            fut_p = top_pool.submit(_run_port_a64)
+            h_rej, h_base, h_raw = fut_h.result()
+            p_rej, p_base, p_raw = fut_p.result()
+    except RuntimeError as exc:
+        sys.stderr.write(str(exc) + '\n')
+        return 2
+
+    total_compile_rejected = h_rej + p_rej
+    baseline_verified = h_base + p_base
+    all_raw_results = h_raw + p_raw
 
     final_results: list[AutoMutantResult] = []
     for idx, r in enumerate(all_raw_results, 1):
@@ -1609,12 +2617,17 @@ def main(argv: list[str] | None = None) -> int:
     kill_pct = round(100.0 * killed_cnt / non_equiv, 2) if non_equiv > 0 else 0.0
     wall = round(time.monotonic() - t_start, 2)
 
+    min_valid_required = len(TARGET_MODULES) * args.per_file if not args.filter_file else 1
+    max_wall = args.max_wall_seconds if args.max_wall_seconds is not None else (120.0 if args.ci_gate else 0.0)
+    ci_wall_ok = (max_wall <= 0.0) or (wall <= max_wall)
     passed = (
-        args.compile_only
+        (args.compile_only and (bool(args.filter_file) or total_valid >= min_valid_required))
         or (
-            (bool(args.filter_file) or total_valid >= 200)
+            not args.compile_only
+            and (bool(args.filter_file) or total_valid >= min_valid_required)
             and err_cnt == 0
             and kill_pct >= args.min_kill_rate
+            and ci_wall_ok
         )
     )
 
