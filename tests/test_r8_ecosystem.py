@@ -598,7 +598,6 @@ int main(void) {
             self.assertIn('ptp_identity', platform_profiles.PROFILES[target])
             self.assertIn('card_boot_hooks', platform_profiles.PROFILES[target])
             self.assertIn('card_capacity', platform_profiles.PROFILES[target])
-            self.assertIn('capture_provider', platform_profiles.PROFILES[target])
 
         # Verify a synthetic 3rd Day-0 target validates cleanly and resolves via target_build_descriptor + ptp_contract.
         day0 = json.loads(json.dumps(platform_profiles.PROFILES['z9-c532']))
@@ -874,8 +873,8 @@ const uint32_t fx_core_export_count = 0u;
 #define FX_BOOT_CONTROL_ADDRESS ((uintptr_t)g_ctrl)
 #define FX_BOOT_ALIAS_ADDRESS ((uintptr_t)g_ctrl)
 #include "fenestra_core_runtime.h"
-FxResult fx_core_runtime_init(const FxPortServicesV3 *s) { (void)s; return FX_OK; }
-void fx_core_runtime_bind(FxCoreRuntime *r, const FxPortServicesV3 *s) { (void)r; (void)s; }
+FxResult fx_core_runtime_init(const FxPortServicesV4 *s) { (void)s; return FX_OK; }
+void fx_core_runtime_bind(FxCoreRuntime *r, const FxPortServicesV4 *s) { (void)r; (void)s; }
 #include "core_port.c"
 
 static char g_opened[64];
@@ -1006,10 +1005,17 @@ int main(void) {
             prof['ddr_range'] = [0xa00000000, 0xb00000000]
             [site] = [a for sym, a in SITES['z9-c532'].items() if sym.endswith('_system_original')]
             probe, lookup, status = prof['card_boot_hooks']
-            max_off = max(site, probe + 20, build_card_loader.RESERVATION_END) - platform_profiles.BASE
+            max_off = max(site + 0x10c, probe + 20, build_card_loader.RESERVATION_END) - platform_profiles.BASE
             fake_orig = bytearray(max_off + 64)
-            # Valid pre-indexed stp x29, x30, [sp, #-16]! at site; BL lookup at probe; BL status at probe+16.
-            fake_orig[site - platform_profiles.BASE:site - platform_profiles.BASE + 4] = (0xa9bf7bfd).to_bytes(4, 'little')
+            # Valid pre-indexed stp x29, x30, [sp, #-16]! at site; Sysc lock/unlock sequence; BL lookup/status at probe.
+            site_off = site - platform_profiles.BASE
+            fake_orig[site_off:site_off + 4] = (0xa9bf7bfd).to_bytes(4, 'little')
+            mov_x0 = (0xd2880000, 0xf2a02460, 0xf2c00140, 0xd503201f)  # x0 = 0xa01234000; nop
+            for i, w in enumerate(mov_x0):
+                fake_orig[site_off + 0x4c + i * 4:site_off + 0x50 + i * 4] = w.to_bytes(4, 'little')
+                fake_orig[site_off + 0xf8 + i * 4:site_off + 0xfc + i * 4] = w.to_bytes(4, 'little')
+            fake_orig[site_off + 0x5c:site_off + 0x60] = build_card_loader.branch(site + 0x5c, site - 0x40, True)
+            fake_orig[site_off + 0x108:site_off + 0x10c] = build_card_loader.branch(site + 0x108, site - 0x20, False)
             fake_orig[probe - platform_profiles.BASE:probe - platform_profiles.BASE + 4] = build_card_loader.branch(probe, lookup, True)
             fake_orig[probe + 16 - platform_profiles.BASE:probe + 20 - platform_profiles.BASE] = build_card_loader.branch(probe + 16, status, True)
             out_hdr = folder / 'day0_hdr'

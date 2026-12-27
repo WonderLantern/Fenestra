@@ -251,8 +251,18 @@ static int32_t d_resume(int32_t id) { (void)id; return 0; }
 static int32_t d_delay(uint32_t ms) { (void)ms; return 0; }
 
 const FxNativeRtosProfile fx_native_rtos_profile = {
-    get_rtos, get_ptp, d_cmd, d_fmt, d_create, d_resume, d_delay, 0, 0, 0, 0, 0
+    .state = get_rtos, .ptp = get_ptp, .command = d_cmd, .format = d_fmt,
+    .create = d_create, .resume = d_resume, .delay = d_delay,
 };
+int32_t fx_native_mmu_query_attr_locked(void *c, int32_t (*t)(void *), int32_t (*u)(void *),
+    int32_t (*a)(void *, uint64_t, uint32_t *, int32_t), uint64_t va, uint32_t *out) {
+    (void)c;(void)t;(void)u;(void)a;(void)va;(void)out; return -1;
+}
+int32_t fx_native_mmu_protect_all_roots(void *c, int32_t (*t)(void *), int32_t (*u)(void *),
+    int32_t (*p)(void *, uint64_t, uint64_t, uint32_t, uint32_t, int32_t),
+    uint64_t va, uint64_t bytes, uint32_t attr) {
+    (void)c;(void)t;(void)u;(void)p;(void)va;(void)bytes;(void)attr; return -1;
+}
 
 int main(void) {
     /* 1. Startup service: after 100 failed boot inspects, a late mid-session inspect
@@ -492,15 +502,9 @@ int main(void) {
         self.assertEqual(len(even_with_crc) & 1, 0)
         self.assertEqual(locate_profile.normalize_locate_firmware(even_with_crc), bytes(even_eg))
 
-        import c110_capture_trampolines as cap_tramp
-        bad_block = struct.pack('<4I', 0xd503201f, 0x36000100, 0xd503201f, 0xd503201f)
-        bad_sha = file_io.sha(bad_block)
-        fake_img = bytearray(0x1000)
-        fake_img[0x100:0x110] = bad_block
-        with patch.object(cap_tramp, 'ORIGINAL_SHA', file_io.sha(fake_img)), \
-             patch.object(cap_tramp, 'HOOKS', {'tbz_test': (cap_tramp.BASE + 0x100, bad_sha)}):
-            with self.assertRaisesRegex(ValueError, 'unhandled PC-relative'):
-                cap_tramp.emit(bytes(fake_img))
+        import verify_target_rom_contracts as rom_audit
+        self.assertTrue(rom_audit.is_pc_relative_word(0x36000100))  # tbz x0, #0, #0x20
+        self.assertFalse(rom_audit.is_pc_relative_word(0xd503201f)) # nop
 
         self.assertTrue(len(export_sdk.PUBLIC_SDK_HEADERS) > 0)
         for h in export_sdk.PUBLIC_SDK_HEADERS:

@@ -18,7 +18,7 @@ static void make_port_image(uint8_t buf[PORT_BYTES], FxCorePort *out_hdr) {
     };
     memset(port.application, 0xa5, sizeof(port.application));
     fx_core_port_abi_digest(port.core_abi);
-    FxPortServicesV3 svc;
+    FxPortServicesV4 svc;
     memset(&svc, 0, sizeof(svc));
     svc.abi = FX_PORT_SERVICES_ABI;
     svc.bytes = (uint32_t)sizeof(svc);

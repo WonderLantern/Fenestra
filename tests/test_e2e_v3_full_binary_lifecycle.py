@@ -64,11 +64,14 @@ class V3FullBinaryLifecycleTests(unittest.TestCase):
                 work_dir=Path(td),
             )
         self.assertEqual(report['mode'], 'synthetic-zero-firmware')
+        self.assertEqual(report['core']['abi'], 4)
         self.assertEqual(set(report['targets']), set(pp.PROFILES))
         self.assertGreater(report['core']['export_count'], 100)
 
         for target, res in report['targets'].items():
             with self.subTest(target=target):
+                self.assertLessEqual(res['port_bytes'], 32768)
+                self.assertLessEqual(res['port_core_imports'], 25)
                 self.assertTrue(res['core_runtime_aligned_16b'])
                 self.assertEqual(res['cold_xip_solid_probe'], 'PASS_COLD_XIP_MIGRATED')
                 self.assertGreaterEqual(res['adversarial_fuzz_cases'], 12)
@@ -77,9 +80,12 @@ class V3FullBinaryLifecycleTests(unittest.TestCase):
                 self.assertGreaterEqual(res['el0_user_pagetable_audits'], 2)
                 self.assertTrue(all(res['modules_verified'].values()))
                 self.assertTrue(res['virtual_nvm_ab_and_corrupt_recovery'])
-                self.assertTrue(res['about_reader_pagination_and_retry'])
+                self.assertTrue(res['about_7row_and_easter_egg_verified'])
                 self.assertTrue(res['safe_format_protected'])
-                self.assertEqual(res['ptp_vendor_roundtrips'], 3)
+                self.assertEqual(res['ptp_vendor_ops_verified'], 9)
+                self.assertEqual(res['ptp_negotiated_payload_limit'], 262144)
+                self.assertEqual(res['ptp_oom_fallback_payload_limit'], 1024)
+                self.assertEqual(res['ptp_obs_template'], 1 if target.startswith('zr-') else 2)
                 self.assertTrue(res['shutdown_cancel_and_final_quiesce'])
 
 

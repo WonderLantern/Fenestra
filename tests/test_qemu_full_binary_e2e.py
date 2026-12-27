@@ -25,7 +25,7 @@ from _native_runner import default_tmp_root, tool_available
 import platform_profiles as pp
 import run_qemu_virt_full_binary_e2e as qfull
 
-CANONICAL_CORE_ABI_SHA256 = 'e0ba55d2a0210cccdba54c0a550e85a922d002175381522c68cdbe2e1fdc5cff'
+CANONICAL_CORE_ABI_SHA256 = '29107a6f00b285b5c412e02740a1e482e1f20909751a599a98a1414c836d1bba'
 
 
 def _toolchain_ready() -> bool:
@@ -70,7 +70,7 @@ class QemuVirtFullBinaryE2ETests(unittest.TestCase):
             )
             self.assertEqual(report['schema'], 'fenestra.qemu-virt-full-binary-e2e/v1')
             self.assertEqual(report['mode'], 'synthetic-zero-firmware')
-            self.assertEqual(report['core']['abi'], 3)
+            self.assertEqual(report['core']['abi'], 4)
             self.assertEqual(report['core']['core_abi_sha256'], CANONICAL_CORE_ABI_SHA256)
 
             expected_targets = set(pp.PROFILES.keys())
@@ -80,6 +80,8 @@ class QemuVirtFullBinaryE2ETests(unittest.TestCase):
                 with self.subTest(target=target):
                     self.assertGreater(row['loader_bytes'], 0)
                     self.assertLessEqual(row['loader_bytes'], 8192)
+                    self.assertLessEqual(row['port_bytes'], 32768)
+                    self.assertLessEqual(row['port_core_imports'], 25)
                     self.assertIs(row['pa_ne_va_verified'], True)
                     self.assertEqual(row['private_roots'], 2)
                     self.assertGreaterEqual(row['routes_patched'], 25)
@@ -96,6 +98,9 @@ class QemuVirtFullBinaryE2ETests(unittest.TestCase):
                     self.assertIs(row['nor_solid_page_remap_and_revoke'], True)
                     self.assertIs(row['nor_solid_ddr_inplace_and_revoke'], True)
                     self.assertIs(row['two_tier_cold_boot_verified'], True)
+                    self.assertIs(row['about_7row_and_easter_egg_verified'], True)
+                    self.assertEqual(row['ptp_vendor_ops_verified'], 9)
+                    self.assertEqual(row['ptp_negotiated_payload_limit'], 262144)
                     self.assertEqual(row['pool1_leaked_bytes'], 0)
                     self.assertEqual(row['open_handles'], 0)
                     self.assertEqual(len(row['core_timer_irqs']), 4)

@@ -692,10 +692,10 @@ int main(void) {
             )
             self.assertEqual(mr.returncode, 51, mr.stderr)
 
-    def test_event_trace_rejects_high_mask_bits(self) -> None:
+    def test_observation_template2_rejects_nonzero_reserved_and_oob_segments(self) -> None:
         ensure_gcc_ready(self)
         harness = r"""
-#include "event_trace.h"
+#include "fenestra_observation.h"
 #include "fenestra_ptp.h"
 #include <assert.h>
 #include <stdlib.h>
@@ -703,72 +703,69 @@ int main(void) {
 
 static uint64_t fake_clock(void *ctx) { (void)ctx; return 1000u; }
 static int fake_read(void *ctx, uint64_t a, uint32_t n, uint8_t *d, uint64_t *p) {
-    (void)ctx;(void)a;(void)n;(void)d;(void)p; return 0;
+    (void)ctx;(void)a; if (p) *p = 0u; memset(d, 0x42, n); return 1;
 }
 int main(void) {
-    FxEventTrace *et = calloc(1u, sizeof(*et));
-    assert(et);
-    fx_event_trace_init(et);
-    FxObservationIO io = {0, fake_clock, fake_read, 1000000u, 1u, 1u, 1u, {1}, 0, 0u, 0u, 1008u, 0u, 0};
-    uint64_t supported = (UINT64_C(1) << 40) | (UINT64_C(1) << 32) | (uint64_t)UINT32_MAX;
-    uint8_t in[44], out[256];
+    FxObservation *obs = calloc(1u, sizeof(*obs));
+    assert(obs);
+    fx_observation_init(obs);
+    FxObservationIO io = {0, fake_clock, fake_read, 1000000u, 1u, 1u, 1u, {1}, 0, 0u, 0u, 262128u, 0u, 0};
+    uint8_t in[60], out[256];
     uint32_t on;
 
-    /* Exact 32-bit overflow boundary (bit 32) -> must fail closed (FX_PTP_ARGUMENT). */
+    /* Nonzero segment reserved field MUST fail closed (FX_PTP_ARGUMENT). */
     memset(in, 0, sizeof(in));
-    fx_ptp_put32(in, 1u); in[4] = 0x10u;
-    fx_ptp_put32(in + 20u, 1000u); fx_ptp_put32(in + 24u, 16u);
-    fx_ptp_put64(in + 36u, UINT64_C(1) << 32);
+    fx_ptp_put32(in, FX_OBS_ARM); in[4] = 0x10u;
+    fx_ptp_put32(in + 20u, FX_OBS_TEMPLATE_CUSTOM);
+    fx_ptp_put32(in + 24u, 100u); fx_ptp_put32(in + 28u, 1000u);
+    fx_ptp_put32(in + 32u, 1u); fx_ptp_put32(in + 40u, 1u);
+    fx_ptp_put64(in + 44u, UINT64_C(0xa00001000));
+    fx_ptp_put32(in + 52u, 16u);
+    fx_ptp_put32(in + 56u, 1u); /* nonzero reserved */
     on = sizeof(out);
-    if (fx_event_trace_request(et, &io, supported, in, 44u, out, &on) != FX_PTP_ARGUMENT) {
-        free(et);
+    if (fx_observation_request(obs, &io, in, sizeof(in), out, &on) != FX_PTP_ARGUMENT) {
+        free(obs);
         return 61;
     }
 
-    /* High bit only -> must fail closed (FX_PTP_ARGUMENT), never truncate to 0. */
+    /* Zero-byte segment MUST fail closed (FX_PTP_ARGUMENT). */
     in[4] = 0x11u;
-    fx_ptp_put64(in + 36u, UINT64_C(1) << 40);
+    fx_ptp_put32(in + 52u, 0u);
+    fx_ptp_put32(in + 56u, 0u);
     on = sizeof(out);
-    assert(fx_event_trace_request(et, &io, supported, in, 44u, out, &on) == FX_PTP_ARGUMENT);
+    assert(fx_observation_request(obs, &io, in, sizeof(in), out, &on) == FX_PTP_ARGUMENT);
 
-    /* Mixed high + low bits -> must fail closed, never drop bit 40. */
-    fx_ptp_put64(in + 36u, supported);
-    on = sizeof(out);
-    assert(fx_event_trace_request(et, &io, supported, in, 44u, out, &on) == FX_PTP_ARGUMENT);
-
-    /* Exact UINT32_MAX mask -> succeeds and round-trips all 32 bits. */
+    /* Valid Template-2 segment -> succeeds and reports FX_OBS_TEMPLATE_CUSTOM. */
     in[4] = 0x12u;
-    fx_ptp_put64(in + 36u, (uint64_t)UINT32_MAX);
+    fx_ptp_put32(in + 52u, 16u);
     on = sizeof(out);
-    assert(fx_event_trace_request(et, &io, supported, in, 44u, out, &on) == FX_PTP_OK);
-    assert(on == 192u && fx_ptp_get32(out + 56u) == UINT32_MAX);
+    assert(fx_observation_request(obs, &io, in, sizeof(in), out, &on) == FX_PTP_OK);
+    assert(on == 192u && fx_ptp_get32(out + 56u) == FX_OBS_TEMPLATE_CUSTOM);
 
-    free(et);
+    free(obs);
     return 0;
 }
 """
-        et_src = (ROOT / 'src/platform/zr_c110/event_trace.c').read_text(encoding='utf-8')
-        mut_et_src = et_src.replace('mask>UINT32_MAX || ', '', 1)
-        self.assertNotEqual(mut_et_src, et_src)
-        with tempfile.TemporaryDirectory(dir=default_tmp_root(), prefix='r14-et-') as td:
+        obs_src = (ROOT / 'src/observation.c').read_text(encoding='utf-8')
+        mut_obs_src = obs_src.replace('if(parsed[i].reserved!=0u)return 0;', 'if(0)return 0;', 1)
+        self.assertNotEqual(mut_obs_src, obs_src)
+        with tempfile.TemporaryDirectory(dir=default_tmp_root(), prefix='r14-obs-') as td:
             folder = Path(td)
             h = folder / 'h.c'
             h.write_text(harness, encoding='ascii')
             _build_and_run(
                 self,
                 folder,
-                'et_mask',
-                [h, ROOT / 'src/platform/zr_c110/event_trace.c', ROOT / 'src/ptp.c', ROOT / 'src/memory.c', ROOT / 'src/sha256.c'],
-                extra_includes=[ROOT / 'src/platform/zr_c110'],
+                'obs_t2',
+                [h, ROOT / 'src/observation.c', ROOT / 'src/ptp.c', ROOT / 'src/memory.c', ROOT / 'src/sha256.c'],
             )
-            me = folder / 'et_mut.c'
-            me.write_text(mut_et_src, encoding='utf-8')
+            mo = folder / 'obs_mut.c'
+            mo.write_text(mut_obs_src, encoding='utf-8')
             mr = _build_and_run(
                 self,
                 folder,
-                'et_mut',
-                [h, me, ROOT / 'src/ptp.c', ROOT / 'src/memory.c', ROOT / 'src/sha256.c'],
-                extra_includes=[ROOT / 'src/platform/zr_c110'],
+                'obs_t2_mut',
+                [h, mo, ROOT / 'src/ptp.c', ROOT / 'src/memory.c', ROOT / 'src/sha256.c'],
                 expect_fail=True,
             )
             self.assertEqual(mr.returncode, 61, mr.stderr)

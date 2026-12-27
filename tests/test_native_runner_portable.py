@@ -22,12 +22,12 @@ class NativeRunnerPortableTests(unittest.TestCase):
     def setUp(self) -> None:
         nr.wsl_distro.cache_clear()
         nr._default_wsl_stage_base.cache_clear()
-        nr._wsl_drive_mounted.cache_clear()
+        nr._WSL_MOUNT_CACHE.clear()
 
     def tearDown(self) -> None:
         nr.wsl_distro.cache_clear()
         nr._default_wsl_stage_base.cache_clear()
-        nr._wsl_drive_mounted.cache_clear()
+        nr._WSL_MOUNT_CACHE.clear()
 
     def test_forbid_tmp_drives_and_min_free_gb(self) -> None:
         tmp_base = nr.default_tmp_root()

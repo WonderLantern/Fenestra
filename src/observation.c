@@ -188,7 +188,7 @@ static uint32_t obs_handle_describe(const FxObservationIO *io,uint32_t bytes,uin
     memset(out,0,224u);memcpy(out,"FXOV",4u);fx_ptp_put32(out+4,1u);fx_ptp_put32(out+8,224u);
     fx_ptp_put32(out+12,13u|FX_OBS_CAP_TEMPLATE2); /* read-only recorder + generic Template 2 */
     fx_ptp_put32(out+16,max_r);fx_ptp_put32(out+20,FX_OBS_BYTES);fx_ptp_put32(out+24,FX_OBS_MAX_DURATION_MS);
-    fx_ptp_put32(out+28,seg_count);fx_ptp_put32(out+32,FX_OBS_RECORDS);fx_ptp_put32(out+36,FX_OBS_JOBS);
+    fx_ptp_put32(out+28,10u);fx_ptp_put32(out+32,FX_OBS_RECORDS);fx_ptp_put32(out+36,FX_OBS_JOBS);
     fx_ptp_put32(out+40,seg_count?FX_OBS_TEMPLATE_FIXED:FX_OBS_TEMPLATE_CUSTOM);
     fx_ptp_put32(out+44,rec_sz);
     fx_ptp_put64(out+48,io->boot);fx_ptp_put64(out+56,io->activation);

@@ -220,13 +220,12 @@ static int g_rc = FX_OK, g_calls = 0;
 int32_t test_delay(uint32_t ms) { (void)ms; return 0; }
 void *test_alloc(uint32_t n, uint32_t f) { (void)f; return calloc(1u, n ? n : 1u); }
 void test_free(void *p) { free(p); }
-const FxPortHal *fx_port_hal(void) { return &g_hal; }
 uintptr_t fx_card_port_state_get(void) { return (uintptr_t)&g_state; }
 uintptr_t fx_card_port_state_publish(uintptr_t c) { return c; }
 int fx_card_port_nvm_on_latch(void) { ++g_calls; return g_rc; }
 void *fx_core_subsys(FxCoreRuntime *r, uint32_t sub) { (void)r; return sub == FX_CORE_SUB_STARTUP ? &g_startup : NULL; }
 FxModuleBus *fx_core_module_bus(void) { return NULL; }
-FxCoreRuntime *fx_core_runtime_acquire(const FxPortServicesV3 *s, int *o) { (void)s; if (o) *o = 0; return NULL; }
+FxCoreRuntime *fx_core_runtime_acquire(const FxPortServicesV4 *s, int *o) { (void)s; if (o) *o = 0; return NULL; }
 void fx_core_runtime_release(FxCoreRuntime *r) { (void)r; }
 void fx_core_image_bounds(FxImageBounds *b) { if (b) memset(b, 0, sizeof(*b)); }
 void fx_observation_init(FxObservation *o) { (void)o; }
@@ -255,7 +254,17 @@ const FxNativeFontProfile fx_port_font_profile = {0};
 const FxNativePtpProfile fx_native_ptp_profile = {0};
 const FxNativeLinuxProfile fx_native_linux_profile = {0};
 const FxNativeRtosProfile fx_native_rtos_profile = {0};
-const FxStartupFileProfile fx_port_startup_file_profile = {0};
+const FxStartupFileProfile *fx_port_startup_file_profile(FxPortState *s) { (void)s; return NULL; }
+static FxPortBoardProfile g_board = {
+    .ddr_min = UINT64_C(0x1000),
+    .ddr_max = UINT64_C(0x7fffffffffff),
+    .heap_allocate = (uintptr_t)test_alloc,
+    .heap_release = (uintptr_t)test_free,
+    .task_delay = (uintptr_t)test_delay,
+};
+static const FxPortNvmSpec g_nvm = {0};
+const FxPortServicesV4 fx_port_services = { .hal = &g_hal, .board = &g_board, .nvm = &g_nvm };
+const FxPortServicesV4 *fx_core_services(void) { return &fx_port_services; }
 const FxNorCpuNativeProfile fx_card_nor_cpu_profile = {0};
 
 int main(void) {
