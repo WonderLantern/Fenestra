@@ -1121,6 +1121,9 @@ static void *revoke_thread(void *arg) {
     (void)arg;
     while (!atomic_load(&g_stop)) {
         fx_linux_revoke();
+        (void)fx_linux_quiesced();
+        (void)fx_linux_ready();
+        fx_linux_tick(0u, 0u, 1);
     }
     return 0;
 }

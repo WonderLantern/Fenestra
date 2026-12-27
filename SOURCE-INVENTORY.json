@@ -1569,8 +1569,8 @@
     },
     {
       "path": "src/native_linux.c",
-      "bytes": 31459,
-      "sha256": "69ea1419eb7ea0ac20bf9c7472dd59f3ed43998faf7405c3ed2378b6de07f8c9"
+      "bytes": 32796,
+      "sha256": "fd97254d65c1dd5db94118ba40079005d59305eced511986c46d8c1ae47b6865"
     },
     {
       "path": "src/native_menu.c",
@@ -4134,8 +4134,8 @@
     },
     {
       "path": "tests/test_r544_critical_fixes.py",
-      "bytes": 66322,
-      "sha256": "dbe2a9238092bb70a6a40e0f1046863124217009432a33f634a57d4ddfa43fc1"
+      "bytes": 66423,
+      "sha256": "ac2cac9eed6ce0264bbdc0d5bf178ee654987931431f48c95e608ab16a8443dc"
     },
     {
       "path": "tests/test_r544_independent_batch.py",
