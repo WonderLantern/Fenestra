@@ -161,11 +161,13 @@ static int nvm_prepare_and_scan(const FxNvmVirtualIO *io, const FxNvmVirtualDirS
     fxi_nvm_build_dir_path(io->drive, io->tag6, 0, d1);
     fxi_nvm_build_dir_path(io->drive, io->tag6, 1, d2);
     if (dir && dir->dir_open && dir->dir_next && dir->dir_close) {
+        if (nvm_scan_dir(dir, d2, specs, spec_count, present, dir_ok)) return 1;
         if (io->mkdir) {
             (void)io->mkdir(d1);
             if (io->mkdir(d2) == 0u) { *dir_ok = 1; return 1; }
         }
-        return nvm_scan_dir(dir, d2, specs, spec_count, present, dir_ok);
+        *dir_ok = 0;
+        return 0;
     }
     if (!io->mkdir) { *dir_ok = 1; return 0; }
     (void)io->mkdir(d1);
