@@ -17,36 +17,22 @@ static inline void nvm_dmb(void) {}
 #define FX_NVM_EPOCH_INC 16u
 #define FX_NVM_SLOT_UNCERTAIN_BIT 2u
 
-static void lock_enter(FxNvmVirtualStore *s) {
-    while (atomic_exchange_explicit(&s->lock, 1u, memory_order_acquire))
-        nvm_yield();
-}
-static void lock_leave(FxNvmVirtualStore *s) {
-    atomic_store_explicit(&s->lock, 0u, memory_order_release);
-}
-static int store_is_active(const FxNvmVirtualStore *s) {
-    return (atomic_load_explicit(&s->active, memory_order_acquire) & FX_NVM_ACTIVE_BIT) != 0u;
-}
+static void lock_enter(FxNvmVirtualStore *s) { while (atomic_exchange_explicit(&s->lock, 1u, memory_order_acquire)) nvm_yield(); }
+static void lock_leave(FxNvmVirtualStore *s) { atomic_store_explicit(&s->lock, 0u, memory_order_release); }
+static int store_is_active(const FxNvmVirtualStore *s) { return (atomic_load_explicit(&s->active, memory_order_acquire) & FX_NVM_ACTIVE_BIT) != 0u; }
 /* Non-blocking try-lock on store->active bit 1 (preserving FxNvmVirtualStore ABI).
  * Never spins with CPU yield across blocking PrFILE2 card I/O so a high-priority
  * shutdown task cannot starve a lower-priority holder (C-02). */
 static int io_lock_try_acquire(FxNvmVirtualStore *s) {
     for (;;) {
         uint32_t cur = atomic_load_explicit(&s->active, memory_order_acquire);
-        if (!(cur & FX_NVM_ACTIVE_BIT) || (cur & FX_NVM_IO_LOCK_BIT))
-            return 0;
-        if (atomic_compare_exchange_weak_explicit(
-                &s->active, &cur, cur | FX_NVM_IO_LOCK_BIT,
-                memory_order_acquire, memory_order_relaxed))
-            return 1;
+        if (!(cur & FX_NVM_ACTIVE_BIT) || (cur & FX_NVM_IO_LOCK_BIT)) return 0;
+        if (atomic_compare_exchange_weak_explicit(&s->active, &cur, cur | FX_NVM_IO_LOCK_BIT,
+                memory_order_acquire, memory_order_relaxed)) return 1;
     }
 }
-static void io_lock_release(FxNvmVirtualStore *s) {
-    atomic_fetch_and_explicit(&s->active, ~(uint32_t)FX_NVM_IO_LOCK_BIT, memory_order_release);
-}
-static void bump_write_epoch_locked(FxNvmVirtualStore *s) {
-    atomic_fetch_add_explicit(&s->active, FX_NVM_EPOCH_INC, memory_order_release);
-}
+static void io_lock_release(FxNvmVirtualStore *s) { atomic_fetch_and_explicit(&s->active, ~(uint32_t)FX_NVM_IO_LOCK_BIT, memory_order_release); }
+static void bump_write_epoch_locked(FxNvmVirtualStore *s) { atomic_fetch_add_explicit(&s->active, FX_NVM_EPOCH_INC, memory_order_release); }
 static void mark_dropped_write(FxNvmVirtualStore *s) {
     lock_enter(s);
     atomic_fetch_or_explicit(&s->active, FX_NVM_DROPPED_WRITE_BIT, memory_order_release);
@@ -55,35 +41,26 @@ static void mark_dropped_write(FxNvmVirtualStore *s) {
     atomic_store_explicit(&s->card_healthy, 0u, memory_order_release);
     lock_leave(s);
 }
-
 static int find_slot_locked(const FxNvmVirtualStore *s, uint32_t block_id) {
     for (uint32_t i = 0u; i < s->slot_count; ++i)
         if (s->slots[i].block_id == block_id) return (int)i;
     return -1;
 }
-
 static FxResult read_exact(const FxNvmVirtualIO *io, int32_t fd, void *dst, uint32_t bytes) {
-    uint32_t done = 0u;
-    uint32_t calls = 0u;
-    while (done < bytes) {
+    for (uint32_t done = 0u, calls = 0u; done < bytes;) {
         if (++calls > 65536u) return FX_IO;
         uint32_t got = 0u;
-        uint32_t err = io->read(fd, (uint8_t *)dst + done, bytes - done, &got);
-        if (err) return FX_IO;
+        if (io->read(fd, (uint8_t *)dst + done, bytes - done, &got)) return FX_IO;
         if (!got || got > bytes - done) return FX_INTEGRITY;
         done += got;
     }
     return FX_OK;
 }
-
 static FxResult write_exact(const FxNvmVirtualIO *io, int32_t fd, const void *src, uint32_t bytes) {
-    uint32_t done = 0u;
-    uint32_t calls = 0u;
-    while (done < bytes) {
+    for (uint32_t done = 0u, calls = 0u; done < bytes;) {
         if (++calls > 65536u) return FX_IO;
         uint32_t put = 0u;
-        uint32_t err = io->write(fd, (const uint8_t *)src + done, bytes - done, &put, NULL);
-        if (err || !put || put > bytes - done) return FX_IO;
+        if (io->write(fd, (const uint8_t *)src + done, bytes - done, &put, NULL) || !put || put > bytes - done) return FX_IO;
         done += put;
     }
     return FX_OK;
@@ -128,8 +105,7 @@ static int try_load_slot_file(const FxNvmVirtualIO *io, uint32_t block_id, uint3
     }
     if (r == FX_OK) {
         uint8_t extra = 0u; uint32_t got = 0u;
-        uint32_t err = io->read(fd, &extra, 1u, &got);
-        if (err) r = FX_IO;
+        if (io->read(fd, &extra, 1u, &got)) r = FX_IO;
         else if (got) r = FX_INTEGRITY;
     }
     if (io->close(fd) != 0u) { if (io_bad_out) *io_bad_out = 1; r = FX_CLOSE; }
@@ -158,13 +134,42 @@ static int nvm_ensure_slot_locked(FxNvmVirtualStore *store, uint32_t block_id) {
     return idx;
 }
 
-static int nvm_prepare_dir(const FxNvmVirtualIO *io) {
-    if (!io->mkdir) return 1;
+static int nvm_scan_dir(const FxNvmVirtualDirScan *dir, const char *d2,
+                        const FxNvmReplaySpec *specs, uint32_t spec_count,
+                        uint8_t present[FX_NVM_VIRTUAL_MAX_BLOCKS], int *dir_ok) {
+    int32_t dfd = -1;
+    if (dir->dir_open(d2, &dfd) != 0u || dfd < 0) { *dir_ok = 0; return 0; }
+    uint32_t nr = 2u;
+    for (uint32_t entries = 0u; entries < 4096u; ++entries) {
+        char name[64] = {0};
+        nr = dir->dir_next(dfd, name);
+        if (nr != 0u) break;
+        uint32_t bid = 0u, slot = 0u;
+        if (!fxi_nvm_parse_slot_name(name, &bid, &slot)) continue;
+        for (uint32_t i = 0u; i < spec_count; ++i)
+            if (specs[i].block_id == bid) present[i] |= (uint8_t)(1u << slot);
+    }
+    uint32_t cr = dir->dir_close(dfd);
+    *dir_ok = (nr == 1u && cr == 0u) ? 1 : 0;
+    return *dir_ok;
+}
+
+static int nvm_prepare_and_scan(const FxNvmVirtualIO *io, const FxNvmVirtualDirScan *dir,
+                                const FxNvmReplaySpec *specs, uint32_t spec_count,
+                                uint8_t present[FX_NVM_VIRTUAL_MAX_BLOCKS], int *dir_ok) {
     char d1[64], d2[64];
     fxi_nvm_build_dir_path(io->drive, io->tag6, 0, d1);
     fxi_nvm_build_dir_path(io->drive, io->tag6, 1, d2);
+    if (dir && dir->dir_open && dir->dir_next && dir->dir_close) {
+        if (io->mkdir) {
+            (void)io->mkdir(d1);
+            if (io->mkdir(d2) == 0u) { *dir_ok = 1; return 1; }
+        }
+        return nvm_scan_dir(dir, d2, specs, spec_count, present, dir_ok);
+    }
+    if (!io->mkdir) { *dir_ok = 1; return 0; }
     (void)io->mkdir(d1);
-    if (io->mkdir(d2) == 0u) return 1;
+    if (io->mkdir(d2) == 0u) { *dir_ok = 1; return 0; }
     char probe[64];
     uint32_t pos = 0u;
     while (d2[pos] && pos + 9u < sizeof(probe)) { probe[pos] = d2[pos]; ++pos; }
@@ -172,20 +177,24 @@ static int nvm_prepare_dir(const FxNvmVirtualIO *io) {
     for (uint32_t i = 0u; leaf[i]; ++i) probe[pos++] = leaf[i];
     probe[pos] = '\0';
     int32_t pfd = io->open(probe, 0x301u, 0u);
-    if (pfd < 0) return 0;
-    uint32_t pcl = io->close(pfd);
-    uint32_t pur = io->unlink ? io->unlink(probe) : 0u;
-    return (pcl == 0u && pur == 0u) ? 1 : 0;
+    if (pfd < 0) { *dir_ok = 0; return 0; }
+    uint32_t pcl = io->close(pfd), pur = io->unlink ? io->unlink(probe) : 0u;
+    *dir_ok = (pcl == 0u && pur == 0u) ? 1 : 0;
+    return 0;
 }
 
 static void nvm_replay_one_spec(FxNvmVirtualStore *store, const FxNvmVirtualIO *io,
-                                const FxNvmReplaySpec *sp, int *dir_ok) {
-    if (!sp->block_id || sp->bytes > FX_NVM_VIRTUAL_MAX_BLOCK_BYTES) return;
+                                const FxNvmReplaySpec *sp, uint8_t slot_mask, int *dir_ok) {
+    if (!sp->block_id || sp->bytes > FX_NVM_VIRTUAL_MAX_BLOCK_BYTES || !slot_mask) return;
     FxNvmRecordHeader h[2];
     uint8_t *d[2] = {NULL, NULL};
     uint32_t cap[2] = {0u, 0u};
-    int st0 = try_load_slot_file(io, sp->block_id, sp->bytes, 0u, &h[0], &d[0], &cap[0], NULL);
-    int st1 = try_load_slot_file(io, sp->block_id, sp->bytes, 1u, &h[1], &d[1], &cap[1], NULL);
+    int st0 = (slot_mask & 1u)
+        ? try_load_slot_file(io, sp->block_id, sp->bytes, 0u, &h[0], &d[0], &cap[0], NULL)
+        : FX_NVM_LOAD_MISSING;
+    int st1 = (slot_mask & 2u)
+        ? try_load_slot_file(io, sp->block_id, sp->bytes, 1u, &h[1], &d[1], &cap[1], NULL)
+        : FX_NVM_LOAD_MISSING;
     int pick = fxi_nvm_pick_slot(st0, &h[0], st1, &h[1]);
     if (pick == -2) {
         if (d[0]) io->release(d[0]);
@@ -227,8 +236,9 @@ static void nvm_replay_one_spec(FxNvmVirtualStore *store, const FxNvmVirtualIO *
     if (d[pick]) io->release(d[pick]);
 }
 
-FxResult fx_nvm_virtual_activate(FxNvmVirtualStore *store, const FxNvmVirtualIO *io,
-                                 const FxNvmReplaySpec *specs, uint32_t spec_count) {
+FxResult fx_nvm_virtual_activate_scanned(FxNvmVirtualStore *store, const FxNvmVirtualIO *io,
+                                         const FxNvmVirtualDirScan *dir,
+                                         const FxNvmReplaySpec *specs, uint32_t spec_count) {
     if (!store || !io || !io->allocate || !io->release || !io->open || !io->read ||
         !io->write || !io->close || io->drive < 'A' || io->drive > 'Z' || !fxi_nvm_valid_tag6(io->tag6))
         return FX_ARGUMENT;
@@ -247,20 +257,22 @@ FxResult fx_nvm_virtual_activate(FxNvmVirtualStore *store, const FxNvmVirtualIO 
     atomic_store_explicit(&store->card_healthy, 0u, memory_order_relaxed);
     lock_leave(store);
 
-    int dir_ok = nvm_prepare_dir(io);
+    uint8_t present[FX_NVM_VIRTUAL_MAX_BLOCKS] = {0};
+    int dir_ok = 0, scanned = nvm_prepare_and_scan(io, dir, specs, spec_count, present, &dir_ok);
     for (uint32_t i = 0u; i < spec_count; ++i)
-        nvm_replay_one_spec(store, io, &specs[i], &dir_ok);
+        nvm_replay_one_spec(store, io, &specs[i], scanned ? present[i] : 3u, &dir_ok);
 
     atomic_store_explicit(&store->card_healthy, dir_ok ? 1u : 0u, memory_order_release);
     nvm_dmb();
-    for (;;) {
-        uint32_t cur = atomic_load_explicit(&store->active, memory_order_acquire);
-        uint32_t next = (cur & ~FX_NVM_INIT_BIT) | FX_NVM_ACTIVE_BIT;
-        if (atomic_compare_exchange_weak_explicit(&store->active, &cur, next,
-                memory_order_acq_rel, memory_order_relaxed))
-            break;
+    for (uint32_t cur = atomic_load_explicit(&store->active, memory_order_acquire);;) {
+        if (atomic_compare_exchange_weak_explicit(&store->active, &cur, (cur & ~FX_NVM_INIT_BIT) | FX_NVM_ACTIVE_BIT,
+                memory_order_acq_rel, memory_order_relaxed)) break;
     }
     return FX_OK;
+}
+FxResult fx_nvm_virtual_activate(FxNvmVirtualStore *store, const FxNvmVirtualIO *io,
+                                 const FxNvmReplaySpec *specs, uint32_t spec_count) {
+    return fx_nvm_virtual_activate_scanned(store, io, NULL, specs, spec_count);
 }
 
 int fx_nvm_virtual_write(FxNvmVirtualStore *store, uint32_t block_id, const void *src, uint32_t bytes) {
@@ -333,21 +345,16 @@ int fx_nvm_virtual_write(FxNvmVirtualStore *store, uint32_t block_id, const void
 }
 
 int fx_nvm_virtual_erase(FxNvmVirtualStore *store, uint32_t block_id) {
-    if (!store || !block_id) return 0;
-    if (!store_is_active(store)) return 0;
+    if (!store || !block_id || !store_is_active(store)) return 0;
     uint64_t now = store->io.now_ms ? store->io.now_ms() : 0u;
     int stored = 0;
     lock_enter(store);
     int idx = nvm_ensure_slot_locked(store, block_id);
     if (idx >= 0) {
         FxNvmShadowSlot *sl = &store->slots[idx];
-        sl->bytes = 0u;
-        sl->valid = 1u;
-        sl->erased = 1u;
-        ++sl->generation;
+        sl->bytes = 0u; sl->valid = 1u; sl->erased = 1u; ++sl->generation;
         if (!sl->dirty) {
-            sl->dirty = 1u;
-            sl->dirty_since_ms = now;
+            sl->dirty = 1u; sl->dirty_since_ms = now;
             atomic_fetch_add_explicit(&store->dirty_count, 1u, memory_order_release);
         }
         atomic_store_explicit(&store->cleared_state, 0u, memory_order_release);
@@ -358,29 +365,22 @@ int fx_nvm_virtual_erase(FxNvmVirtualStore *store, uint32_t block_id) {
     if (!stored) mark_dropped_write(store);
     return stored;
 }
-
 int fx_nvm_virtual_is_erased(FxNvmVirtualStore *store, uint32_t block_id) {
     if (!store || !block_id || !store_is_active(store)) return 0;
-    int erased = 0;
     lock_enter(store);
     int idx = find_slot_locked(store, block_id);
-    if (idx >= 0 && store->slots[idx].valid && store->slots[idx].erased) erased = 1;
+    int erased = (idx >= 0 && store->slots[idx].valid && store->slots[idx].erased) ? 1 : 0;
     lock_leave(store);
     return erased;
 }
-
 int fx_nvm_virtual_read(FxNvmVirtualStore *store, uint32_t block_id, void *dst, uint32_t bytes) {
-    if (!store || !block_id || !dst || !bytes || !store_is_active(store))
-        return 0;
+    if (!store || !block_id || !dst || !bytes || !store_is_active(store)) return 0;
     int hit = 0;
     lock_enter(store);
     int idx = find_slot_locked(store, block_id);
     if (idx >= 0) {
         const FxNvmShadowSlot *sl = &store->slots[idx];
-        if (sl->valid && !sl->erased && sl->data && sl->bytes == bytes) {
-            memcpy(dst, sl->data, bytes);
-            hit = 1;
-        }
+        if (sl->valid && !sl->erased && sl->data && sl->bytes == bytes) { memcpy(dst, sl->data, bytes); hit = 1; }
     }
     lock_leave(store);
     return hit;
@@ -623,11 +623,7 @@ FxResult fx_nvm_virtual_clear(FxNvmVirtualStore *store, const FxNvmReplaySpec *s
 uint32_t fx_nvm_virtual_status(const FxNvmVirtualStore *store, int guard_active, int clearing) {
     if (!guard_active) return FX_NVM_STATUS_NORMAL;
     if (clearing) return FX_NVM_STATUS_CLEARING;
-    if (!store || !store_is_active(store))
+    if (!store || !store_is_active(store) || !atomic_load_explicit(&store->card_healthy, memory_order_acquire))
         return FX_NVM_STATUS_VOLATILE;
-    if (!atomic_load_explicit(&store->card_healthy, memory_order_acquire))
-        return FX_NVM_STATUS_VOLATILE;
-    if (atomic_load_explicit(&store->cleared_state, memory_order_acquire))
-        return FX_NVM_STATUS_CLEARED;
-    return FX_NVM_STATUS_VIRTUAL;
+    return atomic_load_explicit(&store->cleared_state, memory_order_acquire) ? FX_NVM_STATUS_CLEARED : FX_NVM_STATUS_VIRTUAL;
 }

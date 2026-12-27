@@ -3,6 +3,7 @@
 #include "fenestra_port_services.h"
 #include "fenestra_nvm_guard.h"
 #include "fenestra_nvm_virtual.h"
+#include "fenestra_port_card_shim.h"
 #include "fenestra_memory.h"
 #include "native_translation_impl.h"
 
@@ -50,6 +51,33 @@ static int nvm_make_guard(FxNvmGuard *out) {
     return 1;
 }
 
+static uint32_t fx_port_nvm_dir_open(const char *path, int32_t *fd) {
+    const FxPortServicesV4 *svc = fx_core_services();
+    const FxPortBoardProfile *b = svc ? svc->board : 0;
+    if (!b || !b->card_dir_open || !path || !fd) return UINT32_C(0x80000001);
+    *fd = -1;
+    return ((uint32_t (*)(const char *, int32_t *))(uintptr_t)b->card_dir_open)(path, fd);
+}
+
+static uint32_t fx_port_nvm_dir_next(int32_t fd, char name_out[64]) {
+    const FxPortServicesV4 *svc = fx_core_services();
+    const FxPortBoardProfile *b = svc ? svc->board : 0;
+    if (!b || !b->card_dir_next || !name_out) return 2u;
+    uint8_t data[0x220] __attribute__((aligned(8))) = {0};
+    uint32_t r = ((uint32_t (*)(int32_t, void *))(uintptr_t)b->card_dir_next)(fd, data);
+    if (r == UINT32_C(0x80000030)) return 1u;
+    if (r != 0u) return 2u;
+    fx_port_decode_module_dirent_name(data, name_out, 64u);
+    return 0u;
+}
+
+static uint32_t fx_port_nvm_dir_close(int32_t fd) {
+    const FxPortServicesV4 *svc = fx_core_services();
+    const FxPortBoardProfile *b = svc ? svc->board : 0;
+    if (!b || !b->card_dir_close) return 1u;
+    return ((uint32_t (*)(int32_t))(uintptr_t)b->card_dir_close)(fd);
+}
+
 static int nvm_make_io(FxNvmVirtualIO *out) {
     const FxPortNvmSpec *sp = port_nvm_spec();
     if (!sp || !sp->allocate || !sp->release || !sp->open || !sp->read ||
@@ -72,16 +100,30 @@ static int nvm_make_io(FxNvmVirtualIO *out) {
     return 1;
 }
 
+static const FxNvmVirtualDirScan *nvm_make_dir_scan(FxNvmVirtualDirScan *out) {
+    const FxPortServicesV4 *svc = fx_core_services();
+    const FxPortBoardProfile *b = svc ? svc->board : 0;
+    if (!b || !b->card_dir_open || !b->card_dir_next || !b->card_dir_close) return 0;
+    *out = (FxNvmVirtualDirScan){ fx_port_nvm_dir_open, fx_port_nvm_dir_next, fx_port_nvm_dir_close };
+    return out;
+}
+
 int fx_card_port_nvm_on_latch(void) {
     FxNvmVirtualStore *store = port_nvm_store();
     const FxPortNvmSpec *sp = port_nvm_spec();
     FxNvmVirtualIO io;
+    FxNvmVirtualDirScan dir_buf;
     if (!store || !sp || !nvm_make_io(&io)) return (int)FX_STATE;
-    FxResult r = fx_nvm_virtual_activate(store, &io, sp->replay_specs, sp->replay_count);
+    const FxNvmVirtualDirScan *dir = nvm_make_dir_scan(&dir_buf);
+    FxResult r = dir
+        ? fx_nvm_virtual_activate_scanned(store, &io, dir, sp->replay_specs, sp->replay_count)
+        : fx_nvm_virtual_activate(store, &io, sp->replay_specs, sp->replay_count);
     int32_t (*delay_fn)(uint32_t) = (int32_t (*)(uint32_t))sp->task_delay;
     for (uint32_t wait = 0u; r == FX_BUSY && wait < 5000u && delay_fn; ++wait) {
         (void)delay_fn(1u);
-        r = fx_nvm_virtual_activate(store, &io, sp->replay_specs, sp->replay_count);
+        r = dir
+            ? fx_nvm_virtual_activate_scanned(store, &io, dir, sp->replay_specs, sp->replay_count)
+            : fx_nvm_virtual_activate(store, &io, sp->replay_specs, sp->replay_count);
     }
     return (int)r;
 }

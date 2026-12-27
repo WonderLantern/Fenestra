@@ -82,6 +82,30 @@ int fx_nvm_virtual_path(char drive, const char tag6[7], uint32_t block_id,
     return 1;
 }
 
+int fxi_nvm_parse_slot_name(const char *name, uint32_t *block_id_out, uint32_t *slot_out) {
+    if (!name || !block_id_out || !slot_out || (name[0] != 'B' && name[0] != 'b') || name[1] != '_')
+        return 0;
+    uint32_t pos = 2u, digits = 0u, val = 0u;
+    while (name[pos] && name[pos] != '.' && digits < 5u) {
+        char c = name[pos++];
+        uint32_t d;
+        if (c >= '0' && c <= '9') d = (uint32_t)(c - '0');
+        else if (c >= 'A' && c <= 'F') d = (uint32_t)(c - 'A' + 10);
+        else if (c >= 'a' && c <= 'f') d = (uint32_t)(c - 'a' + 10);
+        else return 0;
+        val = (val << 4u) | d;
+        ++digits;
+    }
+    if (name[pos] != '.' || (name[pos + 1u] != '0' && name[pos + 1u] != '1') || name[pos + 2u] != '\0')
+        return 0;
+    if (digits == 2u) { if (val == 0u || val > 0xffu) return 0; }
+    else if (digits == 4u) { if (val <= 0xffu || val > 0xffffu) return 0; }
+    else return 0;
+    *block_id_out = val;
+    *slot_out = (uint32_t)(name[pos + 1u] - '0');
+    return 1;
+}
+
 FxResult fxi_nvm_validate_header(const FxNvmRecordHeader *hdr, uint32_t block_id,
                                  uint32_t expected_bytes, const uint8_t target_sha256[32]) {
     if (!hdr || !target_sha256) return FX_ARGUMENT;

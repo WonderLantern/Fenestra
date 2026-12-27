@@ -363,10 +363,15 @@ void fx_port_try_install_menu(void) {
     if (!build_core_and_setup(s, hal, b, p, d, rows)) { rollback_menu_attach(s, created); return; }
     uint32_t tlock = 0u;
     if (!atomic_compare_exchange_strong_explicit(&s->text_lock, &tlock, 1u, memory_order_acquire, memory_order_relaxed)) { rollback_menu_attach(s, created); return; }
+    uint32_t initial_extra = fx_port_text_count();
+    if (initial_extra < FX_PORT_TEXT_INITIAL_ROOM) initial_extra = FX_PORT_TEXT_INITIAL_ROOM;
+    if (b->stock_text_count <= FX_NATIVE_TEXT_LIMIT &&
+        initial_extra > FX_NATIVE_TEXT_LIMIT - b->stock_text_count)
+        initial_extra = FX_NATIVE_TEXT_LIMIT - b->stock_text_count;
     FxNativeTextBank *bank = 0;
     if (fx_native_text_bank_create((FxIndexMemory){0, fx_port_map_allocate, fx_port_map_release},
             font, attributes, b->stock_text_count, b->stock_language_count,
-            b->stock_text_count + fx_port_text_count(),
+            b->stock_text_count + initial_extra,
             font[b->setup_template_text_id], ((const uint8_t *)attributes[1])[b->setup_first_text_id],
             &bank) != FX_OK) {
         atomic_store_explicit(&s->text_lock, 0u, memory_order_release);

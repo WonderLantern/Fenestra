@@ -28,6 +28,7 @@
 #define FX_PORT_TEXT_BASE (fx_port_board()->stock_text_count)
 #define FX_PORT_UI_PAGE_BASE FX_NATIVE_MODULE_PAGE_BASE
 #define FX_PORT_MODULE_TEXT_STRIDE (FX_NATIVE_UI_TEXTS + 2u)
+#define FX_PORT_TEXT_INITIAL_ROOM 4096u
 #define FX_PORT_LANGUAGES (fx_port_board()->stock_language_count)
 
 typedef struct FxPortObservationState FxPortObservationState;

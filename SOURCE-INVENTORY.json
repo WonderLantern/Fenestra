@@ -989,8 +989,8 @@
     },
     {
       "path": "include/fenestra_nvm_virtual.h",
-      "bytes": 5201,
-      "sha256": "d324ca32ff27e4a3f28ee88a2d9ab966b823b07c5c5108d8f2d054b21766ee95"
+      "bytes": 5862,
+      "sha256": "227fc345bba21d2e16159c3d4735442754f41babcfc84d84bc25708c5b097035"
     },
     {
       "path": "include/fenestra_nvme.h",
@@ -1469,8 +1469,8 @@
     },
     {
       "path": "src/internal/nvm_virtual_codec.h",
-      "bytes": 1714,
-      "sha256": "9daaf9bc8efffe2487f1dc038b42b14642d606c8540dd747bd52a9422036d4d7"
+      "bytes": 1805,
+      "sha256": "4fc8031fc30196f00135417429b836875ea5da5778ce15173c2cbde2a17b9c90"
     },
     {
       "path": "src/internal/platform_internal.h",
@@ -1764,13 +1764,13 @@
     },
     {
       "path": "src/nvm_virtual.c",
-      "bytes": 26919,
-      "sha256": "8b1ce106ce4b208832cc0b837c7d462560f26846fcbf222a4a5f727c051ef625"
+      "bytes": 28534,
+      "sha256": "7f48b047cf48c00cb4a3a11d584ffaebabe48750ce298b24e96883bc4f9d5b73"
     },
     {
       "path": "src/nvm_virtual_codec.c",
-      "bytes": 5429,
-      "sha256": "39dd1eaa658313b93a4f6f55600bba1723f367082abfc887695342d938dcb9cd"
+      "bytes": 6445,
+      "sha256": "5f2b0f0eb8cb3f9f74c9b54cab8911fbbd08c441c080a4beda4b1859616d0020"
     },
     {
       "path": "src/observation.c",
@@ -1854,8 +1854,8 @@
     },
     {
       "path": "src/platform/common/port_menu_ui.c",
-      "bytes": 27533,
-      "sha256": "bc9e55d5e20bf5e1e6a27d11dfbe81e118762db63980078d4ab0e05efdef1b1a"
+      "bytes": 27862,
+      "sha256": "7b30c5b559e892c2cce13e87dbeb58bc4e46f300c3cca19288bbc218d8c61c1c"
     },
     {
       "path": "src/platform/common/port_module_session.c",
@@ -1879,8 +1879,8 @@
     },
     {
       "path": "src/platform/common/port_nvm_guard_glue.c",
-      "bytes": 7456,
-      "sha256": "9ccda9c643b8d2a6138f08f380f8c8abe1ad1be92bec65850fc478179b6eaa04"
+      "bytes": 9399,
+      "sha256": "644972cf0a94cdd7152d9a573ab988f24ecd5478bd3c31de728ae5c0d62ac309"
     },
     {
       "path": "src/platform/common/port_observation.c",
@@ -1914,8 +1914,8 @@
     },
     {
       "path": "src/platform/common/port_state.h",
-      "bytes": 12974,
-      "sha256": "354796e830f9ab790abe03d2185114ac24c12ff6b67ca014688c482a8f0ba643"
+      "bytes": 13014,
+      "sha256": "d1a90bbd949c5e4f2331e0bb19068e1be654245696b429aa5d7bd71c07ce058b"
     },
     {
       "path": "src/platform/common/port_task.c",
@@ -4356,6 +4356,11 @@
       "path": "tests/test_wave4_zr_and_mmu_fixes.py",
       "bytes": 34222,
       "sha256": "2b4eac00b9429a03d00d1b2ccf42442fab15d3467d3096250a687a136f6f04e2"
+    },
+    {
+      "path": "tests/test_wave6_core_perf_lifecycle.py",
+      "bytes": 8952,
+      "sha256": "26bd9e24fb025bbb91307f5396ee1f54944c8150287f88dc83fdffbe2cfbe156"
     },
     {
       "path": "tests/test_wsl_sanitizers.py",

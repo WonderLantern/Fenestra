@@ -71,6 +71,15 @@ typedef struct {
     uint8_t target_sha256[32];
 } FxNvmVirtualIO;
 
+/* Optional directory pre-scan callbacks (Wave-6): avoid cold-boot FXCHK.0
+ * write-probe and skip absent B_<XX>.0/.1 slot opens during activate.
+ * dir_next returns 0 on entry, 1 on EOF, >1 on I/O error. */
+typedef struct {
+    uint32_t (*dir_open)(const char *path, int32_t *fd);
+    uint32_t (*dir_next)(int32_t fd, char name_out[64]);
+    uint32_t (*dir_close)(int32_t fd);
+} FxNvmVirtualDirScan;
+
 typedef struct {
     uint32_t block_id;
     uint32_t bytes;
@@ -109,6 +118,9 @@ uint32_t fx_nvm_virtual_crc32(const FxNvmRecordHeader *hdr, const void *payload,
  * and replay matched PreparePhase blocks into verified DDR buffers. */
 FxResult fx_nvm_virtual_activate(FxNvmVirtualStore *store, const FxNvmVirtualIO *io,
                                  const FxNvmReplaySpec *specs, uint32_t spec_count);
+FxResult fx_nvm_virtual_activate_scanned(FxNvmVirtualStore *store, const FxNvmVirtualIO *io,
+                                         const FxNvmVirtualDirScan *dir,
+                                         const FxNvmReplaySpec *specs, uint32_t spec_count);
 
 /* Hook-safe in-RAM Shadow Cache operations (ZERO card I/O!). */
 int fx_nvm_virtual_write(FxNvmVirtualStore *store, uint32_t block_id, const void *src, uint32_t bytes);

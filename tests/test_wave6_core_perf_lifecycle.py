@@ -1,0 +1,206 @@
+"""Wave-6 Core performance, memory, pool reclamation, and 4-tier lifecycle regression tests."""
+from __future__ import annotations
+
+from pathlib import Path
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class Wave6CorePerfLifecycleTests(unittest.TestCase):
+    def test_01_slice61_nvm_dir_prescan_and_single_gen_textbank(self) -> None:
+        """Slice 6.1: NVM dir pre-scan eliminates FXCHK.0 writes & blind opens; TextBank 0 reallocs at N=31."""
+        from _native_runner import asan_exec_prefix, default_tmp_root, ensure_gcc_ready, run_cmd, to_runner_path
+
+        ensure_gcc_ready(self)
+        harness = r"""
+#include "fenestra_nvm_virtual.h"
+#include "fenestra_native_font.h"
+#include "internal/nvm_virtual_codec.h"
+#include "port_state.h"
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    char name[64];
+    uint8_t data[256];
+    uint32_t bytes;
+    int exists;
+} MockFile;
+
+static MockFile g_files[8];
+static uint32_t g_file_count = 0u;
+static uint32_t g_open_calls = 0u;
+static uint32_t g_write_open_calls = 0u;
+static uint32_t g_unlink_calls = 0u;
+static uint32_t g_dir_open_calls = 0u;
+static uint32_t g_dir_idx = 0u;
+static uint32_t g_mkdir_d2_rc = UINT32_C(0x80000011);
+
+static void *m_alloc(uint32_t n, uint32_t f) { (void)f; return calloc(1u, n ? n : 1u); }
+static void m_free(void *p) { free(p); }
+static uint64_t m_now(void) { return 1000u; }
+static uint32_t m_mkdir(const char *p) {
+    if (strlen(p) > strlen("A:\\FENESTRA\\NVM")) return g_mkdir_d2_rc;
+    return 0u;
+}
+static int32_t m_open(const char *path, uint32_t flags, uint32_t attr) {
+    (void)attr;
+    ++g_open_calls;
+    if (flags != 0u) ++g_write_open_calls;
+    const char *base = strrchr(path, '\\');
+    base = base ? base + 1 : path;
+    for (uint32_t i = 0u; i < g_file_count; ++i) {
+        if (g_files[i].exists && strcmp(g_files[i].name, base) == 0) return (int32_t)i;
+    }
+    return (int32_t)UINT32_C(0x80000010);
+}
+static uint32_t g_pos[8];
+static uint32_t m_read(int32_t fd, void *buf, uint32_t n, uint32_t *got) {
+    if (fd < 0 || (uint32_t)fd >= g_file_count) { *got = 0u; return 1u; }
+    MockFile *f = &g_files[fd];
+    uint32_t rem = g_pos[fd] < f->bytes ? f->bytes - g_pos[fd] : 0u;
+    uint32_t take = rem < n ? rem : n;
+    if (take) memcpy(buf, f->data + g_pos[fd], take);
+    g_pos[fd] += take;
+    *got = take;
+    return 0u;
+}
+static uint32_t m_write(int32_t fd, const void *b, uint32_t n, uint32_t *p, void *r) {
+    (void)fd;(void)b;(void)r; *p = n; return 0u;
+}
+static uint32_t m_close(int32_t fd) {
+    if (fd >= 0 && (uint32_t)fd < 8u) g_pos[fd] = 0u;
+    return 0u;
+}
+static uint32_t m_unlink(const char *p) { (void)p; ++g_unlink_calls; return 0u; }
+static uint32_t m_dir_open(const char *p, int32_t *fd) {
+    (void)p; ++g_dir_open_calls; g_dir_idx = 0u; *fd = 7; return 0u;
+}
+static uint32_t m_dir_next(int32_t fd, char out[64]) {
+    (void)fd;
+    while (g_dir_idx < g_file_count) {
+        MockFile *f = &g_files[g_dir_idx++];
+        if (f->exists) {
+            strncpy(out, f->name, 63u);
+            out[63] = '\0';
+            return 0u;
+        }
+    }
+    return 1u;
+}
+static uint32_t m_dir_close(int32_t fd) { (void)fd; return 0u; }
+
+static void *tb_alloc(void *ctx, uint32_t n) { (void)ctx; return calloc(1u, n ? n : 1u); }
+static void tb_free(void *ctx, void *p) { (void)ctx; free(p); }
+
+int main(void) {
+    uint8_t sha[32];
+    memset(sha, 0x5Au, sizeof(sha));
+    FxNvmReplaySpec specs[32];
+    uint8_t ram_bufs[32][16];
+    memset(ram_bufs, 0, sizeof(ram_bufs));
+    for (uint32_t i = 0u; i < 32u; ++i) {
+        specs[i] = (FxNvmReplaySpec){ .block_id = i + 1u, .bytes = 16u, .ram_addr = (uintptr_t)ram_bufs[i] };
+    }
+    /* Populate ONLY 2 valid slot files out of 64 possible (block 0x0B slot 0, block 0x1F slot 1). */
+    uint8_t p1[16] = "BLOCK_0B_DATA!!", p2[16] = "BLOCK_1F_DATA!!";
+    FxNvmRecordHeader h1, h2;
+    fxi_nvm_encode_header(&h1, 0x0Bu, 5u, 0u, sha, p1, 16u);
+    fxi_nvm_encode_header(&h2, 0x1Fu, 9u, 0u, sha, p2, 16u);
+    g_file_count = 3u;
+    strcpy(g_files[0].name, "B_0B.0");
+    memcpy(g_files[0].data, &h1, sizeof(h1)); memcpy(g_files[0].data + sizeof(h1), p1, 16u);
+    g_files[0].bytes = (uint32_t)sizeof(h1) + 16u; g_files[0].exists = 1;
+    strcpy(g_files[1].name, "B_1F.1");
+    memcpy(g_files[1].data, &h2, sizeof(h2)); memcpy(g_files[1].data + sizeof(h2), p2, 16u);
+    g_files[1].bytes = (uint32_t)sizeof(h2) + 16u; g_files[1].exists = 1;
+    strcpy(g_files[2].name, "README.TXT"); /* unrelated file ignored */
+    g_files[2].bytes = 4u; g_files[2].exists = 1;
+
+    FxNvmVirtualIO io = {
+        .allocate = m_alloc, .release = m_free, .open = m_open, .read = m_read,
+        .write = m_write, .close = m_close, .unlink = m_unlink, .mkdir = m_mkdir,
+        .now_ms = m_now, .ram_writable = NULL, .drive = 'A', .tag6 = "606D61",
+    };
+    FxNvmVirtualDirScan dir = {
+        .dir_open = m_dir_open, .dir_next = m_dir_next, .dir_close = m_dir_close,
+    };
+    memcpy(io.target_sha256, sha, 32u);
+
+    /* Case A: Existing directory (mkdir EEXIST) -> 0 FXCHK.0 writes, 1 dir scan, EXACTLY 2 file opens (0 misses!). */
+    FxNvmVirtualStore st;
+    memset(&st, 0, sizeof(st));
+    assert(fx_nvm_virtual_activate_scanned(&st, &io, &dir, specs, 32u) == FX_OK);
+    assert(fx_nvm_virtual_status(&st, 1, 0) == FX_NVM_STATUS_VIRTUAL);
+    assert(g_write_open_calls == 0u);
+    assert(g_unlink_calls == 0u);
+    assert(g_dir_open_calls == 1u);
+    assert(g_open_calls == 2u);
+    assert(memcmp(ram_bufs[0x0Bu - 1u], p1, 16u) == 0);
+    assert(memcmp(ram_bufs[0x1Fu - 1u], p2, 16u) == 0);
+    for (uint32_t i = 0u; i < st.slot_count; ++i) free(st.slots[i].data);
+
+    /* Case B: Freshly created directory (mkdir returns 0) -> 0 dir scans, 0 opens, 0 writes! */
+    g_open_calls = g_write_open_calls = g_unlink_calls = g_dir_open_calls = 0u;
+    g_mkdir_d2_rc = 0u;
+    memset(&st, 0, sizeof(st));
+    assert(fx_nvm_virtual_activate_scanned(&st, &io, &dir, specs, 32u) == FX_OK);
+    assert(fx_nvm_virtual_status(&st, 1, 0) == FX_NVM_STATUS_VIRTUAL);
+    assert(g_dir_open_calls == 0u && g_open_calls == 0u && g_write_open_calls == 0u);
+
+    /* Case C: Single-gen FxNativeTextBank with FX_PORT_TEXT_INITIAL_ROOM (4096) handles N=31 UI modules with 0 reallocs! */
+    enum { STOCK = 3479u, LANGS = 30u };
+    uint8_t *stock_fonts = calloc(1u, STOCK);
+    uint8_t *stock_attr_slab = calloc(LANGS, STOCK);
+    uintptr_t stock_attrs[LANGS];
+    for (uint32_t l = 0u; l < LANGS; ++l) stock_attrs[l] = (uintptr_t)(stock_attr_slab + l * STOCK);
+    FxIndexMemory mem = { NULL, tb_alloc, tb_free };
+    FxNativeTextBank *bank = NULL;
+    assert(fx_native_text_bank_create(mem, stock_fonts, stock_attrs, STOCK, LANGS,
+                                      STOCK + FX_PORT_TEXT_INITIAL_ROOM, 1u, 2u, &bank) == FX_OK);
+    assert(bank != NULL && bank->previous == NULL);
+    /* 136 core/about/mgr + 31 * 100 module UI text slots = 3236 <= 4096 -> 0 reallocs! */
+    uint32_t req_n31 = STOCK + 136u + 31u * FX_PORT_MODULE_TEXT_STRIDE;
+    FxNativeTextBank *grown = NULL;
+    assert(fx_native_text_bank_grow(mem, bank, req_n31, &grown) == FX_OK);
+    assert(grown == bank && bank->previous == NULL && bank->retained_bytes == bank->bytes);
+    fx_native_text_bank_destroy(mem, bank);
+    free(stock_attr_slab);
+    free(stock_fonts);
+
+    puts("SLICE_61_NVM_PRESCAN_AND_TEXTBANK_PASS");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix='fx-s61-', dir=str(default_tmp_root())) as tmp:
+            td = Path(tmp)
+            src = td / 's61.c'
+            exe = td / 's61.elf'
+            src.write_text(harness, encoding='ascii', newline='\n')
+            comp = run_cmd([
+                'gcc', '-std=c11', '-O2', '-g', '-Wall', '-Wextra', '-Werror',
+                '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                '-I', to_runner_path(ROOT / 'include'),
+                '-I', to_runner_path(ROOT / 'src'),
+                '-I', to_runner_path(ROOT / 'src/platform/common'),
+                to_runner_path(src),
+                to_runner_path(ROOT / 'src/nvm_virtual.c'),
+                to_runner_path(ROOT / 'src/nvm_virtual_codec.c'),
+                to_runner_path(ROOT / 'src/native_font.c'),
+                to_runner_path(ROOT / 'src/text_regions.c'),
+                to_runner_path(ROOT / 'src/memory.c'),
+                '-o', to_runner_path(exe),
+            ], capture_output=True, text=True, timeout=60)
+            self.assertEqual(comp.returncode, 0, f'compile failed:\n{comp.stdout}\n{comp.stderr}')
+            ran = run_cmd([*asan_exec_prefix(), to_runner_path(exe)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(ran.returncode, 0, f'run failed:\n{ran.stdout}\n{ran.stderr}')
+            self.assertIn('SLICE_61_NVM_PRESCAN_AND_TEXTBANK_PASS', ran.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()
