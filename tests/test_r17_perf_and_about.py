@@ -156,8 +156,8 @@ int main(void) {
     FxAboutState *ab = (FxAboutState *)calloc(1, sizeof(*ab));
     assert(ab != NULL);
     g_ab = ab;
-    uintptr_t acts[6] = {(uintptr_t)row_noop, (uintptr_t)row_noop, (uintptr_t)row_noop,
-                         (uintptr_t)row_noop, (uintptr_t)row_noop, (uintptr_t)row_noop};
+    uintptr_t acts[FX_ABOUT_ROW_COUNT] = {(uintptr_t)row_noop, (uintptr_t)row_noop, (uintptr_t)row_noop,
+                         (uintptr_t)row_noop, (uintptr_t)row_noop, (uintptr_t)row_noop, (uintptr_t)row_noop};
     uintptr_t cbs[5] = {(uintptr_t)stub_dummy, (uintptr_t)stub_dummy, (uintptr_t)stub_dummy,
                         (uintptr_t)stub_dummy, (uintptr_t)stub_dummy};
     assert(fx_about_build_pages(ab, &prof, &dialog, &rprof, 4000u, 3900u, 3901u, 3902u,
@@ -200,7 +200,7 @@ int main(void) {
     assert(atomic_load_explicit(&ab->display.preserve_backdrop, memory_order_acquire) == 1u);
 
     fx_about_select_doc(ab, FX_ABOUT_DOC_CREDITS, "Nikon Z9", "5.33", 0x00090533u);
-    assert(strstr(ab->doc_buf, "Required Notice: Fenestra (Copyright the Fenestra contributors). Not affiliated with or endorsed by Nikon or RED.") != NULL);
+    assert(strstr(ab->doc_buf, "Required Notice: Fenestra (" FX_ABOUT_FENESTRA_COPYRIGHT "). Not affiliated with or endorsed by Nikon or RED.") != NULL);
 
     fx_about_select_doc(ab, FX_ABOUT_DOC_VERSION, "Nikon Z9", "5.33", 0x00090533u);
     assert(strstr(ab->doc_buf, "Nikon Z9") != NULL);
@@ -778,8 +778,18 @@ int main(void) {
 #include <stdlib.h>
 #include <string.h>
 #include "port_worker.h"
+#include "port_hal.h"
+#include "platform_port_profile.h"
 #include "fenestra_exec.h"
 #include "fenestra_module_load_buffer.h"
+
+static const FxPortBoardProfile g_sess_board = {{
+    .ddr_min = FX_PORT_DDR_MIN, .ddr_max = FX_PORT_DDR_MAX,
+    .boot_drive = (uint32_t)(uint8_t)FX_PORT_BOOT_DRIVE,
+    .heap_allocate = FX_PORT_HEAP_ALLOCATE, .heap_release = FX_PORT_HEAP_RELEASE,
+    .module_identity = FX_PORT_TARGET_IDENTITY,
+}};
+const FxPortBoardProfile *fx_port_board(void) {{ return &g_sess_board; }}
 
 int fx_port_user_call(uintptr_t e, const void *a, uintptr_t r, uintptr_t sp, FxPortExecContext *c) {{
     (void)e;(void)a;(void)r;(void)sp;(void)c; return 0;
@@ -1092,6 +1102,7 @@ int main(void) {
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "platform_port_profile.h"
 #include "port_state.h"
 
 int g_test_gui_mutex = 0;
@@ -1124,7 +1135,27 @@ static uint32_t test_empty(const void *r) { (void)r; return 1u; }
 void test_submit(void *c, uint32_t a, uint32_t b) { (void)c; (void)a; (void)b; assert(g_locked == 1); ++g_submit_calls; }
 
 static FxPortHal g_hal;
+static const FxPortBoardProfile g_board = {
+    .model = FX_TARGET_MODEL, .version = FX_TARGET_VERSION,
+    .record_identity = FX_TARGET_RECORD_IDENTITY,
+    .setup_stock_row_count = FX_PORT_SETUP_STOCK_ROW_COUNT,
+    .setup_template_row_index = FX_PORT_SETUP_TEMPLATE_ROW_INDEX,
+    .stock_text_count = FX_PORT_STOCK_TEXT_COUNT,
+    .stock_language_count = FX_PORT_STOCK_LANGUAGE_COUNT,
+    .gui_mutex = FX_PORT_GUI_MUTEX,
+    .gui_lock_fn = FX_PORT_GUI_LOCK_FN,
+    .gui_unlock_fn = FX_PORT_GUI_UNLOCK_FN,
+    .gui_current_page = FX_PORT_GUI_CURRENT_PAGE,
+    .gui_find_row = FX_PORT_GUI_FIND_ROW,
+    .gui_mark_dirty = FX_PORT_GUI_MARK_DIRTY,
+    .gui_compositor_submit = FX_PORT_GUI_COMPOSITOR_SUBMIT,
+    .gui_compositor_ctx = FX_PORT_GUI_COMPOSITOR_CTX,
+    .gui_title_child_id = FX_PORT_GUI_TITLE_CHILD_ID,
+};
+static const FxPortServicesV4 g_svc = { .abi = FX_PORT_SERVICES_ABI, .bytes = sizeof(g_svc), .hal = &g_hal, .board = &g_board };
+const FxPortServicesV4 *fx_core_services(void) { return &g_svc; }
 const FxPortHal *fx_port_hal(void) { return &g_hal; }
+const FxPortBoardProfile *fx_port_board(void) { return &g_board; }
 FxPortState *fx_port_state(void) { return &g_state; }
 void *fx_port_allocate(uint32_t n) { (void)n; return NULL; }
 void fx_port_release(void *p) { (void)p; }

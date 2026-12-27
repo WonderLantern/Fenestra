@@ -30,6 +30,7 @@ M2_HARNESS = r"""
 #define _POSIX_C_SOURCE 200809L
 #include "fenestra_core_runtime.h"
 #include "fenestra_native_rtos.h"
+#include "fenestra_nor_cpu_native.h"
 #include "fenestra_native_linux.h"
 #include "fenestra_native_display.h"
 #include "fenestra_ptp.h"
@@ -60,9 +61,20 @@ static void rtos_free_stub(void *p) { free(p); }
 static int32_t attr_stub(uint64_t a, uint32_t *o) { (void)a; (void)o; return 0; }
 static int32_t prot_stub(uint64_t a, uint64_t b, uint32_t c) { (void)a; (void)b; (void)c; return 0; }
 static void inv_stub(void) {}
+int32_t fx_native_mmu_query_attr_locked(FxNativeMmuContext *c, int32_t (*t)(void *), int32_t (*u)(void *),
+    int32_t (*a)(void *, uint64_t, uint32_t *, int32_t), uint64_t va, uint32_t *out) {
+    (void)c;(void)t;(void)u;(void)a;(void)va;(void)out; return -1;
+}
+int32_t fx_native_mmu_protect_all_roots(FxNativeMmuContext *c, int32_t (*t)(void *), int32_t (*u)(void *),
+    int32_t (*p)(void *, uint64_t, uint64_t, uint32_t, uint32_t, int32_t),
+    uint64_t va, uint64_t bytes, uint32_t attr) {
+    (void)c;(void)t;(void)u;(void)p;(void)va;(void)bytes;(void)attr; return -1;
+}
 const FxNativeRtosProfile fx_native_rtos_profile = {
-    get_rtos, get_ptp, cmd_stub, fmt_stub, create_stub, resume_stub, delay_stub,
-    rtos_alloc_stub, rtos_free_stub, attr_stub, prot_stub, inv_stub
+    .state = get_rtos, .ptp = get_ptp, .command = cmd_stub, .format = fmt_stub,
+    .create = create_stub, .resume = resume_stub, .delay = delay_stub,
+    .allocate = rtos_alloc_stub, .release = rtos_free_stub,
+    .mmu_attributes = attr_stub, .mmu_protect = prot_stub, .mmu_invalidate = inv_stub,
 };
 
 static uint8_t g_ready = 1u;
@@ -91,13 +103,13 @@ static FxNativeLinuxProfile g_linux_profile = {
     0x1234u, 0u
 };
 static FxNativeDisplayProfile g_disp_profile = {.ram_begin = 0u, .ram_end = UINT64_MAX};
-static const FxPortServicesV3 g_test_services = {
+static const FxPortServicesV4 g_test_services = {
     .abi = FX_PORT_SERVICES_ABI,
-    .bytes = (uint32_t)sizeof(FxPortServicesV3),
+    .bytes = (uint32_t)sizeof(FxPortServicesV4),
     .display_ui = { .display = &g_disp_profile },
     .comm = { .linux_ipc = &g_linux_profile, .rtos = &fx_native_rtos_profile },
 };
-const FxPortServicesV3 *fx_core_services(void) { return &g_test_services; }
+const FxPortServicesV4 *fx_core_services(void) { return &g_test_services; }
 
 static void *acct_alloc(void *ctx, uint32_t n) { (void)ctx; return malloc(n ? n : 1u); }
 static void acct_free(void *ctx, void *p) { (void)ctx; free(p); }

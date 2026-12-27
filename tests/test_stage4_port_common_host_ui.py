@@ -113,6 +113,7 @@ extern int g_abt_comp_ctx;
 #endif
 '''
         harness = r'''
+#include "platform_port_profile.h"
 #include "port_state.h"
 #include <assert.h>
 #include <stdint.h>
@@ -180,8 +181,27 @@ static FxNativeDescriptor g_dlg_desc;
 static FxNativeDialogStyle g_dlg_style;
 static FxNativeUiReaderProfile g_rdr_prof = {.width = 720u, .height = 480u};
 static FxPortHal g_hal;
+static const FxPortBoardProfile g_board = {
+    .model = FX_TARGET_MODEL, .version = FX_TARGET_VERSION,
+    .record_identity = FX_TARGET_RECORD_IDENTITY,
+    .setup_stock_row_count = FX_PORT_SETUP_STOCK_ROW_COUNT,
+    .setup_template_row_index = FX_PORT_SETUP_TEMPLATE_ROW_INDEX,
+    .stock_text_count = FX_PORT_STOCK_TEXT_COUNT,
+    .stock_language_count = FX_PORT_STOCK_LANGUAGE_COUNT,
+    .menu_stay_selector = 0x749u,
+    .gui_mutex = (uintptr_t)&g_abt_gui_mutex,
+    .gui_lock_fn = (uintptr_t)abt_gui_lock,
+    .gui_unlock_fn = (uintptr_t)abt_gui_unlock,
+    .gui_find_row = (uintptr_t)abt_find_row,
+    .gui_mark_dirty = (uintptr_t)abt_mark_dirty,
+    .gui_compositor_submit = (uintptr_t)abt_compositor_submit,
+    .gui_compositor_ctx = (uintptr_t)&g_abt_comp_ctx,
+};
+static const FxPortServicesV4 g_svc = { .abi = FX_PORT_SERVICES_ABI, .bytes = sizeof(g_svc), .hal = &g_hal, .board = &g_board };
 
+const FxPortServicesV4 *fx_core_services(void) { return &g_svc; }
 const FxPortHal *fx_port_hal(void) { return &g_hal; }
+const FxPortBoardProfile *fx_port_board(void) { return &g_board; }
 FxPortState *fx_port_state(void) { return &g_state; }
 FxNativeMenu *fx_port_core_menu(FxPortState *s) { (void)s; return &g_core_menu; }
 FxNativeFont *fx_port_core_font(FxPortState *s) { (void)s; return &g_font_scope; }
@@ -303,13 +323,21 @@ int main(void) {
     g_race_inject = 1;
     assert(fx_port_about_ensure(&g_state) == ab); /* allocates loser, loses CAS, frees loser, returns ab */
 
-    /* 3. Invoke all 5 about_open_* doc selector callbacks (about_select + L66-70) */
-    for (uint32_t row = 0u; row < 5u; ++row) {
-        assert(invoke_row_cb(&ab->menu, row) == 1u);
-        assert(ab->doc_kind == row && ab->pending == 1u);
+    /* 3. Invoke all 4 doc selector rows (Fenestra=0, Port=2, License=4, Credits=5) and verify author rows (1,3) return 0 without easter egg */
+    const uint32_t doc_rows[4][2] = {
+        {0u, FX_ABOUT_DOC_FENESTRA},
+        {2u, FX_ABOUT_DOC_PORT},
+        {4u, FX_ABOUT_DOC_LICENSE},
+        {5u, FX_ABOUT_DOC_CREDITS},
+    };
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        assert(invoke_row_cb(&ab->menu, doc_rows[i][0]) == 1u);
+        assert(ab->doc_kind == doc_rows[i][1] && ab->pending == 1u);
     }
+    assert(invoke_row_cb(&ab->menu, 1u) == 0u);
+    assert(invoke_row_cb(&ab->menu, 3u) == 0u);
     /* Select LICENSE (long multi-page text so reader next/prev step succeeds!) */
-    assert(invoke_row_cb(&ab->menu, FX_ABOUT_DOC_LICENSE) == 1u);
+    assert(invoke_row_cb(&ab->menu, 4u) == 1u);
     assert(ab->doc_bytes > 0u);
 
     /* 4. Invoke about_page_opened (L72-79) & about_page_closed (L81-88) */
@@ -417,9 +445,33 @@ int main(void) {
 static FxNativePtpDescriptor g_desc = {0};
 static uint32_t g_last_sess = 0u;
 static FxPortHal g_hal = {0};
+static const FxPortBoardProfile g_board = {0};
 
+const FxPortServicesV4 *fx_core_services(void) { return NULL; }
 const FxPortHal *fx_port_hal(void) { return &g_hal; }
+const FxPortBoardProfile *fx_port_board(void) { return &g_board; }
 FxPortState *fx_port_state(void) { return NULL; }
+FxPtp *fx_port_core_ptp(FxPortState *s) { (void)s; return NULL; }
+FxStartupFiles *fx_port_core_startup_files(FxPortState *s) { (void)s; return NULL; }
+void *fx_port_allocate(uint32_t b) { (void)b; return NULL; }
+void fx_port_release(void *p) { (void)p; }
+int32_t fx_port_raw_card_open(const char *p, uint32_t f, uint32_t a) { (void)p;(void)f;(void)a; return -1; }
+uint32_t fx_port_raw_card_unlink(const char *p) { (void)p; return 1u; }
+uint32_t fx_port_raw_card_dir_open(const char *p, int32_t *fd) { (void)p;(void)fd; return 1u; }
+uint32_t fx_port_raw_card_dir_next(int32_t fd, void *buf) { (void)fd;(void)buf; return 1u; }
+uint32_t fx_port_raw_card_rename(const char *a, const char *b) { (void)a;(void)b; return 1u; }
+uint32_t fx_port_worker_phase(const FxPortModuleWorker *w) { (void)w; return 0u; }
+const FxPortExecDiagnostics *fx_port_worker_diagnostics(const FxPortModuleWorker *w) { (void)w; return NULL; }
+int fx_port_worker_image_region(const FxPortModuleWorker *w, const uint8_t **st, uint32_t *sz, uint32_t *eo, uint32_t *pb) {
+    (void)w;(void)st;(void)sz;(void)eo;(void)pb; return 0;
+}
+uint32_t fx_resident_phase(const FxResident *r) { (void)r; return 0u; }
+FxPlatformOwner *fx_resident_owner(FxResident *r) { (void)r; return NULL; }
+void fx_port_observation_cancel(FxPortState *s, uint32_t r) { (void)s;(void)r; }
+int fx_port_observation_quiesced(FxPortState *s) { (void)s; return 1; }
+uint32_t fx_port_observation_request(FxPortState *s, const uint8_t *i, uint32_t b, uint8_t *o, uint32_t *c) {
+    (void)s;(void)i;(void)b;(void)o;(void)c; return FX_PTP_UNSUPPORTED;
+}
 FxPtp *fx_port_menu_ptp(void) { return NULL; }
 int fx_port_menu_ptp_active(void) { return 0; }
 uint64_t fx_port_menu_observation_disconnect_epoch(int b) { (void)b; return 1u; }
@@ -495,6 +547,7 @@ extern int g_mui_comp;
 #endif
 '''
         harness = r'''
+#include "platform_port_profile.h"
 #include "port_state.h"
 #include <assert.h>
 #include <stdint.h>
@@ -538,9 +591,27 @@ static void *hal_cur_page(void) { return g_cur_page; }
 
 static FxNativeEvent g_nav[3] = {{0x298u, 0, 0, 0}, {0x297u, 0, 0, 0}, {0x3cau, 0, 0, 0}};
 static FxPortHal g_hal;
+static const FxPortBoardProfile g_board = {
+    .model = FX_TARGET_MODEL, .version = FX_TARGET_VERSION,
+    .record_identity = FX_TARGET_RECORD_IDENTITY,
+    .setup_stock_row_count = FX_PORT_SETUP_STOCK_ROW_COUNT,
+    .setup_template_row_index = FX_PORT_SETUP_TEMPLATE_ROW_INDEX,
+    .stock_text_count = FX_PORT_STOCK_TEXT_COUNT,
+    .stock_language_count = FX_PORT_STOCK_LANGUAGE_COUNT,
+    .gui_mutex = (uintptr_t)&g_mui_mutex,
+    .gui_lock_fn = (uintptr_t)mui_gui_lock,
+    .gui_unlock_fn = (uintptr_t)mui_gui_unlock,
+    .gui_find_row = (uintptr_t)mui_find_row,
+    .gui_mark_dirty = (uintptr_t)mui_mark_dirty,
+    .gui_row_child = (uintptr_t)mui_row_child,
+    .gui_value_child_id = FX_PORT_GUI_VALUE_CHILD_ID,
+    .gui_compositor_submit = (uintptr_t)mui_compositor_submit,
+    .gui_compositor_ctx = (uintptr_t)&g_mui_comp,
+};
 
-/* Public Port/HAL accessors (opaque Core ABI v3 compatible) */
+/* Public Port/HAL accessors (opaque Core ABI v4 compatible) */
 const FxPortHal *fx_port_hal(void) { return &g_hal; }
+const FxPortBoardProfile *fx_port_board(void) { return &g_board; }
 FxPortState *fx_port_state(void) { return &g_state; }
 int fx_port_menu_ui_ready(void) { return g_ui_ready; }
 FxNativePage *fx_port_stock_page(uint32_t g, uint32_t id) { (void)g; (void)id; return &g_stock_setup_page; }

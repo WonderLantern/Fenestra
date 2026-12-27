@@ -77,6 +77,7 @@ class Stage4RtosLinuxPortClosureTests(unittest.TestCase):
         ensure_gcc_ready(self)
         harness = r'''
 #include "fenestra_native_rtos.h"
+#include "fenestra_nor_cpu_native.h"
 #include "fenestra_ptp.h"
 #include <assert.h>
 #include <stdint.h>
@@ -136,6 +137,15 @@ static int32_t p_mmu_protect(uint64_t addr, uint64_t span, uint32_t attr) {
     return g_protect_fail ? -1 : 0;
 }
 static void p_mmu_inv(void) { g_inv_count++; }
+int32_t fx_native_mmu_query_attr_locked(FxNativeMmuContext *c, int32_t (*t)(void *), int32_t (*u)(void *),
+    int32_t (*a)(void *, uint64_t, uint32_t *, int32_t), uint64_t va, uint32_t *out) {
+    (void)c;(void)t;(void)u;(void)a;(void)va;(void)out; return -1;
+}
+int32_t fx_native_mmu_protect_all_roots(FxNativeMmuContext *c, int32_t (*t)(void *), int32_t (*u)(void *),
+    int32_t (*p)(void *, uint64_t, uint64_t, uint32_t, uint32_t, int32_t),
+    uint64_t va, uint64_t bytes, uint32_t attr) {
+    (void)c;(void)t;(void)u;(void)p;(void)va;(void)bytes;(void)attr; return -1;
+}
 
 const FxNativeRtosProfile fx_native_rtos_profile = {
     .state = p_state, .ptp = p_ptp, .command = p_cmd, .format = p_fmt,
@@ -306,6 +316,7 @@ int main(void) {
         ensure_tsan_ready(self)
         harness = r'''
 #include "fenestra_native_rtos.h"
+#include "fenestra_nor_cpu_native.h"
 #include "fenestra_ptp.h"
 #include <assert.h>
 #include <pthread.h>
@@ -326,6 +337,15 @@ static int32_t p_fmt(char *b, uint64_t n, const char *f, const void *ap) { (void
 static int32_t p_create(const FxRtosNativeTask *t) { (void)t; return 1; }
 static int32_t p_resume(int32_t tid) { (void)tid; return 0; }
 static int32_t p_delay(uint32_t ms) { (void)ms; return 0; }
+int32_t fx_native_mmu_query_attr_locked(FxNativeMmuContext *c, int32_t (*t)(void *), int32_t (*u)(void *),
+    int32_t (*a)(void *, uint64_t, uint32_t *, int32_t), uint64_t va, uint32_t *out) {
+    (void)c;(void)t;(void)u;(void)a;(void)va;(void)out; return -1;
+}
+int32_t fx_native_mmu_protect_all_roots(FxNativeMmuContext *c, int32_t (*t)(void *), int32_t (*u)(void *),
+    int32_t (*p)(void *, uint64_t, uint64_t, uint32_t, uint32_t, int32_t),
+    uint64_t va, uint64_t bytes, uint32_t attr) {
+    (void)c;(void)t;(void)u;(void)p;(void)va;(void)bytes;(void)attr; return -1;
+}
 
 const FxNativeRtosProfile fx_native_rtos_profile = {
     .state = p_state, .ptp = p_ptp, .command = p_cmd, .format = p_fmt,
@@ -587,6 +607,7 @@ uint32_t sf_test_setattr(const char *path, uint32_t attr);
 '''
         harness = r'''
 #include "fenestra_safe_format.h"
+#include "fenestra_port_services.h"
 #include "card_port_generated_data.h"
 #include <assert.h>
 #include <stdint.h>
@@ -628,6 +649,21 @@ uint32_t sf_test_unlink(const char *path) {
 uint32_t sf_test_rmdir(const char *path) { (void)path; return 0u; }
 uint32_t sf_test_mkdir(const char *path) { (void)path; return 0u; }
 uint32_t sf_test_setattr(const char *path, uint32_t attr) { (void)path; (void)attr; return 0u; }
+
+static const char *const g_sf_media_dirs[] = FX_PORT_SF_MEDIA_DIRS;
+static const FxPortSafeFormatSpec g_sf_spec = {
+    .allocate = (uintptr_t)sf_test_alloc, .release = (uintptr_t)sf_test_release,
+    .dir_open = (uintptr_t)sf_test_dir_open, .dir_next = (uintptr_t)sf_test_dir_next,
+    .dir_close = (uintptr_t)sf_test_dir_close, .unlink = (uintptr_t)sf_test_unlink,
+    .rmdir = (uintptr_t)sf_test_rmdir, .mkdir = (uintptr_t)sf_test_mkdir,
+    .setattr = (uintptr_t)sf_test_setattr,
+    .media_dirs = g_sf_media_dirs, .media_dir_count = 2u,
+    .boot_drive = (uint32_t)(uint8_t)FX_PORT_SF_BOOT_DRIVE,
+};
+static const FxPortServicesV4 g_sf_svc = {
+    .abi = FX_PORT_SERVICES_ABI, .bytes = sizeof(g_sf_svc), .safe_format = &g_sf_spec,
+};
+const FxPortServicesV4 *fx_core_services(void) { return &g_sf_svc; }
 
 int main(void) {
     const char *dirs[2] = {"A:\\DCIM", "A:\\PRIVATE"};
@@ -691,8 +727,8 @@ static void t_fault(FxPlatformOwner *o, FxResult e) { (void)o; (void)e; }
 static uint32_t t_loaded(const char *id) { (void)id; return 0u; }
 static FxResult t_apps(void) { return FX_OK; }
 static FxResult t_ui(FxPlatformOwner *o) { (void)o; return FX_OK; }
-static FxPortServicesV3 make_svc(uint32_t abi) {
-    FxPortServicesV3 s;
+static FxPortServicesV4 make_svc(uint32_t abi) {
+    FxPortServicesV4 s;
     memset(&s, 0, sizeof(s));
     s.abi = abi;
     s.bytes = (uint32_t)sizeof(s);
@@ -705,9 +741,9 @@ static FxPortServicesV3 make_svc(uint32_t abi) {
     return s;
 }
 int main(void) {
-    FxPortServicesV3 bad1 = make_svc(1u);
-    FxPortServicesV3 bad2 = make_svc(FX_PORT_SERVICES_ABI + 1u);
-    FxPortServicesV3 good = make_svc(FX_PORT_SERVICES_ABI);
+    FxPortServicesV4 bad1 = make_svc(1u);
+    FxPortServicesV4 bad2 = make_svc(FX_PORT_SERVICES_ABI + 1u);
+    FxPortServicesV4 good = make_svc(FX_PORT_SERVICES_ABI);
     assert(fx_core_runtime_init(&bad1) == FX_ARGUMENT);
     assert(fx_core_runtime_init(&bad2) == FX_ARGUMENT);
     assert(fx_core_runtime_init(&good) == FX_OK);

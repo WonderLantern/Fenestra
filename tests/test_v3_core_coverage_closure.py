@@ -783,28 +783,49 @@ uint32_t cov_card_write(int32_t fd, const void *d, uint32_t n, uint32_t *put, vo
 uint32_t cov_card_close(int32_t fd) { return fx_fault_vfs_close(&g_io, fd) == 0 ? 0u : 5u; }
 uint32_t cov_card_unlink(const char *p) { return fx_fault_vfs_unlink(&g_io, p) == 0 ? 0u : 5u; }
 
-static void feat_disc(FxPortState *s) { (void)s; ++g_disc_calls; }
-static void feat_rev(FxPortState *s) { (void)s; ++g_revoke_calls; }
-static void feat_tick(FxPortState *s, uint64_t se, uint32_t g, int en) { (void)s;(void)se;(void)g;(void)en; ++g_tick_calls; }
-static int feat_quiesced(FxPortState *s) { (void)s; return !g_extra_busy; }
-static uint32_t feat_extra(FxPortState *s, uint16_t op, const uint8_t *in, uint32_t b, uint8_t *out, uint32_t *c, int *h) {
-    (void)s; (void)in; (void)b;
-    if (g_extra_handled && op == 0x9999u) { *h = 1; out[0] = 0xAAu; *c = 1u; return FX_PTP_OK; }
-    *h = 0; return FX_PTP_UNSUPPORTED;
-}
-static const FxPortFeatureHooks g_feats = {
-    .extra_quiesced = feat_quiesced, .on_ptp_disconnect = feat_disc,
-    .on_ptp_revoke = feat_rev, .on_ptp_tick = feat_tick, .ptp_backend_extra = feat_extra,
-};
 static const uint8_t g_sha[32] = {1};
-static const FxPtpIdentity g_ident = {0x01010000u, 7u, 3u, "ZR", "C 1.10", g_sha, g_sha, g_sha};
-static const FxPortHal g_hal = {.comm = {.ptp_capabilities = 7u, .ptp_identity = &g_ident}, .features = &g_feats};
+static const FxPtpIdentity g_ident = {0x01010000u, FX_PTP_CAPABILITIES, 3u, "ZR", "C 1.10", g_sha, g_sha, g_sha};
+static const FxPortHal g_hal = {.comm = {.ptp_capabilities = FX_PTP_CAPABILITIES, .ptp_identity = &g_ident}};
+static const FxPortBoardProfile g_board = {
+    .model = "ZR", .version = "C 1.10", .boot_drive = 'A', .ptp_version_code = 110u,
+    .module_identity = {0x42},
+    .card_open = (uintptr_t)cov_card_open_raw, .card_read = (uintptr_t)cov_card_read,
+    .card_write = (uintptr_t)cov_card_write, .card_close = (uintptr_t)cov_card_close,
+    .card_unlink = (uintptr_t)cov_card_unlink,
+};
+static const FxPortServicesV4 g_svc = {.abi = FX_PORT_SERVICES_ABI, .bytes = sizeof(g_svc), .hal = &g_hal, .board = &g_board};
 
+const FxPortServicesV4 *fx_core_services(void) { return &g_svc; }
 const FxPortHal *fx_port_hal(void) { return &g_hal; }
+const FxPortBoardProfile *fx_port_board(void) { return &g_board; }
 FxPortState *fx_port_state(void) { return &g_state; }
+FxPtp *fx_port_core_ptp(FxPortState *s) { (void)s; return &g_ptp; }
+FxStartupFiles *fx_port_core_startup_files(FxPortState *s) { (void)s; return NULL; }
+void *fx_port_allocate(uint32_t b) { return calloc(1u, b ? b : 1u); }
+void fx_port_release(void *p) { free(p); }
+int32_t fx_port_raw_card_open(const char *p, uint32_t f, uint32_t a) { return cov_card_open_raw(p, f, a); }
+uint32_t fx_port_raw_card_unlink(const char *p) { return cov_card_unlink(p); }
+uint32_t fx_port_raw_card_dir_open(const char *p, int32_t *fd) { (void)p;(void)fd; return 1u; }
+uint32_t fx_port_raw_card_dir_next(int32_t fd, void *buf) { (void)fd;(void)buf; return 1u; }
+uint32_t fx_port_raw_card_rename(const char *a, const char *b) { (void)a;(void)b; return 1u; }
+uint32_t fx_port_worker_phase(const FxPortModuleWorker *w) { (void)w; return 0u; }
+const FxPortExecDiagnostics *fx_port_worker_diagnostics(const FxPortModuleWorker *w) { (void)w; return NULL; }
+int fx_port_worker_image_region(const FxPortModuleWorker *w, const uint8_t **st, uint32_t *sz, uint32_t *eo, uint32_t *pb) {
+    (void)w;(void)st;(void)sz;(void)eo;(void)pb; return 0;
+}
+uint32_t fx_resident_phase(const FxResident *r) { (void)r; return 0u; }
+FxPlatformOwner *fx_resident_owner(FxResident *r) { (void)r; return NULL; }
 FxPtp *fx_port_menu_ptp(void) { return &g_ptp; }
 int fx_port_menu_ptp_active(void) { return g_ptp_active; }
-uint64_t fx_port_menu_observation_disconnect_epoch(int bump) { return (uint64_t)bump; }
+uint64_t fx_port_menu_observation_disconnect_epoch(int bump) {
+    if (bump) ++g_disc_calls;
+    return (uint64_t)g_disc_calls;
+}
+void fx_port_observation_cancel(FxPortState *s, uint32_t r) { (void)s;(void)r; ++g_revoke_calls; }
+int fx_port_observation_quiesced(FxPortState *s) { (void)s; return !g_extra_busy; }
+uint32_t fx_port_observation_request(FxPortState *s, const uint8_t *i, uint32_t b, uint8_t *o, uint32_t *c) {
+    (void)s;(void)i;(void)b; o[0] = 0xAAu; *c = 1u; return FX_PTP_OK;
+}
 
 void fx_linux_revoke(void) { ++g_lin_revoke; }
 void fx_linux_tick(uint64_t s, uint32_t g, int e) { (void)s;(void)g;(void)e; }
@@ -881,9 +902,10 @@ int main(void) {
     assert(fx_ptp_hello(&g_ptp, hello) == FX_PTP_OK);
     g_ptp_session = fx_ptp_get64(hello + 8u);
     g_ptp_req_id = 0u;
-    g_extra_handled = 1;
+    (void)g_extra_handled; (void)g_tick_calls;
     uint8_t ping[4] = {1, 2, 3, 4};
-    submit_ptp(0x9999u, ping, 4u);
+    submit_ptp(FX_PTP_DIAGNOSTICS, NULL, 0u);
+    submit_ptp(FX_PTP_REGIONS, NULL, 0u);
     submit_ptp(FX_PTP_ECHO, ping, 4u);
     submit_ptp(FX_PTP_RTOS_MONITOR, ping, 4u);
     submit_ptp(FX_PTP_LINUX_BRIDGE, ping, 4u);
@@ -1084,6 +1106,7 @@ extern int g_pmui_cmp;
 #endif
 '''
         harness = r'''
+#include "platform_port_profile.h"
 #include "port_state.h"
 #include <assert.h>
 #include <stdio.h>
@@ -1116,8 +1139,26 @@ void *pmui_row_child(void *r, uint32_t c) { (void)r;(void)c; return &g_val_o; }
 void pmui_submit(void *c, uint32_t a, uint32_t b) { (void)c;(void)a;(void)b; }
 static void *cur_page_fn(void) { return g_cur_pg; }
 static FxNativeEvent g_nav[3] = {{0x298u,0,0,0},{0x297u,0,0,0},{0x3cau,0,0,0}};
+static const FxPortBoardProfile g_pmui_board = {
+    .model = FX_TARGET_MODEL, .version = FX_TARGET_VERSION,
+    .record_identity = FX_TARGET_RECORD_IDENTITY,
+    .setup_stock_row_count = FX_PORT_SETUP_STOCK_ROW_COUNT,
+    .setup_template_row_index = FX_PORT_SETUP_TEMPLATE_ROW_INDEX,
+    .stock_text_count = FX_PORT_STOCK_TEXT_COUNT,
+    .stock_language_count = FX_PORT_STOCK_LANGUAGE_COUNT,
+    .gui_mutex = (uintptr_t)&g_pmui_mtx,
+    .gui_lock_fn = (uintptr_t)pmui_lock,
+    .gui_unlock_fn = (uintptr_t)pmui_unlock,
+    .gui_find_row = (uintptr_t)pmui_find_row,
+    .gui_mark_dirty = (uintptr_t)pmui_mark_dirty,
+    .gui_row_child = (uintptr_t)pmui_row_child,
+    .gui_value_child_id = FX_PORT_GUI_VALUE_CHILD_ID,
+    .gui_compositor_submit = (uintptr_t)pmui_submit,
+    .gui_compositor_ctx = (uintptr_t)&g_pmui_cmp,
+};
 
 const FxPortHal *fx_port_hal(void) { return &g_hal; }
+const FxPortBoardProfile *fx_port_board(void) { return &g_pmui_board; }
 FxPortState *fx_port_state(void) { return &g_s; }
 int fx_port_menu_ui_ready(void) { return g_ready; }
 FxNativePage *fx_port_stock_page(uint32_t g, uint32_t id) { (void)g;(void)id; return &g_setup_pg; }

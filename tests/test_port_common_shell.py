@@ -242,6 +242,7 @@ extern uintptr_t mock_task_delay_addr;
 '''
         harness = r'''
 #include "port_common.h"
+#include "port_hal.h"
 #include "fenestra_module.h"
 #include <assert.h>
 #include <stdint.h>
@@ -284,6 +285,13 @@ int32_t mock_task_delay(uint32_t ticks) {
 uintptr_t mock_task_create_addr = (uintptr_t)mock_task_create;
 uintptr_t mock_task_resume_addr = (uintptr_t)mock_task_resume;
 uintptr_t mock_task_delay_addr  = (uintptr_t)mock_task_delay;
+static FxPortBoardProfile g_task_board;
+const FxPortBoardProfile *fx_port_board(void) {
+    g_task_board.task_create = mock_task_create_addr;
+    g_task_board.task_resume = mock_task_resume_addr;
+    g_task_board.task_delay  = mock_task_delay_addr;
+    return &g_task_board;
+}
 
 __attribute__((aligned(16))) static void dummy_entry(void *arg) { (void)arg; }
 
@@ -389,6 +397,7 @@ uint32_t mock_card_rename(const char *a, const char *b);
 '''
         harness = r'''
 #include "port_common.h"
+#include "fenestra_port_services.h"
 #include "platform_port_profile.h"
 #include "fenestra_memory.h"
 #include "fenestra_sha256.h"
@@ -430,6 +439,19 @@ uint32_t mock_card_unlink(const char *p) { (void)p; return 0u; }
 uint32_t mock_card_dir_open(const char *p, int32_t *fd) { (void)p; *fd = -1; return UINT32_C(0x80000010); }
 uint32_t mock_card_dir_next(int32_t fd, void *buf) { (void)fd; (void)buf; return UINT32_C(0x80000030); }
 uint32_t mock_card_rename(const char *a, const char *b) { (void)a; (void)b; return 0u; }
+static const FxPortBoardProfile g_board = {
+    .boot_drive = (uint32_t)(uint8_t)FX_TARGET_BOOT_DRIVE,
+    .module_identity = FX_PORT_TARGET_IDENTITY,
+    .card_open = FX_PORT_CARD_OPEN, .card_read = FX_PORT_CARD_READ, .card_close = FX_PORT_CARD_CLOSE,
+    .card_unlink = FX_PORT_CARD_UNLINK, .card_dir_open = FX_PORT_CARD_DIR_OPEN,
+    .card_dir_next = FX_PORT_CARD_DIR_NEXT, .card_rename = FX_PORT_CARD_RENAME,
+};
+const FxPortBoardProfile *fx_port_board(void) { return &g_board; }
+int32_t fx_port_raw_card_open(const char *p, uint32_t f, uint32_t a) { return mock_card_open(p, f, a); }
+uint32_t fx_port_raw_card_unlink(const char *p) { return mock_card_unlink(p); }
+uint32_t fx_port_raw_card_dir_open(const char *p, int32_t *fd) { return mock_card_dir_open(p, fd); }
+uint32_t fx_port_raw_card_dir_next(int32_t fd, void *buf) { return mock_card_dir_next(fd, buf); }
+uint32_t fx_port_raw_card_rename(const char *a, const char *b) { return mock_card_rename(a, b); }
 FxResult fx_extensions_stop(FxPlatformOwner *o, uint32_t p) { (void)o; (void)p; return FX_OK; }
 
 int main(void) {
@@ -790,6 +812,7 @@ int main(void) {
 #endif
 '''
         harness = r'''
+#include "platform_port_profile.h"
 #include "port_state.h"
 #include "fenestra_ptp.h"
 #include <assert.h>
@@ -797,66 +820,68 @@ int main(void) {
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const uint8_t k_sha_app[32] = {0x11};
 static const uint8_t k_sha_mod[32] = {0x22};
 static const uint8_t k_sha_bld[32] = {0x33};
-#define TEST_CAPS ((1u << (FX_PTP_STATUS - 1u)) | (1u << (FX_PTP_ECHO - 1u)) | (1u << (FX_PTP_IDENTITY - 1u)))
+#define TEST_CAPS FX_PTP_CAPABILITIES
 
 FX_PORT_DEFINE_PTP_IDENTITY(g_canary_id, TEST_CAPS, k_sha_app, k_sha_mod, k_sha_bld);
 
 static FxPtp g_ptp;
+static FxPortState g_state;
 static _Atomic int g_active = 1;
-static _Atomic int g_extra_quiesced = 1;
+static _Atomic int g_obs_quiesced = 1;
 static _Atomic uint32_t g_disconnect_epochs = 0u;
 static _Atomic uint32_t g_linux_revokes = 0u;
-static _Atomic uint32_t g_feat_disconnects = 0u;
-static _Atomic uint32_t g_feat_revokes = 0u;
-static _Atomic uint32_t g_feat_ticks = 0u;
-static _Atomic uint32_t g_feat_extra_hits = 0u;
+static _Atomic uint32_t g_obs_cancels = 0u;
+static _Atomic uint32_t g_linux_ticks = 0u;
+static _Atomic uint32_t g_obs_hits = 0u;
 static _Atomic uint32_t g_stop_poll = 0u;
 
-static void on_disc(FxPortState *s) { (void)s; atomic_fetch_add(&g_feat_disconnects, 1u); }
-static void on_rev(FxPortState *s) { (void)s; atomic_fetch_add(&g_feat_revokes, 1u); }
-static void on_tick(FxPortState *s, uint64_t sess, uint32_t gen, int en) {
-    (void)s; (void)sess; (void)gen; (void)en;
-    atomic_fetch_add(&g_feat_ticks, 1u);
-}
-static int is_extra_q(FxPortState *s) { (void)s; return atomic_load(&g_extra_quiesced); }
-static uint32_t on_extra_op(FxPortState *s, uint16_t op, const uint8_t *in, uint32_t bytes,
-                            uint8_t *out, uint32_t *count, int *handled) {
-    (void)s; (void)in; (void)bytes;
-    if (op == 0x0042u) {
-        *handled = 1;
-        atomic_fetch_add(&g_feat_extra_hits, 1u);
-        fx_ptp_put32(out, 0xCAFEu);
-        *count = 4u;
-        return FX_PTP_OK;
-    }
-    return FX_PTP_UNSUPPORTED;
-}
-
-static const FxPortFeatureHooks g_feat = {
-    .extra_quiesced = is_extra_q,
-    .on_ptp_disconnect = on_disc,
-    .on_ptp_revoke = on_rev,
-    .on_ptp_tick = on_tick,
-    .ptp_backend_extra = on_extra_op,
-};
 static const FxPortHal g_hal = {
     .comm = { .ptp_capabilities = TEST_CAPS, .ptp_identity = &g_canary_id },
-    .features = &g_feat,
 };
+static const FxPortBoardProfile g_board = {
+    .model = FX_TARGET_MODEL,
+    .version = FX_TARGET_VERSION,
+    .ptp_version_code = FX_PORT_PTP_VERSION_CODE,
+};
+static const FxPortServicesV4 g_svc = { .abi = FX_PORT_SERVICES_ABI, .bytes = sizeof(g_svc), .hal = &g_hal, .board = &g_board };
 
+const FxPortServicesV4 *fx_core_services(void) { return &g_svc; }
 const FxPortHal *fx_port_hal(void) { return &g_hal; }
-FxPortState *fx_port_state(void) { return NULL; }
+const FxPortBoardProfile *fx_port_board(void) { return &g_board; }
+FxPortState *fx_port_state(void) { return &g_state; }
+FxPtp *fx_port_core_ptp(FxPortState *s) { (void)s; return &g_ptp; }
+FxStartupFiles *fx_port_core_startup_files(FxPortState *s) { (void)s; return NULL; }
+void *fx_port_allocate(uint32_t b) { return calloc(1u, b ? b : 1u); }
+void fx_port_release(void *p) { free(p); }
+int32_t fx_port_raw_card_open(const char *p, uint32_t f, uint32_t a) { (void)p;(void)f;(void)a; return -1; }
+uint32_t fx_port_raw_card_unlink(const char *p) { (void)p; return 1u; }
+uint32_t fx_port_raw_card_dir_open(const char *p, int32_t *fd) { (void)p;(void)fd; return 1u; }
+uint32_t fx_port_raw_card_dir_next(int32_t fd, void *buf) { (void)fd;(void)buf; return 1u; }
+uint32_t fx_port_raw_card_rename(const char *a, const char *b) { (void)a;(void)b; return 1u; }
+uint32_t fx_port_worker_phase(const FxPortModuleWorker *w) { (void)w; return 0u; }
+const FxPortExecDiagnostics *fx_port_worker_diagnostics(const FxPortModuleWorker *w) { (void)w; return NULL; }
+int fx_port_worker_image_region(const FxPortModuleWorker *w, const uint8_t **st, uint32_t *sz, uint32_t *eo, uint32_t *pb) {
+    (void)w;(void)st;(void)sz;(void)eo;(void)pb; return 0;
+}
+uint32_t fx_resident_phase(const FxResident *r) { (void)r; return 0u; }
+FxPlatformOwner *fx_resident_owner(FxResident *r) { (void)r; return NULL; }
 FxPtp *fx_port_menu_ptp(void) { return &g_ptp; }
 int fx_port_menu_ptp_active(void) { return atomic_load_explicit(&g_active, memory_order_acquire); }
 uint64_t fx_port_menu_observation_disconnect_epoch(int bump) {
     return bump ? (atomic_fetch_add(&g_disconnect_epochs, 1u) + 1u) : atomic_load(&g_disconnect_epochs);
 }
-void fx_linux_tick(uint64_t s, uint32_t g, int e) { (void)s; (void)g; (void)e; }
+void fx_port_observation_cancel(FxPortState *s, uint32_t r) { (void)s;(void)r; atomic_fetch_add(&g_obs_cancels, 1u); }
+int fx_port_observation_quiesced(FxPortState *s) { (void)s; return atomic_load(&g_obs_quiesced); }
+uint32_t fx_port_observation_request(FxPortState *s, const uint8_t *in, uint32_t n, uint8_t *out, uint32_t *c) {
+    (void)s;(void)in;(void)n; atomic_fetch_add(&g_obs_hits, 1u); fx_ptp_put32(out, 0xCAFEu); *c = 4u; return FX_PTP_OK;
+}
+void fx_linux_tick(uint64_t s, uint32_t g, int e) { (void)s; (void)g; (void)e; atomic_fetch_add(&g_linux_ticks, 1u); }
 void fx_linux_revoke(void) { atomic_fetch_add(&g_linux_revokes, 1u); }
 int fx_linux_quiesced(void) { return 1; }
 uint32_t fx_linux_request(const uint8_t *in, uint32_t n, uint8_t *out, uint32_t *c) {
@@ -897,6 +922,7 @@ static void *poll_thread(void *arg) {
 }
 
 int main(void) {
+    memset(&g_state, 0, sizeof(g_state));
     fx_port_ptp_init(&g_ptp);
     fx_ptp_enable(&g_ptp, 1);
 
@@ -913,8 +939,8 @@ int main(void) {
     assert(strcmp((const char *)(id_out + 160u), "CanaryCam") == 0);
     assert(strcmp((const char *)(id_out + 208u), "C 9.99") == 0);
 
-    /* 2. Dispatch ECHO, STATUS, OBSERVATION, and feature hook extra op via fx_port_ptp_poll */
-    uint8_t frame[128], resp[128];
+    /* 2. Dispatch ECHO, STATUS, DIAGNOSTICS, OBSERVATION via fx_port_ptp_poll */
+    uint8_t frame[128], resp[256];
     uint32_t rlen = 0u;
     const uint8_t msg[4] = {1, 2, 3, 4};
     uint32_t flen = build_req(frame, sess, 1u, FX_PTP_ECHO, msg, 4u);
@@ -932,30 +958,35 @@ int main(void) {
     assert(fx_ptp_get32(resp + FX_PTP_HEADER + 4u) == 1u);
     assert(fx_ptp_get32(resp + FX_PTP_HEADER + 8u) == TEST_CAPS);
 
-    flen = build_req(frame, sess, 3u, 0x0042u, NULL, 0u);
+    flen = build_req(frame, sess, 3u, FX_PTP_OBSERVATION, NULL, 0u);
     assert(fx_ptp_submit(&g_ptp, frame, flen) == FX_PTP_OK);
     fx_port_ptp_poll();
     assert(fx_ptp_fetch(&g_ptp, sess, 3u, 0u, resp, sizeof(resp), &rlen) == FX_PTP_OK);
     assert(rlen == FX_PTP_HEADER + 4u && fx_ptp_get32(resp + FX_PTP_HEADER) == 0xCAFEu);
-    assert(atomic_load(&g_feat_extra_hits) == 1u);
+    assert(atomic_load(&g_obs_hits) == 1u);
+
+    flen = build_req(frame, sess, 4u, FX_PTP_DIAGNOSTICS, NULL, 0u);
+    assert(fx_ptp_submit(&g_ptp, frame, flen) == FX_PTP_OK);
+    fx_port_ptp_poll();
+    assert(fx_ptp_fetch(&g_ptp, sess, 4u, 0u, resp, sizeof(resp), &rlen) == FX_PTP_OK);
+    assert(rlen == FX_PTP_HEADER + 128u && memcmp(resp + FX_PTP_HEADER, "FXD1", 4u) == 0);
 
     /* 3. Disconnect & inactive shutdown revoke path */
     fx_port_ptp_disconnect();
     assert(atomic_load(&g_disconnect_epochs) == 1u);
-    assert(atomic_load(&g_feat_disconnects) == 1u);
     assert(atomic_load(&g_linux_revokes) == 1u);
 
     atomic_store_explicit(&g_active, 0, memory_order_release);
-    atomic_store_explicit(&g_extra_quiesced, 0, memory_order_release);
+    atomic_store_explicit(&g_obs_quiesced, 0, memory_order_release);
     fx_port_ptp_poll();
     assert(atomic_load(&g_ptp.enabled) == 0u);
-    assert(atomic_load(&g_feat_revokes) == 1u && atomic_load(&g_linux_revokes) == 2u);
+    assert(atomic_load(&g_obs_cancels) == 1u && atomic_load(&g_linux_revokes) == 2u);
     /* Still unquiesced -> second poll revokes again */
     fx_port_ptp_poll();
-    assert(atomic_load(&g_feat_revokes) == 2u && atomic_load(&g_linux_revokes) == 3u);
+    assert(atomic_load(&g_obs_cancels) == 2u && atomic_load(&g_linux_revokes) == 3u);
 
     /* 4. Concurrent TSan torture: poll thread vs enable/hello/submit/disconnect */
-    atomic_store_explicit(&g_extra_quiesced, 1, memory_order_release);
+    atomic_store_explicit(&g_obs_quiesced, 1, memory_order_release);
     atomic_store_explicit(&g_active, 1, memory_order_release);
     pthread_t th;
     assert(pthread_create(&th, NULL, poll_thread, NULL) == 0);
@@ -970,7 +1001,7 @@ int main(void) {
     }
     atomic_store_explicit(&g_stop_poll, 1u, memory_order_release);
     assert(pthread_join(th, NULL) == 0);
-    assert(atomic_load(&g_feat_ticks) > 0u);
+    assert(atomic_load(&g_linux_ticks) > 0u);
 
     puts("PORT_PTP_SHELL_PASS");
     return 0;
@@ -1033,6 +1064,7 @@ int main(void) {
 #endif
 '''
         harness = r'''
+#include "platform_port_profile.h"
 #include "port_state.h"
 #include <assert.h>
 #include <stdint.h>
@@ -1068,7 +1100,23 @@ static FxNativeMenu g_core_menu;
 static FxNativeFont g_font_scope;
 static FxTextRegions g_text_regions;
 static FxTextRegion g_about_region;
+static const FxPortBoardProfile g_board = {
+    .model = FX_TARGET_MODEL, .version = FX_TARGET_VERSION,
+    .record_identity = FX_TARGET_RECORD_IDENTITY,
+    .setup_stock_row_count = FX_PORT_SETUP_STOCK_ROW_COUNT,
+    .setup_template_row_index = FX_PORT_SETUP_TEMPLATE_ROW_INDEX,
+    .stock_text_count = FX_PORT_STOCK_TEXT_COUNT,
+    .stock_language_count = FX_PORT_STOCK_LANGUAGE_COUNT,
+    .menu_stay_selector = 0x749u,
+};
+static const FxNativeFontProfile g_font_prof = {0};
+static const FxPortServicesV4 g_svc = {
+    .abi = FX_PORT_SERVICES_ABI, .bytes = sizeof(g_svc),
+    .hal = &g_hal, .board = &g_board, .display_ui = { .font = &g_font_prof },
+};
+const FxPortServicesV4 *fx_core_services(void) { return &g_svc; }
 const FxPortHal *fx_port_hal(void) { return &g_hal; }
+const FxPortBoardProfile *fx_port_board(void) { return &g_board; }
 FxPortState *fx_port_state(void) { return &g_state; }
 FxNativeMenu *fx_port_core_menu(FxPortState *s) { (void)s; return &g_core_menu; }
 FxNativeFont *fx_port_core_font(FxPortState *s) { (void)s; return &g_font_scope; }
