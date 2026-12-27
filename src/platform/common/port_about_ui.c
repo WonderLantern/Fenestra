@@ -1,8 +1,21 @@
 #include "port_state.h"
 #include "fenestra_memory.h"
 
-/* Core Fenestra Author easter egg: NULL by default (row is non-enterable). */
-const FxAboutEasterEgg *fx_core_fenestra_easter_egg = 0;
+/* Core Fenestra Author easter egg: NULL by default (row is non-enterable).
+ * Standalone NOR-embedded XIP builds forbid .data/.bss, so store inside heap
+ * FxPortState there while PIE Core / hosted builds also keep a pre-init slot. */
+#if defined(FX_UNIVERSAL_CORE) || !defined(FX_FREESTANDING)
+static _Atomic(const FxAboutEasterEgg *) g_fenestra_easter_egg;
+#endif
+
+const FxAboutEasterEgg *fx_about_get_fenestra_easter_egg(void) {
+    FxPortState *s = fx_port_state();
+    const FxAboutEasterEgg *egg = s ? atomic_load_explicit(&s->fenestra_egg, memory_order_acquire) : 0;
+#if defined(FX_UNIVERSAL_CORE) || !defined(FX_FREESTANDING)
+    if (!egg) egg = atomic_load_explicit(&g_fenestra_easter_egg, memory_order_acquire);
+#endif
+    return egg;
+}
 
 static uint32_t about_open_fenestra(void *);
 static uint32_t about_open_fenestra_author(void *);
@@ -41,8 +54,11 @@ static void sync_easter_egg_row(FxAboutState *ab, uint32_t row_id, const FxAbout
 }
 
 void fx_about_set_fenestra_easter_egg(const FxAboutEasterEgg *egg) {
-    fx_core_fenestra_easter_egg = egg;
+#if defined(FX_UNIVERSAL_CORE) || !defined(FX_FREESTANDING)
+    atomic_store_explicit(&g_fenestra_easter_egg, egg, memory_order_release);
+#endif
     FxPortState *s = fx_port_state();
+    if (s) atomic_store_explicit(&s->fenestra_egg, egg, memory_order_release);
     FxAboutState *ab = s ? atomic_load_explicit(&s->about, memory_order_acquire) : 0;
     if (ab && atomic_load_explicit(&ab->initialized, memory_order_acquire)) {
         ab->fenestra_egg = egg;
@@ -86,7 +102,7 @@ FxAboutState *fx_port_about_ensure(FxPortState *s) {
     if (fx_about_build_pages_v4(ab, &profile, hal->ui.dialog, hal->ui.reader, fx_port_about_text_base(),
                                 FX_PORT_TEXT_BASE + 21u, FX_PORT_TEXT_BASE + 22u, FX_PORT_TEXT_BASE + 4u,
                                 row_actions, (uintptr_t)about_reader_prev, (uintptr_t)about_reader_next,
-                                list_cb, reader_cb, fx_core_fenestra_easter_egg, b->about.easter_egg,
+                                list_cb, reader_cb, fx_about_get_fenestra_easter_egg(), b->about.easter_egg,
                                 b->model, &b->about) != FX_OK) {
         fx_port_release(ab);
         return 0;
@@ -119,7 +135,7 @@ static uint32_t about_open_credits(void *p) { (void)p; return about_select(FX_AB
 
 static uint32_t about_open_fenestra_author(void *p) {
     (void)p;
-    const FxAboutEasterEgg *egg = fx_core_fenestra_easter_egg;
+    const FxAboutEasterEgg *egg = fx_about_get_fenestra_easter_egg();
     if (!fx_about_easter_egg_active(egg)) return 0u;
     FxAboutState *ab = fx_port_about_ensure(fx_port_state());
     return ab && fx_about_select_easter_egg(ab, egg) ? 1u : 0u;
@@ -139,7 +155,7 @@ static uint32_t about_page_opened(void *context) {
     const FxPortBoardProfile *b = fx_port_board();
     FxAboutState *ab = s ? atomic_load_explicit(&s->about, memory_order_acquire) : 0;
     if (ab && atomic_load_explicit(&ab->initialized, memory_order_acquire)) {
-        ab->fenestra_egg = fx_core_fenestra_easter_egg;
+        ab->fenestra_egg = fx_about_get_fenestra_easter_egg();
         ab->port_egg = b ? b->about.easter_egg : 0;
         sync_easter_egg_row(ab, FX_ABOUT_ROW_FENESTRA_AUTHOR, ab->fenestra_egg);
         sync_easter_egg_row(ab, FX_ABOUT_ROW_PORT_AUTHOR, ab->port_egg);

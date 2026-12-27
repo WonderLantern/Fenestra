@@ -211,44 +211,51 @@ FxResult fx_port_card_port_attach(void) {
 }
 #endif
 
-uint64_t fx_port_system_dispatch(void *message, uint32_t sync) {
-    const FxPortBoardProfile *b = fx_port_board();
+static void handle_shutdown_event(void) {
+#if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
     const FxPortServicesV4 *svc = fx_core_services();
-    uint32_t event = message ? *(const uint32_t *)((const uint8_t *)message + 32u) : UINT32_MAX;
-    if (b && event == b->evt_shutdown) {
-#if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
-        if (svc && svc->install) fx_card_port_notify_shutdown();
+    if (svc && svc->install) fx_card_port_notify_shutdown();
 #endif
-        FxPortState *s = fx_port_state();
-        if (s) {
-            FxStartupService *startup = fx_port_core_startup(s);
-            uint32_t ep = fx_startup_service_begin_shutdown(startup);
-            if (atomic_load_explicit(&s->loader_started, memory_order_acquire) &&
-                !atomic_load_explicit(&s->task_start_error, memory_order_acquire)) {
-                for (uint32_t i = 0u; i < 60u && !fx_startup_service_shutdown_completed(startup, ep); ++i) {
-                    if (!fx_sd_same_active(&startup->shutdown_epoch, ep)) break;
-                    (void)fx_port_task_delay_ticks(33u);
-                }
-            }
-            fx_startup_service_end_cleanup(startup, ep);
-        }
-    } else if (b && event == b->evt_shutdown_cancel) {
-#if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
-        if (svc && svc->install) fx_card_port_cancel_shutdown();
-#endif
-        FxPortState *s = fx_port_state();
-        if (s) {
-            FxStartupService *startup = fx_port_core_startup(s);
-            if (fx_startup_service_shutting_down(startup))
-                (void)fx_startup_service_cancel_shutdown(startup);
-            /* R96-97: resume already-opened Module Manager on SHUTDOWN_CANCEL. */
-            FxNativeModules *m = atomic_load_explicit(&s->management, memory_order_acquire);
-            if (m) fx_module_manager_resume(&m->manager);
+    FxPortState *s = fx_port_state();
+    if (!s) return;
+    FxStartupService *startup = fx_port_core_startup(s);
+    uint32_t ep = fx_startup_service_begin_shutdown(startup);
+    if (atomic_load_explicit(&s->loader_started, memory_order_acquire) &&
+        !atomic_load_explicit(&s->task_start_error, memory_order_acquire)) {
+        for (uint32_t i = 0u; i < 60u && !fx_startup_service_shutdown_completed(startup, ep); ++i) {
+            if (!fx_sd_same_active(&startup->shutdown_epoch, ep)) break;
+            (void)fx_port_task_delay_ticks(33u);
         }
     }
+    fx_startup_service_end_cleanup(startup, ep);
+}
+
+static void handle_shutdown_cancel_event(void) {
+#if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
+    const FxPortServicesV4 *svc = fx_core_services();
+    if (svc && svc->install) fx_card_port_cancel_shutdown();
+#endif
+    FxPortState *s = fx_port_state();
+    if (!s) return;
+    FxStartupService *startup = fx_port_core_startup(s);
+    if (fx_startup_service_shutting_down(startup))
+        (void)fx_startup_service_cancel_shutdown(startup);
+    /* R96-97: resume already-opened Module Manager on SHUTDOWN_CANCEL. */
+    FxNativeModules *m = atomic_load_explicit(&s->management, memory_order_acquire);
+    if (m) fx_module_manager_resume(&m->manager);
+}
+
+uint64_t fx_port_system_dispatch(void *message, uint32_t sync) {
+    const FxPortBoardProfile *b = fx_port_board();
+    uint32_t event = message ? *(const uint32_t *)((const uint8_t *)message + 32u) : UINT32_MAX;
+    if (b && event == b->evt_shutdown)
+        handle_shutdown_event();
+    else if (b && event == b->evt_shutdown_cancel)
+        handle_shutdown_cancel_event();
+#if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
+    const FxPortServicesV4 *svc = fx_core_services();
     int is_ready_evt = b && (event == b->evt_all_app_ready || event == b->evt_app_ready_sync ||
                              event == b->evt_app_ready || event == b->evt_card_mount);
-#if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
     if (is_ready_evt && svc && svc->install)
         fx_card_port_wait_boot();
 #endif

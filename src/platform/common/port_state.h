@@ -58,6 +58,7 @@ struct FxPortState {
     _Atomic(FxNativeApps *) apps;
     _Atomic(FxNativeModules *) management;
     _Atomic(FxAboutState *) about;
+    _Atomic(const FxAboutEasterEgg *) fenestra_egg;
     _Atomic uint32_t management_accounted, ui_vector_accounted, stack_accounted;
     _Atomic(FxModuleBus *) bus;
     _Atomic uint32_t modules;
@@ -171,7 +172,7 @@ FxResult fx_port_card_port_attach(void);
 uint64_t fx_port_system_dispatch(void *message, uint32_t sync);
 
 /* --- About, easter egg & font hooks (port_about_ui.c) --- */
-extern const FxAboutEasterEgg *fx_core_fenestra_easter_egg;
+const FxAboutEasterEgg *fx_about_get_fenestra_easter_egg(void);
 void fx_about_set_fenestra_easter_egg(const FxAboutEasterEgg *egg);
 FxAboutState *fx_port_about_ensure(FxPortState *s);
 uint32_t fx_port_about_open_action(void *p);

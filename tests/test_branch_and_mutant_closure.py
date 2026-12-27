@@ -3373,7 +3373,7 @@ static const FxPortServicesV4 g_svc = {.abi = FX_PORT_SERVICES_ABI, .bytes = siz
 const FxPortHal *fx_port_hal(void) { return &g_hal; }
 const FxPortBoardProfile *fx_port_board(void) { return &g_board; }
 const FxPortServicesV4 *fx_core_services(void) { return &g_svc; }
-const FxAboutEasterEgg *fx_core_fenestra_easter_egg = 0;
+const FxAboutEasterEgg *fx_about_get_fenestra_easter_egg(void) { return 0; }
 int32_t fx_port_raw_card_open(const char *p, uint32_t f, uint32_t a) { return stub_card_open(p, f, a); }
 uint32_t fx_port_raw_card_dir_open(const char *p, int32_t *fd) { return stub_dir_open(p, fd); }
 uint32_t fx_port_raw_card_dir_next(int32_t fd, void *buf) { return stub_dir_next(fd, buf); }

@@ -380,9 +380,16 @@ def main(argv: list[str] | None = None) -> int:
                 ref_shas: dict[str, str] = {}
                 if args.reference_manifest and args.reference_manifest.is_file():
                     mdata = json.loads(args.reference_manifest.read_text(encoding="utf-8"))
-                    for tname, entry in mdata.get("targets", {}).items():
-                        if isinstance(entry, dict) and "loader_sha256" in entry:
-                            ref_shas[tname] = entry["loader_sha256"]
+                    targets_obj = mdata.get("targets")
+                    if isinstance(targets_obj, dict):
+                        for tname, entry in targets_obj.items():
+                            if isinstance(entry, dict) and "loader_sha256" in entry:
+                                ref_shas[tname] = entry["loader_sha256"]
+                    for entry in mdata.get("plugins", []):
+                        if isinstance(entry, dict) and entry.get("kind") == "card-loader":
+                            tname = entry.get("target")
+                            if tname and "loader_sha256" in entry:
+                                ref_shas[tname] = entry["loader_sha256"]
                 sys.path.insert(0, str(repo / "host"))
                 import build_card_loader  # type: ignore
 

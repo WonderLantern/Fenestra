@@ -49,7 +49,7 @@ Embeds the compiled Fenestra core directly into the stock `MAIN` RX reservation 
 
 | Feature | Card-boot (`*-loader.zplugin` + `FENESTRA/`) | Standalone Embedded (`*.zplugin`) |
 | --- | --- | --- |
-| NOR erase units touched (`128 KiB`) | **2** | 14 (`z9-c532` / `z63-c201`) / 25 (`zr-c110`) |
+| NOR erase units touched (`128 KiB`) | **2** | 14 (all 5 targets) |
 | Card-only Core/Port upgrades | **Yes** | No (re-flash `.zplugin`) |
 | In-camera `Safe format` protection (`safe_format_protection`) | **Yes** (default `On`) | **No** (`false` in `manifest.json`) |
 | Latched `DataService` NVM guard + Virtual NVM (`nvm_persistence_guard`) | **Yes** (`Settings: Virtual / Volatile / Normal` + `Clear virtual NVM`) | **No** (`false` in `manifest.json`) |

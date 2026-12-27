@@ -44,8 +44,8 @@
     },
     {
       "path": "docs/anyzcam.md",
-      "bytes": 12566,
-      "sha256": "b4f2244327ef8b70d3b43c33b27a054aa3849a13a144142f51544f2b1a2e6430"
+      "bytes": 12540,
+      "sha256": "f377a781ee0e8cb2e8d0ccc3b0d9c9f119a257e3716a201bdd33df6b314b12dc"
     },
     {
       "path": "docs/api-reference.md",
@@ -499,8 +499,8 @@
     },
     {
       "path": "host/verify_frozen_loader.py",
-      "bytes": 19162,
-      "sha256": "7569a18c5424c553f5ecd452f5f48cff42f1b51ca63d31459bb2df306a6e85e1"
+      "bytes": 19616,
+      "sha256": "bab5b1d97129a7a9aead87e824067b4d7168b5cd36498b70dc1a4066df2e0d9d"
     },
     {
       "path": "host/verify_mutation_kill_rate.py",
@@ -1809,8 +1809,8 @@
     },
     {
       "path": "src/platform/common/port_about_ui.c",
-      "bytes": 12818,
-      "sha256": "538f2ef6baff828f5d359022c7b7c60b3295d387ce24a39f6e3d8c36499dd1be"
+      "bytes": 13636,
+      "sha256": "56d0e986ece3f16b66b27da05578a82ec5acefb1125f255080b403201e2e225b"
     },
     {
       "path": "src/platform/common/port_address_space.c",
@@ -1844,8 +1844,8 @@
     },
     {
       "path": "src/platform/common/port_lifecycle.c",
-      "bytes": 12516,
-      "sha256": "2ef6cf00e9dcd144e6fbddd2a39789820d67fb3b00dfd28880a2cd6646fa9dae"
+      "bytes": 12624,
+      "sha256": "2ed8cad8ec6155dedbd6132ab5ef49d29359a992848faa7028a63ae19741640c"
     },
     {
       "path": "src/platform/common/port_loader.c",
@@ -1854,8 +1854,8 @@
     },
     {
       "path": "src/platform/common/port_menu_ui.c",
-      "bytes": 27505,
-      "sha256": "90a8fc7b5caf85be74b40d5a8e9b7ee1e61328ba69462b64dbc37a3b959dd572"
+      "bytes": 27533,
+      "sha256": "bc9e55d5e20bf5e1e6a27d11dfbe81e118762db63980078d4ab0e05efdef1b1a"
     },
     {
       "path": "src/platform/common/port_module_session.c",
@@ -1914,8 +1914,8 @@
     },
     {
       "path": "src/platform/common/port_state.h",
-      "bytes": 12865,
-      "sha256": "15df44b05ff821d1d2cb52ed31e713709d0af2b5b84dc8a70ae48dbc2456e8a7"
+      "bytes": 12921,
+      "sha256": "bfd76785c1e09841f40afce72fc52cd5194829077afd01fdbb6ff69820303455"
     },
     {
       "path": "src/platform/common/port_task.c",
@@ -3929,8 +3929,8 @@
     },
     {
       "path": "tests/test_branch_and_mutant_closure.py",
-      "bytes": 179279,
-      "sha256": "7425a4e3e73820fde5204f596eeba8ada8c70325d29dde7ea46585c678121334"
+      "bytes": 179299,
+      "sha256": "54a2c379565e719fe0add81f00ea1c7e30fb0af7d054077a03a6de03b8481890"
     },
     {
       "path": "tests/test_card_fenestra.py",
@@ -4369,5 +4369,5 @@
     }
   ],
   "file_count": 873,
-  "total_bytes": 8303385
+  "total_bytes": 8304843
 }

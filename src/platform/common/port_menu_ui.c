@@ -8,18 +8,16 @@
 
 #if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
 extern uint32_t fx_card_port_nvm_status(int clearing);
-#endif
 
 static int has_card_tools(void) {
 #if defined(FX_UNIVERSAL_CORE)
     const FxPortServicesV4 *svc = fx_core_services();
     return svc && (svc->safe_format || svc->nvm || svc->install);
-#elif defined(FX_CARD_PORT_INPUTS)
-    return 1;
 #else
-    return 0;
+    return 1;
 #endif
 }
+#endif
 
 int fx_port_text_ensure(FxPortState *s, uint32_t required) {
     const FxPortBoardProfile *b = fx_port_board();
@@ -67,7 +65,7 @@ static uint32_t resolve_row_value(FxPortState *s, const FxNativePage *page, uint
         return fx_native_apps_value(atomic_load_explicit(&s->apps, memory_order_acquire), page, row, enabled);
     if (row == FX_ABOUT_ROW_FENESTRA) return fx_port_about_text_base() + 8u;
     if (row == FX_ABOUT_ROW_FENESTRA_AUTHOR) {
-        *enabled = fx_about_easter_egg_active(fx_core_fenestra_easter_egg);
+        *enabled = fx_about_easter_egg_active(fx_about_get_fenestra_easter_egg());
         return fx_port_about_text_base() + 9u;
     }
     if (row == FX_ABOUT_ROW_PORT) return fx_port_about_text_base() + 10u;
@@ -273,7 +271,9 @@ static int build_core_and_setup(FxPortState *s, const FxPortHal *hal, const FxPo
     uintptr_t close_cb = hal->menu.page_close_cb ? hal->menu.page_close_cb : (uintptr_t)fx_port_noop;
     uintptr_t callbacks[5] = {(uintptr_t)fx_port_page_opened, (uintptr_t)fx_native_ui_page_close,
                               close_cb, (uintptr_t)fx_port_noop, (uintptr_t)fx_port_noop};
+#if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
     int card_tools = has_card_tools();
+#endif
     uint32_t tb = b->stock_text_count;
     FxNativeEntry core[10];
     uint32_t core_count = 0u;
