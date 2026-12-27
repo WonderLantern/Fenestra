@@ -368,12 +368,13 @@ static uint32_t  g_next_event_id = 2u;
 
 static RtosTask  g_tasks[16];
 static uint32_t  g_task_count = 0u;
-static uint32_t  g_core1_cur_task = 0u;
+static _Atomic uint32_t g_core1_cur_task = 0u;
 static uint64_t  g_spawned_workers[16];
 static uint32_t  g_spawned_worker_cnt = 0u;
 
 uint32_t rtos_spawned_worker_count(void) { return g_spawned_worker_cnt; }
 uint64_t rtos_spawned_worker_ptr(uint32_t idx) { return idx < g_spawned_worker_cnt ? g_spawned_workers[idx] : 0u; }
+uint32_t rtos_core1_current_task(void) { return atomic_load_explicit(&g_core1_cur_task, memory_order_acquire); }
 
 static inline uint64_t read_cntpct(void) {
     uint64_t v;
@@ -388,7 +389,7 @@ static inline uint64_t read_cntfrq(void) {
 }
 
 static uint32_t current_owner_key(uint32_t core_id) {
-    uint32_t tid = (core_id == 1u) ? g_core1_cur_task : 0u;
+    uint32_t tid = (core_id == 1u) ? atomic_load_explicit(&g_core1_cur_task, memory_order_relaxed) : 0u;
     return ((core_id + 1u) << 16u) | (tid + 1u);
 }
 
@@ -463,9 +464,10 @@ static int32_t core0_event_wait_thread_fn(uint64_t ev_id, uint64_t mask, uint64_
 }
 
 static El1FullFrame *core1_schedule_locked(El1FullFrame *cur_tf) {
-    g_tasks[g_core1_cur_task].frame = cur_tf;
+    uint32_t cur = atomic_load_explicit(&g_core1_cur_task, memory_order_relaxed);
+    g_tasks[cur].frame = cur_tf;
     if (!atomic_load_explicit(&g_core1_sched_active, memory_order_acquire) || g_task_count == 0u) {
-        g_core1_cur_task = 0u;
+        atomic_store_explicit(&g_core1_cur_task, 0u, memory_order_release);
         return g_tasks[0].frame;
     }
     uint64_t now = read_cntpct();
@@ -486,15 +488,15 @@ static El1FullFrame *core1_schedule_locked(El1FullFrame *cur_tf) {
             }
         }
     }
-    uint32_t start = g_core1_cur_task;
+    uint32_t start = cur;
     for (uint32_t step = 1u; step <= g_task_count; ++step) {
         uint32_t cand = ((start + step - 1u) % g_task_count) + 1u;
         if (g_tasks[cand].state == TASK_READY) {
-            g_core1_cur_task = cand;
+            atomic_store_explicit(&g_core1_cur_task, cand, memory_order_release);
             return g_tasks[cand].frame;
         }
     }
-    g_core1_cur_task = 0u;
+    atomic_store_explicit(&g_core1_cur_task, 0u, memory_order_release);
     return g_tasks[0].frame;
 }
 
@@ -517,7 +519,6 @@ static uint32_t g_internal_nor_writes = 0u;
 static uint8_t  g_stock_nvm_blocks[16][256];
 static uint8_t  g_stock_nvm_valid[16];
 
-static uint8_t  g_ptp_tx_buf[4096];
 static uint32_t g_ptp_tx_len = 0u;
 static uint32_t g_ptp_has_tx = 0u;
 static uint32_t g_ptp_last_code = 0u;
@@ -531,7 +532,7 @@ void rtos_ptp_reset_tx(void) { g_ptp_has_tx = 0u; g_ptp_tx_len = 0u; }
 uint32_t rtos_ptp_last_resp(void) { return g_ptp_last_code; }
 int rtos_ptp_last_tx(const uint8_t **data_out, uint32_t *len_out) {
     if (!g_ptp_has_tx) return 0;
-    *data_out = g_ptp_tx_buf;
+    *data_out = (const uint8_t *)(uintptr_t)RTOS_PTP_TX_VA;
     *len_out = g_ptp_tx_len;
     return 1;
 }
@@ -1373,13 +1374,13 @@ El1FullFrame *el1_sync_handler(El1FullFrame *tf) {
         ret = (UINT64_C(480) << 16u) | UINT64_C(720);
         break;
     case TRAP_PTP_BUF:
-        ret = RTOS_WORK_RAM_BASE + UINT64_C(0x00140000);
+        ret = RTOS_PTP_PAY_VA;
         break;
     case TRAP_PTP_LEN:
-        ret = 4096u;
+        ret = RTOS_PTP_HW_CAP;
         break;
     case TRAP_PTP_HDR:
-        ret = RTOS_WORK_RAM_BASE + UINT64_C(0x00148000);
+        ret = RTOS_PTP_HDR_VA;
         break;
     case TRAP_PTP_RESP:
         g_ptp_last_code = (uint32_t)tf->x[1];
@@ -1388,8 +1389,8 @@ El1FullFrame *el1_sync_handler(El1FullFrame *tf) {
     case TRAP_PTP_SEND: {
         const uint8_t *ptr = (const uint8_t *)(uintptr_t)tf->x[1];
         uint32_t n = (uint32_t)tf->x[2];
-        if (n > sizeof(g_ptp_tx_buf)) n = sizeof(g_ptp_tx_buf);
-        if (ptr && n) memcpy(g_ptp_tx_buf, ptr, n);
+        if (n > RTOS_PTP_TX_CAP) n = RTOS_PTP_TX_CAP;
+        if (ptr && n) memcpy((void *)(uintptr_t)RTOS_PTP_TX_VA, ptr, n);
         g_ptp_tx_len = n;
         g_ptp_has_tx = 1u;
         ret = 1u;

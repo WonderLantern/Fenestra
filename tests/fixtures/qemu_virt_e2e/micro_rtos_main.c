@@ -348,6 +348,29 @@ static uint64_t find_menu_row_cb(uint64_t page_va, uint32_t row_id) {
     rtos_fail("menu_row_cb_not_found", row_id);
 }
 
+static uint64_t find_menu_row_next(uint64_t page_va, uint32_t row_id) {
+    uint64_t desc_va = *(const uint64_t *)(uintptr_t)(page_va + 80u);
+    uint64_t rows_va = *(const uint64_t *)(uintptr_t)(desc_va + 16u);
+    uint64_t evts_va = *(const uint64_t *)(uintptr_t)(desc_va + 24u);
+    uint16_t cnt     = *(const uint16_t *)(uintptr_t)(desc_va + 32u);
+    for (uint32_t r = 0u; r < cnt; ++r) {
+        uint32_t rid = *(const uint32_t *)(uintptr_t)(rows_va + (uint64_t)r * 44ULL + 24u);
+        if (rid == row_id) {
+            uint64_t handlers = *(const uint64_t *)(uintptr_t)(evts_va + (uint64_t)r * 8ULL);
+            for (uint32_t h = 0u; h < 24u; ++h) {
+                uint32_t ev  = *(const uint32_t *)(uintptr_t)(handlers + (uint64_t)h * 32ULL + 0u);
+                uint64_t cb  = *(const uint64_t *)(uintptr_t)(handlers + (uint64_t)h * 32ULL + 8u);
+                uint64_t nxt = *(const uint64_t *)(uintptr_t)(handlers + (uint64_t)h * 32ULL + 24u);
+                if (ev == 0x3fdu || ev == 0x3feu || ev == 0x3cau || ev == 0x3f2u)
+                    break;
+                if (cb >= RTOS_DDR_BASE)
+                    return nxt;
+            }
+        }
+    }
+    rtos_fail("menu_row_next_not_found", row_id);
+}
+
 static void verify_zero_routes_mutated(const FxQemuTargetConfig *cfg) {
     const uint8_t *blob = (const uint8_t *)(uintptr_t)RTOS_BLOB_ADDR;
     const FxRouteExpect *routes = (const FxRouteExpect *)(blob + cfg->routes_offset);
@@ -481,9 +504,9 @@ void kernel_main(void) {
             rtos_fail("fuzz_bad_crc32_did_not_fail_closed", ((uint64_t)stg << 32u) | res);
         verify_zero_routes_mutated(cfg);
 
-        /* 4b. Mid-init OOM on P_*.BIN DDR copy -> fails closed at STAGE_PORT_COPY */
+        /* 4b. Mid-init OOM on thin P_*.BIN (~21 KiB) DDR copy -> fails closed at STAGE_PORT_COPY */
         cold_power_cycle(cfg, 1);
-        rtos_set_oom_trigger(FX_BOOT_STAGE_PORT_COPY, 65536u, 0u, 0u);
+        rtos_set_oom_trigger(FX_BOOT_STAGE_PORT_COPY, 16384u, 0u, 0u);
         atomic_store_explicit(&g_core1_sched_active, 1u, memory_order_release);
         (void)dispatch_system_event(cfg, cfg->evt_create_2nd);
         stg = *(const volatile uint32_t *)(uintptr_t)(FX_CONTROL_VA + 20u);
@@ -530,8 +553,10 @@ void kernel_main(void) {
     uint64_t boot1_state = *(const volatile uint64_t *)(uintptr_t)(FX_CONTROL_VA + 8u);
     uint64_t setup_page_va = RTOS_PAGE_ARRAY_BASE + (uint64_t)cfg->setup_page_id * 96ULL;
 
-    /* Pause Core-1 loader() retry ticks across deterministic one-shot OOM menu-rollback check */
+    /* Pause Core-1 loader() and wait until Core 1 is parked in Task 0 BEFORE publishing page_roots[2] */
     atomic_store_explicit(&g_core1_sched_active, 0u, memory_order_release);
+    while (rtos_core1_current_task() != 0u)
+        __asm__ volatile("yield" ::: "memory");
     *(uint64_t *)(uintptr_t)(cfg->page_roots + 16u) = RTOS_PAGE_ARRAY_BASE;
     rtos_set_oom_trigger(0u, 0u, 0u, 2048u);
     (void)dispatch_system_event(cfg, cfg->evt_app_ready);
@@ -616,8 +641,13 @@ void kernel_main(void) {
     /* Wait for Core 1 port_loader to finish loading LOADORD.TXT modules (res_smp, nor_mod, el0_good, el0_bad, el0_dabort) */
     uint64_t gate0_target = *(const volatile uint64_t *)(uintptr_t)(FX_ARENA_VA + 16u);
     uint64_t reloc_port_base = gate0_target - cfg->port_gate0_off;
+    uint64_t reloc_core_base =
+        *(const volatile uint64_t *)(uintptr_t)(reloc_port_base + cfg->port_iat_off)
+        - cfg->core_iat0_sym_off;
     uint32_t (*fn_mod_loaded)(const char *) =
-        (uint32_t (*)(const char *))(uintptr_t)(reloc_port_base + cfg->port_mod_loaded_off);
+        (uint32_t (*)(const char *))(uintptr_t)(reloc_core_base + cfg->port_mod_loaded_off);
+    void (*fn_set_easter_egg)(const void *) =
+        (void (*)(const void *))(uintptr_t)(reloc_core_base + cfg->core_set_easter_egg_off);
 
     uint64_t wait_t0 = now_ms();
     while (now_ms() - wait_t0 < 4000ULL) {
@@ -657,7 +687,7 @@ void kernel_main(void) {
     }
 
     /* Inspect real hardware FxPortExecContext diagnostics & EL0 IRQ preemptions on all 3 EL0 workers! */
-    const uint32_t *owner_meta = (const uint32_t *)(uintptr_t)(reloc_port_base + cfg->port_owner_meta_off);
+    const uint32_t *owner_meta = (const uint32_t *)(uintptr_t)(reloc_core_base + cfg->port_owner_meta_off);
     if (owner_meta[0] != UINT32_C(0x46584c4f))
         rtos_fail("owner_metadata_magic_bad", owner_meta[0]);
     uint32_t session_off = owner_meta[2];
@@ -745,8 +775,12 @@ void kernel_main(void) {
     /* 8. Phase 4: Attach Setup Menu on Boot 2 + Verify Setup / Fenestra (0x7000) / WonderLantern (0x7001) */
     *(uint64_t *)(uintptr_t)(cfg->page_roots + 16u) = RTOS_PAGE_ARRAY_BASE;
     (void)dispatch_system_event(cfg, cfg->evt_app_ready);
-    if (*(const uint64_t *)(uintptr_t)(setup_page_va + 80u) != port_state)
-        rtos_fail("boot2_setup_attach_failed", 0u);
+    uint64_t att_t0 = now_ms();
+    while (*(const volatile uint64_t *)(uintptr_t)(setup_page_va + 80u) != port_state &&
+           (now_ms() - att_t0 < 1000ULL))
+        sleep_ms(2u);
+    if (*(const volatile uint64_t *)(uintptr_t)(setup_page_va + 80u) != port_state)
+        rtos_fail("boot2_setup_attach_failed", *(const volatile uint64_t *)(uintptr_t)(setup_page_va + 80u));
     uint64_t p_setup  = menu_page_fn(2u, cfg->setup_page_id);
     uint64_t p_fen    = menu_page_fn(2u, 0x7000u);
     uint64_t p_wonder = menu_page_fn(2u, 0x7001u);
@@ -794,7 +828,7 @@ void kernel_main(void) {
     }
     (void)nvm_wr_fn(cfg->nvm_bid0, (uint64_t)(uintptr_t)wbuf, bsz);
 
-    /* 10. Phase 5A: About (0x7002) + License Reader (0x7003) pagination, transient shaper retry, Prev/Next */
+    /* 10. Phase 5A: About 7-row (0x7002) + License Reader (0x7003) + Author easter-egg contract */
     uint64_t about_open_cb = find_menu_row_cb(p_fen, 0x7ffcu);
     if ((((uint32_t (*)(uint64_t))(uintptr_t)about_open_cb)(0u)) != 1u)
         rtos_fail("about_open_failed", 0u);
@@ -802,16 +836,30 @@ void kernel_main(void) {
     uint64_t p_reader = menu_page_fn(2u, 0x7003u);
     if (!p_about || !p_reader)
         rtos_fail("about_or_reader_null", 0u);
+    uint64_t about_desc = *(const uint64_t *)(uintptr_t)(p_about + 80u);
+    if (*(const uint16_t *)(uintptr_t)(about_desc + 32u) != 7u)
+        rtos_fail("about_row_count_not_7", *(const uint16_t *)(uintptr_t)(about_desc + 32u));
+
+    /* Verify default-empty Author rows (0x7fe1 & 0x7fe3) stay on About and return 0! */
+    const uint32_t author_rids[2] = { 0x7fe1u, 0x7fe3u };
+    for (uint32_t ai = 0u; ai < 2u; ++ai) {
+        if (find_menu_row_next(p_about, author_rids[ai]) != cfg->menu_stay_selector)
+            rtos_fail("about_empty_author_enterable", author_rids[ai]);
+        uint64_t acb = find_menu_row_cb(p_about, author_rids[ai]);
+        if ((((uint32_t (*)(uint64_t))(uintptr_t)acb)(0u)) != 0u)
+            rtos_fail("about_empty_author_action_nonzero", author_rids[ai]);
+    }
+
     *(uint64_t *)(uintptr_t)(p_reader + 24u) = RTOS_WORK_RAM_BASE + UINT64_C(0x00171000);
-    uint64_t license_cb = find_menu_row_cb(p_about, 0x7fe2u);
+    uint64_t license_cb = find_menu_row_cb(p_about, 0x7fe4u);
     ((void (*)(uint64_t))(uintptr_t)license_cb)(0u);
 
-    /* Locate FxAboutState.doc_buf ("PolyForm Noncommercial") -> work is 8200 B before doc_buf */
+    /* Locate FxAboutState.doc_buf ("PolyForm Noncommercial") -> work is 8392 B before doc_buf */
     const uint8_t *ascan = (const uint8_t *)(uintptr_t)p_about;
     uint64_t found_work_va = 0u;
-    for (uint32_t off = 8200u; off < 0x38000u - 24u; ++off) {
+    for (uint32_t off = 8392u; off < 0x38000u - 24u; ++off) {
         if (memcmp(ascan + off, "PolyForm Noncommercial", 22u) == 0) {
-            found_work_va = p_about + off - 8200u;
+            found_work_va = p_about + off - 8392u;
             break;
         }
     }
@@ -823,8 +871,8 @@ void kernel_main(void) {
     uint64_t rdr_cbs = *(const uint64_t *)(uintptr_t)(p_reader + 40u);
     uint64_t rdr_open  = *(const uint64_t *)(uintptr_t)(rdr_cbs + 0u);
     uint64_t rdr_close = *(const uint64_t *)(uintptr_t)(rdr_cbs + 8u);
-    uint64_t prev_cb = find_menu_row_cb(p_reader, 0x7fe6u);
-    uint64_t next_cb = find_menu_row_cb(p_reader, 0x7fe7u);
+    uint64_t prev_cb = find_menu_row_cb(p_reader, 0x7fe7u);
+    uint64_t next_cb = find_menu_row_cb(p_reader, 0x7fe8u);
 
     ((void (*)(uint64_t))(uintptr_t)rdr_open)(p_reader);
     ((void (*)(uint64_t))(uintptr_t)next_cb)(0u);
@@ -865,6 +913,41 @@ void kernel_main(void) {
         rtos_fail("about_prev_did_not_restore_p1", *out_tl);
 
     ((void (*)(uint64_t))(uintptr_t)rdr_close)(p_reader);
+
+    /* Positive FxAboutEasterEgg check: populate, enter, render UTF-16 body, close, reset to NULL! */
+    struct {
+        const char *title;
+        const char *body;
+        uint32_t body_bytes, reserved;
+        void (*on_open)(void *);
+        void (*on_close)(void *);
+        void *ctx;
+        const void *scene;
+    } test_egg = { "Fenestra Easter Egg", "Hidden window unlocked.", 23u, 0u, NULL, NULL, NULL, NULL };
+    fn_set_easter_egg(&test_egg);
+    if (find_menu_row_next(p_about, 0x7fe1u) != 0x7003u)
+        rtos_fail("about_easter_egg_next_not_reader", find_menu_row_next(p_about, 0x7fe1u));
+    uint64_t egg_cb = find_menu_row_cb(p_about, 0x7fe1u);
+    if ((((uint32_t (*)(uint64_t))(uintptr_t)egg_cb)(0u)) != 1u)
+        rtos_fail("about_easter_egg_action_failed", 0u);
+    ((void (*)(uint64_t))(uintptr_t)rdr_open)(p_reader);
+    menu_text_fn(0u, rdr_tid, out_tp, out_tl);
+    const uint8_t *egg_u16 = (const uint8_t *)(uintptr_t)(*out_tp);
+    uint32_t egg_u16_len = *out_tl;
+    int has_hidden = 0;
+    for (uint32_t i = 0u; i + 12u <= egg_u16_len; i += 2u) {
+        if (egg_u16[i] == 'H' && egg_u16[i + 2u] == 'i' && egg_u16[i + 4u] == 'd' &&
+            egg_u16[i + 6u] == 'd' && egg_u16[i + 8u] == 'e' && egg_u16[i + 10u] == 'n') {
+            has_hidden = 1;
+            break;
+        }
+    }
+    if (!has_hidden)
+        rtos_fail("about_easter_egg_text_missing", egg_u16_len);
+    ((void (*)(uint64_t))(uintptr_t)rdr_close)(p_reader);
+    fn_set_easter_egg(NULL);
+    if (find_menu_row_next(p_about, 0x7fe1u) != cfg->menu_stay_selector)
+        rtos_fail("about_easter_egg_reset_failed", find_menu_row_next(p_about, 0x7fe1u));
     rtos_set_current_gui_page(0u);
 
     /* 11. Phase 5B: Safe Format + Toggle-Off Passthrough */
@@ -888,7 +971,7 @@ void kernel_main(void) {
         rtos_fail("safe_format_toggle_off_failed", rtos_stock_format_calls());
     ((void (*)(uint64_t))(uintptr_t)sf_toggle_cb)(0u);
 
-    /* 12. Phase 5C: PTP Vendor Transport (HELLO / STATUS / ECHO / IDENTITY) */
+    /* 12. Phase 5C: Scale-4 Full 9/9 PTP Parity + 262,144 B Negotiated Payload + Template-2 Observation */
     uint64_t usb_toggle_cb = find_menu_row_cb(p_fen, 0x7ff7u);
     ((void (*)(uint64_t))(uintptr_t)usb_toggle_cb)(0u);
     uint32_t (*ptp_ops_fn)(uint64_t, uint32_t, uint64_t) =
@@ -917,9 +1000,9 @@ void kernel_main(void) {
     void (*exec_submit)(uint64_t, uint64_t) = (void (*)(uint64_t, uint64_t))(uintptr_t)(*(const uint64_t *)(uintptr_t)(desc_submit + 48u));
     void (*exec_fetch)(uint64_t, uint64_t)  = (void (*)(uint64_t, uint64_t))(uintptr_t)(*(const uint64_t *)(uintptr_t)(desc_fetch + 48u));
 
-    uint8_t *req_q    = (uint8_t *)(uintptr_t)(RTOS_WORK_RAM_BASE + UINT64_C(0x00186200));
-    uint8_t *ptp_pay  = (uint8_t *)(uintptr_t)(RTOS_WORK_RAM_BASE + UINT64_C(0x00140000));
-    uint8_t *ptp_inc  = (uint8_t *)(uintptr_t)(RTOS_WORK_RAM_BASE + UINT64_C(0x00148000));
+    uint8_t *req_q   = (uint8_t *)(uintptr_t)(RTOS_WORK_RAM_BASE + UINT64_C(0x00186200));
+    uint8_t *ptp_pay = (uint8_t *)(uintptr_t)RTOS_PTP_PAY_VA;
+    uint8_t *ptp_inc = (uint8_t *)(uintptr_t)RTOS_PTP_HDR_VA;
 
     rtos_ptp_reset_tx();
     *(uint32_t *)(void *)(req_q + 0u) = 12u;
@@ -931,68 +1014,185 @@ void kernel_main(void) {
     uint32_t tx_len = 0u;
     if (rtos_ptp_last_resp() != 0x2001u || !rtos_ptp_last_tx(&tx_data, &tx_len) || tx_len != 64u)
         rtos_fail("ptp_hello_failed", rtos_ptp_last_resp());
-    uint64_t ptp_sid = *(const uint64_t *)(const void *)(tx_data + 8u);
+    uint64_t ptp_sid   = *(const uint64_t *)(const void *)(tx_data + 8u);
+    uint32_t ptp_limit = *(const uint32_t *)(const void *)(tx_data + 16u);
+    uint32_t ptp_caps  = *(const uint32_t *)(const void *)(tx_data + 20u);
+    if (ptp_limit != 262144u || ptp_caps != 511u)
+        rtos_fail("ptp_hello_v4_contract_bad", ((uint64_t)ptp_limit << 16u) | ptp_caps);
 
-    const uint16_t ptp_ops_test[3] = { FX_PTP_STATUS, FX_PTP_ECHO, FX_PTP_IDENTITY };
-    for (uint32_t ti = 0u; ti < 3u; ++ti) {
-        uint32_t req_id = ti + 1u;
-        const char *ping = "FENESTRA_QEMU_SMP_PING";
-        uint32_t plen = (ti == 1u) ? 22u : 0u;
-        memset(ptp_pay, 0, 32u + plen);
-        memcpy(ptp_pay + 0u, "FXP2", 4u);
-        *(uint16_t *)(void *)(ptp_pay + 4u)  = 2u;
-        *(uint16_t *)(void *)(ptp_pay + 6u)  = ptp_ops_test[ti];
-        *(uint64_t *)(void *)(ptp_pay + 8u)  = ptp_sid;
-        *(uint32_t *)(void *)(ptp_pay + 16u) = req_id;
-        *(uint32_t *)(void *)(ptp_pay + 20u) = plen;
-        if (plen) memcpy(ptp_pay + 32u, ping, plen);
-        *(uint32_t *)(void *)(ptp_pay + 28u) = crc32_calc(0u, ptp_pay, 32u + plen);
+    uint32_t ptp_req_seq = 0u;
+    uint32_t ptp_status_word = 0u;
+    const uint8_t *ptp_body = NULL;
+    uint32_t ptp_body_len = 0u;
 
-        uint32_t tx_id = 100u + req_id;
-        *(uint32_t *)(void *)(req_q + 0u) = 12u;
-        *(uint16_t *)(void *)(req_q + 4u) = 1u;
-        *(uint16_t *)(void *)(req_q + 6u) = FX_PTP_SUBMIT;
-        *(uint32_t *)(void *)(req_q + 8u) = tx_id;
+    #define DO_PTP_OP(OP_CODE, IN_PTR, IN_LEN, WANT_STATUS) do { \
+        uint32_t _rid = ++ptp_req_seq; \
+        uint32_t _plen = (IN_LEN); \
+        memset(ptp_pay, 0, 32u); \
+        memcpy(ptp_pay + 0u, "FXP2", 4u); \
+        *(uint16_t *)(void *)(ptp_pay + 4u)  = 2u; \
+        *(uint16_t *)(void *)(ptp_pay + 6u)  = (uint16_t)(OP_CODE); \
+        *(uint64_t *)(void *)(ptp_pay + 8u)  = ptp_sid; \
+        *(uint32_t *)(void *)(ptp_pay + 16u) = _rid; \
+        *(uint32_t *)(void *)(ptp_pay + 20u) = _plen; \
+        if (_plen && (IN_PTR)) memcpy(ptp_pay + 32u, (IN_PTR), _plen); \
+        *(uint32_t *)(void *)(ptp_pay + 28u) = crc32_calc(0u, ptp_pay, 32u + _plen); \
+        uint32_t _txid = 100u + _rid * 2u; \
+        *(uint32_t *)(void *)(req_q + 0u) = 12u; \
+        *(uint16_t *)(void *)(req_q + 4u) = 1u; \
+        *(uint16_t *)(void *)(req_q + 6u) = FX_PTP_SUBMIT; \
+        *(uint32_t *)(void *)(req_q + 8u) = _txid; \
+        *(uint32_t *)(void *)(ptp_inc + 0u) = 12u + 32u + _plen; \
+        *(uint16_t *)(void *)(ptp_inc + 4u) = 2u; \
+        *(uint16_t *)(void *)(ptp_inc + 6u) = FX_PTP_SUBMIT; \
+        *(uint32_t *)(void *)(ptp_inc + 8u) = _txid; \
+        exec_submit(desc_submit, (uint64_t)(uintptr_t)req_q); \
+        if (rtos_ptp_last_resp() != 0x2001u) rtos_fail("ptp_submit_failed", (OP_CODE)); \
+        uint32_t _fetched = 0u; \
+        for (uint32_t _pi = 0u; _pi < 40u; ++_pi) { \
+            sleep_ms(3u); \
+            rtos_ptp_reset_tx(); \
+            *(uint32_t *)(void *)(req_q + 0u)  = 32u; \
+            *(uint16_t *)(void *)(req_q + 4u)  = 1u; \
+            *(uint16_t *)(void *)(req_q + 6u)  = FX_PTP_FETCH; \
+            *(uint32_t *)(void *)(req_q + 8u)  = _txid + 1u; \
+            *(uint64_t *)(void *)(req_q + 12u) = ptp_sid; \
+            *(uint32_t *)(void *)(req_q + 20u) = _rid; \
+            *(uint32_t *)(void *)(req_q + 24u) = 0u; \
+            *(uint32_t *)(void *)(req_q + 28u) = ptp_limit + 32u; \
+            exec_fetch(desc_fetch, (uint64_t)(uintptr_t)req_q); \
+            if (rtos_ptp_last_resp() == 0x2001u && rtos_ptp_last_tx(&tx_data, &tx_len) && tx_len >= 32u) { \
+                ptp_status_word = *(const uint32_t *)(const void *)(tx_data + 24u); \
+                if (ptp_status_word == (UINT32_C(0x80000000) | (uint32_t)(WANT_STATUS))) { \
+                    ptp_body_len = *(const uint32_t *)(const void *)(tx_data + 20u); \
+                    ptp_body = tx_data + 32u; \
+                    _fetched = 1u; \
+                    break; \
+                } \
+            } \
+        } \
+        if (!_fetched) rtos_fail("ptp_fetch_failed", ((uint64_t)(OP_CODE) << 32u) | ptp_status_word); \
+    } while (0)
 
-        *(uint32_t *)(void *)(ptp_inc + 0u) = 12u + 32u + plen;
-        *(uint16_t *)(void *)(ptp_inc + 4u) = 2u;
-        *(uint16_t *)(void *)(ptp_inc + 6u) = FX_PTP_SUBMIT;
-        *(uint32_t *)(void *)(ptp_inc + 8u) = tx_id;
+    /* Op 1: STATUS */
+    DO_PTP_OP(FX_PTP_STATUS, NULL, 0u, FX_PTP_OK);
+    if (ptp_body_len < 12u || *(const uint32_t *)(const void *)(ptp_body + 0u) != cfg->ptp_version_code ||
+        *(const uint32_t *)(const void *)(ptp_body + 8u) != 511u)
+        rtos_fail("ptp_status_mismatch", *(const uint32_t *)(const void *)(ptp_body + 8u));
 
-        exec_submit(desc_submit, (uint64_t)(uintptr_t)req_q);
-        if (rtos_ptp_last_resp() != 0x2001u)
-            rtos_fail("ptp_submit_failed", ti);
+    /* Op 2: ECHO (8,192 B > 4,096 B live negotiated large frame!) */
+    uint8_t *big_echo = (uint8_t *)(uintptr_t)(RTOS_WORK_RAM_BASE + UINT64_C(0x00190000));
+    for (uint32_t ei = 0u; ei < 8192u; ++ei) big_echo[ei] = (uint8_t)((ei * 29u + 7u) & 0xffu);
+    DO_PTP_OP(FX_PTP_ECHO, big_echo, 8192u, FX_PTP_OK);
+    if (ptp_body_len != 8192u || memcmp(ptp_body, big_echo, 8192u) != 0)
+        rtos_fail("ptp_echo_8k_mismatch", ptp_body_len);
 
-        /* Wait for Core 1 port_loader to poll & execute submitted PTP frame */
-        uint32_t fetched = 0u;
-        for (uint32_t poll_i = 0u; poll_i < 20u; ++poll_i) {
-            sleep_ms(3u);
-            rtos_ptp_reset_tx();
-            *(uint32_t *)(void *)(req_q + 0u)  = 32u;
-            *(uint16_t *)(void *)(req_q + 4u)  = 1u;
-            *(uint16_t *)(void *)(req_q + 6u)  = FX_PTP_FETCH;
-            *(uint32_t *)(void *)(req_q + 8u)  = tx_id + 1u;
-            *(uint64_t *)(void *)(req_q + 12u) = ptp_sid;
-            *(uint32_t *)(void *)(req_q + 20u) = req_id;
-            *(uint32_t *)(void *)(req_q + 24u) = 0u;
-            *(uint32_t *)(void *)(req_q + 28u) = 1056u;
-            exec_fetch(desc_fetch, (uint64_t)(uintptr_t)req_q);
-            if (rtos_ptp_last_resp() == 0x2001u && rtos_ptp_last_tx(&tx_data, &tx_len) && tx_len >= 32u) {
-                uint32_t st_word = *(const uint32_t *)(const void *)(tx_data + 24u);
-                if (st_word == (UINT32_C(0x80000000) | FX_PTP_OK)) {
-                    fetched = 1u;
-                    break;
-                }
-            }
+    /* Op 3: DIAGNOSTICS (FXD1) */
+    DO_PTP_OP(FX_PTP_DIAGNOSTICS, NULL, 0u, FX_PTP_OK);
+    if (ptp_body_len != 128u || memcmp(ptp_body, "FXD1", 4u) != 0 ||
+        *(const uint32_t *)(const void *)(ptp_body + 112u) != 511u)
+        rtos_fail("ptp_diag_mismatch", ptp_body_len);
+
+    /* Op 4 & 5: MODULE_REGIONS (FXR3) + READ_REGION (> 1,024 B) */
+    uint32_t reg_cursor = 0u;
+    DO_PTP_OP(FX_PTP_REGIONS, &reg_cursor, 4u, FX_PTP_OK);
+    if (ptp_body_len < 64u || memcmp(ptp_body, "FXR3", 4u) != 0)
+        rtos_fail("ptp_regions_mismatch", ptp_body_len);
+    uint32_t first_reg_id = *(const uint32_t *)(const void *)(ptp_body + 32u);
+    uint32_t first_reg_sz = *(const uint32_t *)(const void *)(ptp_body + 40u);
+    uint32_t rreq[3] = { first_reg_id, 0u, first_reg_sz < 4096u ? first_reg_sz : 4096u };
+    DO_PTP_OP(FX_PTP_READ_REGION, rreq, 12u, FX_PTP_OK);
+    if (ptp_body_len != rreq[2])
+        rtos_fail("ptp_read_region_mismatch", ptp_body_len);
+
+    /* Op 6: LINUX_BRIDGE (FXB1 v3) */
+    uint32_t lb_op0 = 0u;
+    DO_PTP_OP(FX_PTP_LINUX_BRIDGE, &lb_op0, 4u, FX_PTP_OK);
+    if (ptp_body_len != 48u || memcmp(ptp_body, "FXB1", 4u) != 0 ||
+        *(const uint32_t *)(const void *)(ptp_body + 4u) != 3u)
+        rtos_fail("ptp_linux_bridge_mismatch", ptp_body_len);
+
+    /* Op 7: RTOS_MONITOR (FXT1 + binary_loader + 4,096 B single-shot RAM read) */
+    uint32_t rt_op0 = 0u;
+    DO_PTP_OP(FX_PTP_RTOS_MONITOR, &rt_op0, 4u, FX_PTP_OK);
+    if (ptp_body_len != 96u || memcmp(ptp_body, "FXT1", 4u) != 0 ||
+        ((*(const uint32_t *)(const void *)(ptp_body + 8u)) & 192u) != 192u)
+        rtos_fail("ptp_rtos_monitor_mismatch", ptp_body_len);
+    struct __attribute__((packed)) { uint32_t op; uint64_t addr; uint32_t cnt; } rt_rd = {
+        2u, RTOS_WORK_RAM_BASE + UINT64_C(0x00150000), 4096u
+    };
+    DO_PTP_OP(FX_PTP_RTOS_MONITOR, &rt_rd, (uint32_t)sizeof(rt_rd), FX_PTP_OK);
+    if (ptp_body_len != 4096u || memcmp(ptp_body, "STOCK_NOR_RES01!", 16u) != 0)
+        rtos_fail("ptp_rtos_read_4k_mismatch", ptp_body_len);
+
+    /* Op 8: OBSERVATION (FXOV describe + Template-2 live ARM -> COMPLETE -> READ -> RELEASE) */
+    uint32_t obs_op0 = 0u;
+    DO_PTP_OP(FX_PTP_OBSERVATION, &obs_op0, 4u, FX_PTP_OK);
+    uint32_t obs_tpl_want = cfg->is_zr_target ? 1u : 2u;
+    if (ptp_body_len != 224u || memcmp(ptp_body, "FXOV", 4u) != 0 ||
+        ((*(const uint32_t *)(const void *)(ptp_body + 12u)) & 256u) == 0u ||
+        *(const uint32_t *)(const void *)(ptp_body + 16u) != 262128u ||
+        *(const uint32_t *)(const void *)(ptp_body + 28u) != 10u ||
+        *(const uint32_t *)(const void *)(ptp_body + 40u) != obs_tpl_want)
+        rtos_fail("ptp_obs_describe_mismatch", *(const uint32_t *)(const void *)(ptp_body + 40u));
+    struct __attribute__((packed)) {
+        uint32_t op;
+        uint8_t nonce[16];
+        uint32_t tpl, period_ms, dur_ms, max_rec, allow_disc, seg_cnt;
+        uint64_t seg_addr;
+        uint32_t seg_len, seg_rsv;
+    } obs_arm = {
+        2u, {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16},
+        2u, 100u, 1000u, 1u, 1u, 1u,
+        RTOS_WORK_RAM_BASE + UINT64_C(0x00150000), 16u, 0u
+    };
+    DO_PTP_OP(FX_PTP_OBSERVATION, &obs_arm, (uint32_t)sizeof(obs_arm), FX_PTP_OK);
+    if (ptp_body_len != 192u || memcmp(ptp_body, "FXO1", 4u) != 0)
+        rtos_fail("ptp_obs_arm_failed", ptp_body_len);
+    uint8_t obs_ticket[24];
+    memcpy(obs_ticket, ptp_body + 16u, 24u);
+    uint32_t obs_done = 0u, obs_bytes = 0u;
+    for (uint32_t oi = 0u; oi < 40u; ++oi) {
+        sleep_ms(10u);
+        uint8_t st_req[28];
+        *(uint32_t *)(void *)st_req = 3u;
+        memcpy(st_req + 4u, obs_ticket, 24u);
+        DO_PTP_OP(FX_PTP_OBSERVATION, st_req, 28u, FX_PTP_OK);
+        uint32_t ph = *(const uint32_t *)(const void *)(ptp_body + 12u);
+        if (ph == 4u) { /* FX_OBS_COMPLETE */
+            obs_bytes = *(const uint32_t *)(const void *)(ptp_body + 80u);
+            obs_done = 1u;
+            break;
         }
-        if (!fetched)
-            rtos_fail("ptp_fetch_failed", ti);
-        uint32_t rlen = *(const uint32_t *)(const void *)(tx_data + 20u);
-        if (ti == 0u && (*(const uint32_t *)(const void *)(tx_data + 32u)) != cfg->ptp_version_code)
-            rtos_fail("ptp_status_ver_mismatch", *(const uint32_t *)(const void *)(tx_data + 32u));
-        if (ti == 1u && (rlen != 22u || memcmp(tx_data + 32u, ping, 22u) != 0))
-            rtos_fail("ptp_echo_mismatch", rlen);
     }
+    if (!obs_done || obs_bytes != 192u)
+        rtos_fail("ptp_obs_t2_did_not_complete", obs_bytes);
+    uint8_t rd_req[36];
+    *(uint32_t *)(void *)rd_req = 4u;
+    memcpy(rd_req + 4u, obs_ticket, 24u);
+    *(uint32_t *)(void *)(rd_req + 28u) = 0u;
+    *(uint32_t *)(void *)(rd_req + 32u) = obs_bytes;
+    DO_PTP_OP(FX_PTP_OBSERVATION, rd_req, 36u, FX_PTP_OK);
+    if (ptp_body_len != 192u || memcmp(ptp_body, "FXOR", 4u) != 0 ||
+        memcmp(ptp_body + 128u + 48u, "STOCK_NOR_RES01!", 16u) != 0)
+        rtos_fail("ptp_obs_t2_read_mismatch", ptp_body_len);
+    uint8_t rel_req[28];
+    *(uint32_t *)(void *)rel_req = 6u;
+    memcpy(rel_req + 4u, obs_ticket, 24u);
+    DO_PTP_OP(FX_PTP_OBSERVATION, rel_req, 28u, FX_PTP_OK);
+
+    /* Op 9: IDENTITY */
+    DO_PTP_OP(FX_PTP_IDENTITY, NULL, 0u, FX_PTP_OK);
+    if (ptp_body_len < 64u)
+        rtos_fail("ptp_identity_short", ptp_body_len);
+
+    /* Op 10 negative control: MUST return FX_PTP_UNSUPPORTED (2) */
+    DO_PTP_OP(10u, NULL, 0u, FX_PTP_UNSUPPORTED);
+    #undef DO_PTP_OP
+
+    /* Toggle USB Debug OFF to verify clean slab detach before Phase 6 shutdown! */
+    ((void (*)(uint64_t))(uintptr_t)usb_toggle_cb)(0u);
+    sleep_ms(15u);
 
     /* 13. Phase 6: Module Manager (0x704a) -> EVT_SHUTDOWN -> Mid-Stop EVT_SHUTDOWN_CANCEL -> Resume -> Final EVT_SHUTDOWN! */
     uint64_t mgr_open_cb = find_menu_row_cb(p_fen, 0x7ff4u);
@@ -1085,6 +1285,9 @@ void kernel_main(void) {
     uart_puts("\"nor_solid_page_remap_and_revoke\":true,");
     uart_puts("\"nor_solid_ddr_inplace_and_revoke\":true,");
     uart_puts("\"two_tier_cold_boot_verified\":true,");
+    uart_puts("\"about_7row_and_easter_egg_verified\":true,");
+    uart_puts("\"ptp_vendor_ops_verified\":9,");
+    uart_puts("\"ptp_negotiated_payload_limit\":262144,");
     uart_puts("\"pool1_leaked_bytes\":0,");
     uart_puts("\"open_handles\":0,");
     uart_puts("\"core_timer_irqs\":[");

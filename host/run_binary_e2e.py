@@ -80,6 +80,8 @@ NVM_SCRATCH_BASE = 0xA06000000
 NVM_SCRATCH_SIZE = 0x00400000  # 2x 2 MiB (FX_NVM_VIRTUAL_MAX_BLOCK_BYTES) scratch buffers
 WORK_RAM_BASE = 0xA07200000
 WORK_RAM_SIZE = 0x00300000
+PTP_BUF_BASE = 0xA07600000
+PTP_BUF_SIZE = 0x00100000  # 1 MiB dedicated host PTP buffer (>256 KiB payload)
 FG_STACK_TOP = WORK_RAM_BASE + 0x00080000
 HALT_ADDR = WORK_RAM_BASE + 0x001FE000
 SVC_TRAMP_ADDR = WORK_RAM_BASE + 0x001FD000
@@ -117,9 +119,17 @@ FX_PTP_SUBMIT = 0x95E1
 FX_PTP_FETCH = 0x95E2
 FX_PTP_CONTROL = 0x95E3
 FX_PTP_OK = 0
+FX_PTP_UNSUPPORTED = 5
 FX_PTP_STATUS = 1
 FX_PTP_ECHO = 2
+FX_PTP_DIAGNOSTICS = 3
+FX_PTP_REGIONS = 4
+FX_PTP_READ_REGION = 5
+FX_PTP_LINUX_BRIDGE = 6
+FX_PTP_RTOS_MONITOR = 7
+FX_PTP_OBSERVATION = 8
 FX_PTP_IDENTITY = 9
+PTP_HW_CAPACITY = 262208  # 262144 B negotiated payload + 64 B headroom
 
 # SDK capabilities (include/fenestra_services.h)
 FX_SDK_QUERY = 1 << 16
@@ -379,15 +389,16 @@ def build_synthetic_artifacts(target: str, core_dir: Path, out_dir: Path) -> dic
     )
     origin = 0x40000000
     nor_len = nor_end - origin
-    dyn_bind: list[str] = []
+    rom_bind: list[str] = []
     for fn_name, fn_addr in sorted(prof['functions'].items()):
-        dyn_bind.append(
+        rom_bind.append(
             f'{{{json.dumps(fn_name)},FX_BIND_FUNCTION,FX_CALL_U64_8,1,FX_BIND_ESCAPE,FX_SDK_NATIVE,0,UINT64_C({fn_addr:#x}),{{0x1f,0x20,0x03,0xd5}}}},'
         )
     for tbl_name, (tbl_addr, tbl_sz) in sorted(prof['tables'].items()):
-        dyn_bind.append(
+        rom_bind.append(
             f'{{{json.dumps(tbl_name)},FX_BIND_TABLE,FX_CALL_BYTES,1,FX_BIND_READ|FX_BIND_ESCAPE,FX_SDK_BINDING|FX_SDK_NATIVE,{tbl_sz},UINT64_C({tbl_addr:#x}),{{0}}}},'
         )
+    dyn_bind: list[str] = list(rom_bind)
     dyn_bind.extend([
         '{"camera.ui.editor.page.build",FX_BIND_FUNCTION,FX_CALL_U64_8,1,FX_BIND_ESCAPE,FX_SDK_NATIVE,0,(uintptr_t)fx_native_editor_build,{0}},',
         '{"rtos.irq.mailbox",FX_BIND_FUNCTION,FX_CALL_U64_8,1,FX_BIND_ESCAPE,FX_SDK_NATIVE,0,(uintptr_t)fx_native_irq_mailbox,{0}},',
@@ -426,6 +437,7 @@ def build_synthetic_artifacts(target: str, core_dir: Path, out_dir: Path) -> dic
             code_begin=f'{ncpu_prof.get("code_begin", 0x40200000):#x}',
             solid_end=f'{solid_end:#x}',
             latched_count=len(res_prof.get('latched_slots', ())),
+            rom_bindings='\n'.join(rom_bind),
             dynamic_bindings='\n'.join(dyn_bind),
             app_sha_csv=','.join(map(str, app_sha_bytes)),
             mod_id_csv=','.join(map(str, mod_id_bytes)),
@@ -435,7 +447,7 @@ def build_synthetic_artifacts(target: str, core_dir: Path, out_dir: Path) -> dic
 
     hdr_name = desc['debug_identity_header']
     arr_build, arr_app, arr_mod = spec['debug_identity_arrays']
-    synth_build_id = hashlib.sha256(f'synth-v3:{target}'.encode('ascii')).digest()
+    synth_build_id = hashlib.sha256(f'synth-v4:{target}'.encode('ascii')).digest()
     (out_dir / hdr_name).write_text(
         f'static const unsigned char {arr_build}[32]={{{",".join(map(str, synth_build_id))}}};\n'
         f'static const unsigned char {arr_app}[32]={{{",".join(map(str, app_sha_bytes))}}};\n'
@@ -444,15 +456,6 @@ def build_synthetic_artifacts(target: str, core_dir: Path, out_dir: Path) -> dic
     )
     if target.startswith('zr-'):
         bpc.write_zr_gen_addrs(out_dir, target)
-        (out_dir / 'c110_demo_config.h').write_text(
-            '#define FX_C110_MODULE_PATH "Fenestra core"\n'
-            f'#define FX_C110_NATIVE_MODULE_PATH "{boot_drive}:\\\\FENESTRA\\\\demo.wlm"\n'
-            '#define FX_C110_DEMO_PACKAGE_SIZE 0u\n'
-            '#define FX_C110_DEMO_FRAME_LIMIT 1u\n'
-            'static const unsigned char fx_c110_demo_package_sha[32]={0};\n'
-            f'static const unsigned char fx_c110_demo_firmware_sha[32]={{{",".join(map(str, mod_id_bytes))}}};\n',
-            encoding='ascii',
-        )
 
     for label, address in DISPLACED_SITES[target].items():
         words = (first_boot_word, 0xD503201F, 0xD503201F, 0xD503201F) if address == boot_site else (0xD503201F,) * 4
@@ -574,20 +577,13 @@ def build_synthetic_artifacts(target: str, core_dir: Path, out_dir: Path) -> dic
         'routes': all_routes,
         'protected': [(r['site'], r['site'] + 16) for r in all_routes],
     }
-    card_port_s, _dispatch_sym, _route_cnt = bcf.make_port_source(
+    card_port_s, card_port_specs_c, _dispatch_sym, _route_cnt = bcf.make_port_source(
         out_dir, plan_stub, core, None, boot_site, info=info,
     )
 
-    # 4. Compile Port-only objects (excluding CORE_SHARED_SOURCES!) + IAT + link genuine v3 P_<TAG6>.BIN
+    # 4. Compile thin v4 Port-only objects (zero Core/common C runtime!) + IAT + link genuine v4 P_<TAG6>.BIN
     plat_dir = spec['platform_dir']
-    port_sources = [
-        s for s in (
-            *EMBEDDED_CORE_SOURCES,
-            *PORT_COMMON_SOURCES,
-            *(f'{plat_dir}/{s}' for s in spec['platform_sources']),
-        )
-        if s not in CORE_SHARED_SOURCES
-    ]
+    port_sources = [f'{plat_dir}/{s}' for s in spec['platform_sources']]
     cc = shutil.which('clang')
     if not cc:
         raise RuntimeError('clang is required')
@@ -629,25 +625,24 @@ def build_synthetic_artifacts(target: str, core_dir: Path, out_dir: Path) -> dic
 
     port_c_objs = bcf.compile_pie_sources(
         out_dir, 'port',
-        (
-            card_port_s, 'src/card_boot_native.c', 'src/card_port_install.c',
-            'src/card_safe_format.c', 'src/platform/common/port_safe_format_glue.c',
-            'src/nvm_guard.c', 'src/platform/common/port_nvm_guard_glue.c',
-        ),
-        defines=(f'FX_CARD_PORT_ATTACH={desc["card_port_attach"]}', 'FX_CARD_PORT_INPUTS=1'),
+        (card_port_s, card_port_specs_c),
+        defines=('FX_CARD_PORT_INPUTS=1',),
     )
     all_objs = [*port_c_objs, *native_objs]
     iat_src, imported_syms = bcf.build_port_iat_source(out_dir, core['exports'], all_objs)
     iat_obj = bcf.compile_pie_sources(out_dir, 'iat', (iat_src,))
     pfx = spec['symbol_prefix']
     roots = [
-        f'--undefined={r["symbol"]}' for r in all_routes
-    ] + [
-        f'--undefined={desc["card_port_attach"]}',
+        '--undefined=fx_port_services',
+        '--undefined=fx_native_display_profile',
+        '--undefined=fx_native_ui_dispatch_profile',
+        '--undefined=fx_native_ptp_profile',
+        '--undefined=fx_native_linux_profile',
+        '--undefined=fx_native_rtos_profile',
+        f'--undefined={pfx}_rtos_printf',
         f'--undefined={pfx}_menu_metadata',
         f'--undefined={pfx}_startup_metadata',
         f'--undefined={pfx}_ptp_metadata',
-        *(f'--undefined={m}' for m in bpc.COMMON_META_SYMBOLS),
         '--undefined=fx_core_import_hashes',
         '--undefined=fx_core_iat',
     ]
@@ -669,6 +664,10 @@ def build_synthetic_artifacts(target: str, core_dir: Path, out_dir: Path) -> dic
     port_crc = _recompute_port_crc32(patched)
     struct.pack_into('<I', patched, 12, port_crc)
     port_image = bytes(patched)
+    if len(port_image) > bcf.PORT_MAX_THIN_BYTES:
+        raise AssertionError(f'synthetic thin Port {target} size {len(port_image)} > {bcf.PORT_MAX_THIN_BYTES}')
+    if len(imported_syms) > bcf.PORT_MAX_THIN_IMPORTS:
+        raise AssertionError(f'synthetic thin Port {target} imports {len(imported_syms)} > {bcf.PORT_MAX_THIN_IMPORTS}')
 
     return {
         'target': target,
@@ -676,8 +675,10 @@ def build_synthetic_artifacts(target: str, core_dir: Path, out_dir: Path) -> dic
         'boot_site': boot_site,
         'boot_bin': boot_payload,
         'port_bin': port_image,
+        'port_core_imports': len(imported_syms),
         'loader_bin': loader_bin,
         'core_report': core,
+        'core_table': bcf.symbols(core_dir / 'main.elf'),
         'port_table': table,
         'info': info,
         'synthetic_preimages': synthetic_preimages,
@@ -686,7 +687,7 @@ def build_synthetic_artifacts(target: str, core_dir: Path, out_dir: Path) -> dic
 
 
 def build_real_rom_artifacts(target: str, firmware_path: Path, core_dir: Path, out_dir: Path) -> dict:
-    """Build production v3 P_<TAG6>.BIN and 0x401fd000 Frozen Card Loader from a real stock ROM."""
+    """Build production v4 P_<TAG6>.BIN and 0x401fd000 Frozen Card Loader from a real stock ROM."""
     prof, original = pp.load(target, firmware_path)
     core, boot_payload = bcf.read_core(core_dir)
     port_out = out_dir / 'port'
@@ -701,14 +702,17 @@ def build_real_rom_artifacts(target: str, firmware_path: Path, core_dir: Path, o
     loader_out.mkdir(parents=True, exist_ok=True)
     boot_site, boot_tramp = bcl.native_inputs(target, prof, original, loader_out)
     loader_bin = bcl.link_loader(loader_out, boot_tramp, boot_site + 4)
+    port_hdr = bcf.HEADER.unpack_from(port_image)
     return {
         'target': target,
         'synthetic': False,
         'boot_site': boot_site,
         'boot_bin': boot_payload,
         'port_bin': port_image,
+        'port_core_imports': port_hdr[11],
         'loader_bin': loader_bin,
         'core_report': core,
+        'core_table': bcf.symbols(core_dir / 'main.elf'),
         'port_table': port_table,
         'info': info,
         'synthetic_preimages': {},
@@ -868,8 +872,8 @@ class FullBinaryUnicornVM:
         self.ptp_tx_payloads: list[bytes] = []
         self.ptp_last_resp_code: int = 0
         self.ptp_incoming_hdr: bytes = b''
-        self.ptp_payload_addr = WORK_RAM_BASE + 0x00140000
-        self.ptp_incoming_addr = WORK_RAM_BASE + 0x00148000
+        self.ptp_payload_addr = PTP_BUF_BASE
+        self.ptp_incoming_addr = PTP_BUF_BASE + 0x00080000
 
         # Cooperative RTOS tasks
         self.bg_tasks: list[dict] = []
@@ -1248,6 +1252,7 @@ class FullBinaryUnicornVM:
         self._map_mmu(NVM_SCRATCH_BASE, NVM_SCRATCH_SIZE, NVM_SCRATCH_BASE, uc_mod.UC_PROT_ALL)
         self._map_mmu(PAGE_ARRAY_BASE, PAGE_ARRAY_SIZE, PAGE_ARRAY_BASE, uc_mod.UC_PROT_ALL)
         self._map_mmu(WORK_RAM_BASE, WORK_RAM_SIZE, WORK_RAM_BASE, uc_mod.UC_PROT_ALL)
+        self._map_mmu(PTP_BUF_BASE, PTP_BUF_SIZE, PTP_BUF_BASE, uc_mod.UC_PROT_ALL)
         self._w32(HALT_ADDR, 0xD421FFE0)  # brk #0xfff
 
         # Map SNOR_USER test page for external PATCH.NOR resource 1 substitution
@@ -1958,7 +1963,7 @@ class FullBinaryUnicornVM:
             return self.ptp_payload_addr
 
         def trap_ptp_len(u) -> int:
-            return 4096
+            return PTP_HW_CAPACITY
 
         def trap_ptp_hdr(u) -> int:
             return self.ptp_incoming_addr
@@ -2353,9 +2358,9 @@ def run_adversarial_port_fuzzing(artifacts: dict) -> list[dict]:
     struct.pack_into('<I', m, reloc_off + 4, first_rel)
     cases.append(('reloc_unsorted_duplicate', restamp(m), (FX_INTEGRITY,)))
 
-    # 9. Missing mandatory header relocation slot (shift slot 0 off FxCorePort.install)
-    m = bytearray(base_port)
-    struct.pack_into('<I', m, reloc_off, 144)
+    # 9. Missing mandatory header relocation slot (remove slot 0 = FxCorePort.install from reloc table)
+    m = bytearray(base_port[:reloc_off]) + bytearray(base_port[reloc_off + 4:])
+    struct.pack_into('<I', m, 96, reloc_cnt - 1)
     cases.append(('reloc_missing_header_slot', restamp(m), (FX_INTEGRITY,)))
 
     # 10. Unaligned FxCorePort.services offset
@@ -2486,6 +2491,62 @@ def run_cold_xip_probe(artifacts: dict) -> str:
         f'{artifacts["target"]} cold-XIP probe unexpected state: stage={stage} res={res} '
         f'gate={gate:#x} patched={non_boot_patched}'
     )
+
+
+class UnicornPtpTransport:
+    """Adapter exposing live Unicorn AArch64 PTP veneers to unmodified host/ptp_*.py clients."""
+
+    def __init__(self, vm: FullBinaryUnicornVM, ptp_lookup_site: int, req_q_va: int) -> None:
+        self.vm = vm
+        self.req_q_va = req_q_va
+        self._tx_id = 1
+        self._descs: dict[int, tuple[int, int]] = {}
+        for op in (FX_PTP_HELLO, FX_PTP_SUBMIT, FX_PTP_FETCH, FX_PTP_CONTROL):
+            desc = vm.call_va(ptp_lookup_site, op)
+            if not desc:
+                raise AssertionError(f'{vm.target}: ptp_lookup({op:#x}) returned NULL')
+            self._descs[op] = (desc, vm._r64(desc + 48))
+
+    def _next_tx(self) -> int:
+        tid = self._tx_id
+        self._tx_id += 1
+        return tid
+
+    def read(self, opcode: int, params: tuple[int, ...] = (), max_bytes: int = 0) -> bytes:
+        from ptp_client import PtpError
+        del max_bytes
+        desc, fn = self._descs[opcode]
+        tx_id = self._next_tx()
+        pkt = struct.pack('<IHHI', 12 + len(params) * 4, 1, opcode, tx_id)
+        for p in params:
+            pkt += struct.pack('<I', p & 0xFFFFFFFF)
+        self.vm.ptp_tx_payloads.clear()
+        self.vm.uc.mem_write(self.req_q_va, pkt)
+        self.vm.call_va(fn, desc, self.req_q_va)
+        if self.vm.ptp_last_resp_code == 0x2019:
+            self.vm.step_all_bg_tasks(rounds=3)
+            raise PtpError(0x2019)
+        if self.vm.ptp_last_resp_code != 0x2001:
+            raise PtpError(self.vm.ptp_last_resp_code)
+        return self.vm.ptp_tx_payloads[-1] if self.vm.ptp_tx_payloads else b''
+
+    def write(self, opcode: int, params: tuple[int, ...] = (), data: bytes = b'') -> None:
+        from ptp_client import PtpError
+        desc, fn = self._descs[opcode]
+        tx_id = self._next_tx()
+        pkt = struct.pack('<IHHI', 12 + len(params) * 4, 1, opcode, tx_id)
+        for p in params:
+            pkt += struct.pack('<I', p & 0xFFFFFFFF)
+        self.vm.uc.mem_write(self.vm.ptp_payload_addr, bytes(data))
+        self.vm.uc.mem_write(self.req_q_va, pkt)
+        self.vm.uc.mem_write(
+            self.vm.ptp_incoming_addr,
+            struct.pack('<IHHI', 12 + len(data), 2, opcode, tx_id),
+        )
+        self.vm.call_va(fn, desc, self.req_q_va)
+        if self.vm.ptp_last_resp_code != 0x2001:
+            raise PtpError(self.vm.ptp_last_resp_code)
+        self.vm.step_all_bg_tasks(rounds=4)
 
 
 def run_full_lifecycle_target(artifacts: dict, work_dir: Path) -> dict:
@@ -2647,14 +2708,19 @@ def run_full_lifecycle_target(artifacts: dict, work_dir: Path) -> dict:
     def _find_menu_row_callback(page_va: int, row_id: int) -> int:
         return _find_row_cb_on(vm, page_va, row_id)
 
-    # Verify module loading, INIT_ARRAY constructor, EL0 gate + user page-table audit, fault isolation, and .nor redirect!
-    port_base = port_state_va  # inspect via live Port export fx_native_module_loaded
-    # Locate relocated Port base from veneer 0's target pointer
+    # Locate relocated Port base from veneer 0's target pointer, and Core base via fx_core_iat[0]!
     gate0_target = vm._r64(ARENA_ADDRESS + 16)
     port_table = artifacts['port_table']
+    core_table = artifacts['core_table']
     gate0_off = port_table['fx_card_port_gate_0'][0]
     relocated_port_base = gate0_target - gate0_off
-    fn_mod_loaded = relocated_port_base + port_table['fx_native_module_loaded'][0]
+    port_hdr = bcf.HEADER.unpack_from(artifacts['port_bin'])
+    hashes_off, iat_off = port_hdr[12], port_hdr[13]
+    first_hash = struct.unpack_from('<Q', artifacts['port_bin'], hashes_off)[0]
+    first_sym = next(nm for nm, hx in artifacts['core_report']['exports'].items() if int(hx, 16) == first_hash)
+    relocated_core_base = vm._r64(relocated_port_base + iat_off) - core_table[first_sym][0]
+    fn_mod_loaded = relocated_core_base + core_table['fx_native_module_loaded'][0]
+    fn_set_easter_egg = relocated_core_base + core_table['fx_about_set_fenestra_easter_egg'][0]
 
     def _is_module_loaded(mod_id_str: str) -> int:
         s_va = WORK_RAM_BASE + 0x00181000
@@ -2713,7 +2779,7 @@ def run_full_lifecycle_target(artifacts: dict, work_dir: Path) -> dict:
     vm.uc.mem_write(wbuf_va, final_nvm_data)
     vm.call_va(nvm_write_site, bid0, wbuf_va, bid0_sz)
 
-    # Phase 5A: About Page (0x7002) + About Reader (0x7003) open, transient measure retry, Next/Prev, close
+    # Phase 5A: About Page 7-row (0x7002) + License Reader (0x7003) + Author easter-egg contract
     about_open_cb = _find_menu_row_callback(p_fenestra, 0x7FFC)
     if (vm.call_va(about_open_cb, 0) & 0xFFFFFFFF) != 1:
         raise AssertionError(f'{target}: fx_port_about_open_action failed')
@@ -2721,22 +2787,54 @@ def run_full_lifecycle_target(artifacts: dict, work_dir: Path) -> dict:
     p_reader = vm.call_va(menu_page_site, 2, 0x7003)
     if not p_about or not p_reader:
         raise AssertionError(f'{target}: About/Reader pages missing: {p_about:#x} {p_reader:#x}')
-    # Attach dummy surface to modal reader page & select multi-page License document (row 0x7fe2)
+    about_desc = vm._r64(p_about + 80)
+    about_row_cnt = vm._r16(about_desc + 32)
+    if about_row_cnt != 7:
+        raise AssertionError(f'{target}: About page expected 7 rows, got {about_row_cnt}')
+
+    def _find_row_select_next(v: FullBinaryUnicornVM, page_va: int, row_id: int) -> int:
+        desc_va = v._r64(page_va + 80)
+        rows_va = v._r64(desc_va + 16)
+        evts_va = v._r64(desc_va + 24)
+        cnt = v._r16(desc_va + 32)
+        for r_i in range(cnt):
+            if v._r32(rows_va + r_i * 44 + 24) == row_id:
+                handlers_va = v._r64(evts_va + r_i * 8)
+                for h_i in range(24):
+                    ev = v._r32(handlers_va + h_i * 32 + 0)
+                    cb = v._r64(handlers_va + h_i * 32 + 8)
+                    nxt = v._r64(handlers_va + h_i * 32 + 24)
+                    if ev in (0x3FD, 0x3FE, 0x3CA, 0x3F2):
+                        break
+                    if cb >= DDR_MIN:
+                        return nxt
+        raise AssertionError(f'{target}: row_id {row_id:#x} handler not found on {page_va:#x}')
+
+    stay_sel = vm.port['MENU_STAY_SELECTOR']
+    # Verify default-empty Fenestra Author (0x7fe1) & Port Author (0x7fe3) rows are non-enterable!
+    for author_rid in (0x7FE1, 0x7FE3):
+        if _find_row_select_next(vm, p_about, author_rid) != stay_sel:
+            raise AssertionError(f'{target}: default-empty author row {author_rid:#x} should stay on About page')
+        author_cb = _find_menu_row_callback(p_about, author_rid)
+        if (vm.call_va(author_cb, 0) & 0xFFFFFFFF) != 0:
+            raise AssertionError(f'{target}: default-empty author row {author_rid:#x} action should return 0')
+
+    # Attach dummy surface to modal reader page & select multi-page License document (row 0x7fe4)
     vm._w64(p_reader + 24, vm.modal_surface_va)
-    license_cb = _find_menu_row_callback(p_about, 0x7FE2)
+    license_cb = _find_menu_row_callback(p_about, 0x7FE4)
     vm.call_va(license_cb, 0)
-    # Locate FxAboutState.work (8200 bytes before doc_buf "PolyForm Noncommercial") for accurate shaper metrics
+    # Locate FxAboutState.work (8392 bytes before doc_buf "PolyForm Noncommercial") for accurate shaper metrics
     about_scan = bytes(vm.uc.mem_read(p_about, 0x38000))
     doc_off = about_scan.find(b'PolyForm Noncommercial')
-    if doc_off < 8200:
+    if doc_off < 8392:
         raise AssertionError(f'{target}: failed to locate FxAboutState.doc_buf inside {p_about:#x}')
-    vm._about_work_va = p_about + doc_off - 8200
+    vm._about_work_va = p_about + doc_off - 8392
     vm.current_gui_page = p_reader
     rdr_cbs_va = vm._r64(p_reader + 40)
     rdr_open_cb = vm._r64(rdr_cbs_va + 0)
     rdr_close_cb = vm._r64(rdr_cbs_va + 8)
-    prev_btn_cb = _find_menu_row_callback(p_reader, 0x7FE6)
-    next_btn_cb = _find_menu_row_callback(p_reader, 0x7FE7)
+    prev_btn_cb = _find_menu_row_callback(p_reader, 0x7FE7)
+    next_btn_cb = _find_menu_row_callback(p_reader, 0x7FE8)
 
     # Inject 1 transient text-measure failure on reader open -> verify retry via Next button recovers!
     vm.fail_next_text_measure = True
@@ -2764,6 +2862,32 @@ def run_full_lifecycle_target(artifacts: dict, work_dir: Path) -> dict:
     if p1_back_utf16 != p1_utf16:
         raise AssertionError(f'{target}: About Reader Prev did not restore page 1!')
     vm.call_va(rdr_close_cb, p_reader)
+
+    # Positive FxAboutEasterEgg check: populate via fx_about_set_fenestra_easter_egg, open, render, close, reset!
+    egg_base = WORK_RAM_BASE + 0x00188000
+    egg_title_va = egg_base + 0x100
+    egg_body_va = egg_base + 0x140
+    egg_title = b'Fenestra Easter Egg\x00'
+    egg_body = b'Hidden window unlocked.\x00'
+    vm.uc.mem_write(egg_title_va, egg_title)
+    vm.uc.mem_write(egg_body_va, egg_body)
+    # FxAboutEasterEgg: title, body, body_bytes, reserved, on_open, on_close, ctx, scene
+    vm.uc.mem_write(egg_base, struct.pack('<QQIIQQQQ', egg_title_va, egg_body_va, len(egg_body) - 1, 0, 0, 0, 0, 0))
+    vm.call_va(fn_set_easter_egg, egg_base)
+    if _find_row_select_next(vm, p_about, 0x7FE1) != 0x7003:
+        raise AssertionError(f'{target}: populated FxAboutEasterEgg did not enable 0x7fe1 -> 0x7003')
+    egg_row_cb = _find_menu_row_callback(p_about, 0x7FE1)
+    if (vm.call_va(egg_row_cb, 0) & 0xFFFFFFFF) != 1:
+        raise AssertionError(f'{target}: populated FxAboutEasterEgg action returned 0')
+    vm.call_va(rdr_open_cb, p_reader)
+    vm.call_va(menu_text_site, 0, rdr_text_id, out_txt_ptr, out_txt_len)
+    egg_utf16 = bytes(vm.uc.mem_read(vm._r64(out_txt_ptr), vm._r32(out_txt_len))).decode('utf-16-le', errors='replace')
+    if 'Hidden window unlocked.' not in egg_utf16:
+        raise AssertionError(f'{target}: FxAboutEasterEgg reader text mismatch: {egg_utf16!r}')
+    vm.call_va(rdr_close_cb, p_reader)
+    vm.call_va(fn_set_easter_egg, 0)
+    if _find_row_select_next(vm, p_about, 0x7FE1) != stay_sel:
+        raise AssertionError(f'{target}: resetting FxAboutEasterEgg to NULL did not restore stay_sel')
     vm.current_gui_page = 0
 
     # Phase 5B: Safe Format (0x18 / 0x1e) via live patched stock ROM veneers
@@ -2788,11 +2912,19 @@ def run_full_lifecycle_target(artifacts: dict, work_dir: Path) -> dict:
         raise AssertionError(f'{target}: Safe Format toggle-off did not pass through to stock format!')
     vm.call_va(sf_toggle_cb, 0)
 
-    # Phase 5C: PTP Vendor Transport via live patched stock ROM veneers
+    # Phase 5C: Scale-2 Full 9/9 PTP Host-Client Parity + >1 KiB Negotiated Payload + OOM Fallback + Detach
+    from ptp_client import BackendError, Client
+    from ptp_linux import LinuxBridge
+    from ptp_observe import Observation
+    from ptp_rtos import RtosDebug
+
     usb_toggle_cb = _find_menu_row_callback(p_fenestra, 0x7FF7)
-    vm.call_va(usb_toggle_cb, 0)  # Enable USB Debug
+    live_bytes_before_usb = sum(vm.live_allocs.values())
+    vm.call_va(usb_toggle_cb, 0)  # Enable USB Debug -> allocates 256 KiB*3 ext buffer slab!
+    vm.step_all_bg_tasks(rounds=2)
     ptp_routes = {r['symbol']: r['site'] for r in vm.info['routes']}
     ptp_lookup_site = next(s for sym, s in ptp_routes.items() if sym.endswith('ptp_lookup'))
+    ptp_session_site = next(s for sym, s in ptp_routes.items() if sym.endswith('ptp_session'))
     ptp_ops_site = next(s for sym, s in ptp_routes.items() if sym.endswith('ptp_operations'))
 
     ops_out_va = WORK_RAM_BASE + 0x00186000
@@ -2802,56 +2934,131 @@ def run_full_lifecycle_target(artifacts: dict, work_dir: Path) -> dict:
     if ops_bytes == 0 or not {FX_PTP_HELLO, FX_PTP_SUBMIT, FX_PTP_FETCH, FX_PTP_CONTROL}.issubset(set(ops_list)):
         raise AssertionError(f'{target}: ptp_operations veneer missing vendor opcodes: {ops_list}')
 
-    desc_hello = vm.call_va(ptp_lookup_site, FX_PTP_HELLO)
-    desc_submit = vm.call_va(ptp_lookup_site, FX_PTP_SUBMIT)
-    desc_fetch = vm.call_va(ptp_lookup_site, FX_PTP_FETCH)
-    exec_hello = vm._r64(desc_hello + 48)
-    exec_submit = vm._r64(desc_submit + 48)
-    exec_fetch = vm._r64(desc_fetch + 48)
-
     req_q_va = WORK_RAM_BASE + 0x00186200
-    # 1) HELLO (0x95e0)
-    vm.ptp_tx_payloads.clear()
-    vm.uc.mem_write(req_q_va, struct.pack('<IHHI', 12, 1, FX_PTP_HELLO, 1))
-    vm.call_va(exec_hello, desc_hello, req_q_va)
-    if vm.ptp_last_resp_code != 0x2001 or not vm.ptp_tx_payloads or len(vm.ptp_tx_payloads[-1]) != 64:
-        raise AssertionError(f'{target}: PTP HELLO failed: code={vm.ptp_last_resp_code:#x}')
-    ptp_session_id = struct.unpack_from('<Q', vm.ptp_tx_payloads[-1], 8)[0]
+    transport = UnicornPtpTransport(vm, ptp_lookup_site, req_q_va)
+    client = Client(transport, timeout=5)
+    hello = client.hello()  # Exercises HELLO + Op 9 IDENTITY automatically!
+    if (hello['capabilities'] != 511 or hello['payload_limit'] != 262144
+            or not hello['identity_available'] or hello['model'] != prof['model']):
+        raise AssertionError(f'{target}: PTP HELLO contract mismatch: {hello}')
 
-    def _ptp_roundtrip(req_id: int, op: int, payload: bytes = b'') -> bytes:
-        # FxPtp wire request frame (32B header + payload; CRC-32 at +28 with [28..32) zeroed)
-        frame_body = bytearray(32 + len(payload))
-        struct.pack_into('<4sHHQIIII', frame_body, 0, b'FXP2', 2, op, ptp_session_id, req_id, len(payload), 0, 0)
-        frame_body[32:] = payload
-        crc = zlib.crc32(frame_body) & 0xFFFFFFFF
-        struct.pack_into('<I', frame_body, 28, crc)
-        vm.uc.mem_write(vm.ptp_payload_addr, bytes(frame_body))
-        tx_id = 100 + req_id
-        vm.uc.mem_write(req_q_va, struct.pack('<IHHI', 12, 1, FX_PTP_SUBMIT, tx_id))
-        vm.uc.mem_write(vm.ptp_incoming_addr, struct.pack('<IHHI', 12 + len(frame_body), 2, FX_PTP_SUBMIT, tx_id))
-        vm.call_va(exec_submit, desc_submit, req_q_va)
-        if vm.ptp_last_resp_code != 0x2001:
-            raise AssertionError(f'{target}: PTP SUBMIT op={op} failed: {vm.ptp_last_resp_code:#x}')
-        vm.step_all_bg_tasks(rounds=3)  # loader runs fx_port_ptp_poll()
-        vm.ptp_tx_payloads.clear()
-        fetch_q = struct.pack('<IHHIQIII', 32, 1, FX_PTP_FETCH, tx_id + 1, ptp_session_id, req_id, 0, 1056)
-        vm.uc.mem_write(req_q_va, fetch_q)
-        vm.call_va(exec_fetch, desc_fetch, req_q_va)
-        if vm.ptp_last_resp_code != 0x2001 or not vm.ptp_tx_payloads:
-            raise AssertionError(f'{target}: PTP FETCH op={op} failed: {vm.ptp_last_resp_code:#x}')
-        resp = vm.ptp_tx_payloads[-1]
-        resp_len = struct.unpack_from('<I', resp, 20)[0]
-        status_word = struct.unpack_from('<I', resp, 24)[0]
-        if status_word != (0x80000000 | FX_PTP_OK):
-            raise AssertionError(f'{target}: PTP response status={status_word:#x} for op={op}')
-        return resp[32:32 + resp_len]
+    # Op 1: STATUS
+    status_resp = client.query(FX_PTP_STATUS)
+    got_ptp_ver, got_active, got_caps = struct.unpack_from('<3I', status_resp, 0)
+    if got_ptp_ver != vm.port['PTP_VERSION_CODE'] or got_active != 1 or got_caps != 511:
+        raise AssertionError(f'{target}: PTP STATUS mismatch: ver={got_ptp_ver} active={got_active} caps={got_caps}')
 
-    status_resp = _ptp_roundtrip(1, FX_PTP_STATUS)
-    echo_resp = _ptp_roundtrip(2, FX_PTP_ECHO, b'FENESTRA_V3_PING')
-    ident_resp = _ptp_roundtrip(3, FX_PTP_IDENTITY)
-    got_ptp_ver = struct.unpack_from('<I', status_resp, 0)[0]
-    if got_ptp_ver != vm.port['PTP_VERSION_CODE'] or echo_resp != b'FENESTRA_V3_PING' or prof['model'].encode('ascii') not in ident_resp:
-        raise AssertionError(f'{target}: PTP payload verification failed: ver={got_ptp_ver} echo={echo_resp!r}')
+    # Op 2: ECHO (> 4,096 B live negotiated large frame!)
+    large_echo = bytes((i * 37 + 13) & 0xFF for i in range(8192))
+    if client.query(FX_PTP_ECHO, large_echo) != large_echo:
+        raise AssertionError(f'{target}: 8,192 B PTP ECHO mismatch')
+
+    # Op 3: DIAGNOSTICS (FXD1)
+    diag = client.diagnostics()
+    if diag['capabilities'] != 511 or diag['el0_entries'] < 2 or diag['el0_exits'] < 2 or diag['faults'] < 1:
+        raise AssertionError(f'{target}: PTP DIAGNOSTICS mismatch: {diag}')
+
+    # Op 4 & 5: MODULE_REGIONS (FXR3) + READ_REGION (> 1,024 B read)
+    regions = client.regions()
+    if not regions:
+        raise AssertionError(f'{target}: PTP MODULE_REGIONS returned empty list')
+    r0 = regions[0]
+    read_len = min(r0['size'], 4096)
+    reg_bytes = client.read_region(r0['id'], 0, read_len)
+    if len(reg_bytes) != read_len or reg_bytes != bytes(vm.uc.mem_read(int(r0['address'], 16), read_len)):
+        raise AssertionError(f'{target}: PTP READ_REGION mismatch for region {r0}')
+
+    # Op 6: LINUX_BRIDGE (FXB1 v3)
+    lbridge = LinuxBridge(client)
+    lb_st = lbridge.status()
+    if lb_st['version'] != 3:
+        raise AssertionError(f'{target}: PTP LINUX_BRIDGE status unexpected: {lb_st}')
+
+    # Op 7: RTOS_MONITOR (FXT1 + binary_loader + 4,096 B single-shot RAM read)
+    rtos_dbg = RtosDebug(client)
+    rtos_regs = rtos_dbg.registers()
+    if not rtos_regs['binary_loader'] or not rtos_regs['recoverable']:
+        raise AssertionError(f'{target}: PTP RTOS_MONITOR missing binary_loader/recoverable: {rtos_regs}')
+    rtos_probe = rtos_dbg.read(WORK_RAM_BASE + 0x00150000, 4096)
+    if rtos_probe[:16] != bytes(vm.uc.mem_read(WORK_RAM_BASE + 0x00150000, 16)):
+        raise AssertionError(f'{target}: 4,096 B RTOS_MONITOR read mismatch')
+
+    # Op 8: OBSERVATION (FXOV + Template-2 live ARM -> disconnect survival -> COMPLETE -> export -> decode -> release)
+    obs = Observation(client)
+    obs_desc = obs.describe()
+    want_tpl = 1 if target.startswith('zr-') else 2
+    if (obs_desc['template'] != want_tpl or obs_desc['maximum_hz'] != 10
+            or obs_desc['chunk_bytes'] != 262128 or not obs_desc['available']['generic_segments']):
+        raise AssertionError(f'{target}: PTP OBSERVATION describe mismatch: {obs_desc}')
+    obs_nonce = hashlib.sha256(f'obs-e2e:{target}'.encode('ascii')).digest()[:16]
+    obs_ticket = obs.arm(
+        obs_nonce, period_ms=100, duration_ms=1000, maximum=1, allow_disconnect=True,
+        segments=[(WORK_RAM_BASE + 0x00150000, 16)],
+    )
+    # Simulate USB disconnect -> verify allow_disconnect=True survives while obs_worker captures sample!
+    vm.call_va(ptp_session_site, 0)
+    vm.virtual_ticks += CNTFRQ_HZ // 2
+    vm.step_all_bg_tasks(rounds=6)
+    client_re = Client(transport, timeout=5)
+    client_re.hello()
+    obs_re = Observation(client_re)
+    obs_re.describe()
+    found_ticket = obs_re.find(obs_nonce)
+    if found_ticket['phase'] != 'COMPLETE' or found_ticket['records'] != 1:
+        raise AssertionError(f'{target}: Template-2 observation did not complete across disconnect: {found_ticket}')
+    obs_out = work_dir / f'obs_export_{target}.bin'
+    if obs_out.exists():
+        obs_out.unlink()
+    exported = obs_re.export(found_ticket, obs_out)
+    if len(exported['records']) != 1 or bytes.fromhex(exported['records'][0]['segments'][0]['raw_hex']) != b'STOCK_NOR_RES01!':
+        raise AssertionError(f'{target}: Template-2 observation exported payload mismatch: {exported}')
+    obs_re.release(found_ticket)
+
+    # Op 9: Direct IDENTITY verification
+    ident = client_re.identity()
+    if ident['model'] != prof['model'] or ident['capabilities'] != 511:
+        raise AssertionError(f'{target}: PTP IDENTITY mismatch: {ident}')
+
+    # Capability Truth negative control: op 10 MUST return FX_PTP_UNSUPPORTED (2)
+    client_re.submit(10)
+    try:
+        client_re.fetch()
+        raise AssertionError(f'{target}: op 10 unexpectedly succeeded')
+    except BackendError as exc:
+        if exc.code != FX_PTP_UNSUPPORTED:
+            raise AssertionError(f'{target}: op 10 returned {exc.code}, expected FX_PTP_UNSUPPORTED ({FX_PTP_UNSUPPORTED})')
+
+    # Verify USB Debug OFF detaches & frees 786 KiB slab, then OOM falls back to 1,024 B!
+    live_bytes_with_slab = sum(vm.live_allocs.values())
+    vm.call_va(usb_toggle_cb, 0)  # USB Debug OFF
+    vm.step_all_bg_tasks(rounds=3)
+    live_bytes_after_off = sum(vm.live_allocs.values())
+    if live_bytes_with_slab - live_bytes_after_off < 700_000:
+        raise AssertionError(
+            f'{target}: USB Debug OFF did not detach & free ext PTP slab '
+            f'(before={live_bytes_before_usb} on={live_bytes_with_slab} off={live_bytes_after_off})'
+        )
+    # Inject OOM on all 3 ladder allocations (>= 40 KiB) -> USB Debug ON falls back cleanly to 1,024 B!
+    orig_alloc = vm._traps[vm.port['HEAP_ALLOCATE']][1]
+    oom_armed = [True]
+
+    def _fail_ptp_slab(u, _orig=orig_alloc, _vm=vm):
+        sz = u.reg_read(_vm._a64.UC_ARM64_REG_X0) & 0xFFFFFFFF
+        if oom_armed[0] and sz >= 40_000:
+            return 0
+        return _orig(u)
+
+    vm._traps[vm.port['HEAP_ALLOCATE']] = ('HEAP_ALLOCATE', _fail_ptp_slab)
+    vm.call_va(usb_toggle_cb, 0)  # USB Debug ON under OOM
+    vm.step_all_bg_tasks(rounds=2)
+    oom_armed[0] = False
+    vm._traps[vm.port['HEAP_ALLOCATE']] = ('HEAP_ALLOCATE', orig_alloc)
+    client_oom = Client(transport, timeout=5)
+    h_oom = client_oom.hello()
+    if h_oom['payload_limit'] != 1024 or client_oom.query(FX_PTP_ECHO, b'OOM_1K_OK') != b'OOM_1K_OK':
+        raise AssertionError(f'{target}: PTP OOM fallback failed: {h_oom}')
+    vm.call_va(usb_toggle_cb, 0)  # USB Debug OFF cleanly before shutdown
+    vm.step_all_bg_tasks(rounds=2)
 
     # Phase 6: Open Module Manager (0x704a) -> SHUTDOWN -> SHUTDOWN_CANCEL resume -> Final SHUTDOWN quiescence
     mgr_open_cb = _find_menu_row_callback(p_fenestra, 0x7FF4)
@@ -2892,6 +3099,7 @@ def run_full_lifecycle_target(artifacts: dict, work_dir: Path) -> dict:
         'mode': 'synthetic-zero-firmware' if artifacts['synthetic'] else 'stock-rom-binary',
         'boot_bytes': len(artifacts['boot_bin']),
         'port_bytes': len(artifacts['port_bin']),
+        'port_core_imports': artifacts['port_core_imports'],
         'loader_bytes': len(artifacts['loader_bin']),
         'routes_patched': route_count,
         'veneer_island_bytes': route_count * 24,
@@ -2908,9 +3116,12 @@ def run_full_lifecycle_target(artifacts: dict, work_dir: Path) -> dict:
             'el0_bad_fault_isolated': True,
         },
         'virtual_nvm_ab_and_corrupt_recovery': True,
-        'about_reader_pagination_and_retry': p2_utf16 != p1_utf16,
+        'about_7row_and_easter_egg_verified': p2_utf16 != p1_utf16,
         'safe_format_protected': True,
-        'ptp_vendor_roundtrips': 3,
+        'ptp_vendor_ops_verified': 9,
+        'ptp_negotiated_payload_limit': hello['payload_limit'],
+        'ptp_oom_fallback_payload_limit': h_oom['payload_limit'],
+        'ptp_obs_template': obs_desc['template'],
         'shutdown_cancel_and_final_quiesce': True,
         'elapsed_seconds': elapsed_s,
     }

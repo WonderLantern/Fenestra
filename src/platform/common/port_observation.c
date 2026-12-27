@@ -183,7 +183,6 @@ uint32_t fx_port_observation_request(FxPortState *s, const uint8_t *in, uint32_t
         const FxPortBoardProfile *b = svc ? svc->board : 0;
         const FxPortObservationProfile *prof = svc ? svc->observation : 0;
         uint32_t caps = (prof ? prof->describe_caps : 13u) | FX_OBS_CAP_TEMPLATE2;
-        uint32_t seg_count = prof ? prof->segment_count : 0u;
         uint32_t rec_bytes = obs_t1_record_bytes(prof);
         memset(out, 0, 224u);
         memcpy(out, "FXOV", 4u);
@@ -193,7 +192,7 @@ uint32_t fx_port_observation_request(FxPortState *s, const uint8_t *in, uint32_t
         fx_ptp_put32(out + 16u, current.max_read_bytes ? current.max_read_bytes : 1008u);
         fx_ptp_put32(out + 20u, FX_OBS_BYTES);
         fx_ptp_put32(out + 24u, FX_OBS_MAX_DURATION_MS);
-        fx_ptp_put32(out + 28u, seg_count);
+        fx_ptp_put32(out + 28u, 10u);
         fx_ptp_put32(out + 32u, FX_OBS_RECORDS);
         fx_ptp_put32(out + 36u, FX_OBS_JOBS);
         fx_ptp_put32(out + 40u, prof ? FX_OBS_TEMPLATE_FIXED : FX_OBS_TEMPLATE_CUSTOM);

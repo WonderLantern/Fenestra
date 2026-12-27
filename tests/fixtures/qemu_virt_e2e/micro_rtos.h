@@ -49,6 +49,11 @@
 #define RTOS_NVM_SCRATCH     UINT64_C(0xa06000000)
 #define RTOS_WORK_RAM_BASE   UINT64_C(0xa07200000)
 #define RTOS_SMP_MAILBOX_VA  UINT64_C(0xa074ff000)
+#define RTOS_PTP_PAY_VA      UINT64_C(0xa07600000)
+#define RTOS_PTP_HDR_VA      UINT64_C(0xa07680000)
+#define RTOS_PTP_TX_VA       UINT64_C(0xa07700000)
+#define RTOS_PTP_TX_CAP      UINT32_C(524288)
+#define RTOS_PTP_HW_CAP      UINT32_C(262208)
 
 #define RTOS_TCR_EL1_VAL     UINT64_C(0x200803519)
 #define RTOS_MAIR_EL1_VAL    UINT64_C(0x00000000000004ff)
@@ -252,9 +257,15 @@ typedef struct {
     uint32_t init_file_count;
     uint32_t init_files_offset;
     uint32_t nor_ddr_code_va;
+    uint32_t port_iat_off;
+    uint32_t core_iat0_sym_off;
+    uint32_t core_set_easter_egg_off;
+    uint32_t menu_stay_selector;
+    uint32_t ptp_session_site;
+    uint32_t is_zr_target;
 } FxQemuTargetConfig;
 _Static_assert(sizeof(FxPrologueUnwind) == 72u, "FxPrologueUnwind binary ABI");
-_Static_assert(sizeof(FxQemuTargetConfig) == 2800u, "FxQemuTargetConfig binary ABI");
+_Static_assert(sizeof(FxQemuTargetConfig) == 2824u, "FxQemuTargetConfig binary ABI");
 
 /* Assembly entrypoints (start.S) */
 extern uint8_t g_core_stacks[4][65536];
@@ -328,6 +339,7 @@ uint32_t rtos_open_handle_count(void);
 uint64_t rtos_first_core_runtime_addr(void);
 uint32_t rtos_spawned_worker_count(void);
 uint64_t rtos_spawned_worker_ptr(uint32_t idx);
+uint32_t rtos_core1_current_task(void);
 void rtos_core1_idle_loop(void);
 
 #endif

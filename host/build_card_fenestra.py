@@ -66,6 +66,7 @@ CORE_INTERNAL_SKIP = frozenset({
     'fx_active_port',
     'fx_native_ui_dispatch_metadata',
     'fx_native_font_index_metadata',
+    'fx_native_load_owner_metadata',
 })
 
 
@@ -312,6 +313,7 @@ def build_core(destination, *, overwrite=False, timeout=180):
 
     elf, pie, table = link_pie(
         out, 'main', (*objs, *export_obj), 'fx_universal_core_start',
+        flags=('--undefined=fx_native_load_owner_metadata',),
         tail_rx='__fx_core_code_begin = 0; __fx_core_code_end = .;',
         timeout=timeout,
     )

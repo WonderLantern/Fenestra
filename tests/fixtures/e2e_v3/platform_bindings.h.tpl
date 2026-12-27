@@ -1,4 +1,22 @@
 #include "platform_port_profile.h"
+#ifdef FX_CARD_PORT_INPUTS
+#include "fenestra_port_services.h"
+static const FxNorLatchedSlot fx_port_nor_latched_slots[]={{{latched_entries}}};
+static const FxPortNorBoardSpec fx_port_nor_board_spec={{
+    .nor_origin=UINT64_C({origin}),.nor_length=UINT64_C({nor_len}),
+    .request_mutex=(uintptr_t)UINT64_C({mutex_slot}),
+    .try_lock=(uintptr_t)UINT64_C({try_lock}),
+    .unlock=(uintptr_t)UINT64_C({unlock}),
+    .describe=(uintptr_t)UINT64_C({res_describe}),
+    .max_resource={res_limit}u,.latched_count={latched_count}u,
+    .code_begin=UINT64_C({code_begin}),.code_end=UINT64_C({solid_end}),
+    .latched_slots=fx_port_nor_latched_slots,
+}};
+static const FxNamedBinding fx_port_rom_bindings[]={{
+{rom_bindings}
+}};
+#define FX_PORT_ROM_BINDING_COUNT ((uint32_t)(sizeof(fx_port_rom_bindings)/sizeof(fx_port_rom_bindings[0])))
+#else
 #include "fenestra_port_card_shim.h"
 #include "fenestra_nor_sdk.h"
 #include "fenestra_native_editor.h"
@@ -46,6 +64,7 @@ static const FxNamedBinding fx_target_bindings[]={{
 {{"core.tasks",FX_BIND_DEVICE,FX_CALL_DEVICE,1,FX_BIND_PROVIDER,FX_SDK_NATIVE,0,(uintptr_t)fx_native_tasks_resource,{{0}}}},
 #endif
 }};
+#endif
 #define FX_TARGET_IDENTITY {{{app_sha_csv}}}
 #define FX_TARGET_MODULE_IDENTITY {{{mod_id_csv}}}
 #define FX_TARGET_CARD_STREAM_LIMIT 30u

@@ -144,7 +144,7 @@ FX_SDK_BINDING = 1 << 21
 CFG_HEAD_STRUCT = struct.Struct('<II24s32s16s32s6I22Q10I10QIIQ5I')
 UNWIND_HEAD_STRUCT = struct.Struct('<iI')
 UNWIND_PAIR_STRUCT = struct.Struct('<Hh')
-CFG_TAIL_STRUCT = struct.Struct('<7I')
+CFG_TAIL_STRUCT = struct.Struct('<13I')
 
 
 def _require_tools() -> tuple[str, str]:
@@ -615,11 +615,18 @@ def build_target_blob(artifacts: dict, work_dir: Path, *, self_test_pa_only: boo
 
     ptp_routes = {r['symbol']: r['site'] for r in info['routes']}
     ptp_lookup_site = next(s for sym, s in ptp_routes.items() if sym.endswith('ptp_lookup'))
+    ptp_session_site = next(s for sym, s in ptp_routes.items() if sym.endswith('ptp_session'))
     ptp_ops_site = next(s for sym, s in ptp_routes.items() if sym.endswith('ptp_operations'))
     port_table = artifacts['port_table']
+    core_table = artifacts['core_table']
+    port_hdr = bcf.HEADER.unpack_from(artifacts['port_bin'])
+    hashes_off, iat_off = port_hdr[12], port_hdr[13]
+    first_hash = struct.unpack_from('<Q', artifacts['port_bin'], hashes_off)[0]
+    first_sym = next(nm for nm, hx in artifacts['core_report']['exports'].items() if int(hx, 16) == first_hash)
+    core_iat0_sym_off = core_table[first_sym][0]
 
-    # Pack variable tables after 2800-byte FxQemuTargetConfig header
-    payload = bytearray(2800)
+    # Pack variable tables after 2824-byte FxQemuTargetConfig header
+    payload = bytearray(2824)
     routes_off = len(payload)
     for r in info['routes']:
         before_u32 = int.from_bytes(bytes.fromhex(r['before']), 'little')
@@ -712,8 +719,8 @@ def build_target_blob(artifacts: dict, work_dir: Path, *, self_test_pa_only: boo
         bid0_sz,
         bid0_ram,
         port_table['fx_card_port_gate_0'][0],
-        port_table['fx_native_module_loaded'][0],
-        port_table['fx_native_load_owner_metadata'][0],
+        core_table['fx_native_module_loaded'][0],
+        core_table['fx_native_load_owner_metadata'][0],
         len(artifacts['port_bin']),
         len(unwinds),
     )
@@ -722,11 +729,17 @@ def build_target_blob(artifacts: dict, work_dir: Path, *, self_test_pa_only: boo
         len(xip_chunks), xip_seeds_off,
         len(init_files), init_files_off,
         nor_ddr_code_va,
+        iat_off,
+        core_iat0_sym_off,
+        core_table['fx_about_set_fenestra_easter_egg'][0],
+        pt['MENU_STAY_SELECTOR'],
+        ptp_session_site,
+        1 if target.startswith('zr-') else 0,
     )
     hdr_full = head_bytes + b''.join(padded_unwinds) + tail_bytes
-    if len(hdr_full) != 2800:
-        raise AssertionError(f'FxQemuTargetConfig size mismatch: {len(hdr_full)} != 2800')
-    payload[:2800] = hdr_full
+    if len(hdr_full) != 2824:
+        raise AssertionError(f'FxQemuTargetConfig size mismatch: {len(hdr_full)} != 2824')
+    payload[:2824] = hdr_full
 
     blob_path = work_dir / f'target_blob_{target}.bin'
     blob_path.write_bytes(payload)
@@ -799,6 +812,7 @@ def run_qemu_target(
         'mode': 'synthetic-zero-firmware' if artifacts['synthetic'] else 'stock-rom-binary',
         'boot_bytes': len(artifacts['boot_bin']),
         'port_bytes': len(artifacts['port_bin']),
+        'port_core_imports': artifacts['port_core_imports'],
         'loader_bytes': len(artifacts['loader_bin']),
         'elapsed_seconds': round(time.monotonic() - t0, 3),
     })
