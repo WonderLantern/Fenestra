@@ -221,6 +221,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         subsystem='port_lifecycle',
         compile_kind='port_common',
         test_targets=(
+            '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_07_fast_loader_single_open_parallel_and_event_wait',
             '?test_branch_and_mutant_closure.BranchAndMutantClosureTests.test_06_port_common_el1_unicorn_branches',
             '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_08_port_common_el1_unicorn_closure',
             'test_stage4_port_common_el1_unicorn.Stage4PortCommonEl1UnicornTests.test_port_common_shell_6_modules_el1_unicorn',
@@ -231,6 +232,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         subsystem='port_loader',
         compile_kind='port_common',
         test_targets=(
+            '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_07_fast_loader_single_open_parallel_and_event_wait',
             '?test_branch_and_mutant_closure.BranchAndMutantClosureTests.test_06_port_common_el1_unicorn_branches',
             '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_08_port_common_el1_unicorn_closure',
             'test_stage4_port_common_el1_unicorn.Stage4PortCommonEl1UnicornTests.test_port_common_shell_6_modules_el1_unicorn',
@@ -537,6 +539,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         subsystem='port_module_stage',
         compile_kind='port_common_host',
         test_targets=(
+            '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_07_fast_loader_single_open_parallel_and_event_wait',
             '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_07_port_common_host_closure',
             'test_v3_core_coverage_closure.V3CoreCoverageClosureTests.test_03_port_common_ptp_shell_address_space_and_module_stage_closure',
             'test_port_common_shell.PortCommonShellSanitizerTests.test_port_card_and_module_stage_canary_and_close_fault_asan',

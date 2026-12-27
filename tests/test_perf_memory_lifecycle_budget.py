@@ -1714,6 +1714,563 @@ uint64_t run_session_loads(uint32_t count, uint32_t mode) {{
         self.assertEqual(ok_sw, 2, f'TTBR0_EL1 switch reload failed: raw={ok_sw:#x}')
         self.assertGreaterEqual(img_sw, 3 * 116, f'changed stock TTBR0_EL1 must bypass stale cache, got img={img_sw}')
 
+    def test_07_fast_loader_single_open_parallel_and_event_wait(self) -> None:
+        """Executes REAL port_loader.c + port_lifecycle.c + port_module_stage.c + worker_wait.c in AArch64 Unicorn EL1:
+        proves N=1/14/31 EL0 single-open (<=1/14/31 opens), INFLIGHT=4 bounded parallel launch, coalesced GUI refresh (<=1),
+        Heap-1 OOM fallback, oversized file fail-closed, mid-batch shutdown abort, and event-signaled wait_boot_ready()."""
+        import pack_module
+
+        clang = _find_llvm_tool('clang')
+        lld = _find_llvm_tool('ld.lld')
+        objcopy = _find_llvm_tool('llvm-objcopy')
+        nm = _find_llvm_tool('llvm-nm')
+        if not all((clang, lld, objcopy, nm)):
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('LLVM AArch64 tools required')
+            self.skipTest('LLVM AArch64 tools required')
+        try:
+            import unicorn as uc_mod
+            import unicorn.arm64_const as a64
+        except ImportError:
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_UNICORN') == '1':
+                self.fail('Unicorn required')
+            self.skipTest('Unicorn not available')
+
+        assert self._tmpdir is not None
+        td = Path(self._tmpdir.name) / 'a64_loader'
+        td.mkdir(parents=True, exist_ok=True)
+        code_base, code_sz = 0x50000000, 0x00200000
+        halt_addr = 0x501FF000
+        stack_base, stack_sz = 0x51000000, 0x00040000
+        heap_base, heap_sz = 0x52000000, 0x01000000
+
+        fw = bytes(range(0x10, 0x30))
+        wlm_bytes = pack_module.pack(_build_minimal_aarch64_et_dyn(), fw, 0x10000, entry_abi=1)
+        wlm_c_init = ', '.join(str(b) for b in wlm_bytes)
+        fw_c_init = ', '.join(str(b) for b in fw)
+
+        ld_script = (
+            'SECTIONS {\n'
+            '  . = 0x50000000;\n'
+            '  .text : { *(.text .text.*) }\n'
+            '  .rodata : { *(.rodata .rodata.*) }\n'
+            '  . = ALIGN(4096);\n'
+            '  .data : { *(.data .data.*) }\n'
+            '  . = ALIGN(4096);\n'
+            '  .bss : { *(.bss .bss.* COMMON) }\n'
+            '}\n'
+        )
+        driver_c = f'''
+#include <stdint.h>
+#include <stdatomic.h>
+#include "port_state.h"
+#include "port_worker.h"
+#include "fenestra_memory.h"
+#include "fenestra_load_sequence.h"
+#include "fenestra_worker_wait.h"
+
+static const uint8_t g_wlm_pkg[{len(wlm_bytes)}] = {{ {wlm_c_init} }};
+static uintptr_t g_bump = UINT64_C({heap_base:#x});
+
+/* Counters & fault injectors */
+static uint32_t g_mod_count = 0u;
+static uint32_t g_dir_open_calls = 0u, g_dir_cursor = 0u;
+static uint32_t g_open_calls = 0u, g_close_calls = 0u;
+static uint32_t g_refresh_calls = 0u, g_delay_calls = 0u, g_event_wait_calls = 0u;
+static uint32_t g_heap1_allocs = 0u, g_heap1_live = 0u;
+static uint32_t g_fail_heap1_at = 0u;
+static uint32_t g_oversize_mod_idx = 999u;
+static uint32_t g_shutdown_on_yield = 0u;
+static uint32_t g_preloaded_starts = 0u, g_fallback_starts = 0u;
+static uint32_t g_cur_inflight = 0u, g_max_inflight = 0u, g_total_finished = 0u;
+static int g_boot_aborted = 0, g_card_mounted = 1;
+static int g_settle_on_event_wait = 0;
+
+/* Open FD tracking */
+typedef struct {{ int used; uint32_t mod_idx; uint32_t pos; }} FdRec;
+static FdRec g_fds[16];
+
+/* Mock worker slots */
+typedef struct {{
+    uint32_t phase;
+    uint32_t polls_left;
+    uint32_t active_in_batch;
+}} MockWorker;
+static MockWorker g_mock_workers[64];
+static uint32_t g_mock_worker_n = 0u;
+
+/* Core runtime sub-structs */
+static FxPortState g_state;
+static FxSharedAccounts g_accounts;
+static FxLoadTiming g_lt;
+static FxCapacityRegistry g_cap;
+static FxNativeCapacityDomains g_cap_doms;
+static FxStartupService g_startup;
+static FxWorkerWait g_loader_wait, g_boot_wait;
+static FxNativeUiDispatch g_ui_disp;
+static FxNativeUiSpace g_ui_space;
+static FxHookRegistry g_hooks;
+static FxLinuxBridge g_linux;
+static FxPtp g_ptp;
+static FxPortHal g_hal;
+static FxPortServicesV4 g_svc;
+
+static void *stub_alloc_pool(uint32_t bytes, uint32_t pool) {{
+    if (pool == 1u) {{
+        ++g_heap1_allocs;
+        if (g_fail_heap1_at && g_heap1_allocs == g_fail_heap1_at) return 0;
+        ++g_heap1_live;
+    }}
+    uintptr_t p = (g_bump + 63u) & ~(uintptr_t)63u;
+    g_bump = p + (bytes ? bytes : 64u);
+    if (g_bump > UINT64_C({heap_base + heap_sz:#x})) return 0;
+    return (void *)p;
+}}
+static void stub_release(void *p) {{
+    if (!p) return;
+    if (g_heap1_live) --g_heap1_live;
+}}
+static void *port_alloc_gen(uint32_t bytes) {{
+    uintptr_t p = (g_bump + 63u) & ~(uintptr_t)63u;
+    g_bump = p + (bytes ? bytes : 64u);
+    if (g_bump > UINT64_C({heap_base + heap_sz:#x})) return 0;
+    return (void *)p;
+}}
+
+static uint32_t stub_dir_open(const char *path, int32_t *fd) {{
+    (void)path; ++g_dir_open_calls; g_dir_cursor = 0u; *fd = 1; return 0u;
+}}
+static uint32_t stub_dir_next(int32_t fd, void *data) {{
+    (void)fd;
+    if (g_dir_cursor >= g_mod_count) return UINT32_C(0x80000030);
+    uint32_t idx = g_dir_cursor++;
+    uint8_t *d = (uint8_t *)data;
+    memset(d, 0, 0x220u);
+    char name[16] = "m00.wlm";
+    name[1] = (char)('0' + (idx / 10u));
+    name[2] = (char)('0' + (idx % 10u));
+    for (uint32_t i = 0u; name[i]; ++i) d[14u + 2u * i] = (uint8_t)name[i];
+    uint32_t sz = (uint32_t)sizeof(g_wlm_pkg);
+    d[0x218] = (uint8_t)(sz & 0xffu);
+    d[0x219] = (uint8_t)((sz >> 8u) & 0xffu);
+    d[0x21a] = (uint8_t)((sz >> 16u) & 0xffu);
+    d[0x21b] = (uint8_t)((sz >> 24u) & 0xffu);
+    return 0u;
+}}
+static uint32_t stub_dir_close(int32_t fd) {{ (void)fd; return 0u; }}
+static int32_t stub_card_open(const char *path, uint32_t fl, uint32_t at) {{
+    (void)fl; (void)at;
+    ++g_open_calls;
+    uint32_t idx = 0u;
+    if (path && path[12] == 'm') idx = (uint32_t)(path[13] - '0') * 10u + (uint32_t)(path[14] - '0');
+    for (int i = 1; i < 16; ++i) {{
+        if (!g_fds[i].used) {{ g_fds[i] = (FdRec){{1, idx, 0u}}; return i; }}
+    }}
+    return -1;
+}}
+static uint32_t stub_card_read(int32_t fd, void *buf, uint32_t len, uint32_t *got) {{
+    if (fd <= 0 || fd >= 16 || !g_fds[fd].used) return 1u;
+    uint32_t total = (uint32_t)sizeof(g_wlm_pkg);
+    if (g_fds[fd].mod_idx == g_oversize_mod_idx) total += 1u;
+    uint32_t rem = g_fds[fd].pos < total ? total - g_fds[fd].pos : 0u;
+    uint32_t n = len < rem ? len : rem;
+    for (uint32_t i = 0u; i < n; ++i) {{
+        uint32_t p = g_fds[fd].pos + i;
+        ((uint8_t *)buf)[i] = p < sizeof(g_wlm_pkg) ? g_wlm_pkg[p] : 0xEEu;
+    }}
+    g_fds[fd].pos += n;
+    *got = n;
+    return 0u;
+}}
+static uint32_t stub_card_close(int32_t fd) {{
+    if (fd <= 0 || fd >= 16 || !g_fds[fd].used) return 1u;
+    g_fds[fd].used = 0; ++g_close_calls; return 0u;
+}}
+
+static void advance_mock_workers(void) {{
+    if (g_shutdown_on_yield) {{
+        (void)fx_startup_service_begin_shutdown(&g_startup);
+        return;
+    }}
+    int finished_any = 0;
+    for (uint32_t i = 0u; i < g_mock_worker_n; ++i) {{
+        if (g_mock_workers[i].phase == FX_PORT_WORKER_LOADING) {{
+            if (g_mock_workers[i].polls_left) --g_mock_workers[i].polls_left;
+            if (!g_mock_workers[i].polls_left) {{
+                g_mock_workers[i].phase = FX_PORT_WORKER_ACTIVE;
+                if (g_mock_workers[i].active_in_batch) {{
+                    g_mock_workers[i].active_in_batch = 0u;
+                    if (g_cur_inflight) --g_cur_inflight;
+                    ++g_total_finished;
+                    finished_any = 1;
+                }}
+            }}
+        }}
+    }}
+    if (finished_any && g_loader_wait.initialized) fx_worker_wait_signal(&g_loader_wait);
+}}
+
+/* Mock RTOS event flag bindings for real worker_wait.c */
+static int32_t ev_create(const uint32_t *cfg) {{ (void)cfg; return 42; }}
+static int32_t ev_set(int32_t id, uint32_t bits) {{ (void)id; (void)bits; return 0; }}
+static int32_t ev_set_irq(int32_t id, uint32_t bits) {{ (void)id; (void)bits; return 0; }}
+static int32_t ev_clear(int32_t id, uint32_t mask) {{ (void)id; (void)mask; return 0; }}
+static int32_t ev_is_irq(void) {{ return 0; }}
+static int32_t ev_wait(int32_t id, uint32_t pat, uint32_t mode, uint32_t *out, int32_t timeout) {{
+    (void)id; (void)pat; (void)mode; (void)timeout;
+    ++g_event_wait_calls;
+    if (out) *out = 1u;
+    if (g_settle_on_event_wait) {{
+        atomic_store_explicit(&g_state.boot_settled, 1u, memory_order_release);
+        fx_worker_wait_signal(&g_boot_wait);
+        return 0;
+    }}
+    advance_mock_workers();
+    return -50; /* timeout or woken by advance_mock_workers */
+}}
+static FxNamedBinding g_plat_bindings[6];
+static FxPlatform g_plat;
+
+static FxPortBoardProfile g_board = {{
+    .ddr_min = UINT64_C({code_base:#x}),
+    .ddr_max = UINT64_C({heap_base + heap_sz:#x}),
+    .module_identity = {{ {fw_c_init} }},
+}};
+const FxPortServicesV4 *fx_core_services(void) {{ return &g_svc; }}
+const FxPortHal *fx_port_hal(void) {{ return &g_hal; }}
+const FxPortBoardProfile *fx_port_board(void) {{ return &g_board; }}
+const FxPlatform *fx_platform_target(void) {{ return &g_plat; }}
+FxPortState *fx_port_state(void) {{ return &g_state; }}
+FxPortState *fx_port_ensure_early_state(void) {{ return &g_state; }}
+char fx_core_boot_drive(void) {{ return 'A'; }}
+int32_t fx_port_raw_card_open(const char *p, uint32_t f, uint32_t a) {{ return stub_card_open(p, f, a); }}
+uint32_t fx_port_raw_card_dir_open(const char *p, int32_t *fd) {{ return stub_dir_open(p, fd); }}
+uint32_t fx_port_raw_card_dir_next(int32_t fd, void *data) {{ return stub_dir_next(fd, data); }}
+void *fx_port_map_allocate(void *c, uint32_t bytes) {{ (void)c; return port_alloc_gen(bytes); }}
+void fx_port_map_release(void *c, void *p) {{ (void)c; (void)p; }}
+void fx_startup_files_set_clean_epoch(const FxStartupIO *f, uint32_t ep) {{ (void)f; (void)ep; }}
+const FxNamedBinding *fx_platform_binding(const FxPlatformOwner *o, uint32_t idx) {{ (void)o; (void)idx; return 0; }}
+FxBindingLease *fx_binding_store_lease_at(const FxBindingStore *s, uint32_t idx) {{ (void)s; (void)idx; return 0; }}
+void *fx_port_allocate(uint32_t bytes) {{ return port_alloc_gen(bytes); }}
+void fx_port_release(void *p) {{ (void)p; }}
+FxSharedAccounts *fx_port_core_accounts(FxPortState *s) {{ (void)s; return &g_accounts; }}
+FxLoadTiming *fx_port_core_load_timing(FxPortState *s) {{ (void)s; return &g_lt; }}
+FxCapacityRegistry *fx_port_core_capacity(FxPortState *s) {{ (void)s; return &g_cap; }}
+FxNativeCapacityDomains *fx_port_core_capacity_domains(FxPortState *s) {{ (void)s; return &g_cap_doms; }}
+FxStartupService *fx_port_core_startup(FxPortState *s) {{ (void)s; return &g_startup; }}
+FxWorkerWait *fx_port_core_loader_wait(FxPortState *s) {{ (void)s; return &g_loader_wait; }}
+FxWorkerWait *fx_port_core_boot_wait(FxPortState *s) {{ (void)s; return &g_boot_wait; }}
+FxNativeUiDispatch *fx_port_core_ui_dispatch(FxPortState *s) {{ (void)s; return &g_ui_disp; }}
+FxNativeUiSpace *fx_port_core_ui_space(FxPortState *s) {{ (void)s; return &g_ui_space; }}
+FxHookRegistry *fx_port_core_hooks(FxPortState *s) {{ (void)s; return &g_hooks; }}
+FxLinuxBridge *fx_port_core_linux(FxPortState *s) {{ (void)s; return &g_linux; }}
+FxPtp *fx_port_core_ptp(FxPortState *s) {{ (void)s; return &g_ptp; }}
+
+/* Minimal stubs for non-loader subsystems */
+int fx_card_port_boot_aborted(void) {{ return g_boot_aborted; }}
+int fx_card_port_card_mounted(void) {{ return g_card_mounted; }}
+void fx_card_port_wait_boot(void) {{}}
+void fx_card_port_notify_shutdown(void) {{}}
+void fx_card_port_cancel_shutdown(void) {{}}
+int fx_card_port_nvm_poll(uint64_t now_ms, int f) {{ (void)now_ms; (void)f; return FX_OK; }}
+int fx_card_port_nvm_clear(void) {{ return FX_OK; }}
+uint32_t fx_card_port_nvm_status(int c) {{ (void)c; return FX_NVM_STATUS_VIRTUAL; }}
+int fx_port_nvm_guard_active(void) {{ return 1; }}
+int fx_port_nvm_guard_latch(void) {{ return FX_OK; }}
+int fx_port_menu_ptp_active(void) {{ return 0; }}
+void fx_port_ptp_poll(void) {{}}
+void fx_port_ptp_set_enabled(FxPortState *s, int e) {{ (void)s; (void)e; }}
+void fx_port_try_install_menu(void) {{}}
+void fx_port_refresh_core(FxPortState *s) {{ (void)s; ++g_refresh_calls; }}
+FxResult fx_port_ui_space_ready(FxPortState *s) {{ (void)s; return FX_OK; }}
+FxResult fx_port_task_start(FxPortTaskScope *t, void (*fn)(void *), void *c, void *st, uint32_t sz) {{
+    (void)fn; (void)c; (void)st; (void)sz; if (t) t->id = 1; return FX_OK;
+}}
+FxResult fx_port_task_delay_ticks(uint32_t ticks) {{
+    (void)ticks;
+    ++g_delay_calls;
+    advance_mock_workers();
+    return FX_OK;
+}}
+FxResult fx_port_session_layout_stacks(uint32_t pb, uint32_t ib, FxModuleStacks st, FxExecLayout *out) {{
+    return fx_exec_layout_images(4096u, pb, ib, 8192u, 0u, st, 3u, out);
+}}
+uint32_t fx_port_worker_bytes(void) {{ return 128u; }}
+FxResult fx_port_services_init(FxPortServices *s, uint32_t o, uint32_t g, uint32_t c) {{
+    (void)o; (void)g; (void)c; memset(s, 0, sizeof(*s)); return FX_OK;
+}}
+FxResult fx_port_service_call(void *c, const FxServiceRequest *q, FxServiceReply *a) {{ (void)c;(void)q;(void)a; return FX_OK; }}
+FxResult fx_port_service_stop(void *c, uint32_t p) {{ (void)c;(void)p; return FX_OK; }}
+FxResult fx_port_worker_start_preloaded(void *wa, uint32_t wb, void *sa, uint32_t sb,
+    const FxDiscoveredModule *dm, uint32_t o, uint32_t g, uint32_t caps, FxServiceBackend be,
+    FxWorkerWait *rw, uint8_t *preloaded, uint32_t pre_cap, FxIndexMemory pre_mem, FxPortModuleWorker **out) {{
+    (void)wa; (void)wb; (void)sa; (void)sb; (void)o; (void)g; (void)be; (void)rw;
+    /* Execute REAL fx_port_module_stage_memory() on preloaded buffer proving 0 extra card opens + SHA-256! */
+    if (preloaded) {{
+        ++g_preloaded_starts;
+        static _Alignas(4096) uint8_t stage_img[4096];
+        FxPortModuleStage st;
+        memset(&st, 0, sizeof(st));
+        char np[96] = "A:\\\\FENESTRA\\\\";
+        char lp[96] = "FENESTRA/";
+        uint32_t n = 0u; while (dm->file[n] && n < 64u) {{ np[12u + n] = dm->file[n]; lp[9u + n] = dm->file[n]; ++n; }}
+        np[12u + n] = 0; lp[9u + n] = 0;
+        FxResult sr = fx_port_module_stage_memory(&st, np, lp, dm->bytes, 0, caps,
+                                                  preloaded, pre_cap, stage_img, sizeof(stage_img), 1000u);
+        if (pre_mem.release) pre_mem.release(pre_mem.context, preloaded);
+        if (sr != FX_OK) return sr;
+    }} else {{
+        ++g_fallback_starts;
+    }}
+    MockWorker *mw = &g_mock_workers[g_mock_worker_n++];
+    mw->phase = FX_PORT_WORKER_LOADING;
+    mw->polls_left = 2u;
+    mw->active_in_batch = 1u;
+    ++g_cur_inflight;
+    if (g_cur_inflight > g_max_inflight) g_max_inflight = g_cur_inflight;
+    *out = (FxPortModuleWorker *)mw;
+    return FX_OK;
+}}
+FxResult fx_port_worker_start_wait(void *wa, uint32_t wb, void *sa, uint32_t sb,
+    const FxDiscoveredModule *dm, uint32_t o, uint32_t g, uint32_t caps, FxServiceBackend be,
+    FxWorkerWait *rw, FxPortModuleWorker **out) {{
+    return fx_port_worker_start_preloaded(wa, wb, sa, sb, dm, o, g, caps, be, rw, 0, 0u, (FxIndexMemory){{0}}, out);
+}}
+uint32_t fx_port_worker_phase(const FxPortModuleWorker *w) {{ return w ? ((const MockWorker *)w)->phase : FX_PORT_WORKER_EMPTY; }}
+uint32_t fx_port_worker_error(const FxPortModuleWorker *w) {{ (void)w; return FX_OK; }}
+void fx_port_worker_shutdown(FxPortModuleWorker *w) {{ (void)w; }}
+int fx_port_worker_quiesced(const FxPortModuleWorker *w) {{ (void)w; return 1; }}
+FxResult fx_port_card_files(FxTextFiles *f, FxPortCardScope *sc) {{ (void)f; (void)sc; return FX_IO; }}
+int fx_port_observation_quiesced(FxPortState *s) {{ (void)s; return 1; }}
+int fx_rtos_quiesced(void) {{ return 1; }}
+int fx_linux_quiesced(void) {{ return 1; }}
+void fx_native_module_fault(FxPlatformOwner *o, FxResult e) {{ (void)o; (void)e; }}
+FxResidentHost fx_native_resident_host(const FxPlatform *p) {{ (void)p; FxResidentHost h; memset(&h, 0, sizeof(h)); return h; }}
+FxResult fx_resident_start(FxResident **r, const FxPlatform *p, const FxDiscoveredModule *d, uint32_t o, uint32_t g, const FxModuleDirectory *io, FxResidentHost h) {{ (void)r;(void)p;(void)d;(void)o;(void)g;(void)io;(void)h; return FX_CAPABILITY; }}
+uint32_t fx_resident_phase(const FxResident *r) {{ (void)r; return 0u; }}
+FxPlatformOwner *fx_resident_owner(FxResident *r) {{ (void)r; return 0; }}
+void fx_resident_request_stop(FxResident *r, uint32_t f) {{ (void)r; (void)f; }}
+FxResult fx_resident_poll(FxResident *r) {{ (void)r; return FX_OK; }}
+int fx_resident_step(FxResident *r, uint64_t a, uint32_t b, int c, void (*d)(FxPlatformOwner *, uint64_t), void (*e)(FxPlatformOwner *), void (*f)(FxPlatformOwner *, FxResult)) {{ (void)r;(void)a;(void)b;(void)c;(void)d;(void)e;(void)f; return 0; }}
+void fx_native_scene_poll(FxPlatformOwner *o) {{ (void)o; }}
+int fx_native_scene_needs_poll(FxPlatformOwner *o) {{ (void)o; return 0; }}
+void fx_platform_pulse(FxPlatformOwner *o, uint64_t n) {{ (void)o; (void)n; }}
+void fx_platform_destroy_ui(FxPlatformOwner *o) {{ (void)o; }}
+FxResult fx_platform_capacity_init(FxCapacityRegistry *c, FxNativeCapacityDomains *d, FxIndexMemory m, FxAllocationObserver o, FxNativeUiSpace *u) {{ (void)c;(void)d;(void)m;(void)o;(void)u; return FX_OK; }}
+FxResult fx_ui_dispatch_register(FxNativeUiDispatch *d, FxPlatformOwner *o) {{ (void)d; (void)o; return FX_OK; }}
+FxResult fx_module_manager_freeze(FxModuleManager *m) {{ (void)m; return FX_OK; }}
+void fx_module_manager_resume(FxModuleManager *m) {{ (void)m; }}
+void fx_module_manager_shutdown(FxModuleManager *m) {{ (void)m; }}
+FxResult fx_module_manager_account(FxModuleManager *m, FxAllocationObserver a, FxAllocationObserver b) {{ (void)m;(void)a;(void)b; return FX_OK; }}
+void fx_native_apps_account_retained(FxNativeApps *a) {{ (void)a; }}
+void fx_native_ui_account_retained(FxNativeUi *u) {{ (void)u; }}
+void fx_linux_account(FxLinuxBridge *b, FxAllocationObserver o) {{ (void)b; (void)o; }}
+void fx_linux_account_packets(FxLinuxBridge *b, FxIndexMemory m, FxAllocationObserver o1, FxAllocationObserver o2) {{ (void)b; (void)m; (void)o1; (void)o2; }}
+
+static void reset_env(uint32_t n_mods) {{
+    g_bump = UINT64_C({heap_base:#x});
+    g_mod_count = n_mods;
+    g_dir_open_calls = g_dir_cursor = g_open_calls = g_close_calls = 0u;
+    g_refresh_calls = g_delay_calls = g_event_wait_calls = 0u;
+    g_heap1_allocs = g_heap1_live = g_fail_heap1_at = 0u;
+    g_oversize_mod_idx = 999u; g_shutdown_on_yield = 0u;
+    g_preloaded_starts = g_fallback_starts = 0u;
+    g_cur_inflight = g_max_inflight = g_total_finished = g_mock_worker_n = 0u;
+    g_boot_aborted = 0; g_card_mounted = 1; g_settle_on_event_wait = 0;
+    memset(g_fds, 0, sizeof(g_fds));
+    memset(g_mock_workers, 0, sizeof(g_mock_workers));
+    memset(&g_state, 0, sizeof(g_state));
+    memset(&g_accounts, 0, sizeof(g_accounts));
+    memset(&g_lt, 0, sizeof(g_lt));
+    memset(&g_startup, 0, sizeof(g_startup));
+    memset(&g_loader_wait, 0, sizeof(g_loader_wait));
+    memset(&g_boot_wait, 0, sizeof(g_boot_wait));
+    g_board.heap_allocate  = (uintptr_t)stub_alloc_pool;
+    g_board.heap_release   = (uintptr_t)stub_release;
+    g_board.card_open      = (uintptr_t)stub_card_open;
+    g_board.card_read      = (uintptr_t)stub_card_read;
+    g_board.card_close     = (uintptr_t)stub_card_close;
+    g_board.card_dir_open  = (uintptr_t)stub_dir_open;
+    g_board.card_dir_next  = (uintptr_t)stub_dir_next;
+    g_board.card_dir_close = (uintptr_t)stub_dir_close;
+    g_svc.abi = FX_PORT_SERVICES_ABI;
+    g_svc.bytes = (uint32_t)sizeof(g_svc);
+    g_svc.board = &g_board;
+    g_svc.hal = &g_hal;
+    memset(&g_plat, 0, sizeof(g_plat));
+    g_plat.abi = FX_PLATFORM_ABI;
+    memcpy(g_plat.module_identity, g_board.module_identity, 32u);
+    g_plat_bindings[0] = (FxNamedBinding){{"rtos.event.create", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)ev_create, {{0}}}};
+    g_plat_bindings[1] = (FxNamedBinding){{"rtos.event.set", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)ev_set, {{0}}}};
+    g_plat_bindings[2] = (FxNamedBinding){{"rtos.event.set-irq", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)ev_set_irq, {{0}}}};
+    g_plat_bindings[3] = (FxNamedBinding){{"rtos.event.clear-keep", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)ev_clear, {{0}}}};
+    g_plat_bindings[4] = (FxNamedBinding){{"rtos.event.wait", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)ev_wait, {{0}}}};
+    g_plat_bindings[5] = (FxNamedBinding){{"rtos.context.is-irq", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)ev_is_irq, {{0}}}};
+    g_plat.bindings = g_plat_bindings;
+    g_plat.count = 6u;
+}}
+
+/* Returns 0 on ALL checks passed, else distinct non-zero step code. */
+uint64_t run_fast_loader_suite(void) {{
+    /* 1. N = 1, 14, 31 single-open zero-reopen + bounded parallel INFLIGHT=4 + coalesced refresh <= 1 */
+    const uint32_t ns[3] = {{1u, 14u, 31u}};
+    for (uint32_t k = 0u; k < 3u; ++k) {{
+        uint32_t n = ns[k];
+        reset_env(n);
+        atomic_store(&g_state.phase, 1u);
+        fx_port_load_once(&g_state);
+        if (atomic_load(&g_state.phase) != 2u) return 10u + k;
+        if (g_dir_open_calls != 1u) return 20u + k;
+        if (g_open_calls != n || g_close_calls != n) return 30u + k;
+        if (g_lt.single_open_hits != n) return 40u + k;
+        if (g_preloaded_starts != n || g_fallback_starts != 0u) return 50u + k;
+        uint32_t want_inf = n < 4u ? n : 4u;
+        if (g_max_inflight != want_inf) return 60u + k;
+        if (g_cur_inflight != 0u || g_total_finished != n) return 70u + k;
+        if (g_refresh_calls != 1u) return 80u + k;
+        if (g_heap1_live != 0u) return 90u + k;
+    }}
+
+    /* 2. Heap-1 OOM on module #2 out of 5 -> clean fallback to fx_port_worker_start_wait, 0 leaks */
+    reset_env(5u);
+    g_fail_heap1_at = 2u;
+    atomic_store(&g_state.phase, 1u);
+    fx_port_load_once(&g_state);
+    if (atomic_load(&g_state.phase) != 2u) return 101u;
+    if (g_open_calls != 5u || g_close_calls != 5u) return 102u;
+    if (g_preloaded_starts != 4u || g_fallback_starts != 1u) return 103u;
+    if (g_heap1_live != 0u || g_total_finished != 5u) return 104u;
+
+    /* 3. Oversized file (entry->bytes + 1) on module #2 -> freed cleanly, skipped, other 4 load! */
+    reset_env(5u);
+    g_oversize_mod_idx = 2u;
+    atomic_store(&g_state.phase, 1u);
+    fx_port_load_once(&g_state);
+    if (atomic_load(&g_state.phase) != 2u) return 111u;
+    if (g_preloaded_starts != 4u || g_heap1_live != 0u) return 112u;
+    if (g_close_calls != 5u || g_total_finished != 4u) return 113u;
+
+    /* 4. Mid-batch shutdown abort (N=14, shutdown on first drain yield) -> halts <=4 launched, 0 GUI refresh! */
+    reset_env(14u);
+    g_shutdown_on_yield = 1u;
+    atomic_store(&g_state.phase, 1u);
+    fx_port_load_once(&g_state);
+    if (g_preloaded_starts != 4u) return 121u;
+    if (g_refresh_calls != 0u) return 122u;
+    if (g_heap1_live != 0u) return 123u;
+
+    /* 5. Event-signaled wait_boot_ready() (7628510): 0 task_delay_ticks, 1 event wait -> FX_OK */
+    reset_env(1u);
+    g_settle_on_event_wait = 1;
+    if (fx_port_card_port_attach() != FX_OK) return 131u;
+    if (g_event_wait_calls != 1u || g_delay_calls != 0u) return 132u;
+
+    /* 6. R95 cancel/abort precedence: boot_settled==1 AND boot_aborted==1 -> MUST return FX_INTERRUPTED! */
+    reset_env(1u);
+    atomic_store(&g_state.boot_settled, 1u);
+    g_boot_aborted = 1;
+    if (fx_port_card_port_attach() != FX_INTERRUPTED) return 141u;
+
+    return 0u;
+}}
+'''
+        (td / 'link.ld').write_text(ld_script, encoding='utf-8', newline='\n')
+        (td / 'drv.c').write_text(driver_c, encoding='utf-8', newline='\n')
+        srcs = [
+            td / 'drv.c',
+            ROOT / 'src/platform/common/port_loader.c',
+            ROOT / 'src/platform/common/port_lifecycle.c',
+            ROOT / 'src/platform/common/port_module_stage.c',
+            ROOT / 'src/worker_wait.c',
+            ROOT / 'src/services.c',
+            ROOT / 'src/loader.c',
+            ROOT / 'src/module.c',
+            ROOT / 'src/exec.c',
+            ROOT / 'src/card.c',
+            ROOT / 'src/file_card.c',
+            ROOT / 'src/runtime.c',
+            ROOT / 'src/startup_service.c',
+            ROOT / 'src/startup.c',
+            ROOT / 'src/accounting.c',
+            ROOT / 'src/capacity.c',
+            ROOT / 'src/sha256.c',
+            ROOT / 'src/memory.c',
+        ]
+        objs = []
+        for idx, s in enumerate(srcs):
+            obj = td / f'o{idx}.o'
+            r = subprocess.run(
+                [clang, '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-mgeneral-regs-only',
+                 '-mstrict-align', '-ffreestanding', '-fno-builtin', '-O2',
+                 '-DFX_FREESTANDING=1', '-DFX_UNIVERSAL_CORE=1', '-Wall', '-Wextra', '-Werror',
+                 '-Wno-misleading-indentation',
+                 '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
+                 '-I', str(ROOT / 'src/platform/common'),
+                 '-c', str(s), '-o', str(obj)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(r.returncode, 0, f'clang a64 failed for {s}:\n{r.stderr}')
+            objs.append(obj)
+        elf_p = td / 'fast_loader.elf'
+        bin_p = td / 'fast_loader.bin'
+        r_ld = subprocess.run(
+            [lld, '-m', 'aarch64elf', '-T', str(td / 'link.ld'), *(str(o) for o in objs), '-o', str(elf_p)],
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(r_ld.returncode, 0, r_ld.stderr)
+        r_oc = subprocess.run([objcopy, '-O', 'binary', str(elf_p), str(bin_p)],
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(r_oc.returncode, 0, r_oc.stderr)
+        r_nm = subprocess.run([nm, '-n', str(elf_p)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r_nm.returncode, 0, r_nm.stderr)
+        syms = {}
+        for ln in r_nm.stdout.splitlines():
+            parts = ln.split()
+            if len(parts) >= 3:
+                syms[parts[2]] = int(parts[0], 16)
+        entry_pc = syms['run_fast_loader_suite']
+        img = bin_p.read_bytes()
+
+        uc = uc_mod.Uc(uc_mod.UC_ARCH_ARM64, uc_mod.UC_MODE_ARM)
+        uc.mem_map(code_base, code_sz)
+        uc.mem_map(stack_base, stack_sz)
+        uc.mem_map(heap_base, heap_sz)
+        uc.mem_write(code_base, img)
+        uc.reg_write(a64.UC_ARM64_REG_SP, stack_base + stack_sz - 0x100)
+        uc.reg_write(a64.UC_ARM64_REG_X30, halt_addr)
+        cnt_val = [240_000_000]
+        for off in range(0, len(img) - 4, 4):
+            insn = struct.unpack_from('<I', img, off)[0]
+            base = insn & 0xFFFFFFE0
+            rt = insn & 0x1F
+            pc = code_base + off
+            rid = getattr(a64, f'UC_ARM64_REG_X{rt}') if rt < 31 else None
+            if base == 0xD53BE000 and rid is not None:  # CNTFRQ_EL0
+                def _post_frq(u, addr, sz, ud, _rid=rid):
+                    u.reg_write(_rid, 24_000_000)
+
+                uc.hook_add(uc_mod.UC_HOOK_CODE, _post_frq, begin=pc + 4, end=pc + 4)
+            elif base == 0xD53BE020 and rid is not None:  # CNTPCT_EL0
+                def _post_cnt(u, addr, sz, ud, _rid=rid):
+                    cnt_val[0] += 1000
+                    u.reg_write(_rid, cnt_val[0])
+
+                uc.hook_add(uc_mod.UC_HOOK_CODE, _post_cnt, begin=pc + 4, end=pc + 4)
+
+        uc.emu_start(entry_pc, halt_addr, timeout=3_000_000)
+        end_pc = uc.reg_read(a64.UC_ARM64_REG_PC)
+        rc = uc.reg_read(a64.UC_ARM64_REG_X0)
+        if end_pc != halt_addr:
+            nearest = max(((addr, name) for name, addr in syms.items() if addr <= end_pc), default=(0, '?'))
+            evc = struct.unpack_from('<I', uc.mem_read(syms['g_event_wait_calls'], 4))[0] if 'g_event_wait_calls' in syms else -1
+            opc = struct.unpack_from('<I', uc.mem_read(syms['g_open_calls'], 4))[0] if 'g_open_calls' in syms else -1
+            dlc = struct.unpack_from('<I', uc.mem_read(syms['g_delay_calls'], 4))[0] if 'g_delay_calls' in syms else -1
+            self.fail(
+                f'run_fast_loader_suite did not halt: pc={end_pc:#x} near {nearest[1]}+{end_pc - nearest[0]:#x} '
+                f'x0={rc:#x} ev_wait={evc} open={opc} delay={dlc}'
+            )
+        self.assertEqual(rc, 0, f'run_fast_loader_suite failed at step {rc}')
+
 
 if __name__ == '__main__':
     unittest.main()
