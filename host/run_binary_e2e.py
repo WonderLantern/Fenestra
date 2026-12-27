@@ -314,6 +314,9 @@ def build_synthetic_artifacts(target: str, core_dir: Path, out_dir: Path) -> dic
         CREATE_2ND=pt['EVT_CREATE_2ND'], INIT_2ND=pt['EVT_INIT_2ND'],
         ALL_APP_READY=pt['EVT_ALL_APP_READY'], APP_READY_SYNC=pt['EVT_APP_READY_SYNC'],
         APP_READY=pt['EVT_APP_READY'], SHUTDOWN=pt['EVT_SHUTDOWN'], CARD_MOUNT=pt['EVT_CARD_MOUNT'],
+        POWER_ON=pt.get('EVT_POWER_ON', pt['EVT_APP_READY'] + 1),
+        CARD_INSERT=pt.get('EVT_CARD_INSERT', pt['EVT_CARD_MOUNT'] - 2),
+        CARD_MOUNT_ERR=pt.get('EVT_CARD_MOUNT_ERR', pt['EVT_CARD_MOUNT'] + 1),
         DRIVE_INDEX=lookup, DRIVE_STATUS=status,
         MMU_CONTEXT=prof['tables']['rtos.mmu.context'][0],
     )
@@ -850,6 +853,7 @@ class FullBinaryUnicornVM:
 
         # Virtual PrFILE2 filesystem (case-insensitive uppercase paths)
         self.card_mounted = True
+        self.card_mount_pending = False
         self.card_files: dict[str, bytes] = {}
         self.card_dirs: set[str] = {'A:', 'A:\\FENESTRA', 'A:\\FENESTRA\\PORTS'}
         self._fds: dict[int, tuple[str, int, bool]] = {}
@@ -1424,9 +1428,14 @@ class FullBinaryUnicornVM:
             from inspect_nor_access import verify_nor_access
             na = verify_nor_access(self.target, self.artifacts['rom_bytes'])
             self._nor_guard_mutex_va = int(str(na['request_mutex']), 0)
+            _sysc_obj, sysc_lock_fn, sysc_unlock_fn = bcl.extract_sysc_lock(
+                self.artifacts['rom_bytes'], self.boot_site
+            )
             self._nor_access_traps = [
                 (int(str(na['try_lock']), 0), 'NOR_TRY_LOCK'),
                 (int(str(na['unlock']), 0), 'NOR_UNLOCK'),
+                (sysc_lock_fn, 'SYSC_LOCK'),
+                (sysc_unlock_fn, 'SYSC_UNLOCK'),
             ]
         self._map_mmu(self._nor_guard_mutex_va & ~0xFFF, PAGE, self._nor_guard_mutex_va & ~0xFFF, uc_mod.UC_PROT_ALL)
         self._w32(self._nor_guard_mutex_va, 1)
@@ -1523,6 +1532,8 @@ class FullBinaryUnicornVM:
 
         def trap_drive_status(u) -> int:
             drv = u.reg_read(a64.UC_ARM64_REG_X0) & 0xFFFFFFFF
+            if drv == 0 and self.card_mount_pending:
+                return 0x80001003
             return 0 if (drv == 0 and self.card_mounted) else 0x80001001
 
         def trap_card_open(u) -> int:
@@ -2500,9 +2511,28 @@ def run_full_lifecycle_target(artifacts: dict, work_dir: Path) -> dict:
     for fname in ('res_init.wlm', 'nor_mod.wlm', 'el0_good.wlm', 'el0_bad.wlm', 'PATCH.NOR'):
         vm1.seed_card_file(f'A:\\FENESTRA\\{fname}', wlms[fname])
 
-    vm1.dispatch_system_event(vm1.port['EVT_CREATE_2ND'], step_bg=True)
+    # Realistic cold-boot sequence: pre-power PENDING passes through Step-4 & early hooks with 0 tasks,
+    # PowerOnBoot stamps CTRL+48 with phase==0, then slot-0 CARD_MOUNT (READY) completes full boot!
+    vm1.card_mount_pending = True
+    for pre_ev in (
+        vm1.port['EVT_CREATE_2ND'],
+        vm1.port['EVT_INIT_2ND'],
+        vm1.port['EVT_ALL_APP_READY'],
+        vm1.port['EVT_APP_READY'],
+    ):
+        vm1.dispatch_system_event(pre_ev, step_bg=False)
+    if vm1._r32(CONTROL_ADDR + 0) != 0 or vm1.bg_tasks:
+        raise AssertionError(f'{target}: pre-power PENDING spawned work or mutated phase={vm1._r32(CONTROL_ADDR + 0)}')
+    vm1.dispatch_system_event(vm1.port.get('EVT_POWER_ON', vm1.port['EVT_APP_READY'] + 1), step_bg=False)
+    if vm1._r32(CONTROL_ADDR + 0) != 0 or (vm1._r64(CONTROL_ADDR + 48) & 1) == 0:
+        raise AssertionError(
+            f'{target}: PowerOnBoot did not stamp CTRL+48 with phase==0: '
+            f'phase={vm1._r32(CONTROL_ADDR + 0)} pon={vm1._r64(CONTROL_ADDR + 48):#x}'
+        )
+    vm1.card_mount_pending = False
+    vm1.dispatch_system_event(vm1.port['EVT_CARD_MOUNT'], step_bg=True)
     if vm1._r32(CONTROL_ADDR + 20) != FX_BOOT_STAGE_COMPLETE or vm1._r32(CONTROL_ADDR + 24) != FX_OK:
-        raise AssertionError(f'{target}: Boot 1 did not reach COMPLETE')
+        raise AssertionError(f'{target}: Boot 1 cold CARD_MOUNT did not reach COMPLETE')
     boot1_state_va = vm1._r64(CONTROL_ADDR + 8)
 
     # Stock GUI publishes PAGE_ROOTS[2] right before EVT_APP_READY; verify transient OOM rollback (R77-79) + retry!

@@ -10,7 +10,7 @@ Layer-1 Hard Invariants (zero firmware required):
   3. Zero-firmware synthetic AArch64 build (exact host/build_card_loader.py
      flags: clang -Oz -flto -moutline -mgeneral-regs-only -mstrict-align) proves:
        - entry == 0x401fd000
-       - 0 < loader_bytes <= max_bytes (default 8,192 B; 80 B headroom at 8,112 B)
+       - 0 < loader_bytes <= max_bytes (default 8,192 B; 96-152 B headroom)
        - SIZEOF(.data) + SIZEOF(.bss) == 0 (enforced by linker script)
        - 0 SIMD/FP registers or instructions in llvm-objdump disassembly
   4. Optional --compare-git-ref <rev> compiles BOTH <rev> and current tree with
@@ -142,8 +142,14 @@ def write_synthetic_profile(out: Path) -> Path:
         "#define FX_BOOT_APP_READY 0x105\n"
         "#define FX_BOOT_SHUTDOWN 0x106\n"
         "#define FX_BOOT_CARD_MOUNT 0x107\n"
+        "#define FX_BOOT_POWER_ON 0x108\n"
+        "#define FX_BOOT_CARD_INSERT 0x109\n"
+        "#define FX_BOOT_CARD_MOUNT_ERR 0x10a\n"
         "#define FX_BOOT_DRIVE_INDEX 0x40210400\n"
         "#define FX_BOOT_DRIVE_STATUS 0x40210440\n"
+        "#define FX_BOOT_SYSC_LOCK 0x40210480\n"
+        "#define FX_BOOT_SYSC_UNLOCK 0x402104c0\n"
+        "#define FX_BOOT_SYSC_LOCK_OBJ UINT64_C(0xa0343e160)\n"
         "#define FX_BOOT_MMU_CONTEXT 0x40300000\n"
         "#define FX_BOOT_DDR_MIN UINT64_C(0xa00000000)\n"
         "#define FX_BOOT_DDR_MAX UINT64_C(0xa80000000)\n"

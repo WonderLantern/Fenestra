@@ -108,6 +108,9 @@ static void loader(void *context) {
         uint32_t old_mphase = atomic_load(&s->phase), old_nvm = current_nvm_status(s);
         fx_startup_service_tick(startup);
         loader_step_nvm_and_settle(s, startup, card_mounted);
+        if (!atomic_load_explicit(&s->menu_attached, memory_order_acquire) &&
+            !fx_startup_service_shutting_down(startup))
+            fx_port_try_install_menu();
         fx_port_ptp_poll();
         int loop_yield = loader_step_modules(s, startup);
         if (hal->features && hal->features->on_loader_tick)
@@ -240,15 +243,14 @@ uint64_t fx_port_system_dispatch(void *message, uint32_t sync) {
         }
     }
 #ifdef FX_CARD_PORT_INPUTS
-    if (event == FX_PORT_EVT_CREATE_2ND || event == FX_PORT_EVT_INIT_2ND ||
-        event == FX_PORT_EVT_ALL_APP_READY || event == FX_PORT_EVT_APP_READY_SYNC ||
-        event == FX_PORT_EVT_APP_READY)
+    if (event == FX_PORT_EVT_ALL_APP_READY || event == FX_PORT_EVT_APP_READY_SYNC ||
+        event == FX_PORT_EVT_APP_READY || event == FX_PORT_EVT_CARD_MOUNT)
         fx_card_port_wait_boot();
 #endif
     uint64_t r = fx_port_hal()->comm.system_original(message, sync);
 #ifdef FX_CARD_PORT_INPUTS
     if (event == FX_PORT_EVT_ALL_APP_READY || event == FX_PORT_EVT_APP_READY_SYNC ||
-        event == FX_PORT_EVT_APP_READY)
+        event == FX_PORT_EVT_APP_READY || event == FX_PORT_EVT_CARD_MOUNT)
         fx_port_try_install_menu();
 #else
     if (event == FX_PORT_EVT_APP_READY)

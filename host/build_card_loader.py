@@ -52,18 +52,78 @@ def _is_pc_independent_sp_stp(word: int) -> bool:
     )
 
 
+def _decode_branch_target(word: int, pc: int, *, link: bool) -> int:
+    op = 0x94000000 if link else 0x14000000
+    if (word & 0xfc000000) != op:
+        raise ValueError(f'unexpected AArch64 branch opcode {word:#x} at {pc:#x}')
+    imm26 = word & 0x3ffffff
+    if imm26 & (1 << 25):
+        imm26 -= 1 << 26
+    return pc + imm26 * 4
+
+
+def _decode_mov_imm64(words: tuple[int, ...], reg: int) -> int:
+    val = 0
+    seen_movz = False
+    for w in words:
+        if (w & 0x1f) != reg:
+            continue
+        hw = (w >> 21) & 3
+        imm16 = (w >> 5) & 0xffff
+        if (w & 0xff800000) == 0xd2800000:
+            val = imm16 << (hw * 16)
+            seen_movz = True
+        elif (w & 0xff800000) == 0xf2800000:
+            val = (val & ~(0xffff << (hw * 16))) | (imm16 << (hw * 16))
+    if not seen_movz:
+        raise ValueError(f'missing movz sequence for x{reg}')
+    return val
+
+
+def extract_sysc_lock(original: bytes, site: int) -> tuple[int, int, int]:
+    """Extract and cross-verify (lock_obj, lock_fn, unlock_fn) from stock system_original."""
+    off = site - BASE
+    if off + 0x10c > len(original):
+        raise ValueError('original image too short for system_original Sysc lock inspection')
+    lock_words = struct.unpack_from('<5I', original, off + 0x4c)
+    lock_obj = _decode_mov_imm64(lock_words[:4], 0)
+    lock_fn = _decode_branch_target(lock_words[4], site + 0x5c, link=True)
+    tail_words = struct.unpack_from('<9I', original, off + 0xe8)
+    unlock_obj = _decode_mov_imm64(tail_words[:8], 0)
+    unlock_fn = _decode_branch_target(tail_words[8], site + 0x108, link=False)
+    if (
+        lock_obj != unlock_obj
+        or (lock_obj & 3) != 0
+        or not (0xa00000000 <= lock_obj < 0xb00000000)
+        or not (BASE <= unlock_fn < BASE + len(original))
+        or not (BASE <= lock_fn < BASE + len(original))
+    ):
+        raise ValueError(
+            f'unexpected Sysc lock layout at {site:#x}: '
+            f'obj={lock_obj:#x}/{unlock_obj:#x} lock={lock_fn:#x} unlock={unlock_fn:#x}'
+        )
+    return lock_obj, lock_fn, unlock_fn
+
+
 def native_inputs(target, profile, original, out):
     probe, lookup, status = profile.get('card_boot_hooks') or BOOT_DRIVE[target]
     port_cfg = profile['port']
     create_2nd, init_2nd = port_cfg['EVT_CREATE_2ND'], port_cfg['EVT_INIT_2ND']
     all_ready, ready_sync, ready = port_cfg['EVT_ALL_APP_READY'], port_cfg['EVT_APP_READY_SYNC'], port_cfg['EVT_APP_READY']
     shutdown, card_mount = port_cfg['EVT_SHUTDOWN'], port_cfg['EVT_CARD_MOUNT']
+    power_on = port_cfg.get('EVT_POWER_ON', ready + 1)
+    card_insert = port_cfg.get('EVT_CARD_INSERT', card_mount - 2)
+    card_mount_err = port_cfg.get('EVT_CARD_MOUNT_ERR', card_mount + 1)
+    evts = (create_2nd, init_2nd, all_ready, ready_sync, ready, shutdown, card_mount, power_on, card_insert, card_mount_err)
+    if len(set(evts)) != len(evts):
+        raise ValueError(f'colliding card boot event IDs for {target}: {evts}')
     [site] = [address for symbol, address in SITES[target].items() if symbol.endswith('_system_original')]
     first, = struct.unpack_from('<I', original, site-BASE)
     if (any(original[ADDRESS-BASE:RESERVATION_END-BASE]) or not _is_pc_independent_sp_stp(first)
         or original[probe-BASE:probe-BASE+4] != branch(probe, lookup, True)
         or original[probe+16-BASE:probe+20-BASE] != branch(probe+16, status, True)):
         raise ValueError('original application startup or reservation differs')
+    sysc_lock_obj, sysc_lock_fn, sysc_unlock_fn = extract_sysc_lock(original, site)
     if 'boot_drives' in profile:
         raise ValueError('multi-drive boot_drives is unsupported; Fenestra boots exclusively from slot 0 (boot_drive)')
     boot_drive = profile.get('boot_drive', 'A')
@@ -72,17 +132,19 @@ def native_inputs(target, profile, original, out):
     fields = {key: profile['functions'][name] for key,name in NATIVE.items()}
     fields.update(CREATE_2ND=create_2nd, INIT_2ND=init_2nd, ALL_APP_READY=all_ready,
                   APP_READY_SYNC=ready_sync, APP_READY=ready, SHUTDOWN=shutdown, CARD_MOUNT=card_mount,
+                  POWER_ON=power_on, CARD_INSERT=card_insert, CARD_MOUNT_ERR=card_mount_err,
                   DRIVE_INDEX=lookup, DRIVE_STATUS=status,
+                  SYSC_LOCK=sysc_lock_fn, SYSC_UNLOCK=sysc_unlock_fn,
                   MMU_CONTEXT=profile['tables']['rtos.mmu.context'][0])
-    ddr_macros = ''
+    ddr_macros = f'#define FX_BOOT_SYSC_LOCK_OBJ UINT64_C({sysc_lock_obj:#x})\n'
     if 'ddr_range' in profile:
         ddr_min, ddr_max = profile['ddr_range']
         if not (isinstance(ddr_min, int) and isinstance(ddr_max, int) and
                 0 < ddr_min < ddr_max <= 0x1000000000000 and
                 (ddr_min & 0xfff) == 0 and (ddr_max & 0xfff) == 0):
             raise ValueError(f'invalid ddr_range {profile["ddr_range"]!r}')
-        ddr_macros = (f'#define FX_BOOT_DDR_MIN UINT64_C({ddr_min:#x})\n'
-                      f'#define FX_BOOT_DDR_MAX UINT64_C({ddr_max:#x})\n')
+        ddr_macros += (f'#define FX_BOOT_DDR_MIN UINT64_C({ddr_min:#x})\n'
+                       f'#define FX_BOOT_DDR_MAX UINT64_C({ddr_max:#x})\n')
     if 'boot_max_drive_index' in profile:
         max_idx = profile['boot_max_drive_index']
         if not isinstance(max_idx, int) or max_idx < 0 or max_idx > 15:

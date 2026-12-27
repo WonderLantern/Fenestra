@@ -29,8 +29,9 @@ static FxCardMountState single_drive_state(char letter) {
     if((drive&UINT32_C(0x80000000)) || drive>FX_BOOT_MAX_DRIVE_INDEX)return FX_CARD_MOUNT_PENDING;
     uint32_t status=NATIVE(FX_BOOT_DRIVE_STATUS,uint32_t (*)(uint32_t))(drive);
     if(status==0u)return FX_CARD_MOUNT_READY;
-    if(status==FX_BOOT_MOUNT_PENDING_0 || status==FX_BOOT_MOUNT_PENDING_1 ||
-       status==FX_BOOT_MOUNT_PENDING_2)
+    uint32_t d=status-FX_BOOT_MOUNT_PENDING_0;
+    if(d==0u || d==(FX_BOOT_MOUNT_PENDING_1-FX_BOOT_MOUNT_PENDING_0) ||
+       d==(FX_BOOT_MOUNT_PENDING_2-FX_BOOT_MOUNT_PENDING_0))
         return FX_CARD_MOUNT_PENDING;
     return FX_CARD_MOUNT_FAILED;
 }
@@ -96,30 +97,51 @@ static int is_ddr_pa(uint64_t pa) {
 }
 
 #if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
+#define FX_BOOT_NOINLINE __attribute__((noinline))
+#else
+#define FX_BOOT_NOINLINE
 #endif
+
+FX_BOOT_NOINLINE
 static uint64_t boot_probe(uintptr_t va,uint64_t access) {
     return fx_translation_probe(va,access);
 }
 
-int fx_card_boot_control_ready(void) {
-    uint64_t r=boot_probe(FX_BOOT_CONTROL_ADDRESS,FX_TRANSLATE_EL1_READ);
-    return !(r&1u) && is_ddr_pa(r&PHYS_MASK);
+FX_BOOT_NOINLINE
+static uint64_t probe_ddr_pa(uintptr_t va,uint64_t access) {
+    uint64_t r=boot_probe(va,access);
+    uint64_t pa=r&PHYS_MASK;
+    return (!(r&1u) && is_ddr_pa(pa))?pa:0u;
 }
 
-uintptr_t fx_card_boot_active_alias(void) {
+static uint32_t count_ddr_pages(uintptr_t va,uint32_t bytes,uint64_t access) {
+    uint32_t ddr=0u;
+    for(uint32_t off=0u;off<bytes;off+=FX_BOOT_PAGE)
+        if(probe_ddr_pa(va+off,access))++ddr;
+    return ddr;
+}
+
+int fx_card_boot_control_ready(void) {
+    return probe_ddr_pa(FX_BOOT_CONTROL_ADDRESS,FX_TRANSLATE_EL1_READ)!=0u;
+}
+
+static uintptr_t stored_alias(void) {
     if(fx_card_boot_control_ready()) {
         uint64_t stored=atomic_load_explicit(
             (const _Atomic uint64_t *)(uintptr_t)FX_BOOT_ALIAS_SLOT_ADDRESS,memory_order_acquire);
         if(stored && !(stored&(FX_BOOT_PAGE-1u)))return (uintptr_t)stored;
     }
-    return (uintptr_t)FX_BOOT_ALIAS_ADDRESS;
+    return 0u;
+}
+
+uintptr_t fx_card_boot_active_alias(void) {
+    uintptr_t stored=stored_alias();
+    return stored?stored:(uintptr_t)FX_BOOT_ALIAS_ADDRESS;
 }
 
 static int is_aliased(uintptr_t address,uintptr_t alias) {
-    uint64_t src=boot_probe(address,FX_TRANSLATE_EL1_READ);
-    uint64_t dst=boot_probe(alias,FX_TRANSLATE_EL1_WRITE);
-    return !(src&1u) && !(dst&1u) && is_ddr_pa(src&PHYS_MASK) && (src&PHYS_MASK)==(dst&PHYS_MASK);
+    uint64_t src=probe_ddr_pa(address,FX_TRANSLATE_EL1_READ);
+    return src && src==probe_ddr_pa(alias,FX_TRANSLATE_EL1_WRITE);
 }
 
 int fx_card_boot_alias_live(uintptr_t address,uintptr_t alias) {
@@ -128,20 +150,16 @@ int fx_card_boot_alias_live(uintptr_t address,uintptr_t alias) {
 }
 
 uintptr_t fx_card_boot_select_alias(void) {
-    if(fx_card_boot_control_ready()) {
-        uint64_t stored=atomic_load_explicit(
-            (const _Atomic uint64_t *)(uintptr_t)FX_BOOT_ALIAS_SLOT_ADDRESS,memory_order_acquire);
-        if(stored && !(stored&(FX_BOOT_PAGE-1u)))return (uintptr_t)stored;
-    }
+    uintptr_t stored=stored_alias();
+    if(stored)return stored;
+    static const uint16_t offs[5]={0u,1u,0x10u,0x50u,0x100u};
     for(uint32_t i=0u;i<8u;++i) {
         uintptr_t cand=(uintptr_t)FX_BOOT_ALIAS_ADDRESS+(uintptr_t)i*UINT32_C(0x02000000);
         if(is_aliased(FX_BOOT_CONTROL_ADDRESS,cand))return cand;
-        if((boot_probe(cand,FX_TRANSLATE_EL1_READ)&1u) &&
-           (boot_probe(cand+FX_BOOT_PAGE,FX_TRANSLATE_EL1_READ)&1u) &&
-           (boot_probe(cand+UINT32_C(0x10000),FX_TRANSLATE_EL1_READ)&1u) &&
-           (boot_probe(cand+UINT32_C(0x50000),FX_TRANSLATE_EL1_READ)&1u) &&
-           (boot_probe(cand+UINT32_C(0x100000),FX_TRANSLATE_EL1_READ)&1u))
-            return cand;
+        uint32_t ok=1u;
+        for(uint32_t k=0u;k<5u && ok;++k)
+            ok=(uint32_t)(boot_probe(cand+((uintptr_t)offs[k]<<12u),FX_TRANSLATE_EL1_READ)&1u);
+        if(ok)return cand;
     }
     return 0u;
 }
@@ -179,7 +197,10 @@ static int32_t ctx_op_one(uint32_t op,FxNativeMmuContext *src,uintptr_t root,
                           uintptr_t va,uint64_t len,uint64_t pa,uint32_t a,uint32_t *attr_io) {
     FxNativeMmuContext view=*src;
     uint32_t before[5];
-    memcpy(before,src->allocated,sizeof(before));
+    _Static_assert(sizeof(view.allocated)==sizeof(before),"allocated bitmap size");
+    _Static_assert((offsetof(FxNativeMmuContext,allocated)%4u)==0u,"allocated bitmap alignment");
+    for(uint32_t k=0u;k<5u;++k)
+        before[k]=__atomic_load_n((const uint32_t *)(const void *)&src->allocated[k*4u],__ATOMIC_RELAXED);
     view.root=root;view.private_roots=0u;view.pages=fx_native_mmu_view_pages(src);
     uint32_t mode=(op==MMU_OP_PROTECT)?norm_protect_mode(a):(a&UINT32_C(0x9fffffff));
     uint32_t dev=(a>>30u)&1u;
@@ -203,12 +224,9 @@ static int32_t ctx_op_one(uint32_t op,FxNativeMmuContext *src,uintptr_t root,
         hooked=(atomic_load_explicit(&fx_card_port_phase,memory_order_acquire)!=0u);
 #endif
         if(!hooked) {
-            uint32_t after[5];
-            memcpy(after,view.allocated,sizeof(after));
-            _Static_assert(sizeof(view.allocated)==sizeof(after),"allocated bitmap size");
-            _Static_assert((offsetof(FxNativeMmuContext,allocated)%4u)==0u,"allocated bitmap alignment");
             for(uint32_t k=0u;k<5u;++k) {
-                uint32_t added=after[k]&~before[k];
+                uint32_t after=__atomic_load_n((const uint32_t *)(const void *)&view.allocated[k*4u],__ATOMIC_RELAXED);
+                uint32_t added=after&~before[k];
                 if(added)__atomic_fetch_or((uint32_t *)(void *)&src->allocated[k*4u],added,__ATOMIC_RELEASE);
             }
         }
@@ -218,10 +236,11 @@ static int32_t ctx_op_one(uint32_t op,FxNativeMmuContext *src,uintptr_t root,
 #endif
 
 /* Unified multi-root MMU dispatcher (supports private_roots != 0, SL-09). */
-static int32_t mmu_op(uint32_t op,uintptr_t va,uint64_t len,uint64_t pa,uint32_t *attr_io) {
+static int32_t mmu_op(uint32_t op,uintptr_t va,uint64_t len,uint64_t pa,uint32_t a,uint32_t *attr_io) {
     FxNativeMmuContext *src=(FxNativeMmuContext *)(uintptr_t)FX_BOOT_MMU_CONTEXT;
     if(!src->root || (src->root&(FX_BOOT_PAGE-1u)))return -1;
-    uintptr_t roots[4]={src->root,0u,0u,0u};
+    uintptr_t roots[4];
+    roots[0]=src->root;
     uint32_t count=1u;
     if(src->private_roots) {
         for(uint32_t i=0u;i<3u;++i) {
@@ -234,8 +253,7 @@ static int32_t mmu_op(uint32_t op,uintptr_t va,uint64_t len,uint64_t pa,uint32_t
         }
     }
     uint32_t n=(op==MMU_OP_ATTR)?1u:count;
-    uint32_t a=attr_io?*attr_io:0u;
-    uint32_t prev_attrs[4]={0u,0u,0u,0u};
+    uint32_t prev_attrs[4];
 #if defined(FX_BOOT_CTX_MAP) && defined(FX_BOOT_CTX_UNMAP) && defined(FX_BOOT_CTX_PROTECT) && defined(FX_BOOT_CTX_ATTRIBUTES)
     if(op==MMU_OP_PROTECT && n>1u) {
         for(uint32_t i=0u;i<n;++i)
@@ -274,10 +292,10 @@ static int32_t mmu_op(uint32_t op,uintptr_t va,uint64_t len,uint64_t pa,uint32_t
     return err;
 }
 
-static int32_t mmu_attr_query(uintptr_t va,uint32_t *attr) { return mmu_op(MMU_OP_ATTR,va,0u,0u,attr); }
-static int32_t mmu_map_all(uintptr_t va,uint64_t len,uint64_t pa,uint32_t attr) { return mmu_op(MMU_OP_MAP,va,len,pa,&attr); }
-static int32_t mmu_unmap_all(uintptr_t va,uint64_t len) { return mmu_op(MMU_OP_UNMAP,va,len,0u,0); }
-static int32_t mmu_protect_all(uintptr_t va,uint64_t len,uint32_t attr) { return mmu_op(MMU_OP_PROTECT,va,len,0u,&attr); }
+static int32_t mmu_attr_query(uintptr_t va,uint32_t *attr) { return mmu_op(MMU_OP_ATTR,va,0u,0u,0u,attr); }
+static int32_t mmu_map_all(uintptr_t va,uint64_t len,uint64_t pa,uint32_t attr) { return mmu_op(MMU_OP_MAP,va,len,pa,attr,0); }
+static int32_t mmu_unmap_all(uintptr_t va,uint64_t len) { return mmu_op(MMU_OP_UNMAP,va,len,0u,0u,0); }
+static int32_t mmu_protect_all(uintptr_t va,uint64_t len,uint32_t attr) { return mmu_op(MMU_OP_PROTECT,va,len,0u,attr,0); }
 
 static int overlaps_page(uintptr_t address,uint32_t bytes,uintptr_t target) {
     uintptr_t page=target&~(uintptr_t)(FX_BOOT_PAGE-1u);
@@ -304,79 +322,66 @@ static FxResult migrate_span(uintptr_t address,uint32_t bytes,uint32_t executabl
     void *raw=fx_card_boot_allocate(0,bytes+FX_BOOT_PAGE-1u);
     if(!raw)return FX_BUDGET;
     uintptr_t ddr=((uintptr_t)raw+(FX_BOOT_PAGE-1u))&~(uintptr_t)(FX_BOOT_PAGE-1u);
-    for(uint32_t off=0u;off<bytes;off+=FX_BOOT_PAGE) {
-        uint64_t w=boot_probe(ddr+off,FX_TRANSLATE_EL1_WRITE);
-        if((w&1u) || !is_ddr_pa(w&PHYS_MASK)){fx_card_boot_release(0,raw);return FX_CAPABILITY;}
-    }
-    /* Query normal kernel DDR attributes from `ddr` (NOT SPI NOR XIP `address`)
-     * to prevent mismatched cacheability/shareability aliasing (P1-02). */
     uint32_t ddr_attr=0u;
-    if(mmu_attr_query(ddr,&ddr_attr)) {
+    if(count_ddr_pages(ddr,bytes,FX_TRANSLATE_EL1_WRITE)!=bytes/FX_BOOT_PAGE ||
+       mmu_attr_query(ddr,&ddr_attr)) {
         fx_card_boot_release(0,raw);return FX_CAPABILITY;
     }
-    if(src_data) {
-        memcpy((void *)ddr,src_data,src_bytes);
+    if(src_data)memcpy((void *)ddr,src_data,src_bytes);
+    if(src_data || !copy_existing) {
         if(src_bytes<bytes)memset((void *)(ddr+src_bytes),0,bytes-src_bytes);
-    } else if(copy_existing) {
-        memcpy((void *)ddr,(const void *)address,bytes);
     } else {
-        memset((void *)ddr,0,bytes);
+        memcpy((void *)ddr,(const void *)address,bytes);
     }
     fx_card_boot_clean(ddr,bytes);
     uint64_t irq_state=boot_irq_save();
-    if(mmu_unmap_all(address,bytes)) {
-        boot_irq_restore(irq_state);
-        fx_card_boot_release(0,raw);return FX_IO;
-    }
-    fx_card_boot_invalidate_tlb();
-    uint32_t perm=(ddr_attr&~3u)|(executable?3u:1u);
-    /* Coalesce physically contiguous DDR runs to minimize map calls. */
-    for(uint32_t off=0u;off<bytes;) {
-        uint64_t run_pa=boot_probe(ddr+off,FX_TRANSLATE_EL1_READ)&PHYS_MASK;
-        uint32_t run_len=FX_BOOT_PAGE;
-        while(off+run_len<bytes) {
-            uint64_t next_pa=boot_probe(ddr+off+run_len,FX_TRANSLATE_EL1_READ)&PHYS_MASK;
-            if(next_pa!=run_pa+run_len)break;
-            run_len+=FX_BOOT_PAGE;
-        }
-        if(mmu_map_all(address+off,run_len,run_pa,perm)) {
-            /* Unmap any already-remapped DDR prefix before restoring identity XIP PA (C-03). */
-            int32_t rb=0;
-            if(off>0u) {
-                rb=mmu_unmap_all(address,off);
-                fx_card_boot_invalidate_tlb();
+    FxResult res=FX_IO;
+    int release_raw=1;
+    if(!mmu_unmap_all(address,bytes)) {
+        fx_card_boot_invalidate_tlb();
+        uint32_t perm=(ddr_attr&~3u)|(executable?3u:1u);
+        res=FX_OK;
+        /* Coalesce physically contiguous DDR runs to minimize map calls. */
+        for(uint32_t off=0u;off<bytes;) {
+            uint64_t run_pa=boot_probe(ddr+off,FX_TRANSLATE_EL1_READ)&PHYS_MASK;
+            uint32_t run_len=FX_BOOT_PAGE;
+            while(off+run_len<bytes &&
+                  (boot_probe(ddr+off+run_len,FX_TRANSLATE_EL1_READ)&PHYS_MASK)==run_pa+run_len)
+                run_len+=FX_BOOT_PAGE;
+            if(mmu_map_all(address+off,run_len,run_pa,perm)) {
+                /* Unmap any already-remapped DDR prefix before restoring identity XIP PA (C-03). */
+                int32_t rb=0;
+                if(off>0u) {
+                    rb=mmu_unmap_all(address,off);
+                    fx_card_boot_invalidate_tlb();
+                }
+                if(!rb)rb=mmu_map_all(address,bytes,(uint64_t)address,orig_attr);
+                release_raw=(rb==0);
+                res=FX_IO;
+                break;
             }
-            if(!rb)rb=mmu_map_all(address,bytes,(uint64_t)address,orig_attr);
-            fx_card_boot_invalidate_tlb();
-            if(executable)fx_card_boot_sync_instructions();
-            boot_irq_restore(irq_state);
-            if(!rb)fx_card_boot_release(0,raw);
-            return FX_IO;
+            off+=run_len;
         }
-        off+=run_len;
+        fx_card_boot_invalidate_tlb();
+        if(executable)fx_card_boot_sync_instructions();
     }
-    fx_card_boot_invalidate_tlb();
-    if(executable)fx_card_boot_sync_instructions();
     boot_irq_restore(irq_state);
-    return FX_OK;
+    if(res!=FX_OK && release_raw)fx_card_boot_release(0,raw);
+    return res;
 }
 
 static FxResult ensure_ddr_common(uintptr_t address,uint32_t bytes,uint32_t executable,
                                   const void *src_data,uint32_t src_bytes,int copy_existing) {
     if(!bytes || ((address|bytes)&(FX_BOOT_PAGE-1u)) || (src_data && src_bytes>bytes))return FX_ARGUMENT;
-    uint32_t ddr_pages=0u,total_pages=bytes/FX_BOOT_PAGE;
-    for(uint32_t off=0u;off<bytes;off+=FX_BOOT_PAGE) {
-        uint64_t r=boot_probe(address+off,FX_TRANSLATE_EL1_READ);
-        if(!(r&1u) && is_ddr_pa(r&PHYS_MASK))++ddr_pages;
-    }
+    uint32_t total_pages=bytes/FX_BOOT_PAGE;
+    uint32_t ddr_pages=count_ddr_pages(address,bytes,FX_TRANSLATE_EL1_READ);
     if(ddr_pages==total_pages)return src_data?FX_BUSY:FX_OK;
     if(ddr_pages==0u)return migrate_span(address,bytes,executable,src_data,src_bytes,copy_existing);
     /* Mixed span: refuse direct src_data write so copy_at() falls back to
      * per-page alias writes without wiping XIP pages. */
     if(src_data)return FX_BUSY;
     for(uint32_t off=0u;off<bytes;off+=FX_BOOT_PAGE) {
-        uint64_t r=boot_probe(address+off,FX_TRANSLATE_EL1_READ);
-        if(!(r&1u) && is_ddr_pa(r&PHYS_MASK))continue;
+        if(probe_ddr_pa(address+off,FX_TRANSLATE_EL1_READ))continue;
         FxResult mr=migrate_span(address+off,FX_BOOT_PAGE,executable,0,0u,copy_existing);
         if(mr!=FX_OK)return mr;
     }
@@ -403,10 +408,7 @@ FxResult fx_card_boot_protect_rx(uintptr_t base,uint32_t rx_bytes,uint32_t rw_by
         return FX_ARGUMENT;
     uint32_t total=rx_bytes+rw_bytes;
     if(base>UINTPTR_MAX-total)return FX_ARGUMENT;
-    for(uint32_t off=0u;off<total;off+=FX_BOOT_PAGE) {
-        uint64_t r=boot_probe(base+off,FX_TRANSLATE_EL1_READ);
-        if((r&1u) || !is_ddr_pa(r&PHYS_MASK))return FX_CAPABILITY;
-    }
+    if(count_ddr_pages(base,total,FX_TRANSLATE_EL1_READ)!=total/FX_BOOT_PAGE)return FX_CAPABILITY;
     uint32_t ddr_attr=0u;
     if(mmu_attr_query(base,&ddr_attr))return FX_CAPABILITY;
     fx_card_boot_clean(base,total);
@@ -420,15 +422,12 @@ FxResult fx_card_boot_protect_rx(uintptr_t base,uint32_t rx_bytes,uint32_t rw_by
 
 FxResult fx_card_boot_map_alias_raw(uintptr_t address,uintptr_t alias) {
     if((address|alias)&(FX_BOOT_PAGE-1u))return FX_ARGUMENT;
-    uint64_t read=boot_probe(address,FX_TRANSLATE_EL1_READ);
-    uint64_t physical=read&PHYS_MASK;
-    if((read&1u) || !is_ddr_pa(physical) ||
-       !(boot_probe(address,FX_TRANSLATE_EL1_WRITE)&1u))return FX_CAPABILITY;
+    uint64_t physical=probe_ddr_pa(address,FX_TRANSLATE_EL1_READ);
+    if(!physical || !(boot_probe(address,FX_TRANSLATE_EL1_WRITE)&1u))return FX_CAPABILITY;
     if(!(boot_probe(alias,FX_TRANSLATE_EL1_READ)&1u))return FX_BUSY;
     uint32_t attributes=0u;
     if(mmu_attr_query(address,&attributes))return FX_CAPABILITY;
-    if(mmu_map_all(alias,FX_BOOT_PAGE,physical,attributes&~3u))return FX_IO;
-    return FX_OK;
+    return mmu_map_all(alias,FX_BOOT_PAGE,physical,attributes&~3u)?FX_IO:FX_OK;
 }
 
 FxResult fx_card_boot_unmap_alias_raw(uintptr_t alias) {

@@ -73,9 +73,9 @@
   "allowed_core_loader_includes": [],
   "grandfathered_camera_headers": [],
   "frozen_loader_c_sha256": {
-    "src/card_boot_entry.c": "9922b7edfd3ed5d71cbe65c79c3b5e0e93396c6cad1e87d0ba1f7cbb1a5ebdb4",
-    "src/card_boot_native.c": "2a3de326ff08bcc02f1f13884390a129f89966061029efae890e39854410c893",
-    "src/card_payload.c": "2885cff7e348045b979dcc2a4225edd7c247fb796d753ace8a1edb4afc0cf9d4",
+    "src/card_boot_entry.c": "199c789e580dc174bbedacc87742a59dde2280ac70fe1a07789e81cb4db3b432",
+    "src/card_boot_native.c": "67eecbcbb76a3c19ebdfeb1442be73e4745c4e23e19a4cc80083b01576832ed6",
+    "src/card_payload.c": "7f7a1c5621e230219f3e4d1c9cde0bd83fc43fab3d394c7a3779cb1c247303da",
     "src/memory.c": "2c515934a9858b4b3fd229918427bc10e78f0efea771be445c809550e9b07005"
   },
   "frozen_loader_closure_headers": [

@@ -3,8 +3,19 @@
 
 enum { POLL_MS=5u, READ_CHUNK=65536u, HARD_LOAD_CAP_MS=60000u, INITIAL_BUF_CAP=512u*1024u };
 
-/* 16-entry nibble table (64 B .rodata): ~5x faster than bit-by-bit loop while
- * staying tiny inside the 8 KiB card loader reservation. */
+#if defined(FX_RAM_TINY)
+static uint32_t crc32_step(uint32_t crc,const void *data,uint32_t bytes) {
+    const uint8_t *p=(const uint8_t *)data;
+    for(uint32_t i=0u;i<bytes;++i) {
+        crc^=p[i];
+        for(uint32_t b=0u;b<8u;++b)
+            crc=(crc>>1u)^(UINT32_C(0xedb88320)&(0u-(crc&1u)));
+    }
+    return crc;
+}
+#else
+/* 16-entry nibble table (64 B .rodata): ~5x faster than bit-by-bit loop for
+ * host/Core builds while keeping the 8 KiB card loader compact under FX_RAM_TINY. */
 static const uint32_t crc32_nibble[16]={
     UINT32_C(0x00000000),UINT32_C(0x1db71064),UINT32_C(0x3b6e20c8),UINT32_C(0x26d930ac),
     UINT32_C(0x76dc4190),UINT32_C(0x6b6b51f4),UINT32_C(0x4db26158),UINT32_C(0x5005713c),
@@ -21,6 +32,7 @@ static uint32_t crc32_step(uint32_t crc,const void *data,uint32_t bytes) {
     }
     return crc;
 }
+#endif
 
 uint32_t fx_card_payload_crc32(const void *data,uint32_t bytes) {
     if(!data && bytes)return 0u;
@@ -77,8 +89,6 @@ FxResult fx_card_pie_parse(const void *file,uint32_t bytes,const FxCardPayloadHe
        (pie.rw_file_bytes&3u) || pie.rw_file_bytes>pie.rw_mem_bytes ||
        pie.rw_mem_bytes>FX_CARD_PIE_MAX_BYTES-pie.rx_bytes)
         return FX_BOUNDS;
-    uint32_t total_mem=(pie.rx_bytes+pie.rw_mem_bytes+4095u)&~4095u;
-    if(!total_mem || total_mem>FX_CARD_PIE_MAX_BYTES)return FX_BOUNDS;
     uint32_t file_data=pie.rx_bytes+pie.rw_file_bytes;
     if(header->entry_offset>=pie.rx_bytes || (header->entry_offset&3u) ||
        pie.reloc_offset!=file_data || pie.reloc_offset>header->image_bytes)
@@ -132,6 +142,14 @@ static FxResult wait_for_mount(const FxCardBootIO *io,uint32_t timeout) {
     return FX_TIMEOUT;
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static int read_expired(uint64_t now,uint64_t began,uint64_t last_progress,uint32_t timeout,uint32_t hard_cap) {
+    return (now>=last_progress && now-last_progress>=timeout) ||
+           (now>=began && now-began>=hard_cap);
+}
+
 static FxResult read_body(const FxCardBootIO *io,uint32_t minimum,uint32_t maximum,int32_t fd,
                           uint64_t began,uint32_t timeout,uint8_t **buffer_io,uint32_t *cap_io,uint32_t *size) {
     uint32_t loaded=0u;
@@ -139,8 +157,7 @@ static FxResult read_body(const FxCardBootIO *io,uint32_t minimum,uint32_t maxim
     const uint32_t hard_cap=timeout>HARD_LOAD_CAP_MS?timeout:HARD_LOAD_CAP_MS;
     for(uint32_t i=0;i<FX_READ_CALL_LIMIT;++i) {
         uint64_t now=io->clock_ms(io->context);
-        if((now>=last_progress && now-last_progress>=timeout) ||
-           (now>=began && now-began>=hard_cap))return FX_TIMEOUT;
+        if(read_expired(now,began,last_progress,timeout,hard_cap))return FX_TIMEOUT;
         if((i&7u)==0u && io->mount_state(io->context)!=FX_CARD_MOUNT_READY)return FX_IO;
         uint32_t requested=maximum+1u-loaded,actual=0u;
         if(requested>READ_CHUNK)requested=READ_CHUNK;
@@ -159,8 +176,7 @@ static FxResult read_body(const FxCardBootIO *io,uint32_t minimum,uint32_t maxim
         }
         if(io->files.read(io->files.context,fd,(*buffer_io)+loaded,requested,&actual))return FX_IO;
         now=io->clock_ms(io->context);
-        if((now>=last_progress && now-last_progress>=timeout) ||
-           (now>=began && now-began>=hard_cap))return FX_TIMEOUT;
+        if(read_expired(now,began,last_progress,timeout,hard_cap))return FX_TIMEOUT;
         if(actual>requested || actual>maximum-loaded)return FX_BOUNDS;
         if(!actual) {
             *size=loaded;

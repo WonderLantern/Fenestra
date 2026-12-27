@@ -277,6 +277,387 @@ class LoaderLifecycleTests(unittest.TestCase):
             )
             subprocess.run([str(binary)], cwd=ROOT, check=True, timeout=15)
 
+    def test_card_boot_entry_two_tier_lifecycle_aarch64(self):
+        """Real compiled src/card_boot_entry.c in Unicorn: pre-power PENDING 0-wait, PowerOnBoot+CARD_MOUNT+Sysc lock, slot-0 hot-insert block, Step-4 600ms non-abort cap."""
+        clang, lld, nm, objcopy, uc_mod, uc_arm64 = _require_aarch64_unicorn(self)
+        with tempfile.TemporaryDirectory(prefix='boot-entry-uc-') as tmp:
+            folder = Path(tmp)
+            # Compile production card_boot_entry.c + card_boot_native.c + card_payload.c + memory.c
+            # with exact production -Oz -flto -moutline flags and trapped native stubs.
+            LOADER = 0x401FD000
+            CTRL = 0x401FF000
+            ALIAS = 0x70000000
+            STUB = 0x50001000
+            MMU_CTX = 0x50002000
+            SYSC_LOCK_OBJ = 0xA0343E160
+            EV_CREATE_2ND = 0x101
+            EV_INIT_2ND = 0x102
+            EV_ALL_APP_READY = 0x103
+            EV_APP_READY_SYNC = 0x104
+            EV_APP_READY = 0x105
+            EV_SHUTDOWN = 0x106
+            EV_CARD_MOUNT = 0x107
+            EV_POWER_ON = 0x108
+            EV_CARD_INSERT = 0x109
+            EV_CARD_MOUNT_ERR = 0x10A
+
+            (folder / 'card_boot_profile.h').write_text(
+                '#include <stdint.h>\n'
+                f'#define FX_BOOT_DELAY {STUB + 0x00:#x}\n'
+                f'#define FX_BOOT_ALLOCATE {STUB + 0x10:#x}\n'
+                f'#define FX_BOOT_FREE {STUB + 0x20:#x}\n'
+                f'#define FX_BOOT_TASK_CREATE {STUB + 0x30:#x}\n'
+                f'#define FX_BOOT_TASK_RESUME {STUB + 0x40:#x}\n'
+                f'#define FX_BOOT_OPEN {STUB + 0x50:#x}\n'
+                f'#define FX_BOOT_READ {STUB + 0x60:#x}\n'
+                f'#define FX_BOOT_CLOSE {STUB + 0x70:#x}\n'
+                f'#define FX_BOOT_MAP {STUB + 0x80:#x}\n'
+                f'#define FX_BOOT_UNMAP {STUB + 0x90:#x}\n'
+                f'#define FX_BOOT_ATTRIBUTES {STUB + 0xA0:#x}\n'
+                f'#define FX_BOOT_INVALIDATE_ALL {STUB + 0xB0:#x}\n'
+                f'#define FX_BOOT_DRIVE_INDEX {STUB + 0xC0:#x}\n'
+                f'#define FX_BOOT_DRIVE_STATUS {STUB + 0xD0:#x}\n'
+                f'#define FX_BOOT_SYSC_LOCK {STUB + 0xE0:#x}\n'
+                f'#define FX_BOOT_SYSC_UNLOCK {STUB + 0xF0:#x}\n'
+                f'#define FX_BOOT_SYSC_LOCK_OBJ UINT64_C({SYSC_LOCK_OBJ:#x})\n'
+                f'#define FX_BOOT_CREATE_2ND {EV_CREATE_2ND:#x}\n'
+                f'#define FX_BOOT_INIT_2ND {EV_INIT_2ND:#x}\n'
+                f'#define FX_BOOT_ALL_APP_READY {EV_ALL_APP_READY:#x}\n'
+                f'#define FX_BOOT_APP_READY_SYNC {EV_APP_READY_SYNC:#x}\n'
+                f'#define FX_BOOT_APP_READY {EV_APP_READY:#x}\n'
+                f'#define FX_BOOT_SHUTDOWN {EV_SHUTDOWN:#x}\n'
+                f'#define FX_BOOT_CARD_MOUNT {EV_CARD_MOUNT:#x}\n'
+                f'#define FX_BOOT_POWER_ON {EV_POWER_ON:#x}\n'
+                f'#define FX_BOOT_CARD_INSERT {EV_CARD_INSERT:#x}\n'
+                f'#define FX_BOOT_CARD_MOUNT_ERR {EV_CARD_MOUNT_ERR:#x}\n'
+                f'#define FX_BOOT_MMU_CONTEXT {MMU_CTX:#x}\n'
+                '#define FX_BOOT_DDR_MIN UINT64_C(0xa00000000)\n'
+                '#define FX_BOOT_DDR_MAX UINT64_C(0xa80000000)\n'
+                "#define FX_BOOT_DRIVE 'A'\n"
+                '#define FX_BOOT_TARGET "P_TEST"\n'
+                '#define FX_BOOT_PAYLOAD_PATH "A:\\\\FENESTRA\\\\BOOT.BIN"\n'
+                'static const uint8_t fx_boot_application_sha[32] = {0};\n',
+                encoding='ascii',
+            )
+            tramp = folder / 'boot_trampoline.S'
+            tramp.write_text(
+                '.section .text.card_boot_entry,"ax",%progbits\n'
+                '.global fx_card_boot_entry\n'
+                'fx_card_boot_entry:\nb fx_card_boot_dispatch\n'
+                '.text\n.global fx_card_boot_original\n'
+                'fx_card_boot_original:\nmov x0, #0x55\nret\n',
+                encoding='ascii',
+            )
+            c_flags = [
+                '-std=c11', '-Oz', '-flto', '-moutline',
+                '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                '-DFX_FREESTANDING=1', '-DFX_RAM_TINY=1', '-ffreestanding', '-fno-builtin',
+                '-mgeneral-regs-only', '-mstrict-align', '-fno-stack-protector',
+                '-fno-asynchronous-unwind-tables', '-ffunction-sections', '-fdata-sections',
+            ]
+            objs = []
+            for src in (ROOT / 'src/card_boot_entry.c', ROOT / 'src/card_boot_native.c',
+                        ROOT / 'src/card_payload.c', ROOT / 'src/memory.c', tramp):
+                o = folder / (src.stem + '.o')
+                fl = c_flags if src.suffix == '.c' else []
+                subprocess.run(
+                    [clang, '--target=aarch64-none-elf', *fl,
+                     '-I', str(ROOT / 'include'), '-I', str(folder),
+                     '-c', str(src), '-o', str(o)],
+                    cwd=ROOT, check=True, timeout=60,
+                )
+                objs.append(str(o))
+            ld_s = folder / 'boot.ld'
+            ld_s.write_text(
+                f'ENTRY(fx_card_boot_entry)\nSECTIONS {{\n  . = {LOADER:#x};\n'
+                '  .text : { KEEP(*(.text.card_boot_entry)) *(.text*) }\n'
+                '  .rodata : { *(.rodata*) }\n  .data : { *(.data*) }\n  .bss : { *(.bss*) *(COMMON) }\n'
+                f'  ASSERT(. <= {CTRL:#x}, "loader exceeds 8KiB")\n'
+                '  ASSERT(SIZEOF(.data) + SIZEOF(.bss) == 0, "zero data/bss")\n}\n',
+                encoding='ascii',
+            )
+            elf = folder / 'boot.elf'
+            raw_bin = folder / 'boot.bin'
+            subprocess.run(
+                [lld, '-m', 'aarch64elf', '-T', str(ld_s), '--no-undefined', '--gc-sections', *objs, '-o', str(elf)],
+                cwd=ROOT, check=True, timeout=60,
+            )
+            subprocess.run([objcopy, '-O', 'binary', str(elf), str(raw_bin)], cwd=ROOT, check=True, timeout=60)
+            image = raw_bin.read_bytes()
+            self.assertLessEqual(len(image), 8192)
+
+            # Locate AT S1E1R / AT S1E1W / MRS CNTPCT_EL0 / MRS CNTFRQ_EL0 / MRS PAR_EL1 instructions
+            at_sites: dict[int, tuple[int, int]] = {}  # pc -> (is_write, reg)
+            mrs_sites: dict[int, tuple[str, int]] = {}  # pc -> (kind, reg)
+            for off in range(0, len(image) - 3, 4):
+                w = struct.unpack_from('<I', image, off)[0]
+                pc = LOADER + off
+                if (w & 0xFFFFFFE0) == 0xD5087800:  # at s1e1r, Xt
+                    at_sites[pc] = (0, w & 0x1F)
+                elif (w & 0xFFFFFFE0) == 0xD5087820:  # at s1e1w, Xt
+                    at_sites[pc] = (1, w & 0x1F)
+                elif (w & 0xFFFFFFE0) == 0xD5387400:  # mrs Xt, par_el1
+                    mrs_sites[pc] = ('par', w & 0x1F)
+                elif (w & 0xFFFFFFE0) == 0xD53BE020:  # mrs Xt, cntpct_el0
+                    mrs_sites[pc] = ('cntpct', w & 0x1F)
+                elif (w & 0xFFFFFFE0) == 0xD53BE000:  # mrs Xt, cntfrq_el0
+                    mrs_sites[pc] = ('cntfrq', w & 0x1F)
+
+            XREGS = [getattr(uc_arm64, f'UC_ARM64_REG_X{i}') for i in range(31)]
+
+            def make_vm():
+                uc = uc_mod.Uc(uc_mod.UC_ARCH_ARM64, uc_mod.UC_MODE_ARM)
+                uc.mem_map(0x401FC000, 0x6000)  # loader + CTRL page (0x401FF000)
+                uc.mem_write(LOADER, image)
+                uc.mem_map(ALIAS, 0x2000)
+                uc.mem_map(0x60000000, 0x20000)  # stack + msg + heap
+                uc.mem_map(STUB, 0x4000)  # stubs + MMU_CTX
+                uc.mem_write(MMU_CTX, struct.pack('<Q', 0xA01000000))  # non-zero aligned root
+
+                st = {
+                    'drive_status': 0x80001003,
+                    'clock_ms': 1000,
+                    'ctrl_ddr': False,
+                    'alias_mapped': False,
+                    'par': 1,
+                    'lock_held': 0,
+                    'lock_calls': 0,
+                    'unlock_calls': 0,
+                    'lock_obj_seen': [],
+                    'mmu_calls': 0,
+                    'alloc_calls': 0,
+                    'alloc_while_locked': 0,
+                    'task_create_calls': 0,
+                    'task_create_while_locked': 0,
+                    'wait_calls': 0,
+                    'wait_while_locked': 0,
+                    'complete_on_wait': 0,  # if >0, set phase=READY on Nth wait_ms
+                    'next_heap': 0x60010000,
+                }
+
+                def sync_alias_to_ctrl():
+                    if st['alias_mapped']:
+                        uc.mem_write(CTRL, bytes(uc.mem_read(ALIAS, 0x100)))
+
+                def sync_ctrl_to_alias():
+                    if st['alias_mapped']:
+                        uc.mem_write(ALIAS, bytes(uc.mem_read(CTRL, 0x100)))
+
+                def hook_sys(u, pc, _sz, _ud):
+                    if pc in at_sites:
+                        is_w, reg = at_sites[pc]
+                        va = u.reg_read(XREGS[reg]) & ~0xFFF
+                        if va == CTRL:
+                            if is_w:
+                                st['par'] = 1  # CTRL VA is RO
+                            else:
+                                st['par'] = 0xA02000000 if st['ctrl_ddr'] else CTRL
+                        elif va == ALIAS:
+                            st['par'] = 0xA02000000 if st['alias_mapped'] else 1
+                        elif 0x60010000 <= va < 0x60020000:
+                            st['par'] = 0xA03000000 + (va - 0x60010000)
+                        else:
+                            st['par'] = 1
+                        u.reg_write(uc_arm64.UC_ARM64_REG_PC, pc + 4)
+                    elif pc in mrs_sites:
+                        kind, reg = mrs_sites[pc]
+                        if kind == 'par':
+                            u.reg_write(XREGS[reg], st['par'])
+                        elif kind == 'cntfrq':
+                            u.reg_write(XREGS[reg], 1000)
+                        else:
+                            u.reg_write(XREGS[reg], st['clock_ms'])
+                        u.reg_write(uc_arm64.UC_ARM64_REG_PC, pc + 4)
+
+                uc.hook_add(uc_mod.UC_HOOK_CODE, hook_sys, begin=LOADER, end=LOADER + len(image))
+
+                def hook_stub(u, pc, _sz, _ud):
+                    off = pc - STUB
+                    lr = u.reg_read(uc_arm64.UC_ARM64_REG_X30)
+                    sync_alias_to_ctrl()
+                    if off == 0x00:  # DELAY
+                        ms = u.reg_read(uc_arm64.UC_ARM64_REG_X0) & 0xFFFFFFFF
+                        st['wait_calls'] += 1
+                        if st['lock_held']:
+                            st['wait_while_locked'] += 1
+                        st['clock_ms'] += ms
+                        if st['complete_on_wait'] > 0 and st['wait_calls'] >= st['complete_on_wait']:
+                            u.mem_write(CTRL, struct.pack('<I', 4))
+                            sync_ctrl_to_alias()
+                        u.reg_write(uc_arm64.UC_ARM64_REG_X0, 0)
+                    elif off == 0x10:  # ALLOCATE
+                        sz = u.reg_read(uc_arm64.UC_ARM64_REG_X0) & 0xFFFFFFFF
+                        st['alloc_calls'] += 1
+                        if st['lock_held']:
+                            st['alloc_while_locked'] += 1
+                        ptr = (st['next_heap'] + 0xFFF) & ~0xFFF
+                        st['next_heap'] = ptr + max(sz, 0x1000)
+                        if st['next_heap'] > 0x60020000:
+                            u.mem_map(ptr, ((sz + 0xFFF) & ~0xFFF) + 0x1000)
+                        u.reg_write(uc_arm64.UC_ARM64_REG_X0, ptr)
+                    elif off == 0x20:  # FREE
+                        u.reg_write(uc_arm64.UC_ARM64_REG_X0, 0)
+                    elif off == 0x30:  # TASK_CREATE
+                        st['task_create_calls'] += 1
+                        if st['lock_held']:
+                            st['task_create_while_locked'] += 1
+                        u.reg_write(uc_arm64.UC_ARM64_REG_X0, 7)
+                    elif off == 0x40:  # TASK_RESUME
+                        u.reg_write(uc_arm64.UC_ARM64_REG_X0, 0)
+                    elif off == 0x80:  # MAP(va, len, pa, attr)
+                        va = u.reg_read(uc_arm64.UC_ARM64_REG_X0)
+                        st['mmu_calls'] += 1
+                        if va == CTRL:
+                            st['ctrl_ddr'] = True
+                        elif va == ALIAS:
+                            st['alias_mapped'] = True
+                            sync_ctrl_to_alias()
+                        u.reg_write(uc_arm64.UC_ARM64_REG_X0, 0)
+                    elif off == 0x90:  # UNMAP
+                        st['mmu_calls'] += 1
+                        u.reg_write(uc_arm64.UC_ARM64_REG_X0, 0)
+                    elif off == 0xA0:  # ATTRIBUTES(va, *out)
+                        out_p = u.reg_read(uc_arm64.UC_ARM64_REG_X1)
+                        st['mmu_calls'] += 1
+                        u.mem_write(out_p, struct.pack('<I', 0x100))
+                        u.reg_write(uc_arm64.UC_ARM64_REG_X0, 0)
+                    elif off == 0xB0:  # INVALIDATE_ALL
+                        u.reg_write(uc_arm64.UC_ARM64_REG_X0, 0)
+                    elif off == 0xC0:  # DRIVE_INDEX
+                        u.reg_write(uc_arm64.UC_ARM64_REG_X0, 0)
+                    elif off == 0xD0:  # DRIVE_STATUS
+                        u.reg_write(uc_arm64.UC_ARM64_REG_X0, st['drive_status'])
+                    elif off == 0xE0:  # SYSC_LOCK(obj)
+                        st['lock_calls'] += 1
+                        st['lock_held'] += 1
+                        st['lock_obj_seen'].append(u.reg_read(uc_arm64.UC_ARM64_REG_X0))
+                        u.reg_write(uc_arm64.UC_ARM64_REG_X0, 0)
+                    elif off == 0xF0:  # SYSC_UNLOCK(obj)
+                        st['unlock_calls'] += 1
+                        st['lock_held'] -= 1
+                        u.reg_write(uc_arm64.UC_ARM64_REG_X0, 0)
+                    else:
+                        u.reg_write(uc_arm64.UC_ARM64_REG_X0, 0)
+                    u.reg_write(uc_arm64.UC_ARM64_REG_PC, lr)
+
+                uc.hook_add(uc_mod.UC_HOOK_CODE, hook_stub, begin=STUB, end=STUB + 0x100)
+
+                def dispatch(ev: int, slot: int = 0) -> int:
+                    msg_va = 0x60000100
+                    uc.mem_write(msg_va, b'\x00' * 64)
+                    uc.mem_write(msg_va + 32, struct.pack('<I', ev))
+                    uc.mem_write(msg_va + 40, struct.pack('<I', slot))
+                    stop = STUB + 0x200
+                    uc.reg_write(uc_arm64.UC_ARM64_REG_X0, msg_va)
+                    uc.reg_write(uc_arm64.UC_ARM64_REG_X1, 0)
+                    uc.reg_write(uc_arm64.UC_ARM64_REG_SP, 0x6000E000)
+                    uc.reg_write(uc_arm64.UC_ARM64_REG_X30, stop)
+                    uc.emu_start(LOADER, stop, count=400000)
+                    sync_alias_to_ctrl()
+                    return int(uc.reg_read(uc_arm64.UC_ARM64_REG_X0))
+
+                def ctrl_u32(off: int) -> int:
+                    return struct.unpack_from('<I', bytes(uc.mem_read(CTRL + off, 4)))[0]
+
+                def ctrl_u64(off: int) -> int:
+                    return struct.unpack_from('<Q', bytes(uc.mem_read(CTRL + off, 8)))[0]
+
+                return uc, st, dispatch, ctrl_u32, ctrl_u64
+
+            # Scenario 1 & 2: Pre-power PENDING (0x80001003 & 0x80001005) -> 0 work/0 wait -> PowerOnBoot -> CARD_MOUNT!
+            _uc, st, dispatch, ctrl_u32, ctrl_u64 = make_vm()
+            for pending_code in (0x80001003, 0x80001005):
+                st['drive_status'] = pending_code
+                for ev in (EV_CREATE_2ND, EV_INIT_2ND, EV_ALL_APP_READY, EV_APP_READY_SYNC, EV_APP_READY):
+                    self.assertEqual(dispatch(ev), 0x55)
+            self.assertEqual(st['lock_calls'], 0)
+            self.assertEqual(st['mmu_calls'], 0)
+            self.assertEqual(st['alloc_calls'], 0)
+            self.assertEqual(st['task_create_calls'], 0)
+            self.assertEqual(st['wait_calls'], 0)
+            self.assertEqual(ctrl_u32(0), 0)
+            # PowerOnBoot stamps CTRL+48 under Sysc lock with phase == 0 (migrating 4KiB control page once)
+            st['clock_ms'] = 15636
+            self.assertEqual(dispatch(EV_POWER_ON), 0x55)
+            self.assertEqual(st['lock_calls'], 1)
+            self.assertEqual(st['unlock_calls'], 1)
+            self.assertEqual(st['lock_held'], 0)
+            self.assertEqual(st['lock_obj_seen'], [SYSC_LOCK_OBJ])
+            self.assertEqual(st['alloc_calls'], 1)  # 4KiB control-page DDR migration
+            self.assertEqual(ctrl_u32(0), 0)
+            self.assertEqual(ctrl_u64(48), 15636 | 1)
+            # Slot-1 CARD_MOUNT ignored even if READY
+            st['drive_status'] = 0
+            self.assertEqual(dispatch(EV_CARD_MOUNT, slot=1), 0x55)
+            self.assertEqual(st['task_create_calls'], 0)
+            self.assertEqual(ctrl_u32(0), 0)
+            # Slot-0 CARD_MOUNT within 10 s acquires+releases lock strictly before stack ALLOCATE/TASK_CREATE/DELAY, spawns 1 worker, completes!
+            st['alloc_while_locked'] = 0
+            st['clock_ms'] = 15854
+            st['complete_on_wait'] = 2
+            self.assertEqual(dispatch(EV_CARD_MOUNT, slot=0), 0x55)
+            self.assertEqual(st['lock_calls'], 2)
+            self.assertEqual(st['unlock_calls'], 2)
+            self.assertEqual(st['lock_held'], 0)
+            self.assertEqual(st['alloc_calls'], 2)
+            self.assertEqual(st['alloc_while_locked'], 0)
+            self.assertEqual(st['task_create_while_locked'], 0)
+            self.assertEqual(st['wait_while_locked'], 0)
+            self.assertEqual(st['task_create_calls'], 1)
+            self.assertEqual(ctrl_u32(0), 4)
+
+            # Scenario 3A: Slot-1 CardInsert/CardMountError ignored; Slot-0 CardInsert latches SKIPPED so later CARD_MOUNT does 0 work!
+            _uc, st, dispatch, ctrl_u32, _ctrl_u64 = make_vm()
+            self.assertEqual(dispatch(EV_CARD_INSERT, slot=1), 0x55)
+            self.assertEqual(dispatch(EV_CARD_MOUNT_ERR, slot=1), 0x55)
+            self.assertEqual(st['lock_calls'], 0)
+            self.assertEqual(ctrl_u32(0), 0)
+            self.assertEqual(dispatch(EV_CARD_INSERT, slot=0), 0x55)
+            self.assertEqual(ctrl_u32(0), 2)  # SKIPPED
+            st['drive_status'] = 0
+            self.assertEqual(dispatch(EV_CARD_MOUNT, slot=0), 0x55)
+            self.assertEqual(st['task_create_calls'], 0)
+            self.assertEqual(ctrl_u32(0), 2)
+
+            # Scenario 3B: Slot-0 CardMountError latches SKIPPED
+            _uc, st, dispatch, ctrl_u32, _ctrl_u64 = make_vm()
+            self.assertEqual(dispatch(EV_CARD_MOUNT_ERR, slot=0), 0x55)
+            self.assertEqual(ctrl_u32(0), 2)
+            st['drive_status'] = 0
+            self.assertEqual(dispatch(EV_CARD_MOUNT, slot=0), 0x55)
+            self.assertEqual(st['task_create_calls'], 0)
+
+            # Scenario 3C: CARD_MOUNT > 10,000 ms after PowerOnBoot latches SKIPPED even without CardInsert
+            _uc, st, dispatch, ctrl_u32, _ctrl_u64 = make_vm()
+            st['clock_ms'] = 5000
+            self.assertEqual(dispatch(EV_POWER_ON), 0x55)
+            st['clock_ms'] = 15002  # > 10,000 ms after PowerOnBoot
+            st['drive_status'] = 0
+            self.assertEqual(dispatch(EV_CARD_MOUNT, slot=0), 0x55)
+            self.assertEqual(st['task_create_calls'], 0)
+            self.assertEqual(ctrl_u32(0), 2)
+
+            # Scenario 4: Warm-reboot Step-4 (MOUNT_READY at CREATE_2ND): <= 600ms cap WITHOUT ABORT/EXPIRED,
+            # INIT_2ND does 0 extra wait, post-Step-6 ALL_APP_READY finishes full wait cleanly!
+            _uc, st, dispatch, ctrl_u32, _ctrl_u64 = make_vm()
+            st['drive_status'] = 0
+            st['clock_ms'] = 100
+            self.assertEqual(dispatch(EV_CREATE_2ND), 0x55)
+            self.assertEqual(st['task_create_calls'], 1)
+            self.assertEqual(ctrl_u32(0), 1)  # still STARTED (NOT aborted!)
+            self.assertEqual(ctrl_u32(4) & (4 | 256), 0)  # neither ABORT nor BARRIER_EXPIRED!
+            self.assertLessEqual(st['clock_ms'] - 100, 605)
+            step4_waits = st['wait_calls']
+            self.assertGreater(step4_waits, 0)
+            # INIT_2ND must NOT add another 600ms wait on an already-started worker!
+            self.assertEqual(dispatch(EV_INIT_2ND), 0x55)
+            self.assertEqual(st['wait_calls'], step4_waits)
+            # Post-Step-6 ALL_APP_READY completes the full barrier wait!
+            st['complete_on_wait'] = step4_waits + 3
+            self.assertEqual(dispatch(EV_ALL_APP_READY), 0x55)
+            self.assertEqual(ctrl_u32(0), 4)  # READY
+            self.assertEqual(st['wait_calls'], step4_waits + 3)
+
     def test_zr_startup_shutdown_cancel_lifecycle_aarch64(self):
         """Real src/platform/common/port_lifecycle.c + src/startup_service.c in Unicorn (Z9/Z6III/ZR): shutdown, cancel+resume (R96-97), 2nd shutdown, wait_boot_ready (R95)."""
         clang, lld, nm, objcopy, uc_mod, uc_arm64 = _require_aarch64_unicorn(self)
@@ -351,7 +732,21 @@ class LoaderLifecycleTests(unittest.TestCase):
                 '    memset(&g_startup, 0, sizeof(g_startup));\n'
                 '    atomic_store(&g_s.management, &g_mgmt);\n'
                 '    uint8_t msg[64] = {0};\n'
-                '    uint32_t ev = FX_PORT_EVT_SHUTDOWN;\n'
+                '    /* Two-tier lifecycle: CREATE_2ND/INIT_2ND do NOT call wait_boot/install_menu;\n'
+                '     * ALL_APP_READY/APP_READY_SYNC/APP_READY/CARD_MOUNT each call both. */\n'
+                '    uint32_t ev = FX_PORT_EVT_CREATE_2ND; memcpy(msg + 32u, &ev, 4u);\n'
+                '    if (fx_port_system_dispatch(msg, 0u) != 0x42u) return 11u;\n'
+                '    ev = FX_PORT_EVT_INIT_2ND; memcpy(msg + 32u, &ev, 4u);\n'
+                '    if (fx_port_system_dispatch(msg, 0u) != 0x42u) return 12u;\n'
+                '    if (g_wait_boot != 0u || g_install_calls != 0u) return 13u;\n'
+                '    const uint32_t post_evs[4] = {FX_PORT_EVT_ALL_APP_READY, FX_PORT_EVT_APP_READY_SYNC,\n'
+                '        FX_PORT_EVT_APP_READY, FX_PORT_EVT_CARD_MOUNT};\n'
+                '    for (uint32_t i = 0u; i < 4u; ++i) {\n'
+                '        memcpy(msg + 32u, &post_evs[i], 4u);\n'
+                '        if (fx_port_system_dispatch(msg, 0u) != 0x42u) return 14u;\n'
+                '    }\n'
+                '    if (g_wait_boot != 4u || g_install_calls != 4u) return 15u;\n'
+                '    ev = FX_PORT_EVT_SHUTDOWN;\n'
                 '    memcpy(msg + 32u, &ev, 4u);\n'
                 '    if (fx_port_system_dispatch(msg, 0u) != 0x42u) return 1u;\n'
                 '    if (g_notify_sd != 1u || atomic_load(&g_startup.shutdown_epoch) != 5u) return 2u;\n'
