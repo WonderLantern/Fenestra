@@ -173,9 +173,7 @@ static const FxPtpIdentity g_identity = {
     .build = g_build_sha,
 };
 
-/* ---------------- Native PTP profile callbacks ---------------- */
-static FxPtp *ptp_state_cb(void) { return &g_ptp; }
-static int ptp_active_cb(void) { return g_active; }
+/* ---------------- Native PTP profile callbacks (v4 thin Port: NULL .state/.active/.disconnect) ---------------- */
 static uint8_t *ptp_payload_cb(void) {
     ++g_payload_fn_calls;
     return g_usb_dma_buf;
@@ -204,14 +202,10 @@ static uint32_t ptp_orig_ops_cb(uint8_t *out, uint32_t cap, const uint8_t *ops) 
     (void)out; (void)cap; (void)ops; return 0u;
 }
 static _Atomic uint64_t g_obs_conn_epoch = 1u;
-static void ptp_disconnect_cb(void) {
-    ++g_disconnect_count;
-    fx_port_ptp_disconnect();
-}
 
 const FxNativePtpProfile fx_native_ptp_profile = {
-    .state = ptp_state_cb,
-    .active = ptp_active_cb,
+    .state = NULL,
+    .active = NULL,
     .payload = ptp_payload_cb,
     .capacity = ptp_capacity_cb,
     .incoming = ptp_incoming_cb,
@@ -220,18 +214,16 @@ const FxNativePtpProfile fx_native_ptp_profile = {
     .original_lookup = ptp_orig_lookup_cb,
     .original_session = ptp_orig_session_cb,
     .original_operations = ptp_orig_ops_cb,
-    .disconnect = ptp_disconnect_cb,
+    .disconnect = NULL,
     .session = &g_usb_session_id,
     .operations = g_stock_ops,
     .operations_capacity = sizeof(g_stock_ops),
 };
 
-/* ---------------- Native RTOS profile callbacks ---------------- */
+/* ---------------- Native RTOS profile callbacks (v4 thin Port: NULL .state/.ptp) ---------------- */
 static _Alignas(4096) uint8_t g_rtos_ram[131072];
 static uint32_t g_rtos_mmu_attr = 0x24u;
 static uint32_t g_rtos_inv_calls = 0u;
-static FxRtos *rtos_state_cb(void) { return &g_rtos; }
-static FxPtp *rtos_ptp_cb(void) { return &g_ptp; }
 static void rtos_cmd_cb(const char *cmd, char *args) {
     char msg[128];
     snprintf(msg, sizeof(msg), "CMD:%s:%s\n", cmd ? cmd : "", args ? args : "");
@@ -264,8 +256,8 @@ static int32_t rtos_mmu_prot_cb(uint64_t va, uint64_t bytes, uint32_t attr) { (v
 static void rtos_mmu_inv_cb(void) { ++g_rtos_inv_calls; }
 
 const FxNativeRtosProfile fx_native_rtos_profile = {
-    .state = rtos_state_cb,
-    .ptp = rtos_ptp_cb,
+    .state = NULL,
+    .ptp = NULL,
     .command = rtos_cmd_cb,
     .format = rtos_fmt_cb,
     .create = rtos_create_cb,
@@ -343,8 +335,6 @@ static _Atomic uintptr_t g_linux_cb_slot = 0u;
 static volatile uintptr_t g_linux_queue_ptr = 0u;
 static char g_last_linux_cmd[1024];
 
-static FxLinuxBridge *lin_state_cb(void) { return &g_linux; }
-static FxPtp *lin_ptp_cb(void) { return &g_ptp; }
 static uint32_t lin_receive_cb(uint32_t kind, const uint8_t *msg) { (void)kind; (void)msg; return 0u; }
 static uint8_t *lin_alloc_cb(uint32_t bytes) {
     uint32_t aligned = (bytes + 4095u) & ~4095u;
@@ -378,8 +368,8 @@ static int32_t lin_enqueue_cb(uintptr_t q, const void *msg, uint32_t n) {
 static int32_t lin_notify_cb(uintptr_t q) { (void)q; return 0; }
 
 const FxNativeLinuxProfile fx_native_linux_profile = {
-    .state = lin_state_cb,
-    .ptp = lin_ptp_cb,
+    .state = NULL,
+    .ptp = NULL,
     .ready = &g_linux_ready_flag,
     .pool_address = &g_linux_pool_addr,
     .pool_size = &g_linux_pool_sz,
@@ -601,6 +591,8 @@ const FxPortBoardProfile *fx_port_board(void) { return &g_board; }
 FxPortState *fx_port_state(void) { return &g_port_state; }
 FxPtp *fx_port_core_ptp(FxPortState *s) { (void)s; return &g_ptp; }
 FxPtp *fx_port_menu_ptp(void) { return &g_ptp; }
+FxRtos *fx_port_menu_rtos(void) { return &g_rtos; }
+FxLinuxBridge *fx_port_menu_linux(void) { return &g_linux; }
 int fx_port_menu_ptp_active(void) { return g_active; }
 FxStartupFiles *fx_port_core_startup_files(FxPortState *s) { (void)s; return NULL; }
 char fx_core_boot_drive(void) { return 'A'; }
@@ -617,7 +609,10 @@ int32_t fx_native_mmu_protect_all_roots(FxNativeMmuContext *src, int32_t (*st)(v
 FxObservation *fx_port_menu_observation(int create) { (void)create; return g_active_obs_ptr; }
 uint64_t fx_port_menu_observation_boot(void) { return 0x11223344ULL; }
 uint64_t fx_port_menu_observation_disconnect_epoch(int bump) {
-    if (bump) return atomic_fetch_add_explicit(&g_obs_conn_epoch, 1u, memory_order_acq_rel) + 1u;
+    if (bump) {
+        ++g_disconnect_count;
+        return atomic_fetch_add_explicit(&g_obs_conn_epoch, 1u, memory_order_acq_rel) + 1u;
+    }
     return atomic_load_explicit(&g_obs_conn_epoch, memory_order_acquire);
 }
 uint64_t fx_port_startup_token(void *ctx) { (void)ctx; return 0x55667788ULL; }
