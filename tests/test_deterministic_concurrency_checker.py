@@ -1663,6 +1663,8 @@ static void trk_free(void *ctx, void *p) {
 }
 
 static uint8_t g_pkg[188];
+struct FxHookRegistry;
+uint32_t fx_hooks_owner_count(const struct FxHookRegistry *h, const FxPlatformOwner *o) { (void)h; (void)o; return 0u; }
 static void put_u32(uint8_t *b, uint32_t at, uint32_t v) {
     b[at] = (uint8_t)v; b[at+1] = (uint8_t)(v >> 8);
     b[at+2] = (uint8_t)(v >> 16); b[at+3] = (uint8_t)(v >> 24);
@@ -3455,6 +3457,494 @@ int main(void) {
 '''
 
 
+# ============================================================================
+# SUBSYSTEM 8: Wave-6 Worker Pool + Hooks Owner-Count (#311) + Lifecycle Tier
+#   (port_worker_pool.c + hooks.c + port_lifecycle_tier.c + module_index_cache.c)
+# ============================================================================
+_SUB8_SOURCES = [
+    ROOT / 'src/platform/common/port_worker_pool.c',
+    ROOT / 'src/platform/common/port_lifecycle_tier.c',
+    ROOT / 'src/module_index_cache.c',
+    ROOT / 'src/hooks.c',
+    ROOT / 'src/hook_vm.c',
+    ROOT / 'src/extensions.c',
+    ROOT / 'src/extensions_providers.c',
+    ROOT / 'src/extensions_streams.c',
+    ROOT / 'src/platform.c',
+    ROOT / 'src/platform_bindings.c',
+    ROOT / 'src/platform_ui_store.c',
+    ROOT / 'src/platform_ui_events.c',
+    ROOT / 'src/platform_ui_snapshot.c',
+    ROOT / 'src/ui_document.c',
+    ROOT / 'src/ui_dispatch.c',
+    ROOT / 'src/binding_store.c',
+    ROOT / 'src/slot_pool.c',
+    ROOT / 'src/services.c',
+    ROOT / 'src/module.c',
+    ROOT / 'src/sha256.c',
+    ROOT / 'src/stream.c',
+    ROOT / 'src/tasks.c',
+    ROOT / 'src/native_call.c',
+    ROOT / 'src/text_regions.c',
+    ROOT / 'src/worker_wait.c',
+    ROOT / 'src/runtime.c',
+    ROOT / 'src/accounting.c',
+    ROOT / 'src/capacity.c',
+    ROOT / 'src/exec.c',
+    ROOT / 'src/memory.c',
+]
+_SUB8_CFLAGS = ['-DFX_EXEC_UNIT_TEST=1']
+
+_SUB8_COMMON_PREFIX = r'''
+#define _GNU_SOURCE
+#include <assert.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include "fx_fault_fuzzer.h"
+#include "port_state.h"
+#include "port_worker.h"
+#include "fenestra_hooks.h"
+#include "fenestra_module_lifecycle.h"
+#include "fenestra_platform_native.h"
+#include "fenestra_worker_wait.h"
+
+typedef struct {
+    _Atomic uint32_t stop_req;
+    _Atomic uint32_t finish_fast;
+    uint32_t phase, error;
+    char id[FX_MODULE_ID_BYTES];
+    uint32_t magic;
+} S8Worker;
+
+static _Atomic uint32_t g_s8_live = 0u;
+static _Atomic uint32_t g_s8_reclaimed = 0u;
+static _Atomic uint32_t g_s8_fast_mode = 0u;
+
+static FxPortState g_s8_state;
+static FxSharedAccounts g_s8_accounts;
+static FxCapacityRegistry g_s8_cap;
+static FxWorkerWait g_s8_lwait;
+static FxHookRegistry g_s8_hooks;
+static FxPtp g_s8_ptp;
+static FxPortBoardProfile g_s8_board;
+static FxPlatform g_s8_plat;
+static FxNamedBinding g_s8_bindings[9];
+static FxPortServicesV4 g_s8_svc;
+static _Atomic uintptr_t g_s8_fntbl[8];
+
+__attribute__((aligned(16)))
+static uint64_t s8_orig_fn(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
+                           uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    (void)a2;(void)a3;(void)a4;(void)a5;(void)a6;(void)a7; return a0 + a1;
+}
+
+typedef struct { pthread_mutex_t m; pthread_cond_t cv; uint32_t bits; } S8Ev;
+static S8Ev g_s8_evs[64];
+static _Atomic uint32_t g_s8_ev_n = 0u;
+static int32_t s8_ev_create(const uint32_t *cfg) {
+    (void)cfg;
+    uint32_t id = atomic_fetch_add(&g_s8_ev_n, 1u);
+    assert(id < 64u);
+    pthread_mutex_init(&g_s8_evs[id].m, NULL);
+    pthread_cond_init(&g_s8_evs[id].cv, NULL);
+    g_s8_evs[id].bits = 0u;
+    return (int32_t)(id + 1u);
+}
+static int32_t s8_ev_set(int32_t id, uint32_t bits) {
+    S8Ev *e = &g_s8_evs[id - 1];
+    pthread_mutex_lock(&e->m); e->bits |= bits; pthread_cond_broadcast(&e->cv); pthread_mutex_unlock(&e->m);
+    return 0;
+}
+static int32_t s8_ev_clear(int32_t id, uint32_t mask) {
+    S8Ev *e = &g_s8_evs[id - 1];
+    pthread_mutex_lock(&e->m); e->bits &= mask; pthread_mutex_unlock(&e->m);
+    return 0;
+}
+static int32_t s8_ev_wait(int32_t id, uint32_t pat, uint32_t mode, uint32_t *out, int32_t to) {
+    (void)mode;
+    S8Ev *e = &g_s8_evs[id - 1];
+    pthread_mutex_lock(&e->m);
+    if (!(e->bits & pat) && to != 0) {
+        struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += 1000000L;
+        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec += 1; ts.tv_nsec -= 1000000000L; }
+        pthread_cond_timedwait(&e->cv, &e->m, &ts);
+    }
+    uint32_t got = e->bits & pat;
+    if (out) *out = got;
+    pthread_mutex_unlock(&e->m);
+    return got ? 0 : -50;
+}
+static int32_t s8_ev_is_irq(void) { return 0; }
+static void *s8_rtos_alloc(uint32_t b, uint32_t f) { (void)f; return calloc(1u, b ? b : 1u); }
+static void s8_rtos_free(void *p) { free(p); }
+static FxResult s8_cache(void *c, uint64_t a, uint32_t n, uint32_t op) { (void)c;(void)a;(void)n;(void)op; return FX_OK; }
+
+typedef struct { void (*fn)(void *); void *ctx; } S8ThArg;
+static pthread_t g_s8_ths[32];
+static _Atomic uint32_t g_s8_th_n = 0u;
+static void *s8_th_tramp(void *p) { S8ThArg a = *(S8ThArg *)p; free(p); a.fn(a.ctx); return NULL; }
+static void s8_join_pool_threads(void) {
+    uint32_t n = atomic_exchange(&g_s8_th_n, 0u);
+    for (uint32_t i = 0u; i < n; ++i) assert(pthread_join(g_s8_ths[i], NULL) == 0);
+}
+
+static void *s8_alloc(uint32_t b) {
+    void *p = calloc(1u, b ? b : 1u);
+    if (p) atomic_fetch_add(&g_s8_live, 1u);
+    return p;
+}
+static void s8_free(void *p) {
+    if (!p) return;
+    atomic_fetch_sub(&g_s8_live, 1u);
+    free(p);
+}
+
+const FxPortBoardProfile *fx_port_board(void) { return &g_s8_board; }
+const FxPlatform *fx_platform_target(void) { return &g_s8_plat; }
+const FxPortServicesV4 *fx_core_services(void) { return &g_s8_svc; }
+char fx_core_boot_drive(void) { return 'A'; }
+int32_t fx_port_raw_card_open(const char *p, uint32_t f, uint32_t a) { (void)p;(void)f;(void)a; return -1; }
+void *fx_port_allocate(uint32_t b) { return s8_alloc(b); }
+void fx_port_release(void *p) { s8_free(p); }
+void *fx_port_map_allocate(void *c, uint32_t b) { (void)c; return s8_alloc(b); }
+void fx_port_map_release(void *c, void *p) { (void)c; s8_free(p); }
+FxResult fx_port_task_delay_ticks(uint32_t t) { (void)t; sched_yield(); return FX_OK; }
+FxResult fx_port_task_start(FxPortTaskScope *sc, void (*fn)(void *), void *ctx, void *stk, uint32_t sz) {
+    (void)stk;(void)sz;
+    uint32_t idx = atomic_fetch_add(&g_s8_th_n, 1u);
+    if (idx >= 32u) return FX_BUDGET;
+    S8ThArg *a = (S8ThArg *)malloc(sizeof(*a)); if (!a) return FX_BUDGET;
+    a->fn = fn; a->ctx = ctx;
+    if (pthread_create(&g_s8_ths[idx], NULL, s8_th_tramp, a) != 0) { free(a); return FX_IO; }
+    if (sc) sc->id = (int32_t)(idx + 1u);
+    return FX_OK;
+}
+FxPortWorkerPool *fx_port_ensure_worker_pool(FxPortState *s) {
+    FxPortWorkerPool *p = atomic_load_explicit(&s->worker_pool, memory_order_acquire);
+    if (p) return p;
+    FxIndexMemory m = {NULL, fx_port_map_allocate, fx_port_map_release};
+    FxPortWorkerPool *fresh = fx_port_pool_create(2u, m, &g_s8_lwait);
+    if (!fresh) return NULL;
+    FxPortWorkerPool *exp = NULL;
+    if (!atomic_compare_exchange_strong_explicit(&s->worker_pool, &exp, fresh,
+            memory_order_acq_rel, memory_order_acquire)) {
+        fx_port_pool_destroy(fresh);
+        return exp;
+    }
+    return fresh;
+}
+FxResult fx_port_session_layout_stacks(uint32_t pb, uint32_t ib, FxModuleStacks st, FxExecLayout *out) {
+    return fx_exec_layout_images(4096u, pb, ib, 8192u, 0u, st, 3u, out);
+}
+uint32_t fx_port_worker_bytes(void) { return (uint32_t)sizeof(S8Worker); }
+FxSharedAccounts *fx_port_core_accounts(FxPortState *s) { (void)s; return &g_s8_accounts; }
+FxCapacityRegistry *fx_port_core_capacity(FxPortState *s) { (void)s; return &g_s8_cap; }
+FxWorkerWait *fx_port_core_loader_wait(FxPortState *s) { (void)s; return &g_s8_lwait; }
+FxHookRegistry *fx_port_core_hooks(FxPortState *s) { (void)s; return &g_s8_hooks; }
+FxPtp *fx_port_core_ptp(FxPortState *s) { (void)s; return &g_s8_ptp; }
+FxResult fx_port_services_init(FxPortServices *svc, uint32_t o, uint32_t g, uint32_t c) {
+    (void)o;(void)g;(void)c; memset(svc, 0, sizeof(*svc)); return FX_OK;
+}
+FxResult fx_port_service_call(void *c, const FxServiceRequest *q, FxServiceReply *a) { (void)c;(void)q;(void)a; return FX_OK; }
+FxResult fx_port_service_stop(void *c, uint32_t p) { (void)c;(void)p; return FX_OK; }
+FxResult fx_port_worker_init_pooled(void *wa, uint32_t wb, void *sa, uint32_t sb,
+    const FxDiscoveredModule *dm, uint32_t o, uint32_t g, uint32_t caps, FxServiceBackend be,
+    FxWorkerWait *rw, uint8_t *pre, uint32_t pc, FxIndexMemory pm, FxPortModuleWorker **out) {
+    (void)wb;(void)sa;(void)sb;(void)o;(void)g;(void)caps;(void)be;(void)rw;(void)pre;(void)pc;(void)pm;
+    S8Worker *w = (S8Worker *)wa;
+    memset(w, 0, sizeof(*w));
+    memcpy(w->id, dm->id, FX_MODULE_ID_BYTES);
+    w->magic = 0x57524B31u;
+    atomic_store(&w->finish_fast, atomic_load(&g_s8_fast_mode));
+    *out = (FxPortModuleWorker *)w;
+    return FX_OK;
+}
+void fx_port_worker_clear_magic(FxPortModuleWorker *w) { if (w) ((S8Worker *)w)->magic = 0u; }
+uint32_t fx_port_worker_phase(const FxPortModuleWorker *w) { return w ? ((const S8Worker *)w)->phase : FX_PORT_WORKER_EMPTY; }
+uint32_t fx_port_worker_error(const FxPortModuleWorker *w) { return w ? ((const S8Worker *)w)->error : 0u; }
+const char *fx_port_worker_identity(const FxPortModuleWorker *w) { return w ? ((const S8Worker *)w)->id : NULL; }
+void *fx_port_worker_stack_top(const FxPortModuleWorker *w) { (void)w; return (void *)0x1000; }
+void fx_port_worker_shutdown(FxPortModuleWorker *w) {
+    if (w) atomic_store_explicit(&((S8Worker *)w)->stop_req, 1u, memory_order_release);
+}
+void fx_port_worker_run_inline(FxPortModuleWorker *w, uint32_t auto_reclaim) {
+    (void)auto_reclaim;
+    S8Worker *mw = (S8Worker *)w;
+    if (!atomic_load_explicit(&mw->finish_fast, memory_order_acquire)) {
+        for (uint32_t k = 0u; k < 200u && !atomic_load_explicit(&mw->stop_req, memory_order_acquire); ++k)
+            sched_yield();
+    }
+    mw->phase = FX_PORT_WORKER_FINISHED;
+    mw->error = FX_OK;
+}
+FxHookRegistry *fx_native_hooks(void) { return &g_s8_hooks; }
+FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) { (void)o; return NULL; }
+FxResult fx_native_hook_page(FxPlatformOwner *o, uint8_t *code, FxHookCell *cells, uint32_t *ret) {
+    (void)o;(void)code;(void)cells; if (ret) *ret = 0u; return FX_OK;
+}
+void *fx_native_allocate(uint32_t b) { return calloc(1u, b ? b : 1u); }
+void fx_native_release(void *p) { free(p); }
+void fx_native_ui_refresh_owner(FxPlatformOwner *o) { (void)o; }
+int fx_core_has_patch_ddr(void) { return 0; }
+FxResult fx_core_patch_ddr(uintptr_t a, uint32_t b, uint32_t c) { (void)a;(void)b;(void)c; return FX_CAPABILITY; }
+void fx_native_module_fault(FxPlatformOwner *o, FxResult r) { (void)fx_owner_latch_fault(o, r); }
+void fx_resident_request_stop(FxResident *r, uint32_t f) { (void)r;(void)f; }
+FxResult fx_resident_poll(FxResident *r) { (void)r; return FX_OK; }
+int fx_resident_reclaim_eligible(const FxResident *r, const FxHookRegistry *h) { (void)r;(void)h; return 0; }
+FxResult fx_resident_reclaim(FxResident *r, const FxHookRegistry *h) { (void)r;(void)h; return FX_BUSY; }
+void fx_exec_test_sysregs(uint64_t *a, uint64_t *b, uint64_t *c, uint64_t *d, uint64_t *e) {
+    *a = 4u; *b = 1u; *c = 0u; *d = 25u; *e = 0xffu;
+}
+int fx_exec_test_translated(uint64_t a, uint64_t b) { return a == b; }
+
+static void s8_init_platform(void) {
+    memset(&g_s8_state, 0, sizeof(g_s8_state));
+    memset(&g_s8_accounts, 0, sizeof(g_s8_accounts));
+    memset(&g_s8_cap, 0, sizeof(g_s8_cap));
+    memset(&g_s8_lwait, 0, sizeof(g_s8_lwait));
+    memset(&g_s8_hooks, 0, sizeof(g_s8_hooks));
+    memset(&g_s8_ptp, 0, sizeof(g_s8_ptp));
+    memset(&g_s8_plat, 0, sizeof(g_s8_plat));
+    for (uint32_t i = 0u; i < 8u; ++i) atomic_store(&g_s8_fntbl[i], (uintptr_t)s8_orig_fn);
+    g_s8_bindings[0] = (FxNamedBinding){"rtos.event.create", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)s8_ev_create, {0}};
+    g_s8_bindings[1] = (FxNamedBinding){"rtos.event.set", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)s8_ev_set, {0}};
+    g_s8_bindings[2] = (FxNamedBinding){"rtos.event.set-irq", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)s8_ev_set, {0}};
+    g_s8_bindings[3] = (FxNamedBinding){"rtos.event.clear-keep", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)s8_ev_clear, {0}};
+    g_s8_bindings[4] = (FxNamedBinding){"rtos.event.wait", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)s8_ev_wait, {0}};
+    g_s8_bindings[5] = (FxNamedBinding){"rtos.context.is-irq", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)s8_ev_is_irq, {0}};
+    g_s8_bindings[6] = (FxNamedBinding){"rtos.memory.allocate", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)s8_rtos_alloc, {0}};
+    g_s8_bindings[7] = (FxNamedBinding){"rtos.memory.release", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)s8_rtos_free, {0}};
+    g_s8_bindings[8] = (FxNamedBinding){"test.table", FX_BIND_TABLE, FX_CALL_U64_8, 1u, FX_BIND_WRITE, 0u, sizeof(g_s8_fntbl), (uintptr_t)g_s8_fntbl, {0}};
+    g_s8_plat.abi = FX_PLATFORM_ABI;
+    g_s8_plat.count = 9u;
+    g_s8_plat.bindings = g_s8_bindings;
+    g_s8_plat.io.cache = s8_cache;
+    g_s8_plat.model = "Nikon ZR"; g_s8_plat.firmware = "1.10";
+}
+'''
+
+_SUB8_ASAN_C = _SUB8_COMMON_PREFIX + r'''
+static void s8_pool_reclaim_cb(void *ctx, uint32_t slot_id, const char *id, uint32_t ph, uint32_t err) {
+    (void)ctx;(void)slot_id;(void)id;(void)ph;(void)err;
+    atomic_fetch_add(&g_s8_reclaimed, 1u);
+}
+int main(void) {
+    alarm(25);
+    fx_fault_cov_reset();
+    s8_init_platform();
+    FxIndexMemory mem = {NULL, fx_port_map_allocate, fx_port_map_release};
+
+    /* 1. Worker pool submit -> fast reclaim -> shutdown race matrix under ASan+UBSan+LSan */
+    atomic_store(&g_s8_fast_mode, 1u);
+    FxPortWorkerPool *pool = fx_port_pool_create(3u, mem, &g_s8_lwait);
+    assert(pool != NULL);
+    for (uint32_t i = 0u; i < 64u; ++i) {
+        S8Worker *w = (S8Worker *)s8_alloc((uint32_t)sizeof(*w));
+        void *sess = s8_alloc(4096u);
+        FxPortServices *svc = (FxPortServices *)s8_alloc((uint32_t)sizeof(*svc));
+        w->magic = 0x57524B31u; atomic_store(&w->finish_fast, 1u);
+        FxPortPoolJob job = {(FxPortModuleWorker *)w, sess, 4096u, svc, 1u, 0u, i, mem, s8_pool_reclaim_cb, NULL};
+        while (fx_port_pool_submit(pool, &job) == FX_BUSY) sched_yield();
+    }
+    FxPortPoolStats st;
+    for (uint32_t sp = 0u; sp < 500000u; ++sp) {
+        fx_port_pool_stats(pool, &st);
+        if (st.jobs_reclaimed == 64u && st.busy == 0u) break;
+        sched_yield();
+    }
+    assert(st.jobs_reclaimed == 64u && st.tasks_created <= 3u);
+    fx_port_pool_shutdown(pool);
+    s8_join_pool_threads();
+    fx_port_pool_destroy(pool);
+
+    /* 2. #311 regression (9a85c45): fx_hooks_owner_count on unpublished state==2 Hook cells (attach/detach loop) */
+    FxPlatformOwner ow;
+    assert(fx_platform_init(&ow, &g_s8_plat, 100u, 1u, FX_SDK_CAPS) == FX_OK);
+    for (uint32_t i = 0u; i < 64u; ++i) {
+        uint64_t ck = 0u;
+        assert(fx_hook_resource(NULL, FX_RESOURCE_ATTACH, NULL, &ow, 1u, &ck, NULL, NULL) == FX_OK);
+        /* Unpublished state==2u Hook -> fx_hooks_owner_count MUST NOT dereference cell->slot (returns 0)! */
+        assert(fx_hooks_owner_count(&g_s8_hooks, &ow) == 0u);
+        assert(fx_hook_resource(NULL, FX_RESOURCE_DETACH, NULL, &ow, 1u, &ck, NULL, NULL) == FX_OK);
+        assert(fx_hooks_owner_count(&g_s8_hooks, &ow) == 0u);
+    }
+    fx_platform_destroy(&ow);
+
+    /* 3. Lifecycle tier ON_DEMAND register + trigger/leave/shutdown */
+    atomic_store(&g_s8_fast_mode, 0u);
+    FxDiscoveredModule dm; memset(&dm, 0, sizeof(dm));
+    strcpy(dm.id, "s8od"); strcpy(dm.file, "s8od.wlm");
+    dm.bytes = 4096u; dm.image_bytes = 8192u; dm.entry_abi = FX_MODULE_ENTRY_SERVICES; dm.enabled = 1u;
+    assert(fx_port_lifecycle_register_ondemand(&g_s8_state, &dm, FX_TRIGGER_MENU_OPEN) == FX_OK);
+    for (uint32_t c = 0u; c < 10u; ++c) {
+        assert(fx_port_lifecycle_trigger(&g_s8_state, FX_TRIGGER_MENU_OPEN) == 1u);
+        (void)fx_port_lifecycle_leave(&g_s8_state, FX_TRIGGER_MENU_OPEN);
+        FxPortWorkerPool *lp = atomic_load(&g_s8_state.worker_pool);
+        for (uint32_t sp = 0u; sp < 500000u; ++sp) {
+            fx_port_pool_stats(lp, &st);
+            if (st.jobs_reclaimed >= c + 1u && st.busy == 0u) break;
+            sched_yield();
+        }
+        assert(st.jobs_reclaimed == c + 1u);
+        while (fx_port_lifecycle_trigger(&g_s8_state, 0u) != 0u) sched_yield();
+    }
+    fx_port_lifecycle_shutdown(&g_s8_state);
+    FxPortWorkerPool *lp = atomic_exchange(&g_s8_state.worker_pool, NULL);
+    if (lp) { fx_port_pool_shutdown(lp); s8_join_pool_threads(); fx_port_pool_destroy(lp); }
+    FxPortLifecycleCtrl *ctrl = atomic_exchange(&g_s8_state.lifecycle_ctrl, NULL);
+    if (ctrl) fx_port_release(ctrl);
+
+    assert(atomic_load(&g_s8_live) == 0u);
+    printf("SUB8_ASAN_OK edges=%u reclaimed=%u\n", fx_fault_unique_pcs(), atomic_load(&g_s8_reclaimed));
+    return 0;
+}
+'''
+
+_SUB8_TSAN_C = _SUB8_COMMON_PREFIX + r'''
+static _Atomic uint32_t g_ts8_stop = 0u;
+static FxPortWorkerPool *g_ts8_pool = NULL;
+static FxPlatformOwner g_ts8_ow;
+
+static void ts8_reclaim_cb(void *ctx, uint32_t slot_id, const char *id, uint32_t ph, uint32_t err) {
+    (void)ctx;(void)slot_id;(void)id;(void)ph;(void)err;
+    atomic_fetch_add(&g_s8_reclaimed, 1u);
+}
+static void *t_pool_submitter(void *arg) {
+    uint32_t tid = (uint32_t)(uintptr_t)arg;
+    FxIndexMemory mem = {NULL, fx_port_map_allocate, fx_port_map_release};
+    for (uint32_t i = 0u; i < 60u && !atomic_load_explicit(&g_ts8_stop, memory_order_acquire); ++i) {
+        S8Worker *w = (S8Worker *)s8_alloc((uint32_t)sizeof(*w));
+        void *sess = s8_alloc(4096u);
+        FxPortServices *svc = (FxPortServices *)s8_alloc((uint32_t)sizeof(*svc));
+        w->magic = 0x57524B31u; atomic_store(&w->finish_fast, 1u);
+        FxPortPoolJob job = {(FxPortModuleWorker *)w, sess, 4096u, svc, 1u, 0u, tid * 100u + i, mem, ts8_reclaim_cb, NULL};
+        FxResult r = fx_port_pool_submit(g_ts8_pool, &job);
+        if (r != FX_OK) { s8_free(svc); s8_free(sess); s8_free(w); sched_yield(); }
+    }
+    return NULL;
+}
+static void *t_pool_stats_and_stop(void *arg) {
+    (void)arg;
+    FxPortPoolStats st;
+    for (uint32_t i = 0u; i < 40u; ++i) { fx_port_pool_stats(g_ts8_pool, &st); sched_yield(); }
+    atomic_store_explicit(&g_ts8_stop, 1u, memory_order_release);
+    fx_port_pool_shutdown(g_ts8_pool);
+    return NULL;
+}
+
+static void *t_hooks_attach_detach(void *arg) {
+    (void)arg;
+    for (uint32_t i = 0u; i < 120u; ++i) {
+        uint64_t ck = 0u;
+        if (fx_hook_resource(NULL, FX_RESOURCE_ATTACH, NULL, &g_ts8_ow, 1u, &ck, NULL, NULL) == FX_OK) {
+            sched_yield();
+            (void)fx_hook_resource(NULL, FX_RESOURCE_DETACH, NULL, &g_ts8_ow, 1u, &ck, NULL, NULL);
+        }
+    }
+    atomic_store_explicit(&g_ts8_stop, 1u, memory_order_release);
+    return NULL;
+}
+static void *t_hooks_owner_scanner(void *arg) {
+    (void)arg;
+    while (!atomic_load_explicit(&g_ts8_stop, memory_order_acquire)) {
+        uint32_t cnt = fx_hooks_owner_count(&g_s8_hooks, &g_ts8_ow);
+        assert(cnt == 0u);
+        sched_yield();
+    }
+    return NULL;
+}
+
+static void *t_tier_trigger(void *arg) {
+    (void)arg;
+    for (uint32_t i = 0u; i < 40u && !atomic_load_explicit(&g_ts8_stop, memory_order_acquire); ++i) {
+        (void)fx_port_lifecycle_trigger(&g_s8_state, FX_TRIGGER_MENU_OPEN | FX_TRIGGER_VIDEO_MODE);
+        sched_yield();
+    }
+    return NULL;
+}
+static void *t_tier_leave(void *arg) {
+    (void)arg;
+    for (uint32_t i = 0u; i < 60u && !atomic_load_explicit(&g_ts8_stop, memory_order_acquire); ++i) {
+        (void)fx_port_lifecycle_leave(&g_s8_state, FX_TRIGGER_MENU_OPEN | FX_TRIGGER_VIDEO_MODE);
+        sched_yield();
+    }
+    return NULL;
+}
+static void *t_tier_poll(void *arg) {
+    (void)arg;
+    for (uint32_t i = 0u; i < 40u && !atomic_load_explicit(&g_ts8_stop, memory_order_acquire); ++i) {
+        atomic_store_explicit(&g_s8_ptp.enabled, i & 1u, memory_order_release);
+        fx_port_lifecycle_poll(&g_s8_state);
+        sched_yield();
+    }
+    return NULL;
+}
+
+int main(void) {
+    alarm(25);
+    s8_init_platform();
+    FxIndexMemory mem = {NULL, fx_port_map_allocate, fx_port_map_release};
+
+    /* Phase 1: 4-thread TSan pool submit vs shutdown race */
+    atomic_store(&g_ts8_stop, 0u);
+    atomic_store(&g_s8_fast_mode, 1u);
+    g_ts8_pool = fx_port_pool_create(4u, mem, &g_s8_lwait);
+    assert(g_ts8_pool != NULL);
+    pthread_t pth[4];
+    for (int i = 0; i < 3; ++i) assert(pthread_create(&pth[i], NULL, t_pool_submitter, (void *)(uintptr_t)i) == 0);
+    assert(pthread_create(&pth[3], NULL, t_pool_stats_and_stop, NULL) == 0);
+    for (int i = 0; i < 4; ++i) assert(pthread_join(pth[i], NULL) == 0);
+    s8_join_pool_threads();
+    fx_port_pool_destroy(g_ts8_pool);
+    g_ts8_pool = NULL;
+
+    /* Phase 2: 4-thread TSan hooks.c #311 (9a85c45) fx_hooks_owner_count vs unpublished Hook attach/detach */
+    atomic_store(&g_ts8_stop, 0u);
+    assert(fx_platform_init(&g_ts8_ow, &g_s8_plat, 200u, 1u, FX_SDK_CAPS) == FX_OK);
+    pthread_t hth[4];
+    assert(pthread_create(&hth[0], NULL, t_hooks_attach_detach, NULL) == 0);
+    assert(pthread_create(&hth[1], NULL, t_hooks_owner_scanner, NULL) == 0);
+    assert(pthread_create(&hth[2], NULL, t_hooks_owner_scanner, NULL) == 0);
+    assert(pthread_create(&hth[3], NULL, t_hooks_owner_scanner, NULL) == 0);
+    for (int i = 0; i < 4; ++i) assert(pthread_join(hth[i], NULL) == 0);
+    fx_platform_destroy(&g_ts8_ow);
+
+    /* Phase 3: 4-thread TSan port_lifecycle_tier trigger / leave / poll / shutdown */
+    atomic_store(&g_ts8_stop, 0u);
+    atomic_store(&g_s8_fast_mode, 0u);
+    FxDiscoveredModule dm[2]; memset(dm, 0, sizeof(dm));
+    strcpy(dm[0].id, "od_m"); strcpy(dm[0].file, "od_m.wlm");
+    dm[0].bytes = 4096u; dm[0].image_bytes = 8192u; dm[0].entry_abi = FX_MODULE_ENTRY_SERVICES; dm[0].enabled = 1u;
+    strcpy(dm[1].id, "od_v"); strcpy(dm[1].file, "od_v.wlm");
+    dm[1].bytes = 4096u; dm[1].image_bytes = 8192u; dm[1].entry_abi = FX_MODULE_ENTRY_SERVICES; dm[1].enabled = 1u;
+    assert(fx_port_lifecycle_register_ondemand(&g_s8_state, &dm[0], FX_TRIGGER_MENU_OPEN) == FX_OK);
+    assert(fx_port_lifecycle_register_ondemand(&g_s8_state, &dm[1], FX_TRIGGER_VIDEO_MODE | FX_TRIGGER_USB_CONNECTED) == FX_OK);
+    pthread_t tth[3];
+    assert(pthread_create(&tth[0], NULL, t_tier_trigger, NULL) == 0);
+    assert(pthread_create(&tth[1], NULL, t_tier_leave, NULL) == 0);
+    assert(pthread_create(&tth[2], NULL, t_tier_poll, NULL) == 0);
+    for (int i = 0; i < 3; ++i) assert(pthread_join(tth[i], NULL) == 0);
+    fx_port_lifecycle_shutdown(&g_s8_state);
+    FxPortWorkerPool *lp = atomic_exchange(&g_s8_state.worker_pool, NULL);
+    if (lp) { fx_port_pool_shutdown(lp); s8_join_pool_threads(); fx_port_pool_destroy(lp); }
+    FxPortLifecycleCtrl *ctrl = atomic_exchange(&g_s8_state.lifecycle_ctrl, NULL);
+    if (ctrl) fx_port_release(ctrl);
+
+    assert(atomic_load(&g_s8_live) == 0u);
+    printf("SUB8_TSAN_OK reclaimed=%u\n", atomic_load(&g_s8_reclaimed));
+    return 0;
+}
+'''
+
+
 _JOBS: list[tuple[str, list[Path], str, str, list[str] | None, str]] = [
     ('sub1_asan', _SUB1_SOURCES, _SUB1_ASAN_C, 'asan_cov', _SUB1_CFLAGS, 'SUB1_ASAN_OK'),
     ('sub1_tsan', _SUB1_SOURCES, _SUB1_TSAN_C, 'tsan',     _SUB1_CFLAGS, 'SUB1_TSAN_OK'),
@@ -3470,6 +3960,8 @@ _JOBS: list[tuple[str, list[Path], str, str, list[str] | None, str]] = [
     ('sub6_tsan', _SUB6_SOURCES, _SUB6_TSAN_C, 'tsan',     None,         'SUB6_TSAN_OK'),
     ('sub7_asan', _SUB7_SOURCES, _SUB7_ASAN_C, 'asan_cov', None,         'SUB7_ASAN_OK'),
     ('sub7_tsan', _SUB7_SOURCES, _SUB7_TSAN_C, 'tsan',     None,         'SUB7_TSAN_OK'),
+    ('sub8_asan', _SUB8_SOURCES, _SUB8_ASAN_C, 'asan_cov', _SUB8_CFLAGS, 'SUB8_ASAN_OK'),
+    ('sub8_tsan', _SUB8_SOURCES, _SUB8_TSAN_C, 'tsan',     _SUB8_CFLAGS, 'SUB8_TSAN_OK'),
 ]
 
 
@@ -3530,6 +4022,9 @@ class DeterministicConcurrencyCheckerTests(unittest.TestCase):
 
     def test_07_wave6_nvm_prescan_and_text_bank(self) -> None:
         self._assert_pair('sub7_asan', 'sub7_tsan', 'SUB7_ASAN_OK', 'SUB7_TSAN_OK')
+
+    def test_08_wave6_pool_hooks_and_lifecycle_tier(self) -> None:
+        self._assert_pair('sub8_asan', 'sub8_tsan', 'SUB8_ASAN_OK', 'SUB8_TSAN_OK')
 
 
 if __name__ == '__main__':

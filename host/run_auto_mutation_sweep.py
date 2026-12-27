@@ -624,7 +624,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
             '?test_usb_debug_9of9_parity_e2e.UsbDebug9Of9ParityE2eTests.test_02_real_python_clients_all_9of9_v4_core_ops_inline_and_256k_e2e',
         ),
     ),
-    # --- Wave-6 Expansion: Reusable EL0 Worker Pool (50 TUs total) ---
+    # --- Wave-6 Expansion: Reusable EL0 Worker Pool + INDEX.FXC Cache + Lifecycle Tier (52 TUs total) ---
     ModuleTarget(
         rel_path='src/platform/common/port_worker_pool.c',
         subsystem='port_worker_pool',
@@ -632,6 +632,25 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         test_targets=(
             '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_08_oneshot_0b_reclaim_and_ondemand_1000_cycle_pool',
             'test_wave6_core_perf_lifecycle.Wave6CorePerfLifecycleTests.test_04_slice62b2b_worker_pool_reclaim_50_cycles_asan',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/module_index_cache.c',
+        subsystem='module_index_cache',
+        compile_kind='core',
+        test_targets=(
+            '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_09_index_fxc_128_fuzz_ondemand_20_cycles_and_consolidated_budget',
+            'test_wave6_core_perf_lifecycle.Wave6CorePerfLifecycleTests.test_07_slice63a2_index_fxc_and_ondemand_20_cycles_asan',
+        ),
+    ),
+    ModuleTarget(
+        rel_path='src/platform/common/port_lifecycle_tier.c',
+        subsystem='port_lifecycle_tier',
+        compile_kind='port_common_host',
+        test_targets=(
+            '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_09_index_fxc_128_fuzz_ondemand_20_cycles_and_consolidated_budget',
+            'test_wave6_core_perf_lifecycle.Wave6CorePerfLifecycleTests.test_07_slice63a2_index_fxc_and_ondemand_20_cycles_asan',
+            '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_07_fast_loader_single_open_parallel_and_event_wait',
         ),
     ),
 )
@@ -1283,6 +1302,27 @@ EQUIVALENT_PROOFS: dict[tuple[str, str, str, str], str] = {
         'src/platform/common/port_worker_pool.c:123: min(max_slots, FX_PORT_POOL_SLOTS) clamp; '
         'at the sole boundary max_slots == FX_PORT_POOL_SLOTS, assigning FX_PORT_POOL_SLOTS writes '
         'the identical value.'
+    ),
+    (
+        'src/platform/common/port_lifecycle_tier.c',
+        'REL',
+        'if (!c || slot_id >= FX_PORT_ON_DEMAND_MAX) return;',
+        'if (!c || slot_id > FX_PORT_ON_DEMAND_MAX) return;',
+    ): (
+        'src/platform/common/port_lifecycle_tier.c:52-55,68,140,159-168: static ondemand_on_reclaim '
+        'is only registered via launch_ondemand_slot(s, c, idx) at L140, whose sole caller '
+        'fx_port_lifecycle_trigger enforces c != NULL (L159) and idx < c->count <= FX_PORT_ON_DEMAND_MAX '
+        '(enforced by L68); thus slot_id == FX_PORT_ON_DEMAND_MAX is unreachable.'
+    ),
+    (
+        'src/platform/common/port_lifecycle_tier.c',
+        'LOG',
+        'if (!c || slot_id >= FX_PORT_ON_DEMAND_MAX) return;',
+        'if (!c && slot_id >= FX_PORT_ON_DEMAND_MAX) return;',
+    ): (
+        'src/platform/common/port_lifecycle_tier.c:52-55,68,140,159-168: static ondemand_on_reclaim '
+        'is only passed to fx_port_pool_submit by launch_ondemand_slot(s, c, idx) where c != NULL and '
+        '0 <= idx < FX_PORT_ON_DEMAND_MAX unconditionally; both disjuncts are always false.'
     ),
 }
 

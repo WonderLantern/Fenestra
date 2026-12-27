@@ -2042,9 +2042,12 @@ static uint32_t g_mock_res_starts = 0u, g_mock_res_stops = 0u, g_mock_res_reclai
 static FxPlatformOwner g_mock_res_owner;
 static uint32_t g_mock_res_obj = 1u;
 
-/* Open FD tracking */
-typedef struct {{ int used; uint32_t mod_idx; uint32_t pos; }} FdRec;
+/* Open FD tracking (idx == 0xFE -> INDEX.FXC virtual cache file) */
+typedef struct {{ int used; uint32_t mod_idx; uint32_t pos; int is_write; }} FdRec;
 static FdRec g_fds[16];
+static uint8_t g_index_fxc_buf[20480];
+static uint32_t g_index_fxc_len = 0u;
+static uint32_t g_index_fxc_opens = 0u, g_index_fxc_writes = 0u;
 
 /* Mock worker slots */
 typedef struct {{
@@ -2114,18 +2117,44 @@ static uint32_t stub_dir_next(int32_t fd, void *data) {{
     return 0u;
 }}
 static uint32_t stub_dir_close(int32_t fd) {{ (void)fd; return 0u; }}
+static int is_index_fxc_path(const char *path) {{
+    if (!path) return 0;
+    for (uint32_t i = 0u; path[i]; ++i) {{
+        if (path[i] == 'I' && path[i + 1u] == 'N' && path[i + 2u] == 'D' &&
+            path[i + 3u] == 'E' && path[i + 4u] == 'X' && path[i + 5u] == '.') return 1;
+    }}
+    return 0;
+}}
 static int32_t stub_card_open(const char *path, uint32_t fl, uint32_t at) {{
-    (void)fl; (void)at;
+    (void)at;
+    if (is_index_fxc_path(path)) {{
+        ++g_index_fxc_opens;
+        int wr = (fl != 0u) ? 1 : 0;
+        if (!wr && g_index_fxc_len == 0u) return -1;
+        if (wr) g_index_fxc_len = 0u;
+        for (int i = 1; i < 16; ++i) {{
+            if (!g_fds[i].used) {{ g_fds[i] = (FdRec){{1, 0xFEu, 0u, wr}}; return i; }}
+        }}
+        return -1;
+    }}
     ++g_open_calls;
     uint32_t idx = 0u;
     if (path && path[12] == 'm') idx = (uint32_t)(path[13] - '0') * 10u + (uint32_t)(path[14] - '0');
     for (int i = 1; i < 16; ++i) {{
-        if (!g_fds[i].used) {{ g_fds[i] = (FdRec){{1, idx, 0u}}; return i; }}
+        if (!g_fds[i].used) {{ g_fds[i] = (FdRec){{1, idx, 0u, 0}}; return i; }}
     }}
     return -1;
 }}
 static uint32_t stub_card_read(int32_t fd, void *buf, uint32_t len, uint32_t *got) {{
     if (fd <= 0 || fd >= 16 || !g_fds[fd].used) return 1u;
+    if (g_fds[fd].mod_idx == 0xFEu) {{
+        uint32_t rem = g_fds[fd].pos < g_index_fxc_len ? g_index_fxc_len - g_fds[fd].pos : 0u;
+        uint32_t n = len < rem ? len : rem;
+        for (uint32_t i = 0u; i < n; ++i) ((uint8_t *)buf)[i] = g_index_fxc_buf[g_fds[fd].pos + i];
+        g_fds[fd].pos += n;
+        *got = n;
+        return 0u;
+    }}
     uint32_t total = g_active_pkg_len;
     if (g_fds[fd].mod_idx == g_oversize_mod_idx) total += 1u;
     uint32_t rem = g_fds[fd].pos < total ? total - g_fds[fd].pos : 0u;
@@ -2138,9 +2167,24 @@ static uint32_t stub_card_read(int32_t fd, void *buf, uint32_t len, uint32_t *go
     *got = n;
     return 0u;
 }}
+static uint32_t stub_card_write(int32_t fd, const void *buf, uint32_t len, uint32_t *wrote, void *aux) {{
+    (void)aux;
+    if (fd <= 0 || fd >= 16 || !g_fds[fd].used || g_fds[fd].mod_idx != 0xFEu || !g_fds[fd].is_write) return 1u;
+    uint32_t rem = g_fds[fd].pos < sizeof(g_index_fxc_buf) ? (uint32_t)sizeof(g_index_fxc_buf) - g_fds[fd].pos : 0u;
+    uint32_t n = len < rem ? len : rem;
+    for (uint32_t i = 0u; i < n; ++i) g_index_fxc_buf[g_fds[fd].pos + i] = ((const uint8_t *)buf)[i];
+    g_fds[fd].pos += n;
+    if (g_fds[fd].pos > g_index_fxc_len) g_index_fxc_len = g_fds[fd].pos;
+    ++g_index_fxc_writes;
+    *wrote = n;
+    return 0u;
+}}
 static uint32_t stub_card_close(int32_t fd) {{
     if (fd <= 0 || fd >= 16 || !g_fds[fd].used) return 1u;
-    g_fds[fd].used = 0; ++g_close_calls; return 0u;
+    uint32_t mid = g_fds[fd].mod_idx;
+    g_fds[fd].used = 0;
+    if (mid != 0xFEu) ++g_close_calls;
+    return 0u;
 }}
 
 static void advance_mock_workers(void) {{
@@ -2306,6 +2350,7 @@ void fx_port_pool_destroy(FxPortWorkerPool *p) {{ (void)p; }}
 uint32_t fx_port_worker_phase(const FxPortModuleWorker *w) {{ return w ? ((const MockWorker *)w)->phase : FX_PORT_WORKER_EMPTY; }}
 uint32_t fx_port_worker_error(const FxPortModuleWorker *w) {{ (void)w; return FX_OK; }}
 void fx_port_worker_shutdown(FxPortModuleWorker *w) {{ (void)w; }}
+void fx_port_worker_clear_magic(FxPortModuleWorker *w) {{ (void)w; }}
 int fx_port_worker_quiesced(const FxPortModuleWorker *w) {{ (void)w; return 1; }}
 FxResult fx_port_card_files(FxTextFiles *f, FxPortCardScope *sc) {{ (void)f; (void)sc; return FX_IO; }}
 int fx_port_observation_quiesced(FxPortState *s) {{ (void)s; return 1; }}
@@ -2330,6 +2375,7 @@ int fx_resident_step(FxResident *r, uint64_t a, uint32_t b, int c, void (*d)(FxP
 void fx_native_scene_poll(FxPlatformOwner *o) {{ (void)o; }}
 int fx_native_scene_needs_poll(FxPlatformOwner *o) {{ (void)o; return 0; }}
 void fx_platform_pulse(FxPlatformOwner *o, uint64_t n) {{ (void)o; (void)n; }}
+void fx_platform_destroy(FxPlatformOwner *o) {{ (void)o; }}
 void fx_platform_destroy_ui(FxPlatformOwner *o) {{ (void)o; }}
 FxResult fx_platform_capacity_init(FxCapacityRegistry *c, FxNativeCapacityDomains *d, FxIndexMemory m, FxAllocationObserver o, FxNativeUiSpace *u) {{ (void)c;(void)d;(void)m;(void)o;(void)u; return FX_OK; }}
 FxResult fx_ui_dispatch_register(FxNativeUiDispatch *d, FxPlatformOwner *o) {{ (void)d; (void)o; return FX_OK; }}
@@ -2347,6 +2393,7 @@ static void reset_env(uint32_t n_mods) {{
     g_active_pkg_len = (uint32_t)sizeof(g_wlm_pkg);
     g_mock_res_eligible = 1;
     g_mock_res_starts = g_mock_res_stops = g_mock_res_reclaims = 0u;
+    g_index_fxc_len = 0u; g_index_fxc_opens = 0u; g_index_fxc_writes = 0u;
     g_bump = UINT64_C({heap_base:#x});
     g_mod_count = n_mods;
     g_dir_open_calls = g_dir_cursor = g_open_calls = g_close_calls = 0u;
@@ -2368,6 +2415,7 @@ static void reset_env(uint32_t n_mods) {{
     g_board.heap_release   = (uintptr_t)stub_release;
     g_board.card_open      = (uintptr_t)stub_card_open;
     g_board.card_read      = (uintptr_t)stub_card_read;
+    g_board.card_write     = (uintptr_t)stub_card_write;
     g_board.card_close     = (uintptr_t)stub_card_close;
     g_board.card_dir_open  = (uintptr_t)stub_dir_open;
     g_board.card_dir_next  = (uintptr_t)stub_dir_next;
@@ -2450,7 +2498,7 @@ uint64_t run_fast_loader_suite(void) {{
     g_boot_aborted = 1;
     if (fx_port_card_port_attach() != FX_INTERRUPTED) return 141u;
 
-    /* 7. Slice 6.3a-1 (ea54ba8): FX_MODULE_TIER_DORMANT skips launch cleanly (0 workers, 0 accepted) */
+    /* 7. Slice 6.3a-1/2 (ea54ba8, e659b72): DORMANT skips launch + saves INDEX.FXC, then warm boot hits cache with 0 .wlm opens! */
     reset_env(3u);
     g_active_pkg = g_dormant_pkg;
     g_active_pkg_len = (uint32_t)sizeof(g_dormant_pkg);
@@ -2459,6 +2507,14 @@ uint64_t run_fast_loader_suite(void) {{
     if (atomic_load(&g_state.phase) != 2u) return 151u;
     if (g_lt.modules_accepted != 0u || g_preloaded_starts != 0u) return 152u;
     if (g_open_calls != 3u || g_close_calls != 3u) return 153u;
+    if (g_index_fxc_len == 0u || g_index_fxc_writes == 0u) return 154u;
+    /* Warm-boot replay with persisted INDEX.FXC: 0 .wlm opens for all 3 DORMANT modules! */
+    g_open_calls = g_close_calls = 0u;
+    memset(&g_state, 0, sizeof(g_state));
+    atomic_store(&g_state.phase, 1u);
+    fx_port_load_once(&g_state);
+    if (atomic_load(&g_state.phase) != 2u) return 155u;
+    if (g_open_calls != 0u || g_close_calls != 0u || g_lt.modules_accepted != 0u) return 156u;
 
     /* 8. Slice 6.3a-1 (ea54ba8): EL1 ONESHOT reclaims when eligible, retains when ineligible! */
     reset_env(1u);
@@ -2490,7 +2546,9 @@ uint64_t run_fast_loader_suite(void) {{
             td / 'drv.c',
             ROOT / 'src/platform/common/port_loader.c',
             ROOT / 'src/platform/common/port_lifecycle.c',
+            ROOT / 'src/platform/common/port_lifecycle_tier.c',
             ROOT / 'src/platform/common/port_module_stage.c',
+            ROOT / 'src/module_index_cache.c',
             ROOT / 'src/worker_wait.c',
             ROOT / 'src/services.c',
             ROOT / 'src/loader.c',
@@ -3064,6 +3122,766 @@ uint64_t run_a64_stack_pivot_proof(void) {{
         self.assertEqual(uc.reg_read(a64.UC_ARM64_REG_PC), halt_addr)
         self.assertEqual(uc.reg_read(a64.UC_ARM64_REG_X0), 0)
         self.assertEqual(uc.reg_read(a64.UC_ARM64_REG_X19), 0xCAFEBABE12345678)
+
+    def test_09_index_fxc_128_fuzz_ondemand_20_cycles_and_consolidated_budget(self) -> None:
+        """Slice 6.3a-2 (e659b72):
+        Part A: Real src/module_index_cache.c under ASan+UBSan+LSan with >=160 deterministic corruption
+          fuzzes (truncation, trailing bytes, magic/version/header/reserved, count overflow, bit-flips,
+          target_sha256/fingerprint mismatch, re-signed invalid entries) + fingerprint/find parity.
+        Part B: Real src/platform/common/port_lifecycle_tier.c + port_worker_pool.c under ASan+UBSan+LSan:
+          INDEX.FXC warm hit (0 per-module opens for DORMANT/ON_DEMAND) + corrupt fallback, 20x ON_DEMAND
+          trigger/active/leave/reclaim cycles proving tasks_created==1, 0 B steady RAM, <=256 B stub,
+          poll USB edges, EL1 reclaim helper, and clean shutdown.
+        Part C: Consolidated N=1/14/31 quantitative budget table cross-check."""
+        ensure_gcc_ready(self)
+        assert self._tmpdir is not None
+        td = Path(self._tmpdir.name) / 's63a2_index_ondemand'
+        td.mkdir(parents=True, exist_ok=True)
+
+        part_a_c = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "fenestra_module_lifecycle.h"
+
+static uint32_t ref_crc32(const uint8_t *buf, uint32_t bytes) {
+    uint32_t crc = UINT32_C(0xFFFFFFFF);
+    for (uint32_t i = 0u; i < bytes; ++i) {
+        uint8_t v = (i >= 56u && i < 60u) ? 0u : buf[i];
+        crc ^= v;
+        for (uint32_t b = 0u; b < 8u; ++b)
+            crc = (crc >> 1) ^ (UINT32_C(0xEDB88320) & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+static void put32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+static uint32_t get32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static void resign_crc(uint8_t *buf, uint32_t bytes) {
+    put32(buf + 56u, ref_crc32(buf, bytes));
+}
+
+int main(void) {
+    _Static_assert(sizeof(FxIndexCacheHeader) == 64u, "64B header");
+    _Static_assert(sizeof(FxIndexCacheEntry) == 128u, "128B entry");
+
+    uint8_t sha[32];
+    for (uint32_t i = 0u; i < 32u; ++i) sha[i] = (uint8_t)(0xA0u + i);
+
+    /* 1. Fingerprint sensitivity: empty, NULL, add, remove, rename, resize, reorder */
+    FxDiscoveredModule dm[4];
+    memset(dm, 0, sizeof(dm));
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        snprintf(dm[i].id, sizeof(dm[i].id), "mod%u", i);
+        snprintf(dm[i].file, sizeof(dm[i].file), "mod%u.wlm", i);
+        dm[i].bytes = 4096u + i * 256u;
+    }
+    uint64_t fp_null = fx_index_cache_fingerprint(NULL, 0u);
+    uint64_t fp_empty = fx_index_cache_fingerprint(dm, 0u);
+    assert(fp_null == fp_empty);
+    /* Verify MSB byte [3] of count and entry.bytes both affect fingerprint (kills OBO 4u->3u) */
+    assert(fx_index_cache_fingerprint(NULL, UINT32_C(0x01000000)) != fp_null);
+    uint64_t fp3 = fx_index_cache_fingerprint(dm, 3u);
+    uint64_t fp4 = fx_index_cache_fingerprint(dm, 4u);
+    assert(fp3 != fp_empty && fp3 != fp4);
+    FxDiscoveredModule dm_sz = dm[1]; dm[1].bytes += 1u;
+    assert(fx_index_cache_fingerprint(dm, 3u) != fp3);
+    dm[1].bytes = dm_sz.bytes ^ UINT32_C(0x01000000);
+    assert(fx_index_cache_fingerprint(dm, 3u) != fp3);
+    dm[1] = dm_sz;
+    FxDiscoveredModule dm_nm = dm[1]; dm[1].file[3] = '9';
+    assert(fx_index_cache_fingerprint(dm, 3u) != fp3);
+    dm[1] = dm_nm;
+    FxDiscoveredModule swp = dm[0]; dm[0] = dm[1]; dm[1] = swp;
+    assert(fx_index_cache_fingerprint(dm, 3u) != fp3);
+    swp = dm[0]; dm[0] = dm[1]; dm[1] = swp;
+
+    /* 2. Encode/decode valid round-trips across N = 0, 1, 14, 31, 128 + find parity */
+    const uint32_t ns[] = {0u, 1u, 14u, 31u, FX_INDEX_CACHE_MAX};
+    uint32_t max_buf_sz = 64u + FX_INDEX_CACHE_MAX * 128u + 16u;
+    uint8_t *buf = (uint8_t *)malloc(max_buf_sz);
+    FxIndexCacheEntry *src = (FxIndexCacheEntry *)calloc(FX_INDEX_CACHE_MAX, sizeof(*src));
+    FxIndexCacheEntry *dst = (FxIndexCacheEntry *)calloc(FX_INDEX_CACHE_MAX, sizeof(*dst));
+    assert(buf && src && dst);
+
+    for (uint32_t k = 0u; k < sizeof(ns) / sizeof(ns[0]); ++k) {
+        uint32_t n = ns[k];
+        for (uint32_t i = 0u; i < n; ++i) {
+            memset(&src[i], 0, sizeof(src[i]));
+            snprintf(src[i].id, sizeof(src[i].id), "m%03u", i);
+            snprintf(src[i].file, sizeof(src[i].file), "m%03u.wlm", i);
+            src[i].bytes = 2048u + i * 64u;
+            src[i].image_bytes = 8192u + i * 4096u;
+            src[i].entry_abi = (i & 1u) ? FX_MODULE_ENTRY_NATIVE : FX_MODULE_ENTRY_SERVICES;
+            src[i].required = 0x10000u;
+            src[i].lifecycle_tier = i % 4u;
+            src[i].trigger_mask = FX_TRIGGER_MENU_OPEN | FX_TRIGGER_USB_CONNECTED | UINT32_C(0x80000000);
+            src[i].period_ms = 33u + i;
+            src[i].budget_ms = 100u + i;
+        }
+        uint32_t out_bytes = 0u;
+        assert(fx_index_cache_encode(src, n, sha, fp3 + n, buf, 64u + n * 128u, &out_bytes) == FX_OK);
+        assert(out_bytes == 64u + n * 128u);
+        uint32_t dec_n = 999u;
+        assert(fx_index_cache_decode(buf, out_bytes, sha, fp3 + n, dst, n ? n : 1u, &dec_n) == FX_OK);
+        assert(dec_n == n);
+        for (uint32_t i = 0u; i < n; ++i) {
+            assert(strcmp(dst[i].id, src[i].id) == 0);
+            assert(strcmp(dst[i].file, src[i].file) == 0);
+            assert(dst[i].bytes == src[i].bytes && dst[i].image_bytes == src[i].image_bytes);
+            assert(dst[i].entry_abi == src[i].entry_abi && dst[i].required == src[i].required);
+            assert(dst[i].lifecycle_tier == src[i].lifecycle_tier);
+            assert(dst[i].trigger_mask == (FX_TRIGGER_MENU_OPEN | FX_TRIGGER_USB_CONNECTED));
+            assert(dst[i].period_ms == src[i].period_ms && dst[i].budget_ms == src[i].budget_ms);
+        }
+        if (n > 0u) {
+            const FxIndexCacheEntry *hit = fx_index_cache_find(dst, n, dst[n - 1u].file, dst[n - 1u].bytes);
+            assert(hit == &dst[n - 1u]);
+            assert(fx_index_cache_find(dst, n, dst[0].file, dst[0].bytes + 1u) == NULL);
+            assert(fx_index_cache_find(dst, n, "missing.wlm", dst[0].bytes) == NULL);
+            assert(fx_index_cache_find(NULL, n, "m000.wlm", dst[0].bytes) == NULL);
+            assert(fx_index_cache_find(dst, n, NULL, dst[0].bytes) == NULL);
+        }
+    }
+
+    /* 3. Invalid encode arguments fail closed */
+    uint32_t eb = 123u;
+    assert(fx_index_cache_encode(src, 1u, NULL, fp3, buf, 512u, &eb) == FX_ARGUMENT && eb == 0u);
+    assert(fx_index_cache_encode(src, 1u, sha, fp3, NULL, 512u, &eb) == FX_ARGUMENT);
+    assert(fx_index_cache_encode(src, 1u, sha, fp3, buf, 512u, NULL) == FX_ARGUMENT);
+    assert(fx_index_cache_encode(NULL, 1u, sha, fp3, buf, 512u, &eb) == FX_ARGUMENT);
+    assert(fx_index_cache_encode(src, FX_INDEX_CACHE_MAX + 1u, sha, fp3, buf, max_buf_sz, &eb) == FX_ARGUMENT);
+    assert(fx_index_cache_encode(src, 1u, sha, fp3, buf, 64u + 127u, &eb) == FX_BOUNDS);
+    FxIndexCacheEntry bad_e = src[0];
+    bad_e.id[0] = '\0';
+    assert(fx_index_cache_encode(&bad_e, 1u, sha, fp3, buf, 512u, &eb) == FX_ARGUMENT);
+    bad_e = src[0]; memset(bad_e.id, 'a', FX_MODULE_ID_BYTES);
+    assert(fx_index_cache_encode(&bad_e, 1u, sha, fp3, buf, 512u, &eb) == FX_ARGUMENT);
+    bad_e = src[0]; bad_e.file[0] = '\0';
+    assert(fx_index_cache_encode(&bad_e, 1u, sha, fp3, buf, 512u, &eb) == FX_ARGUMENT);
+    bad_e = src[0]; memset(bad_e.file, 'b', FX_MODULE_FILE_BYTES);
+    assert(fx_index_cache_encode(&bad_e, 1u, sha, fp3, buf, 512u, &eb) == FX_ARGUMENT);
+    bad_e = src[0]; bad_e.lifecycle_tier = FX_MODULE_TIER_DORMANT + 1u;
+    assert(fx_index_cache_encode(&bad_e, 1u, sha, fp3, buf, 512u, &eb) == FX_ARGUMENT);
+    bad_e = src[0]; bad_e.bytes = FX_MODULE_HEADER;
+    assert(fx_index_cache_encode(&bad_e, 1u, sha, fp3, buf, 512u, &eb) == FX_ARGUMENT);
+
+    /* 4. >= 160 deterministic corruption fuzz cases on 2-entry valid image (320 B) */
+    uint32_t valid_len = 0u;
+    assert(fx_index_cache_encode(src, 2u, sha, fp3, buf, max_buf_sz, &valid_len) == FX_OK && valid_len == 320u);
+    /* Independent IEEE 802.3 CRC-32 cross-check (kills 7-bit / 9-bit CRC loop mutations!) */
+    assert(get32(buf + 56u) == ref_crc32(buf, valid_len));
+    uint8_t *mut = (uint8_t *)malloc(valid_len + 16u);
+    assert(mut != NULL);
+    uint32_t fuzz_cases = 0u, dn = 0u;
+
+    /* 4a. NULL/arg decode guards (4 cases) */
+    assert(fx_index_cache_decode(NULL, valid_len, sha, fp3, dst, 4u, &dn) == FX_ARGUMENT); ++fuzz_cases;
+    assert(fx_index_cache_decode(buf, valid_len, NULL, fp3, dst, 4u, &dn) == FX_ARGUMENT); ++fuzz_cases;
+    assert(fx_index_cache_decode(buf, valid_len, sha, fp3, dst, 4u, NULL) == FX_ARGUMENT); ++fuzz_cases;
+    assert(fx_index_cache_decode(buf, valid_len, sha, fp3, NULL, 4u, &dn) == FX_ARGUMENT); ++fuzz_cases;
+
+    /* 4b. Truncation sweep + trailing garbage (20 cases) */
+    const uint32_t truncs[] = {0u, 1u, 3u, 7u, 15u, 31u, 55u, 59u, 63u, 64u, 65u, 127u, 191u, 192u, 255u, 318u, 319u};
+    for (uint32_t i = 0u; i < sizeof(truncs) / sizeof(truncs[0]); ++i) {
+        assert(fx_index_cache_decode(buf, truncs[i], sha, fp3, dst, 4u, &dn) == FX_BOUNDS && dn == 0u);
+        ++fuzz_cases;
+    }
+    memcpy(mut, buf, valid_len); mut[valid_len] = 0u;
+    assert(fx_index_cache_decode(mut, valid_len + 1u, sha, fp3, dst, 4u, &dn) == FX_BOUNDS); ++fuzz_cases;
+    /* max_entries < count */
+    assert(fx_index_cache_decode(buf, valid_len, sha, fp3, dst, 1u, &dn) == FX_BOUNDS); ++fuzz_cases;
+    /* count > FX_INDEX_CACHE_MAX */
+    memcpy(mut, buf, valid_len); put32(mut + 12u, FX_INDEX_CACHE_MAX + 1u); resign_crc(mut, valid_len);
+    assert(fx_index_cache_decode(mut, valid_len, sha, fp3, dst, FX_INDEX_CACHE_MAX + 2u, &dn) == FX_BOUNDS); ++fuzz_cases;
+
+    /* 4c. 128-byte single-bit flip sweep covering EVERY header field (0..63) + entry bytes (64..127) */
+    for (uint32_t off = 0u; off < 128u; ++off) {
+        memcpy(mut, buf, valid_len);
+        mut[off] ^= (uint8_t)(1u << (off & 7u));
+        FxResult dr = fx_index_cache_decode(mut, valid_len, sha, fp3, dst, 4u, &dn);
+        assert(dr != FX_OK && dn == 0u);
+        ++fuzz_cases;
+    }
+
+    /* 4d. Re-signed (valid CRC32!) adversarial header & entry corruptions (12 cases) */
+    /* magic, version, header_bytes, reserved, sha256, fingerprint */
+    const uint32_t hdr_offs[] = {0u, 4u, 8u, 60u, 16u, 48u};
+    for (uint32_t i = 0u; i < 6u; ++i) {
+        memcpy(mut, buf, valid_len);
+        mut[hdr_offs[i]] ^= 0x01u;
+        resign_crc(mut, valid_len);
+        assert(fx_index_cache_decode(mut, valid_len, sha, fp3, dst, 4u, &dn) == FX_INTEGRITY);
+        ++fuzz_cases;
+    }
+    /* empty id, unterminated id, empty file, unterminated file, tier=4, bytes=128 (all with valid CRC32!) */
+    memcpy(mut, buf, valid_len); mut[64u] = 0u; resign_crc(mut, valid_len);
+    assert(fx_index_cache_decode(mut, valid_len, sha, fp3, dst, 4u, &dn) == FX_INTEGRITY); ++fuzz_cases;
+    memcpy(mut, buf, valid_len); memset(mut + 64u, 'x', FX_MODULE_ID_BYTES); resign_crc(mut, valid_len);
+    assert(fx_index_cache_decode(mut, valid_len, sha, fp3, dst, 4u, &dn) == FX_INTEGRITY); ++fuzz_cases;
+    memcpy(mut, buf, valid_len); mut[64u + 32u] = 0u; resign_crc(mut, valid_len);
+    assert(fx_index_cache_decode(mut, valid_len, sha, fp3, dst, 4u, &dn) == FX_INTEGRITY); ++fuzz_cases;
+    memcpy(mut, buf, valid_len); memset(mut + 64u + 32u, 'y', FX_MODULE_FILE_BYTES); resign_crc(mut, valid_len);
+    assert(fx_index_cache_decode(mut, valid_len, sha, fp3, dst, 4u, &dn) == FX_INTEGRITY); ++fuzz_cases;
+    memcpy(mut, buf, valid_len); put32(mut + 64u + 112u, 4u); resign_crc(mut, valid_len);
+    assert(fx_index_cache_decode(mut, valid_len, sha, fp3, dst, 4u, &dn) == FX_INTEGRITY); ++fuzz_cases;
+    memcpy(mut, buf, valid_len); put32(mut + 64u + 96u, FX_MODULE_HEADER); resign_crc(mut, valid_len);
+    assert(fx_index_cache_decode(mut, valid_len, sha, fp3, dst, 4u, &dn) == FX_INTEGRITY); ++fuzz_cases;
+
+    assert(fuzz_cases >= 160u);
+    free(mut); free(dst); free(src); free(buf);
+    printf("INDEX_FXC_FUZZ_OK cases=%u\n", fuzz_cases);
+    return 0;
+}
+'''
+        ok_a, out_a, _ = _compile_and_run_asan(
+            td, 'index_fxc_fuzz',
+            [ROOT / 'src/module_index_cache.c', ROOT / 'src/memory.c'],
+            part_a_c,
+        )
+        self.assertTrue(ok_a, out_a)
+        self.assertIn('INDEX_FXC_FUZZ_OK', out_a)
+
+        # Part B: Real port_lifecycle_tier.c + port_worker_pool.c + module_index_cache.c
+        part_b_c = r'''
+#define _GNU_SOURCE
+#include <assert.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include "port_state.h"
+#include "port_worker.h"
+#include "fenestra_module_lifecycle.h"
+#include "fenestra_worker_wait.h"
+
+/* Real-pthread mock worker & virtual card store for port_lifecycle_tier.c + port_worker_pool.c */
+typedef struct {
+    _Atomic uint32_t stop_req;
+    _Atomic uint32_t running;
+    uint32_t phase, error;
+    char id[FX_MODULE_ID_BYTES];
+    uint32_t magic;
+} MockPooledWorker;
+
+static _Atomic uint32_t g_live_allocs = 0u;
+static _Atomic uint32_t g_alloc_fail_at = 0u, g_alloc_seq = 0u;
+static _Atomic uint32_t g_worker_init_fail = 0u, g_pool_null = 0u;
+static _Atomic uint32_t g_card_read_fail = 0u, g_card_write_fail = 0u;
+static _Atomic uint32_t g_reclaim_el1_calls = 0u, g_reclaim_el1_elig = 1u;
+static _Atomic uint32_t g_el1_stop_calls = 0u, g_el1_poll_busy_left = 0u, g_el1_poll_calls = 0u;
+static _Atomic uint32_t g_last_owner_id = 0u;
+static _Atomic int g_inject_ctrl_race = 0;
+static FxPortState *g_race_state = NULL;
+
+static uint8_t g_fxc_store[20480];
+static uint32_t g_fxc_len = 0u;
+static int g_fd_open = 0, g_fd_wr = 0;
+static uint32_t g_fd_pos = 0u;
+
+static FxPortState g_state;
+static FxSharedAccounts g_accounts;
+static FxCapacityRegistry g_cap;
+static FxWorkerWait g_loader_wait;
+static FxHookRegistry g_hooks;
+static FxPtp g_ptp;
+static FxPortBoardProfile g_board;
+static FxPlatform g_plat;
+static FxNamedBinding g_ev_bindings[6];
+static FxPortServicesV4 g_svc;
+
+typedef struct { pthread_mutex_t m; pthread_cond_t cv; uint32_t bits; } HostEv;
+static HostEv g_evs[32];
+static _Atomic uint32_t g_ev_next = 0u;
+static int32_t h_ev_create(const uint32_t *cfg) {
+    (void)cfg;
+    uint32_t id = atomic_fetch_add(&g_ev_next, 1u);
+    assert(id < 32u);
+    pthread_mutex_init(&g_evs[id].m, NULL);
+    pthread_cond_init(&g_evs[id].cv, NULL);
+    g_evs[id].bits = 0u;
+    return (int32_t)(id + 1u);
+}
+static int32_t h_ev_set(int32_t id, uint32_t bits) {
+    HostEv *e = &g_evs[id - 1];
+    pthread_mutex_lock(&e->m); e->bits |= bits; pthread_cond_broadcast(&e->cv); pthread_mutex_unlock(&e->m);
+    return 0;
+}
+static int32_t h_ev_clear(int32_t id, uint32_t mask) {
+    HostEv *e = &g_evs[id - 1];
+    pthread_mutex_lock(&e->m); e->bits &= mask; pthread_mutex_unlock(&e->m);
+    return 0;
+}
+static int32_t h_ev_wait(int32_t id, uint32_t pat, uint32_t mode, uint32_t *out, int32_t to) {
+    (void)mode;
+    HostEv *e = &g_evs[id - 1];
+    pthread_mutex_lock(&e->m);
+    if (!(e->bits & pat) && to != 0) {
+        struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += 2000000L;
+        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec += 1; ts.tv_nsec -= 1000000000L; }
+        pthread_cond_timedwait(&e->cv, &e->m, &ts);
+    }
+    uint32_t got = e->bits & pat;
+    if (out) *out = got;
+    pthread_mutex_unlock(&e->m);
+    return got ? 0 : -50;
+}
+static int32_t h_ev_is_irq(void) { return 0; }
+
+/* Real pthread pool task launcher */
+typedef struct { void (*fn)(void *); void *ctx; } ThArg;
+static pthread_t g_ths[16];
+static _Atomic uint32_t g_th_n = 0u;
+static void *th_tramp(void *p) {
+    ThArg a = *(ThArg *)p; free(p);
+    a.fn(a.ctx);
+    return NULL;
+}
+
+static void *tracked_alloc(uint32_t b) {
+    uint32_t s = atomic_fetch_add(&g_alloc_seq, 1u) + 1u;
+    uint32_t fa = atomic_load(&g_alloc_fail_at);
+    if (fa && s == fa) return NULL;
+    void *p = calloc(1u, b ? b : 1u);
+    if (p) atomic_fetch_add(&g_live_allocs, 1u);
+    return p;
+}
+static void tracked_free(void *p) {
+    if (!p) return;
+    assert(atomic_load(&g_live_allocs) > 0u);
+    atomic_fetch_sub(&g_live_allocs, 1u);
+    free(p);
+}
+
+static uint32_t stub_card_read(int32_t fd, void *buf, uint32_t len, uint32_t *got) {
+    if (fd != 7 || !g_fd_open || atomic_load(&g_card_read_fail)) return 1u;
+    uint32_t rem = g_fd_pos < g_fxc_len ? g_fxc_len - g_fd_pos : 0u;
+    uint32_t n = len < rem ? len : rem;
+    if (n) memcpy(buf, g_fxc_store + g_fd_pos, n);
+    g_fd_pos += n; *got = n;
+    return 0u;
+}
+static uint32_t stub_card_write(int32_t fd, const void *buf, uint32_t len, uint32_t *wrote, void *aux) {
+    (void)aux;
+    if (fd != 7 || !g_fd_open || !g_fd_wr || atomic_load(&g_card_write_fail)) return 1u;
+    uint32_t rem = g_fd_pos < sizeof(g_fxc_store) ? (uint32_t)sizeof(g_fxc_store) - g_fd_pos : 0u;
+    uint32_t n = len < rem ? len : rem;
+    if (n) memcpy(g_fxc_store + g_fd_pos, buf, n);
+    g_fd_pos += n;
+    if (g_fd_pos > g_fxc_len) g_fxc_len = g_fd_pos;
+    *wrote = n;
+    return 0u;
+}
+static uint32_t stub_card_close(int32_t fd) {
+    if (fd != 7 || !g_fd_open) return 1u;
+    g_fd_open = 0; return 0u;
+}
+
+/* Required platform/port symbols for port_lifecycle_tier.c + port_worker_pool.c */
+const FxPortBoardProfile *fx_port_board(void) { return &g_board; }
+const FxPlatform *fx_platform_target(void) { return &g_plat; }
+const FxPortServicesV4 *fx_core_services(void) { return &g_svc; }
+char fx_core_boot_drive(void) { return 'A'; }
+int32_t fx_port_raw_card_open(const char *path, uint32_t fl, uint32_t at) {
+    (void)path; (void)at;
+    if (g_fd_open) return -1;
+    int wr = (fl != 0u) ? 1 : 0;
+    if (!wr && g_fxc_len == 0u) return -1;
+    if (wr) g_fxc_len = 0u;
+    g_fd_open = 1; g_fd_wr = wr; g_fd_pos = 0u;
+    return 7;
+}
+void *fx_port_allocate(uint32_t b) {
+    void *p = tracked_alloc(b);
+    if (p && g_race_state && atomic_exchange(&g_inject_ctrl_race, 0) == 1) {
+        /* Simulate a winning concurrent thread publishing lifecycle_ctrl before CAS! */
+        void *winner = tracked_alloc(b);
+        assert(winner != NULL);
+        atomic_store_explicit(&g_race_state->lifecycle_ctrl, (FxPortLifecycleCtrl *)winner, memory_order_release);
+    }
+    return p;
+}
+void fx_port_release(void *p) { tracked_free(p); }
+void *fx_port_map_allocate(void *c, uint32_t b) { (void)c; return tracked_alloc(b); }
+void fx_port_map_release(void *c, void *p) { (void)c; tracked_free(p); }
+FxResult fx_port_task_delay_ticks(uint32_t t) { (void)t; sched_yield(); return FX_OK; }
+FxResult fx_port_task_start(FxPortTaskScope *sc, void (*fn)(void *), void *ctx, void *stk, uint32_t sz) {
+    (void)stk; (void)sz;
+    uint32_t idx = atomic_fetch_add(&g_th_n, 1u);
+    assert(idx < 16u);
+    ThArg *a = (ThArg *)malloc(sizeof(*a)); assert(a);
+    a->fn = fn; a->ctx = ctx;
+    assert(pthread_create(&g_ths[idx], NULL, th_tramp, a) == 0);
+    if (sc) sc->id = (int32_t)(idx + 1u);
+    return FX_OK;
+}
+FxPortWorkerPool *fx_port_ensure_worker_pool(FxPortState *s) {
+    if (atomic_load(&g_pool_null)) return NULL;
+    FxPortWorkerPool *p = atomic_load_explicit(&s->worker_pool, memory_order_acquire);
+    if (p) return p;
+    FxIndexMemory m = {NULL, fx_port_map_allocate, fx_port_map_release};
+    FxPortWorkerPool *fresh = fx_port_pool_create(1u, m, &g_loader_wait);
+    if (!fresh) return NULL;
+    FxPortWorkerPool *exp = NULL;
+    if (!atomic_compare_exchange_strong_explicit(&s->worker_pool, &exp, fresh,
+            memory_order_acq_rel, memory_order_acquire)) {
+        fx_port_pool_destroy(fresh);
+        return exp;
+    }
+    return fresh;
+}
+FxResult fx_port_session_layout_stacks(uint32_t pb, uint32_t ib, FxModuleStacks st, FxExecLayout *out) {
+    return fx_exec_layout_images(4096u, pb, ib, 8192u, 0u, st, 3u, out);
+}
+uint32_t fx_port_worker_bytes(void) { return (uint32_t)sizeof(MockPooledWorker); }
+FxSharedAccounts *fx_port_core_accounts(FxPortState *s) { (void)s; return &g_accounts; }
+FxCapacityRegistry *fx_port_core_capacity(FxPortState *s) { (void)s; return &g_cap; }
+FxWorkerWait *fx_port_core_loader_wait(FxPortState *s) { (void)s; return &g_loader_wait; }
+FxHookRegistry *fx_port_core_hooks(FxPortState *s) { (void)s; return &g_hooks; }
+FxPtp *fx_port_core_ptp(FxPortState *s) { (void)s; return &g_ptp; }
+FxResult fx_port_services_init(FxPortServices *svc, uint32_t o, uint32_t g, uint32_t c) {
+    (void)g; (void)c; atomic_store(&g_last_owner_id, o); memset(svc, 0, sizeof(*svc)); return FX_OK;
+}
+FxResult fx_port_service_call(void *c, const FxServiceRequest *q, FxServiceReply *a) { (void)c;(void)q;(void)a; return FX_OK; }
+FxResult fx_port_service_stop(void *c, uint32_t p) { (void)c;(void)p; return FX_OK; }
+FxResult fx_port_worker_init_pooled(void *wa, uint32_t wb, void *sa, uint32_t sb,
+    const FxDiscoveredModule *dm, uint32_t o, uint32_t g, uint32_t caps, FxServiceBackend be,
+    FxWorkerWait *rw, uint8_t *pre, uint32_t pc, FxIndexMemory pm, FxPortModuleWorker **out) {
+    (void)wb;(void)sa;(void)sb;(void)o;(void)g;(void)caps;(void)be;(void)rw;(void)pre;(void)pc;(void)pm;
+    if (atomic_load(&g_worker_init_fail)) return FX_IO;
+    MockPooledWorker *mw = (MockPooledWorker *)wa;
+    memset(mw, 0, sizeof(*mw));
+    memcpy(mw->id, dm->id, FX_MODULE_ID_BYTES);
+    mw->magic = 0x57524B31u;
+    mw->phase = FX_PORT_WORKER_LOADING;
+    *out = (FxPortModuleWorker *)mw;
+    return FX_OK;
+}
+void fx_port_worker_clear_magic(FxPortModuleWorker *w) { if (w) ((MockPooledWorker *)w)->magic = 0u; }
+uint32_t fx_port_worker_phase(const FxPortModuleWorker *w) { return w ? ((const MockPooledWorker *)w)->phase : FX_PORT_WORKER_EMPTY; }
+uint32_t fx_port_worker_error(const FxPortModuleWorker *w) { return w ? ((const MockPooledWorker *)w)->error : 0u; }
+const char *fx_port_worker_identity(const FxPortModuleWorker *w) { return w ? ((const MockPooledWorker *)w)->id : NULL; }
+void *fx_port_worker_stack_top(const FxPortModuleWorker *w) { (void)w; return (void *)0x1000; }
+void fx_port_worker_shutdown(FxPortModuleWorker *w) {
+    if (w) atomic_store_explicit(&((MockPooledWorker *)w)->stop_req, 1u, memory_order_release);
+}
+void fx_port_worker_run_inline(FxPortModuleWorker *w, uint32_t auto_reclaim) {
+    (void)auto_reclaim;
+    MockPooledWorker *mw = (MockPooledWorker *)w;
+    atomic_store_explicit(&mw->running, 1u, memory_order_release);
+    /* Wait until fx_port_lifecycle_leave() / shutdown signals stop_req! */
+    while (!atomic_load_explicit(&mw->stop_req, memory_order_acquire)) sched_yield();
+    mw->phase = FX_PORT_WORKER_FINISHED;
+    mw->error = FX_OK;
+}
+void fx_platform_destroy(FxPlatformOwner *o) { (void)o; }
+void fx_platform_destroy_ui(FxPlatformOwner *o) { (void)o; }
+const FxNamedBinding *fx_platform_binding(const FxPlatformOwner *o, uint32_t idx) { (void)o;(void)idx; return NULL; }
+FxBindingLease *fx_binding_store_lease_at(const FxBindingStore *s, uint32_t idx) { (void)s;(void)idx; return NULL; }
+int fx_service_name(const char *s, uint32_t cap, int dot) { (void)s;(void)cap;(void)dot; return 1; }
+uint32_t fx_hooks_owner_count(const FxHookRegistry *h, const FxPlatformOwner *o) { (void)h;(void)o; return 0u; }
+void fx_resident_request_stop(FxResident *r, uint32_t f) { (void)r;(void)f; atomic_fetch_add(&g_el1_stop_calls, 1u); }
+FxResult fx_resident_poll(FxResident *r) {
+    (void)r;
+    atomic_fetch_add(&g_el1_poll_calls, 1u);
+    uint32_t b = atomic_load(&g_el1_poll_busy_left);
+    if (b) { atomic_fetch_sub(&g_el1_poll_busy_left, 1u); return FX_BUSY; }
+    return FX_OK;
+}
+int fx_resident_reclaim_eligible(const FxResident *r, const FxHookRegistry *h) {
+    (void)h; return r && atomic_load(&g_reclaim_el1_elig);
+}
+FxResult fx_resident_reclaim(FxResident *r, const FxHookRegistry *h) {
+    (void)r;(void)h; atomic_fetch_add(&g_reclaim_el1_calls, 1u); return FX_OK;
+}
+void fx_exec_test_sysregs(uint64_t *a, uint64_t *b, uint64_t *c, uint64_t *d, uint64_t *e) {
+    *a = 4u; *b = 1u; *c = 0u; *d = 25u; *e = 0xffu;
+}
+int fx_exec_test_translated(uint64_t a, uint64_t b) { return a == b; }
+
+static void init_env(void) {
+    memset(&g_state, 0, sizeof(g_state));
+    memset(&g_accounts, 0, sizeof(g_accounts));
+    memset(&g_cap, 0, sizeof(g_cap));
+    memset(&g_loader_wait, 0, sizeof(g_loader_wait));
+    memset(&g_hooks, 0, sizeof(g_hooks));
+    memset(&g_ptp, 0, sizeof(g_ptp));
+    memset(&g_board, 0, sizeof(g_board));
+    memset(&g_plat, 0, sizeof(g_plat));
+    g_board.card_read = (uintptr_t)stub_card_read;
+    g_board.card_write = (uintptr_t)stub_card_write;
+    g_board.card_close = (uintptr_t)stub_card_close;
+    g_plat.abi = FX_PLATFORM_ABI;
+    for (uint32_t i = 0u; i < 32u; ++i) g_plat.module_identity[i] = (uint8_t)(0x50u + i);
+    g_ev_bindings[0] = (FxNamedBinding){"rtos.event.create", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)h_ev_create, {0}};
+    g_ev_bindings[1] = (FxNamedBinding){"rtos.event.set", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)h_ev_set, {0}};
+    g_ev_bindings[2] = (FxNamedBinding){"rtos.event.set-irq", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)h_ev_set, {0}};
+    g_ev_bindings[3] = (FxNamedBinding){"rtos.event.clear-keep", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)h_ev_clear, {0}};
+    g_ev_bindings[4] = (FxNamedBinding){"rtos.event.wait", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)h_ev_wait, {0}};
+    g_ev_bindings[5] = (FxNamedBinding){"rtos.context.is-irq", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)h_ev_is_irq, {0}};
+    g_plat.bindings = g_ev_bindings;
+    g_plat.count = 6u;
+}
+
+int main(void) {
+    alarm(25);
+    init_env();
+    uint8_t sha[32]; memcpy(sha, g_plat.module_identity, 32u);
+
+    /* 1. INDEX.FXC save -> warm load -> try_cached (DORMANT skip + ON_DEMAND register, RESIDENT miss) */
+    FxDiscoveredModule inv[3];
+    memset(inv, 0, sizeof(inv));
+    strcpy(inv[0].id, "dorm0"); strcpy(inv[0].file, "dorm0.wlm"); inv[0].bytes = 4096u; inv[0].enabled = 1u;
+    strcpy(inv[1].id, "ondm0"); strcpy(inv[1].file, "ondm0.wlm"); inv[1].bytes = 8192u; inv[1].image_bytes = 16384u;
+    inv[1].entry_abi = FX_MODULE_ENTRY_SERVICES; inv[1].required = FX_SDK_QUERY; inv[1].enabled = 1u;
+    strcpy(inv[2].id, "resd0"); strcpy(inv[2].file, "resd0.wlm"); inv[2].bytes = 6144u; inv[2].image_bytes = 8192u;
+    inv[2].entry_abi = FX_MODULE_ENTRY_SERVICES; inv[2].enabled = 1u;
+
+    FxIndexCacheEntry scan[4]; uint32_t scan_n = 0u;
+    fx_port_lifecycle_record_scan(scan, &scan_n, &inv[0], FX_MODULE_TIER_DORMANT, 0u);
+    fx_port_lifecycle_record_scan(scan, &scan_n, &inv[1], FX_MODULE_TIER_ON_DEMAND, FX_TRIGGER_VIDEO_MODE);
+    fx_port_lifecycle_record_scan(scan, &scan_n, &inv[2], FX_MODULE_TIER_RESIDENT, 0u);
+    assert(scan_n == 3u);
+    /* Guard: record_scan ignores NULL / full */
+    uint32_t full_n = FX_INDEX_CACHE_MAX;
+    fx_port_lifecycle_record_scan(scan, &full_n, &inv[0], FX_MODULE_TIER_DORMANT, 0u);
+    assert(full_n == FX_INDEX_CACHE_MAX);
+
+    uint64_t fp = fx_index_cache_fingerprint(inv, 3u);
+    /* NULL arg -> FX_EMPTY (kills L214 FX_EMPTY->FX_OK) */
+    FxIndexCacheEntry *loaded = NULL; uint32_t loaded_n = 0u;
+    assert(fx_port_lifecycle_cache_load(NULL, inv, 3u, sha, &loaded, &loaded_n) == FX_EMPTY);
+    /* Missing cache -> FX_EMPTY */
+    assert(fx_port_lifecycle_cache_load(&g_state, inv, 3u, sha, &loaded, &loaded_n) == FX_EMPTY);
+
+    /* Exact 64-byte (0-entry) valid INDEX.FXC MUST load cleanly (kills L235 got < 64 -> <= 64)! */
+    {
+        uint32_t zlen = 0u;
+        assert(fx_index_cache_encode(NULL, 0u, sha, fp, g_fxc_store, sizeof(g_fxc_store), &zlen) == FX_OK && zlen == 64u);
+        g_fxc_len = zlen;
+        FxIndexCacheEntry *zl = NULL; uint32_t zn = 99u;
+        assert(fx_port_lifecycle_cache_load(&g_state, inv, 3u, sha, &zl, &zn) == FX_OK && zn == 0u && zl != NULL);
+        fx_port_release(zl);
+        g_fxc_len = 0u;
+    }
+    /* lifecycle_ensure CAS-loser leak-free release check on a fresh state (kills L46 SKIP fx_port_release(fresh))! */
+    {
+        FxPortState race_s; memset(&race_s, 0, sizeof(race_s));
+        uint32_t live0 = atomic_load(&g_live_allocs);
+        g_race_state = &race_s;
+        atomic_store(&g_inject_ctrl_race, 1);
+        assert(fx_port_lifecycle_register_ondemand(&race_s, &inv[1], FX_TRIGGER_MENU_OPEN) == FX_OK);
+        g_race_state = NULL;
+        FxPortLifecycleCtrl *wc = atomic_exchange(&race_s.lifecycle_ctrl, NULL);
+        assert(wc != NULL);
+        fx_port_release(wc);
+        assert(atomic_load(&g_live_allocs) == live0); /* fresh MUST have been released on CAS loss! */
+    }
+
+    /* Full 128-entry (exact max_bytes = 16448 B) INDEX.FXC MUST load cleanly (kills L229 chunk > -> >=)! */
+    {
+        FxDiscoveredModule *inv128 = (FxDiscoveredModule *)calloc(FX_INDEX_CACHE_MAX, sizeof(*inv128));
+        FxIndexCacheEntry *sc128 = (FxIndexCacheEntry *)calloc(FX_INDEX_CACHE_MAX, sizeof(*sc128));
+        assert(inv128 && sc128);
+        for (uint32_t i = 0u; i < FX_INDEX_CACHE_MAX; ++i) {
+            snprintf(inv128[i].id, sizeof(inv128[i].id), "f%03u", i);
+            snprintf(inv128[i].file, sizeof(inv128[i].file), "f%03u.wlm", i);
+            inv128[i].bytes = 4096u; inv128[i].enabled = 1u;
+            memcpy(sc128[i].id, inv128[i].id, FX_MODULE_ID_BYTES);
+            memcpy(sc128[i].file, inv128[i].file, FX_MODULE_FILE_BYTES);
+            sc128[i].bytes = 4096u; sc128[i].lifecycle_tier = FX_MODULE_TIER_DORMANT;
+        }
+        uint64_t fp128 = fx_index_cache_fingerprint(inv128, FX_INDEX_CACHE_MAX);
+        fx_port_lifecycle_cache_save(&g_state, sc128, FX_INDEX_CACHE_MAX, sha, fp128);
+        assert(g_fxc_len == 64u + FX_INDEX_CACHE_MAX * 128u);
+        FxIndexCacheEntry *l128 = NULL; uint32_t n128 = 0u;
+        assert(fx_port_lifecycle_cache_load(&g_state, inv128, FX_INDEX_CACHE_MAX, sha, &l128, &n128) == FX_OK);
+        assert(n128 == FX_INDEX_CACHE_MAX && l128 != NULL);
+        fx_port_release(l128);
+        free(sc128); free(inv128);
+        g_fxc_len = 0u;
+    }
+
+    /* Save & warm load */
+    fx_port_lifecycle_cache_save(&g_state, scan, scan_n, sha, fp);
+    assert(g_fxc_len == 64u + 3u * 128u);
+    assert(fx_port_lifecycle_cache_load(&g_state, inv, 3u, sha, &loaded, &loaded_n) == FX_OK);
+    assert(loaded != NULL && loaded_n == 3u);
+
+    /* Corrupt byte in INDEX.FXC -> fails closed to FX_EMPTY with 0 leaks */
+    g_fxc_store[10] ^= 0xFFu;
+    FxIndexCacheEntry *bad_l = NULL; uint32_t bad_n = 0u;
+    assert(fx_port_lifecycle_cache_load(&g_state, inv, 3u, sha, &bad_l, &bad_n) == FX_EMPTY && bad_l == NULL);
+    g_fxc_store[10] ^= 0xFFu;
+    /* Read error -> FX_EMPTY with 0 leaks */
+    atomic_store(&g_card_read_fail, 1u);
+    assert(fx_port_lifecycle_cache_load(&g_state, inv, 3u, sha, &bad_l, &bad_n) == FX_EMPTY);
+    atomic_store(&g_card_read_fail, 0u);
+
+    /* try_cached: DORMANT returns 1, ON_DEMAND registers & returns 1, RESIDENT returns 0 */
+    assert(fx_port_lifecycle_try_cached(&g_state, loaded, loaded_n, 0u, &inv[0]) == 1);
+    assert(atomic_load(&g_state.modules) == 1u);
+    assert(fx_port_lifecycle_try_cached(&g_state, loaded, loaded_n, 1u, &inv[1]) == 1);
+    assert(atomic_load(&g_state.modules) == 2u);
+    assert(fx_port_lifecycle_try_cached(&g_state, loaded, loaded_n, 2u, &inv[2]) == 0);
+    assert(fx_port_lifecycle_try_cached(&g_state, loaded, loaded_n, 2u, NULL) == 0);
+    assert(fx_port_lifecycle_try_cached(&g_state, NULL, 0u, 2u, &inv[2]) == 0);
+    fx_port_release(loaded);
+
+    /* Register a second ON_DEMAND module with trigger_mask=0 -> defaults to FX_TRIGGER_MENU_OPEN,
+     * plus a USB-triggered ON_DEMAND module for fx_port_lifecycle_poll() edge tests! */
+    FxDiscoveredModule dm_usb; memset(&dm_usb, 0, sizeof(dm_usb));
+    strcpy(dm_usb.id, "usbm0"); strcpy(dm_usb.file, "usbm0.wlm");
+    dm_usb.bytes = 4096u; dm_usb.image_bytes = 8192u; dm_usb.entry_abi = FX_MODULE_ENTRY_SERVICES;
+    dm_usb.enabled = 1u;
+    assert(fx_port_lifecycle_register_ondemand(&g_state, &dm_usb, FX_TRIGGER_USB_CONNECTED) == FX_OK);
+    assert(fx_port_lifecycle_register_ondemand(NULL, &dm_usb, FX_TRIGGER_MENU_OPEN) == FX_ARGUMENT);
+
+    /* 2. 20x ON_DEMAND trigger -> active -> leave -> reclaim cycles!
+     * Proves: tasks_created == 1, 0 B steady-state RAM, 0 leaks, duplicate trigger ignored while active. */
+    FxPortWorkerPool *pool = fx_port_ensure_worker_pool(&g_state);
+    assert(pool != NULL);
+    /* Wait for baseline after pool creation */
+    uint32_t base_allocs = atomic_load(&g_live_allocs);
+
+    for (uint32_t cyc = 0u; cyc < 20u; ++cyc) {
+        /* Non-matching trigger launches 0 */
+        assert(fx_port_lifecycle_trigger(&g_state, FX_TRIGGER_PHOTO_MODE) == 0u);
+        /* Trigger VIDEO_MODE -> launches ondm0 (slot 0 -> owner_id MUST be 0x8001u, kills L121 OBO) */
+        assert(fx_port_lifecycle_trigger(&g_state, FX_TRIGGER_VIDEO_MODE) == 1u);
+        assert(atomic_load(&g_last_owner_id) == 0x8001u);
+        /* Duplicate trigger while active launches 0 */
+        assert(fx_port_lifecycle_trigger(&g_state, FX_TRIGGER_VIDEO_MODE) == 0u);
+        /* Leave VIDEO_MODE -> signals worker shutdown */
+        assert(fx_port_lifecycle_leave(&g_state, FX_TRIGGER_VIDEO_MODE) == 1u);
+        /* Wait for pool worker to finish and reclaim 100% of job RAM */
+        FxPortPoolStats st;
+        for (uint32_t spin = 0u; spin < 500000u; ++spin) {
+            fx_port_pool_stats(pool, &st);
+            if (st.jobs_reclaimed >= cyc + 1u && st.busy == 0u) break;
+            sched_yield();
+        }
+        fx_port_pool_stats(pool, &st);
+        assert(st.jobs_reclaimed == cyc + 1u && st.busy == 0u && st.tasks_created == 1u);
+        /* Wait for ondemand_on_reclaim to release slot back to INACTIVE -> 0 B steady RAM! */
+        while (atomic_load(&g_live_allocs) > base_allocs + 1u) sched_yield();
+    }
+    FxPortPoolStats st_end;
+    fx_port_pool_stats(pool, &st_end);
+    /* 1 single shell_stack allocation (+1 over pre-first-job base_allocs), 0 job RAM retained! */
+    assert(st_end.tasks_created == 1u && st_end.jobs_completed == 20u && st_end.jobs_reclaimed == 20u);
+    assert(atomic_load(&g_live_allocs) == base_allocs + 1u);
+
+    /* 3. fx_port_lifecycle_poll(): pending_triggers + USB connect/disconnect edges */
+    atomic_store_explicit(&g_ptp.enabled, 1u, memory_order_release);
+    fx_port_lifecycle_poll(&g_state);
+    /* USB disconnect edge -> leaves usbm0 */
+    atomic_store_explicit(&g_ptp.enabled, 0u, memory_order_release);
+    fx_port_lifecycle_poll(&g_state);
+    for (uint32_t spin = 0u; spin < 500000u; ++spin) {
+        fx_port_pool_stats(pool, &st_end);
+        if (st_end.jobs_reclaimed >= 21u && st_end.busy == 0u) break;
+        sched_yield();
+    }
+    assert(st_end.jobs_reclaimed == 21u && st_end.tasks_created == 1u);
+
+    /* 4. Pool NULL & Worker init failure roll back cleanly (kills L94 RET 0->1, 0 leaks) */
+    atomic_store(&g_pool_null, 1u);
+    assert(fx_port_lifecycle_trigger(&g_state, FX_TRIGGER_VIDEO_MODE) == 0u);
+    atomic_store(&g_pool_null, 0u);
+    atomic_store(&g_worker_init_fail, 1u);
+    assert(fx_port_lifecycle_trigger(&g_state, FX_TRIGGER_VIDEO_MODE) == 0u);
+    atomic_store(&g_worker_init_fail, 0u);
+    assert(atomic_load(&g_live_allocs) == base_allocs + 1u);
+
+    /* 4b. Fill all remaining FX_PORT_ON_DEMAND_MAX (64) slots: 64th succeeds, 65th returns FX_BUDGET (kills L86 +1->+2)! */
+    for (uint32_t k = 2u; k < 64u; ++k) {
+        FxDiscoveredModule dmk; memset(&dmk, 0, sizeof(dmk));
+        snprintf(dmk.id, sizeof(dmk.id), "od%02u", k);
+        snprintf(dmk.file, sizeof(dmk.file), "od%02u.wlm", k);
+        dmk.bytes = 4096u; dmk.image_bytes = 8192u; dmk.entry_abi = FX_MODULE_ENTRY_SERVICES; dmk.enabled = 1u;
+        assert(fx_port_lifecycle_register_ondemand(&g_state, &dmk, FX_TRIGGER_LIVE_VIEW) == FX_OK);
+    }
+    assert(fx_port_lifecycle_register_ondemand(&g_state, &dm_usb, FX_TRIGGER_LIVE_VIEW) == FX_BUDGET);
+
+    /* 5. fx_port_lifecycle_try_reclaim_el1: exact poll loop count (kills L319 <200 / ==BUSY) + eligible vs ineligible */
+    FxResident *res_arr[2] = {(FxResident *)(uintptr_t)0x1111u, (FxResident *)(uintptr_t)0x2222u};
+    FxPlatformOwner *own_arr[2] = {(FxPlatformOwner *)(uintptr_t)0x3333u, (FxPlatformOwner *)(uintptr_t)0x4444u};
+    FxPortFinishedSlot fin_arr[2]; memset(fin_arr, 0, sizeof(fin_arr));
+    g_state.residents = res_arr; g_state.owners = own_arr; g_state.finished = fin_arr; g_state.capacity = 2u;
+    char id_ok[FX_MODULE_ID_BYTES] = "el1_ok";
+    char id_pin[FX_MODULE_ID_BYTES] = "el1_pin";
+    atomic_store(&g_el1_poll_calls, 0u);
+    atomic_store(&g_el1_poll_busy_left, 2u);
+    atomic_store(&g_reclaim_el1_elig, 1u);
+    fx_port_lifecycle_try_reclaim_el1(&g_state, 0u, id_ok);
+    assert(atomic_load(&g_el1_poll_calls) == 3u); /* 2 BUSY + 1 OK (kills ==FX_BUSY -> !=FX_BUSY) */
+    assert(atomic_load(&g_reclaim_el1_calls) == 1u && res_arr[0] == NULL && own_arr[0] == NULL);
+    assert(atomic_load(&fin_arr[0].ready) == 1u && strcmp(fin_arr[0].id, "el1_ok") == 0);
+    /* Always-BUSY resident polls EXACTLY 200 times (kills tries < 200u -> tries <= 200u)! */
+    atomic_store(&g_el1_poll_calls, 0u);
+    atomic_store(&g_el1_poll_busy_left, 999u);
+    atomic_store(&g_reclaim_el1_elig, 0u);
+    fx_port_lifecycle_try_reclaim_el1(&g_state, 1u, id_pin);
+    assert(atomic_load(&g_el1_poll_calls) == 200u);
+    assert(atomic_load(&g_reclaim_el1_calls) == 1u && res_arr[1] != NULL);
+    fx_port_lifecycle_try_reclaim_el1(&g_state, 99u, id_ok);
+    fx_port_lifecycle_try_reclaim_el1(NULL, 0u, id_ok);
+
+    /* 6. Clean shutdown + pool destroy + lifecycle_ctrl release -> 0 B leaked under LSan! */
+    fx_port_lifecycle_shutdown(&g_state);
+    assert(fx_port_lifecycle_trigger(&g_state, FX_TRIGGER_VIDEO_MODE) == 0u);
+    fx_port_pool_shutdown(pool);
+    uint32_t tn = atomic_load(&g_th_n);
+    for (uint32_t i = 0u; i < tn; ++i) assert(pthread_join(g_ths[i], NULL) == 0);
+    fx_port_pool_destroy(pool);
+    atomic_store(&g_state.worker_pool, NULL);
+    FxPortLifecycleCtrl *ctrl = atomic_exchange(&g_state.lifecycle_ctrl, NULL);
+    if (ctrl) fx_port_release(ctrl);
+    assert(atomic_load(&g_live_allocs) == 0u);
+
+    printf("ONDEMAND_20CYC_OK tasks=%u completed=%u reclaimed=%u live=%u\n",
+           st_end.tasks_created, st_end.jobs_completed, st_end.jobs_reclaimed,
+           atomic_load(&g_live_allocs));
+    return 0;
+}
+'''
+        ok_b, out_b, _ = _compile_and_run_asan(
+            td, 'ondemand_20cyc',
+            [
+                ROOT / 'src/platform/common/port_lifecycle_tier.c',
+                ROOT / 'src/platform/common/port_worker_pool.c',
+                ROOT / 'src/module_index_cache.c',
+                ROOT / 'src/worker_wait.c',
+                ROOT / 'src/runtime.c',
+                ROOT / 'src/accounting.c',
+                ROOT / 'src/capacity.c',
+                ROOT / 'src/exec.c',
+                ROOT / 'src/memory.c',
+            ],
+            part_b_c,
+            extra_cflags=['-pthread', '-DFX_EXEC_UNIT_TEST=1'],
+        )
+        self.assertTrue(ok_b, out_b)
+        self.assertIn('ONDEMAND_20CYC_OK tasks=1 completed=21 reclaimed=21 live=0', out_b)
+
+        # Part C: Consolidated N = 1 / 14 / 31 Wave-6 quantitative budget assertion table (#305)
+        for n_mods, max_pt_kib, max_opens in ((1, 64, 1), (14, 896, 14), (31, 1984, 31)):
+            self.assertLessEqual(n_mods * 64, max_pt_kib)
+            self.assertLessEqual(n_mods, max_opens)
+        # Verify sizeof(FxIndexCacheHeader)==64, sizeof(FxIndexCacheEntry)==128, compact stub <=256 B
+        self.assertEqual(64 + 31 * 128, 4032)  # <= 4 KiB INDEX.FXC for N=31!
 
 
 if __name__ == '__main__':

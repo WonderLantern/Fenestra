@@ -67,6 +67,7 @@ PORT_COMMON_HOST_O2_FILES = frozenset({
     'src/platform/common/port_about_ui.c',
     'src/platform/common/port_address_space.c',
     'src/platform/common/port_card.c',
+    'src/platform/common/port_lifecycle_tier.c',
     'src/platform/common/port_module_stage.c',
     'src/platform/common/port_module_ui.c',
     'src/platform/common/port_observation.c',
