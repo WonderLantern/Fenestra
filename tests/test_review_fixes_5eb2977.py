@@ -154,28 +154,39 @@ class ReviewFixes5eb2977Tests(unittest.TestCase):
                     self.assertTrue(out_wlm.is_file())
 
     def test_compiled_z9_z63_ptp_caps_exclude_observation(self) -> None:
-        """Compile real z9_c532 and z63_c201 hal_profile.c and assert FX_PTP_OBSERVATION is not advertised."""
+        """Compile real z9_c532 and z63_c201 hal_profile.c and assert full 9/9 PTP parity with Template-2 Core Observation (observation==NULL)."""
+        from platform_profiles import firmware_tag
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
-        for cam, pfx in (('z9_c532', 'z9'), ('z63_c201', 'z63')):
+        for tgt, cam, pfx in (('z9-c532', 'z9_c532', 'z9'), ('z63-c201', 'z63_c201', 'z63')):
+            prof = PROFILES[tgt]
+            tag = firmware_tag(prof['sha256'])
             with tempfile.TemporaryDirectory(prefix=f'fenestra-5eb-{pfx}-', dir=TMP_ROOT) as td:
                 d = Path(td)
-                (d / 'platform_port_profile.h').write_text(
-                    '#ifndef FX_PLATFORM_PORT_PROFILE_H\n#define FX_PLATFORM_PORT_PROFILE_H\n'
-                    '#include <stdint.h>\n'
-                    '#define FX_TARGET_MODEL "Cam"\n#define FX_TARGET_VERSION "C 1.00"\n'
-                    '#define FX_TARGET_RECORD_IDENTITY 1u\n#define FX_PORT_PTP_VERSION_CODE 1u\n'
-                    '#define FX_PORT_SETUP_PAGE_ID 708u\n#define FX_PORT_SETUP_STOCK_ROW_COUNT 53u\n'
-                    '#define FX_PORT_SETUP_TEMPLATE_ROW_INDEX 50u\n#define FX_PORT_STOCK_TEXT_COUNT 3479u\n'
-                    '#define FX_PORT_STOCK_LANGUAGE_COUNT 30u\n#define FX_PORT_GUI_CURRENT_PAGE 0x403c0000u\n'
-                    '#define FX_PORT_GUI_FIND_ROW 0x403c0004u\n#define FX_PORT_GUI_ROW_CHILD 0x403c0008u\n'
-                    '#define FX_PORT_GUI_ROW_STRIDE 44u\n#define FX_PORT_GUI_VALUE_STRIDE 44u\n'
-                    '#define FX_PORT_GUI_ARROW_CHILD_ID 1u\n#define FX_PORT_GUI_VALUE_CHILD_ID 2u\n'
-                    '#define FX_PORT_GUI_MARK_DIRTY 0x403c000cu\n#define FX_PORT_GUI_TITLE_CHILD_ID 0x4fb7u\n'
-                    '#define FX_PORT_USB_HELPER_0 0x40c90000u\n#define FX_PORT_USB_HELPER_1 0x40c90004u\n'
-                    '#define FX_PORT_USB_HELPER_2 0x40c90008u\n#define FX_PORT_USB_HELPER_3 0x40c9000cu\n'
-                    '#endif\n',
-                    encoding='ascii',
-                )
+                hdr_lines = [
+                    '#ifndef FX_PLATFORM_PORT_PROFILE_H',
+                    '#define FX_PLATFORM_PORT_PROFILE_H',
+                    '#include <stdint.h>',
+                    f'#define FX_TARGET_TAG "{tag}"',
+                    f'#define FX_TARGET_MODEL "{prof["model"]}"',
+                    f'#define FX_TARGET_VERSION "{prof["version"]}"',
+                    '#define FX_TARGET_IDENTITY {' + ','.join(map(str, bytes.fromhex(prof['sha256']))) + '}',
+                    '#define FX_PORT_TARGET_IDENTITY {' + ','.join(map(str, bytes.fromhex(prof['module_identity']))) + '}',
+                    "#define FX_TARGET_BOOT_DRIVE 'A'",
+                    '#define FX_TARGET_RECORD_IDENTITY 1u',
+                    '#define FX_PORT_DDR_MIN UINT64_C(0xa00000000)',
+                    '#define FX_PORT_DDR_MAX UINT64_C(0xa40000000)',
+                    f'#define FX_TARGET_PORT_FILE "FENESTRA/PORTS/P_{tag}.BIN"',
+                    f'#define FX_TARGET_BOOT_FLAG_PATH "A:\\\\FENESTRA\\\\B_{tag}.FLG"',
+                    f'#define FX_TARGET_STARTUP_SLOT0_PATH "A:\\\\FENESTRA\\\\S_{tag}.0"',
+                    f'#define FX_TARGET_STARTUP_SLOT1_PATH "A:\\\\FENESTRA\\\\S_{tag}.1"',
+                    f'#define FX_PORT_CARD_RENAME UINT64_C({prof["functions"]["camera.card.rename"]:#x})',
+                ]
+                for k, v in sorted(prof['port'].items()):
+                    hdr_lines.append(f'#define FX_PORT_{k} ' + (f'UINT64_C({v:#x})' if v >= 0x40000000 else f'{v}u'))
+                if 'LOCALE_INDEX_ADDR' not in prof['port']:
+                    hdr_lines.append('#define FX_PORT_LOCALE_INDEX_ADDR 0u')
+                hdr_lines.append('#endif\n')
+                (d / 'platform_port_profile.h').write_text('\n'.join(hdr_lines), encoding='ascii')
                 (d / f'{pfx}_debug_identity.h').write_text(
                     f'static const uint8_t fx_{pfx}_debug_application[32]={{0}}, '
                     f'fx_{pfx}_debug_module[32]={{0}}, fx_{pfx}_debug_build[32]={{0}};\n',
@@ -184,6 +195,9 @@ class ReviewFixes5eb2977Tests(unittest.TestCase):
                 harness = (
                     '#include <assert.h>\n#include <stdio.h>\n#include "port_state.h"\n'
                     '#undef FX_PORT_DEFINE_TARGET_EXPORTS\n#define FX_PORT_DEFINE_TARGET_EXPORTS(p)\n'
+                    'const FxNativeDisplayProfile fx_native_display_profile = {0};\n'
+                    'const FxNativeUiDispatchProfile fx_native_ui_dispatch_profile = {0};\n'
+                    'const FxNativeRtosProfile fx_native_rtos_profile = {0};\n'
                     'void *fx_z63_current_page(void) { return 0; }\n'
                     f'uint64_t fx_{pfx}_system_original(void *m, uint32_t s) {{ (void)m;(void)s; return 0u; }}\n'
                     f'uint64_t fx_{pfx}_navigate_original(uint32_t p) {{ (void)p; return 0u; }}\n'
@@ -195,9 +209,12 @@ class ReviewFixes5eb2977Tests(unittest.TestCase):
                     'void fx_port_ptp_disconnect(void) {}\n'
                     'FxLinuxBridge *fx_port_menu_linux(void) { return 0; }\n'
                     '#include "hal_profile.c"\n'
+                    'const FxPortHal *fx_port_hal(void) { return fx_port_services.hal; }\n'
                     'int main(void) {\n'
                     '    const FxPortHal *h = fx_port_hal();\n'
-                    '    assert((h->comm.ptp_capabilities & (1u << (FX_PTP_OBSERVATION - 1u))) == 0u);\n'
+                    '    assert(h->comm.ptp_capabilities == FX_PTP_CAPABILITIES);\n'
+                    '    assert((h->comm.ptp_capabilities & (1u << (FX_PTP_OBSERVATION - 1u))) != 0u);\n'
+                    '    assert(fx_port_services.observation == 0);\n'
                     '    assert((h->comm.ptp_capabilities & (1u << (FX_PTP_STATUS - 1u))) != 0u);\n'
                     '    puts("HAL_PTP_CAPS_OK");\n'
                     '    return 0;\n'
@@ -213,6 +230,7 @@ class ReviewFixes5eb2977Tests(unittest.TestCase):
         TMP_ROOT.mkdir(parents=True, exist_ok=True)
         harness = r"""
 #include "fenestra_native_rtos.h"
+#include "fenestra_nor_cpu_native.h"
 #include "fenestra_ptp.h"
 #include "fenestra_memory.h"
 #include <assert.h>
@@ -240,9 +258,20 @@ static void rel_stub(void *p) { (void)p; }
 static int32_t attr_stub(uint64_t a, uint32_t *o) { (void)a; (void)o; return 0; }
 static int32_t prot_stub(uint64_t a, uint64_t b, uint32_t c) { (void)a; (void)b; (void)c; return 0; }
 static void inv_stub(void) {}
+int32_t fx_native_mmu_query_attr_locked(FxNativeMmuContext *c, int32_t (*t)(void *), int32_t (*u)(void *),
+    int32_t (*a)(void *, uint64_t, uint32_t *, int32_t), uint64_t va, uint32_t *out) {
+    (void)c;(void)t;(void)u;(void)a;(void)va;(void)out; return -1;
+}
+int32_t fx_native_mmu_protect_all_roots(FxNativeMmuContext *c, int32_t (*t)(void *), int32_t (*u)(void *),
+    int32_t (*p)(void *, uint64_t, uint64_t, uint32_t, uint32_t, int32_t),
+    uint64_t va, uint64_t bytes, uint32_t attr) {
+    (void)c;(void)t;(void)u;(void)p;(void)va;(void)bytes;(void)attr; return -1;
+}
 const FxNativeRtosProfile fx_native_rtos_profile = {
-    get_rtos, get_ptp, cmd_stub, fmt_stub, create_stub, resume_stub, delay_stub,
-    alloc_stub, rel_stub, attr_stub, prot_stub, inv_stub
+    .state = get_rtos, .ptp = get_ptp, .command = cmd_stub, .format = fmt_stub,
+    .create = create_stub, .resume = resume_stub, .delay = delay_stub,
+    .allocate = alloc_stub, .release = rel_stub,
+    .mmu_attributes = attr_stub, .mmu_protect = prot_stub, .mmu_invalidate = inv_stub,
 };
 int main(void) {
     fx_ptp_init(&g_ptp);
@@ -628,7 +657,6 @@ static _Atomic int g_calls, g_go, g_done;
 int32_t test_delay(uint32_t ms) { (void)ms; usleep(1000); return 0; }
 void *test_alloc(uint32_t n, uint32_t f) { (void)f; return calloc(1u, n ? n : 1u); }
 void test_free(void *p) { free(p); }
-const FxPortHal *fx_port_hal(void) { return &g_hal; }
 uintptr_t fx_card_port_state_get(void) { return (uintptr_t)&g_state; }
 uintptr_t fx_card_port_state_publish(uintptr_t c) { return c; }
 int fx_card_port_nvm_on_latch(void) {
@@ -639,7 +667,7 @@ int fx_card_port_nvm_on_latch(void) {
 }
 void *fx_core_subsys(FxCoreRuntime *r, uint32_t s) { (void)r;(void)s; return NULL; }
 FxModuleBus *fx_core_module_bus(void) { return NULL; }
-FxCoreRuntime *fx_core_runtime_acquire(const FxPortServicesV3 *s, int *o) { (void)s; if (o) *o = 0; return NULL; }
+FxCoreRuntime *fx_core_runtime_acquire(const FxPortServicesV4 *s, int *o) { (void)s; if (o) *o = 0; return NULL; }
 void fx_core_runtime_release(FxCoreRuntime *r) { (void)r; }
 void fx_core_image_bounds(FxImageBounds *b) { if (b) memset(b, 0, sizeof(*b)); }
 void fx_observation_init(FxObservation *o) { (void)o; }
@@ -668,7 +696,17 @@ const FxNativeFontProfile fx_port_font_profile = {0};
 const FxNativePtpProfile fx_native_ptp_profile = {0};
 const FxNativeLinuxProfile fx_native_linux_profile = {0};
 const FxNativeRtosProfile fx_native_rtos_profile = {0};
-const FxStartupFileProfile fx_port_startup_file_profile = {0};
+const FxStartupFileProfile *fx_port_startup_file_profile(FxPortState *s) { (void)s; return NULL; }
+static FxPortBoardProfile g_board = {
+    .ddr_min = UINT64_C(0x1000),
+    .ddr_max = UINT64_C(0x7fffffffffff),
+    .heap_allocate = (uintptr_t)test_alloc,
+    .heap_release = (uintptr_t)test_free,
+    .task_delay = (uintptr_t)test_delay,
+};
+static const FxPortNvmSpec g_nvm = {0};
+const FxPortServicesV4 fx_port_services = { .hal = &g_hal, .board = &g_board, .nvm = &g_nvm };
+const FxPortServicesV4 *fx_core_services(void) { return &fx_port_services; }
 const FxNorCpuNativeProfile fx_card_nor_cpu_profile = {0};
 
 static void *worker(void *arg) {

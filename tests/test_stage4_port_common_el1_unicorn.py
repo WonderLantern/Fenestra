@@ -243,7 +243,9 @@ int fx_port_nvm_guard_active(void);
 """
 
         driver_c = r"""
+#include "card_port_generated_data.h"
 #include "port_common.h"
+#include "fenestra_port_services.h"
 #include "fenestra_nvm_guard.h"
 #include "fenestra_nvm_virtual.h"
 #include "fenestra_memory.h"
@@ -260,6 +262,35 @@ extern int fx_card_port_nvm_erase_block(uint32_t block_id);
 extern int fx_card_port_nvm_read_pre(uint32_t block_id);
 extern uint32_t fx_card_port_nvm_read_schema_post(uint32_t block_id, void *desc, uint32_t orig_res);
 extern uint32_t fx_card_port_nvm_read_block_post(uint32_t block_id, void *buf, uint32_t bytes, uint32_t orig_res);
+
+static const uint64_t drv_nvm_masks[] = FX_PORT_NVM_MASKS;
+static const FxNvmReplaySpec drv_nvm_replays[] = FX_PORT_NVM_REPLAY_SPECS;
+static const FxPortNvmSpec drv_nvm_spec = {
+    .masks = drv_nvm_masks,
+    .mask_words = (uint32_t)(sizeof(drv_nvm_masks) / sizeof(drv_nvm_masks[0])),
+    .replay_count = (uint32_t)(sizeof(drv_nvm_replays) / sizeof(drv_nvm_replays[0])),
+    .replay_specs = drv_nvm_replays,
+    .ram_lo = FX_PORT_NVM_RAM_LO,
+    .ram_hi = FX_PORT_NVM_RAM_HI,
+    .allocate = (uintptr_t)FX_PORT_NVM_ALLOC,
+    .release = (uintptr_t)FX_PORT_NVM_RELEASE,
+    .open = (uintptr_t)FX_PORT_NVM_OPEN,
+    .read = (uintptr_t)FX_PORT_NVM_READ,
+    .write = (uintptr_t)FX_PORT_NVM_WRITE,
+    .close = (uintptr_t)FX_PORT_NVM_CLOSE,
+    .unlink = (uintptr_t)FX_PORT_NVM_UNLINK,
+    .mkdir = (uintptr_t)FX_PORT_NVM_MKDIR,
+    .task_delay = (uintptr_t)FX_PORT_NVM_TASK_DELAY,
+    .boot_drive = (uint32_t)(uint8_t)FX_PORT_NVM_BOOT_DRIVE,
+    .tag6 = FX_PORT_NVM_TAG6,
+    .target_sha256 = FX_PORT_NVM_TARGET_SHA,
+};
+static const FxPortServicesV4 drv_svc = {
+    .abi = FX_PORT_SERVICES_ABI,
+    .bytes = (uint32_t)sizeof(FxPortServicesV4),
+    .nvm = &drv_nvm_spec,
+};
+const FxPortServicesV4 *fx_core_services(void) { return &drv_svc; }
 
 volatile uint32_t drv_guard_active = 1u;
 int fx_port_nvm_guard_active(void) { return (int)drv_guard_active; }

@@ -73,21 +73,34 @@ class ReviewFixes5f5e81bTests(unittest.TestCase):
                 self.assertTrue(insns[idx + 2].startswith('dsb ish'), f'missing dsb ish after isb: {insns[idx:idx+4]}')
 
             # C-01 / H-01: compile real src/platform/z63_c201/hal_profile.c and assert live FxPortHal fields!
-            (td / 'platform_port_profile.h').write_text(
-                '#ifndef FX_PLATFORM_PORT_PROFILE_H\n#define FX_PLATFORM_PORT_PROFILE_H\n'
-                '#include <stdint.h>\n'
-                '#define FX_TARGET_MODEL "Nikon Z6III"\n#define FX_TARGET_VERSION "C 2.01"\n'
-                '#define FX_TARGET_RECORD_IDENTITY 201u\n#define FX_PORT_PTP_VERSION_CODE 201u\n'
-                '#define FX_PORT_SETUP_PAGE_ID 708u\n#define FX_PORT_SETUP_STOCK_ROW_COUNT 53u\n'
-                '#define FX_PORT_SETUP_TEMPLATE_ROW_INDEX 50u\n#define FX_PORT_STOCK_TEXT_COUNT 3479u\n'
-                '#define FX_PORT_STOCK_LANGUAGE_COUNT 30u\n#define FX_PORT_GUI_FIND_ROW 0x403c0000u\n'
-                '#define FX_PORT_GUI_ROW_CHILD 0x403c0004u\n#define FX_PORT_GUI_ROW_STRIDE 44u\n'
-                '#define FX_PORT_GUI_VALUE_STRIDE 44u\n#define FX_PORT_GUI_ARROW_CHILD_ID 1u\n'
-                '#define FX_PORT_GUI_VALUE_CHILD_ID 2u\n#define FX_PORT_GUI_MARK_DIRTY 0x403c0008u\n'
-                '#define FX_PORT_GUI_TITLE_CHILD_ID 0x4fb7u\n#define FX_PORT_PTP_STATE_PTR 0xa04afda4cu\n'
-                '#define FX_PORT_PTP_OPS_BUF 0xa04afe2f0u\n#endif\n',
-                encoding='ascii',
-            )
+            from platform_profiles import PROFILES, firmware_tag
+            prof = PROFILES['z63-c201']
+            tag = firmware_tag(prof['sha256'])
+            hdr_lines = [
+                '#ifndef FX_PLATFORM_PORT_PROFILE_H',
+                '#define FX_PLATFORM_PORT_PROFILE_H',
+                '#include <stdint.h>',
+                f'#define FX_TARGET_TAG "{tag}"',
+                f'#define FX_TARGET_MODEL "{prof["model"]}"',
+                f'#define FX_TARGET_VERSION "{prof["version"]}"',
+                '#define FX_TARGET_IDENTITY {' + ','.join(map(str, bytes.fromhex(prof['sha256']))) + '}',
+                '#define FX_PORT_TARGET_IDENTITY {' + ','.join(map(str, bytes.fromhex(prof['module_identity']))) + '}',
+                "#define FX_TARGET_BOOT_DRIVE 'A'",
+                '#define FX_TARGET_RECORD_IDENTITY 201u',
+                '#define FX_PORT_DDR_MIN UINT64_C(0xa00000000)',
+                '#define FX_PORT_DDR_MAX UINT64_C(0xa40000000)',
+                f'#define FX_TARGET_PORT_FILE "FENESTRA/PORTS/P_{tag}.BIN"',
+                f'#define FX_TARGET_BOOT_FLAG_PATH "A:\\\\FENESTRA\\\\B_{tag}.FLG"',
+                f'#define FX_TARGET_STARTUP_SLOT0_PATH "A:\\\\FENESTRA\\\\S_{tag}.0"',
+                f'#define FX_TARGET_STARTUP_SLOT1_PATH "A:\\\\FENESTRA\\\\S_{tag}.1"',
+                f'#define FX_PORT_CARD_RENAME UINT64_C({prof["functions"]["camera.card.rename"]:#x})',
+            ]
+            for k, v in sorted(prof['port'].items()):
+                hdr_lines.append(f'#define FX_PORT_{k} ' + (f'UINT64_C({v:#x})' if v >= 0x40000000 else f'{v}u'))
+            if 'LOCALE_INDEX_ADDR' not in prof['port']:
+                hdr_lines.append('#define FX_PORT_LOCALE_INDEX_ADDR 0u')
+            hdr_lines.append('#endif\n')
+            (td / 'platform_port_profile.h').write_text('\n'.join(hdr_lines), encoding='ascii')
             (td / 'z63_debug_identity.h').write_text(
                 'static const uint8_t fx_z63_debug_application[32]={0}, fx_z63_debug_module[32]={0}, fx_z63_debug_build[32]={0};\n',
                 encoding='ascii',
@@ -95,6 +108,9 @@ class ReviewFixes5f5e81bTests(unittest.TestCase):
             c_hal = (
                 '#include <assert.h>\n#include <stdint.h>\n#include "port_state.h"\n'
                 '#undef FX_PORT_DEFINE_TARGET_EXPORTS\n#define FX_PORT_DEFINE_TARGET_EXPORTS(p)\n'
+                'const FxNativeDisplayProfile fx_native_display_profile = {0};\n'
+                'const FxNativeUiDispatchProfile fx_native_ui_dispatch_profile = {0};\n'
+                'const FxNativeRtosProfile fx_native_rtos_profile = {0};\n'
                 'void *fx_z63_current_page(void) { return 0; }\n'
                 'FxPtp *fx_port_menu_ptp(void) { return 0; }\n'
                 'int fx_port_menu_ptp_active(void) { return 0; }\n'
@@ -106,6 +122,7 @@ class ReviewFixes5f5e81bTests(unittest.TestCase):
                 'void fx_z63_ptp_original_session(uint32_t s) { (void)s; }\n'
                 'uint32_t fx_z63_ptp_original_operations(uint8_t *o, uint32_t c, const uint8_t *ops) { (void)o;(void)c;(void)ops; return 0u; }\n'
                 '#include "hal_profile.c"\n'
+                'const FxPortHal *fx_port_hal(void) { return fx_port_services.hal; }\n'
                 'int main(void) {\n'
                 '    const FxPortHal *h = fx_port_hal();\n'
                 '    assert(h->menu.nav_terminal == 0x3f2u);\n'

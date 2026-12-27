@@ -88,18 +88,31 @@ class Z63PortContractTests(unittest.TestCase):
         prof = PROFILES['z63-c201']
         with tempfile.TemporaryDirectory(prefix='z63-hal-c-') as td:
             d = Path(td)
+            tag = firmware_tag(prof['sha256'])
+            sha_bytes = bytes.fromhex(prof['sha256'])
+            mod_bytes = bytes.fromhex(prof['module_identity'])
             hdr_lines = [
                 '#ifndef FX_PLATFORM_PORT_PROFILE_H',
                 '#define FX_PLATFORM_PORT_PROFILE_H',
+                f'#define FX_TARGET_TAG "{tag}"',
                 f'#define FX_TARGET_MODEL "{prof["model"]}"',
                 f'#define FX_TARGET_VERSION "{prof["version"]}"',
+                '#define FX_TARGET_IDENTITY {' + ','.join(map(str, sha_bytes)) + '}',
+                '#define FX_PORT_TARGET_IDENTITY {' + ','.join(map(str, mod_bytes)) + '}',
+                "#define FX_TARGET_BOOT_DRIVE 'A'",
                 '#define FX_TARGET_RECORD_IDENTITY 0x00020201u',
                 '#define FX_PORT_DDR_MIN UINT64_C(0xa00000000)',
                 '#define FX_PORT_DDR_MAX UINT64_C(0xa40000000)',
+                f'#define FX_TARGET_PORT_FILE "FENESTRA/PORTS/P_{tag}.BIN"',
+                f'#define FX_TARGET_BOOT_FLAG_PATH "A:\\\\FENESTRA\\\\B_{tag}.FLG"',
+                f'#define FX_TARGET_STARTUP_SLOT0_PATH "A:\\\\FENESTRA\\\\S_{tag}.0"',
+                f'#define FX_TARGET_STARTUP_SLOT1_PATH "A:\\\\FENESTRA\\\\S_{tag}.1"',
                 f'#define FX_PORT_CARD_RENAME UINT64_C({prof["functions"]["camera.card.rename"]:#x})',
             ]
             for k, v in sorted(prof['port'].items()):
                 hdr_lines.append(f'#define FX_PORT_{k} ' + (f'UINT64_C({v:#x})' if v >= 0x40000000 else f'{v}u'))
+            if 'LOCALE_INDEX_ADDR' not in prof['port']:
+                hdr_lines.append('#define FX_PORT_LOCALE_INDEX_ADDR 0u')
             hdr_lines.append('#endif\n')
             (d / 'platform_port_profile.h').write_text('\n'.join(hdr_lines), encoding='ascii')
             (d / 'z63_debug_identity.h').write_text(
@@ -112,6 +125,9 @@ class Z63PortContractTests(unittest.TestCase):
             probe.write_text(
                 '#include <assert.h>\n#include <stdio.h>\n#include "port_state.h"\n'
                 '#undef FX_PORT_DEFINE_TARGET_EXPORTS\n#define FX_PORT_DEFINE_TARGET_EXPORTS(p)\n'
+                'const FxNativeDisplayProfile fx_native_display_profile = {0};\n'
+                'const FxNativeUiDispatchProfile fx_native_ui_dispatch_profile = {0};\n'
+                'const FxNativeRtosProfile fx_native_rtos_profile = {0};\n'
                 'void *fx_z63_current_page(void) { return 0; }\n'
                 'uint64_t fx_z63_system_original(void *m, uint32_t s) { (void)m; (void)s; return 0; }\n'
                 'uint64_t fx_z63_navigate_original(uint32_t p) { (void)p; return 0; }\n'
@@ -123,6 +139,7 @@ class Z63PortContractTests(unittest.TestCase):
                 'void fx_port_ptp_disconnect(void) {}\n'
                 'FxLinuxBridge *fx_port_menu_linux(void) { return 0; }\n'
                 '#include "hal_profile.c"\n'
+                'const FxPortHal *fx_port_hal(void) { return fx_port_services.hal; }\n'
                 'int main(void) {\n'
                 '    _Static_assert(sizeof(((FxPortState *)0)->navigation) == 18u * sizeof(FxNativeEvent), "18-slot nav");\n'
                 '    const FxPortHal *h = fx_port_hal();\n'

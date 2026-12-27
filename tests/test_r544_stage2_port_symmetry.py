@@ -173,6 +173,7 @@ def _write_profile_headers(
         f'#define FX_TARGET_TAG {json.dumps(tag)}',
         f'#define FX_TARGET_MODEL {json.dumps(model)}',
         f'#define FX_TARGET_VERSION {json.dumps(version)}',
+        '#define FX_TARGET_IDENTITY {' + ','.join(map(str, sha_bytes)) + '}',
         '#define FX_PORT_TARGET_IDENTITY {' + ','.join(map(str, mod_bytes)) + '}',
         f"#define FX_TARGET_BOOT_DRIVE '{boot_drive}'",
         f'#define FX_TARGET_RECORD_IDENTITY UINT32_C({rec_id:#x})',
@@ -190,6 +191,8 @@ def _write_profile_headers(
             lines.append(f'#define FX_PORT_{k} UINT64_C({v:#x})')
         else:
             lines.append(f'#define FX_PORT_{k} {v}u')
+    if 'LOCALE_INDEX_ADDR' not in port_dict:
+        lines.append('#define FX_PORT_LOCALE_INDEX_ADDR 0u')
     lines.append('#endif')
     (out / 'platform_port_profile.h').write_text('\n'.join(lines) + '\n', encoding='ascii')
 
@@ -208,13 +211,18 @@ def _write_profile_headers(
         '#include "platform_port_profile.h"',
         '#include "fenestra_port_card_shim.h"',
         '#include "fenestra_platform.h"',
-        '#define FX_TARGET_IDENTITY {' + ','.join(map(str, sha_bytes)) + '}',
+        '#include "fenestra_port_services.h"',
         '#define FX_TARGET_MODULE_IDENTITY {' + ','.join(map(str, mod_bytes)) + '}',
         '#define FX_TARGET_CARD_STREAM_LIMIT 30u',
         '#define FX_TARGET_CARD_STREAM_EXHAUSTED UINT32_C(0x80000901)',
+        'static const FxPortNorBoardSpec fx_port_nor_board_spec = {0};',
         'static const FxNamedBinding fx_target_bindings[] = {',
         *bind_entries,
         '};',
+        'static const FxNamedBinding fx_port_rom_bindings[] = {',
+        *bind_entries,
+        '};',
+        '#define FX_PORT_ROM_BINDING_COUNT ((uint32_t)(sizeof(fx_port_rom_bindings) / sizeof(fx_port_rom_bindings[0])))',
     ]
     (out / 'platform_bindings.h').write_text('\n'.join(bl) + '\n', encoding='ascii')
 
@@ -285,6 +293,7 @@ uint64_t fx_c110_vg_call(uint64_t a, uint64_t b, uint64_t c, uint64_t d) {{ (voi
 #include "fenestra_module_manager.h"
 #include "fenestra_ptp.h"
 #include "fenestra_core_port.h"
+#include "fenestra_port_services.h"
 #include "fenestra_nor_cpu_native.h"
 #include "fenestra_memory.h"
 #include <stdint.h>
@@ -298,6 +307,9 @@ volatile uint32_t drv_shutdown_cancelled = 0u;
 volatile uintptr_t drv_port_state = 0u;
 
 const FxNorCpuNativeProfile fx_card_nor_cpu_profile = {{0}};
+const FxPortInstallSpec fx_card_port_install_spec = {{0}};
+const FxPortSafeFormatSpec fx_card_port_safe_format_spec = {{0}};
+const FxPortNvmSpec fx_card_port_nvm_spec = {{0}};
 void fx_core_image_bounds(FxImageBounds *out) {{
     if (!out) return;
     memset(out, 0, sizeof(*out));
@@ -326,9 +338,6 @@ uint64_t fx_port_ptp_original_lookup(void *a, uint32_t b) {{ (void)a; (void)b; r
 uint64_t fx_port_ptp_original_session(void *a, uint32_t b) {{ (void)a; (void)b; return 0u; }}
 uint64_t fx_port_ptp_original_operations(void *a, uint32_t b) {{ (void)a; (void)b; return 0u; }}
 uint64_t fx_port_rtos_original_printf(const char *fmt, ...) {{ (void)fmt; return 0u; }}
-uint32_t fx_port_private_call(uint64_t a, uint64_t b, uint64_t c, uint64_t d) {{ (void)a;(void)b;(void)c;(void)d; return 0u; }}
-uint32_t fx_port_user_call(uint64_t a, uint64_t b, uint64_t c, uint64_t d) {{ (void)a;(void)b;(void)c;(void)d; return 0u; }}
-const uint8_t fx_port_user_return[4] = {{0}};
 {extra_decls}
 
 /* R15-05 Core full-queue FX_EVENT_STOP behavioral test (compiled unmodified src/services.c) */
@@ -1345,13 +1354,19 @@ class R544Stage2PortSymmetryTests(unittest.TestCase):
                 failures.append(f'{t}[canary-id]: FX_PORT_TARGET_IDENTITY canary missing from compiled AArch64 binary!')
             if stock_raw in img['bin'] and img['profile']['module_identity'] != img['profile']['sha256']:
                 failures.append(f'{t}[canary-id]: stale stock module_identity still hardcoded in binary!')
-            # Specifically check module_stage object for canary presence & zero hardcoded stock SHA
+            # Verify pure-data hal_profile.c carries canary identity (zero stock SHA) and
+            # target-independent port_module_stage.c hardcodes NEITHER canary nor stock SHA!
+            hal_obj = img['obj_map'].get('hal_profile.c')
+            if hal_obj and hal_obj.is_file():
+                hal_bytes = hal_obj.read_bytes()
+                if canary_raw not in hal_bytes:
+                    failures.append(f'{t}[canary-hal]: canary FX_PORT_TARGET_IDENTITY missing in hal_profile.c!')
+                if stock_raw in hal_bytes and stock_raw != canary_raw and img['profile']['module_identity'] != img['profile']['sha256']:
+                    failures.append(f'{t}[canary-hal]: hardcoded stock SHA bytes in hal_profile.c!')
             for ms_name in ('port_module_stage.c', 'module_stage.c'):
                 ms_obj = img['obj_map'].get(ms_name)
                 if ms_obj and ms_obj.is_file():
                     ms_bytes = ms_obj.read_bytes()
-                    if canary_raw not in ms_bytes:
-                        failures.append(f'{t}[canary-module-stage]: canary FX_PORT_TARGET_IDENTITY missing in {ms_name}!')
                     if stock_raw in ms_bytes and stock_raw != canary_raw:
                         failures.append(f'{t}[canary-module-stage]: hardcoded stock SHA bytes in {ms_name}!')
         self.assertEqual(failures, [], 'Hardcoding drift failures:\n' + '\n'.join(failures))

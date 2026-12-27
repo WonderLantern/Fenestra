@@ -16,13 +16,21 @@ extern int fx_card_port_nvm_on_latch(void);
 
 extern const uint8_t __fx_core_code_begin[], __fx_core_code_end[];
 
-const FxPortHal *fx_port_hal(void) {
+static const FxPortServicesV4 *port_services(void) {
     const FxPortServicesV4 *svc = fx_core_services();
+#ifndef FX_UNIVERSAL_CORE
+    if (!svc) svc = &fx_port_services;
+#endif
+    return svc;
+}
+
+const FxPortHal *fx_port_hal(void) {
+    const FxPortServicesV4 *svc = port_services();
     return svc ? svc->hal : 0;
 }
 
 const FxPortBoardProfile *fx_port_board(void) {
-    const FxPortServicesV4 *svc = fx_core_services();
+    const FxPortServicesV4 *svc = port_services();
     return svc ? svc->board : 0;
 }
 
@@ -71,7 +79,7 @@ FxNativePage *fx_port_stock_page(uint32_t group, uint32_t id) {
 }
 
 void *fx_port_allocate(uint32_t bytes) {
-    const FxPortServicesV4 *svc = fx_core_services();
+    const FxPortServicesV4 *svc = port_services();
     if (svc && svc->callbacks.allocate) return svc->callbacks.allocate(bytes, 0u);
     const FxPortBoardProfile *b = svc ? svc->board : 0;
     return (b && b->heap_allocate) ? FX_PORT_FN(b->heap_allocate, void *(*)(uint32_t, uint32_t))(bytes, 0u) : 0;
@@ -79,7 +87,7 @@ void *fx_port_allocate(uint32_t bytes) {
 
 void fx_port_release(void *memory) {
     if (!memory) return;
-    const FxPortServicesV4 *svc = fx_core_services();
+    const FxPortServicesV4 *svc = port_services();
     if (svc && svc->callbacks.release) { svc->callbacks.release(memory); return; }
     const FxPortBoardProfile *b = svc ? svc->board : 0;
     if (b && b->heap_release) FX_PORT_FN(b->heap_release, void (*)(void *))(memory);
@@ -238,7 +246,7 @@ int fx_port_nvm_guard_latch(void) {
                 memory_order_acq_rel, memory_order_acquire)) {
             int rc = FX_OK;
 #if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
-            const FxPortServicesV4 *svc = fx_core_services();
+            const FxPortServicesV4 *svc = port_services();
             if (svc && svc->nvm) rc = fx_card_port_nvm_on_latch();
 #endif
             if (rc != FX_OK) {
