@@ -40,6 +40,7 @@ static uint32_t g_unlink_calls = 0u;
 static uint32_t g_dir_open_calls = 0u;
 static uint32_t g_dir_idx = 0u;
 static uint32_t g_mkdir_d2_rc = UINT32_C(0x80000011);
+static uint32_t g_dir_open_rc = 0u;
 
 static void *m_alloc(uint32_t n, uint32_t f) { (void)f; return calloc(1u, n ? n : 1u); }
 static void m_free(void *p) { free(p); }
@@ -79,7 +80,9 @@ static uint32_t m_close(int32_t fd) {
 }
 static uint32_t m_unlink(const char *p) { (void)p; ++g_unlink_calls; return 0u; }
 static uint32_t m_dir_open(const char *p, int32_t *fd) {
-    (void)p; ++g_dir_open_calls; g_dir_idx = 0u; *fd = 7; return 0u;
+    (void)p; ++g_dir_open_calls; g_dir_idx = 0u;
+    if (g_dir_open_rc != 0u) { *fd = -1; return g_dir_open_rc; }
+    *fd = 7; return 0u;
 }
 static uint32_t m_dir_next(int32_t fd, char out[64]) {
     (void)fd;
@@ -145,13 +148,15 @@ int main(void) {
     assert(memcmp(ram_bufs[0x1Fu - 1u], p2, 16u) == 0);
     for (uint32_t i = 0u; i < st.slot_count; ++i) free(st.slots[i].data);
 
-    /* Case B: Freshly created directory (mkdir returns 0) -> 0 dir scans, 0 opens, 0 writes! */
+    /* Case B: Missing directory (dir_open ENOENT -> mkdir returns 0) -> 0 file opens, 0 writes! */
     g_open_calls = g_write_open_calls = g_unlink_calls = g_dir_open_calls = 0u;
+    g_dir_open_rc = UINT32_C(0x80000010);
     g_mkdir_d2_rc = 0u;
     memset(&st, 0, sizeof(st));
     assert(fx_nvm_virtual_activate_scanned(&st, &io, &dir, specs, 32u) == FX_OK);
     assert(fx_nvm_virtual_status(&st, 1, 0) == FX_NVM_STATUS_VIRTUAL);
-    assert(g_dir_open_calls == 0u && g_open_calls == 0u && g_write_open_calls == 0u);
+    assert(g_dir_open_calls == 1u && g_open_calls == 0u && g_write_open_calls == 0u);
+    g_dir_open_rc = 0u;
 
     /* Case C: Single-gen FxNativeTextBank with FX_PORT_TEXT_INITIAL_ROOM (4096) handles N=31 UI modules with 0 reallocs! */
     enum { STOCK = 3479u, LANGS = 30u };
@@ -200,6 +205,68 @@ int main(void) {
             ran = run_cmd([*asan_exec_prefix(), to_runner_path(exe)], capture_output=True, text=True, timeout=60)
             self.assertEqual(ran.returncode, 0, f'run failed:\n{ran.stdout}\n{ran.stderr}')
             self.assertIn('SLICE_61_NVM_PRESCAN_AND_TEXTBANK_PASS', ran.stdout)
+
+    def test_02_slice62a_compact_page_tables_and_stacks(self) -> None:
+        """Slice 6.2a: exact live-image EL0 page tables <= 64 KiB/mod and 32 KiB default / 16 KiB min native stack."""
+        from _native_runner import asan_exec_prefix, default_tmp_root, ensure_gcc_ready, run_cmd, to_runner_path
+
+        ensure_gcc_ready(self)
+        harness = r"""
+#include "fenestra_exec.h"
+#include "fenestra_module.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+int main(void) {
+    /* Real camera bounds (BOOT.BIN ~438 KiB + P_*.BIN ~21 KiB in same 1 GiB DDR): image_tables == 3 (1 L2 + 2 L3). */
+    FxExecLayout lay;
+    assert(fx_exec_layout_images(4096u, 16384u, 32768u, 8192u, 0u,
+           (FxModuleStacks){FX_MODULE_NATIVE_STACK_DEFAULT, FX_MODULE_STACK_DEFAULT}, 3u, &lay) == FX_OK);
+    assert(lay.private_table_count == 8u && lay.user_table_count == 8u);
+    assert((lay.private_table_count + lay.user_table_count) * 4096u <= 65536u);
+    assert(lay.native_stack_bytes == 32768u && lay.user_stack_bytes == 65536u);
+
+    /* Compact v3 module opting into 16 KiB native + 8 KiB user stack succeeds cleanly! */
+    FxExecLayout compact;
+    assert(fx_exec_layout_images(4096u, 16384u, 32768u, 8192u, 0u,
+           (FxModuleStacks){16384u, 8192u}, 3u, &compact) == FX_OK);
+    assert(compact.native_stack_bytes == 16384u && compact.user_stack_bytes == 8192u);
+    assert(compact.bytes < lay.bytes);
+
+    /* Sub-16 KiB native stack still rejected fail-closed. */
+    assert(fx_exec_layout_images(4096u, 16384u, 32768u, 8192u, 0u,
+           (FxModuleStacks){12288u, 8192u}, 3u, &compact) == FX_ARGUMENT);
+
+    /* Unmeasured fx_exec_layout() keeps SL-25 >=27 tables fallback while using 32 KiB native default. */
+    FxExecLayout def_lay;
+    assert(fx_exec_layout(4096u, 16384u, 32768u, 8192u, 0u, &def_lay) == FX_OK);
+    assert(def_lay.native_stack_bytes == 32768u && def_lay.user_stack_bytes == 65536u);
+    assert(def_lay.private_table_count >= 27u && def_lay.user_table_count == def_lay.private_table_count);
+
+    puts("SLICE_62A_TABLES_AND_STACKS_PASS");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix='fx-s62a-', dir=str(default_tmp_root())) as tmp:
+            td = Path(tmp)
+            src = td / 's62a.c'
+            exe = td / 's62a.elf'
+            src.write_text(harness, encoding='ascii', newline='\n')
+            comp = run_cmd([
+                'gcc', '-std=c11', '-O2', '-g', '-Wall', '-Wextra', '-Werror',
+                '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                '-I', to_runner_path(ROOT / 'include'),
+                '-I', to_runner_path(ROOT / 'src'),
+                to_runner_path(src),
+                to_runner_path(ROOT / 'src/exec.c'),
+                to_runner_path(ROOT / 'src/memory.c'),
+                '-o', to_runner_path(exe),
+            ], capture_output=True, text=True, timeout=60)
+            self.assertEqual(comp.returncode, 0, f'compile failed:\n{comp.stdout}\n{comp.stderr}')
+            ran = run_cmd([*asan_exec_prefix(), to_runner_path(exe)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(ran.returncode, 0, f'run failed:\n{ran.stdout}\n{ran.stderr}')
+            self.assertIn('SLICE_62A_TABLES_AND_STACKS_PASS', ran.stdout)
 
 
 if __name__ == '__main__':

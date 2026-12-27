@@ -45,7 +45,8 @@ RESIDENT_IMAGE_LIMIT = 128 * 1024 * 1024
 SEGMENT_LIMIT = 64
 RELOCATION_LIMIT = 262144
 STACK_DEFAULT = 65536
-NATIVE_STACK_MIN = 32768
+NATIVE_STACK_DEFAULT = 32768
+NATIVE_STACK_MIN = 16384
 USER_STACK_MIN = 4096
 STACK_LIMIT = 8 * 1024 * 1024
 PORTABLE_IDENTITY = bytes.fromhex('291935340688d84ad805ade415ed1e13c18f760129bf3d2f228a91183d4281c7')
@@ -54,7 +55,7 @@ PORTABLE_IDENTITY = bytes.fromhex('291935340688d84ad805ade415ed1e13c18f760129bf3
 def stack_requirements(data):
     if entry_abi(data)==2:return 0,0
     if struct.unpack_from('<I', data, 8)[0] < 3:
-        return STACK_DEFAULT, STACK_DEFAULT
+        return NATIVE_STACK_DEFAULT, STACK_DEFAULT
     native, user = struct.unpack_from('<2I', data, 120)
     if (not NATIVE_STACK_MIN <= native <= STACK_LIMIT or not USER_STACK_MIN <= user <= STACK_LIMIT
             or (native | user) & 4095):

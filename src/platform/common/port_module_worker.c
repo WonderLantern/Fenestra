@@ -245,7 +245,7 @@ static void run(void *context) {
 }
 uint32_t fx_port_worker_bytes(void){return (uint32_t)sizeof(FxPortModuleWorker);}
 static int worker_entry_valid(const FxDiscoveredModule *entry,uint32_t capabilities) {
-    if(!entry || !entry->enabled || !fx_module_stacks_valid(entry->stacks) ||
+    if(!entry || !entry->enabled || !fx_module_stacks_valid_v6(entry->stacks) ||
        entry->bytes<=128u || entry->bytes>FX_NATIVE_MODULE_PACKAGE_LIMIT ||
        !entry->image_bytes || entry->image_bytes>FX_NATIVE_MODULE_IMAGE_LIMIT)return 0;
     if(entry->period_ms<FX_MODULE_PERIOD_MIN || entry->period_ms>FX_MODULE_PERIOD_MAX ||

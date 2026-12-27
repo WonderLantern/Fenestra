@@ -8,6 +8,7 @@
 #if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
 #include "fenestra_core_port.h"
 #endif
+#include <stdatomic.h>
 #define FN(a,t) ((t)(uintptr_t)(a))
 #define PACKAGE FX_NATIVE_MODULE_PACKAGE_LIMIT
 #define IMAGE FX_NATIVE_MODULE_IMAGE_LIMIT
@@ -96,18 +97,54 @@ static volatile uint64_t *image_leaf(FxPortModuleSession *s) {
     /* The shared backend walks and validates every distinct L3 table. */
     return first;
 }
+static uint32_t count_span_tables(const uintptr_t begins[4],const uintptr_t ends[4],uint32_t count) {
+    uint64_t l2_keys[32],l3_keys[64];
+    uint32_t l2_n=0u,l3_n=0u;
+    for(uint32_t i=0u;i<count;++i) {
+        if(ends[i]<=begins[i])continue;
+        uint64_t first_l2=(uint64_t)begins[i]>>30u,last_l2=(uint64_t)(ends[i]-1u)>>30u;
+        for(uint64_t k=first_l2;k<=last_l2;++k) {
+            int seen=0;
+            for(uint32_t j=0u;j<l2_n;++j)if(l2_keys[j]==k){seen=1;break;}
+            if(!seen && l2_n<32u)l2_keys[l2_n++]=k;
+        }
+        uint64_t first_l3=(uint64_t)begins[i]>>21u,last_l3=(uint64_t)(ends[i]-1u)>>21u;
+        for(uint64_t k=first_l3;k<=last_l3;++k) {
+            int seen=0;
+            for(uint32_t j=0u;j<l3_n;++j)if(l3_keys[j]==k){seen=1;break;}
+            if(!seen && l3_n<64u)l3_keys[l3_n++]=k;
+        }
+    }
+    return l2_n+l3_n;
+}
+static uint32_t live_image_table_count(void) {
+#if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
+    FxImageBounds b={0};
+    fx_core_image_bounds(&b);
+    if(b.core_rx_end<=b.core_rx_begin && b.port_rx_end<=b.port_rx_begin)return 0u;
+    uintptr_t bs[4]={b.core_rx_begin,b.core_rw_begin,b.port_rx_begin,b.port_rw_begin};
+    uintptr_t es[4]={b.core_rx_end,b.core_rw_end,b.port_rx_end,b.port_rw_end};
+    return count_span_tables(bs,es,4u);
+#else
+    uintptr_t bs[4]={code_begin(),0u,0u,0u},es[4]={code_end(),0u,0u,0u};
+    return count_span_tables(bs,es,1u);
+#endif
+}
 FxResult fx_port_session_layout(uint32_t package,uint32_t image,FxExecLayout *layout) {
     return fx_port_session_layout_stacks(package,image,
-        (FxModuleStacks){FX_MODULE_STACK_DEFAULT,FX_MODULE_STACK_DEFAULT},layout);
+        (FxModuleStacks){FX_MODULE_NATIVE_STACK_DEFAULT,FX_MODULE_STACK_DEFAULT},layout);
 }
 FxResult fx_port_session_layout_stacks(uint32_t package,uint32_t image,FxModuleStacks stacks,FxExecLayout *layout) {
     if(package>PACKAGE || image>IMAGE)return FX_BOUNDS;
-    return fx_exec_layout_stacks((uint32_t)sizeof(FxPortModuleSession),package,image,EXCHANGE,0u,stacks,layout);
+    uint32_t img_tables=live_image_table_count();
+    return img_tables
+        ? fx_exec_layout_images((uint32_t)sizeof(FxPortModuleSession),package,image,EXCHANGE,0u,stacks,img_tables,layout)
+        : fx_exec_layout_stacks((uint32_t)sizeof(FxPortModuleSession),package,image,EXCHANGE,0u,stacks,layout);
 }
 FxResult fx_port_session_init(void *allocation,uint32_t bytes,uint32_t package,uint32_t image,
                               FxPortModuleSession **out,FxPortSessionBuffers *buffers) {
     return fx_port_session_init_stacks(allocation,bytes,package,image,
-        (FxModuleStacks){FX_MODULE_STACK_DEFAULT,FX_MODULE_STACK_DEFAULT},out,buffers);
+        (FxModuleStacks){FX_MODULE_NATIVE_STACK_DEFAULT,FX_MODULE_STACK_DEFAULT},out,buffers);
 }
 FxResult fx_port_session_init_stacks(void *allocation,uint32_t bytes,uint32_t package,uint32_t image,
                                      FxModuleStacks stacks,FxPortModuleSession **out,FxPortSessionBuffers *buffers) {
@@ -137,7 +174,74 @@ FxResult fx_port_session_init_stacks(void *allocation,uint32_t bytes,uint32_t pa
     *buffers=(FxPortSessionBuffers){s->api,s->exchange,s->native_stack,EXCHANGE,layout.native_stack_bytes,&s->stage.loader.module,s->image,layout.image_bytes};
     *out=s;return FX_OK;
 }
-static FxResult map_port_images(FxPortAddressSpace *space,uintptr_t trampoline) {
+#if defined(FX_UNIVERSAL_CORE)
+/* Boot-once cached Core+Port (va, pa) translation table (~1.8 KiB for 460 KiB Core+Port):
+ * eliminates ~230 redundant AT S1E1R probes per EL0 module load (Wave-6).
+ * Guarded to FX_UNIVERSAL_CORE so standalone NOR XIP builds remain strictly zero-.bss. */
+enum { FX_PORT_IMG_PA_CACHE_MAX = 512u };
+typedef struct {
+    FxImageBounds bounds;
+    uint32_t seg_off[4],seg_pages[4],total_pages;
+    uint64_t pa[FX_PORT_IMG_PA_CACHE_MAX];
+} FxPortImagePaCache;
+static _Atomic(FxPortImagePaCache *) g_img_pa_cache;
+static const FxPortImagePaCache *get_or_build_img_cache(FxPortModuleSession *s,const FxImageBounds *b) {
+    FxPortImagePaCache *c=atomic_load_explicit(&g_img_pa_cache,memory_order_acquire);
+    if(c && memcmp(&c->bounds,b,sizeof(*b))==0)return c;
+    uintptr_t bs[4]={b->core_rx_begin,b->core_rw_begin,b->port_rx_begin,b->port_rw_begin};
+    uintptr_t es[4]={b->core_rx_end,b->core_rw_end,b->port_rx_end,b->port_rw_end};
+    uint32_t fl[4]={FX_PORT_MAP_READ|FX_PORT_MAP_EXECUTE,FX_PORT_MAP_READ|FX_PORT_MAP_WRITE,
+                    FX_PORT_MAP_READ|FX_PORT_MAP_EXECUTE,FX_PORT_MAP_READ|FX_PORT_MAP_WRITE};
+    uint32_t total=0u;
+    for(uint32_t i=0u;i<4u;++i) {
+        if(es[i]>bs[i]) {
+            uint64_t pgs=(uint64_t)(es[i]-bs[i])/4096u;
+            if(pgs>FX_PORT_IMG_PA_CACHE_MAX-total)return 0;
+            total+=(uint32_t)pgs;
+        }
+    }
+    const FxPortBoardProfile *bp=fx_port_board();
+    if(!bp || !bp->heap_allocate || !bp->heap_release)return 0;
+    FxPortImagePaCache *fresh=FN(bp->heap_allocate,void *(*)(uint32_t,uint32_t))((uint32_t)sizeof(*fresh),0u);
+    if(!fresh)return 0;
+    memset(fresh,0,sizeof(*fresh));fresh->bounds=*b;fresh->total_pages=total;
+    uint32_t pos=0u;
+    for(uint32_t i=0u;i<4u;++i) {
+        fresh->seg_off[i]=pos;
+        if(es[i]<=bs[i])continue;
+        uint32_t n=(uint32_t)((es[i]-bs[i])/4096u);
+        fresh->seg_pages[i]=n;
+        for(uint32_t p=0u;p<n;++p) {
+            if(!resolve_page(s,bs[i]+(uintptr_t)p*4096u,fl[i],&fresh->pa[pos+p])) {
+                FN(bp->heap_release,void (*)(void *))(fresh);
+                return 0;
+            }
+        }
+        pos+=n;
+    }
+    FxPortImagePaCache *exp=0;
+    if(!atomic_compare_exchange_strong_explicit(&g_img_pa_cache,&exp,fresh,memory_order_acq_rel,memory_order_acquire)) {
+        FN(bp->heap_release,void (*)(void *))(fresh);
+        return (exp && memcmp(&exp->bounds,b,sizeof(*b))==0)?exp:0;
+    }
+    return fresh;
+}
+static int resolve_cached_page(void *context,uintptr_t va,uint32_t flags,uint64_t *out_pa) {
+    FxPortImagePaCache *c=atomic_load_explicit(&g_img_pa_cache,memory_order_acquire);
+    if(c) {
+        uintptr_t bs[4]={c->bounds.core_rx_begin,c->bounds.core_rw_begin,c->bounds.port_rx_begin,c->bounds.port_rw_begin};
+        uintptr_t es[4]={c->bounds.core_rx_end,c->bounds.core_rw_end,c->bounds.port_rx_end,c->bounds.port_rw_end};
+        for(uint32_t i=0u;i<4u;++i) {
+            if(va>=bs[i] && va<es[i]) {
+                uint32_t idx=(uint32_t)((va-bs[i])/4096u);
+                if(idx<c->seg_pages[i]){if(out_pa)*out_pa=c->pa[c->seg_off[i]+idx];return 1;}
+            }
+        }
+    }
+    return resolve_page(context,va,flags,out_pa);
+}
+#endif
+static FxResult map_port_images(FxPortModuleSession *s,FxPortAddressSpace *space,uintptr_t trampoline) {
     FxResult r=FX_OK;
 #if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
     FxImageBounds b={0};
@@ -148,30 +252,37 @@ static FxResult map_port_images(FxPortAddressSpace *space,uintptr_t trampoline) 
         int in_port=(trampoline>=b.port_rx_begin && trampoline<=b.port_rx_end-4096u);
         if((trampoline&4095u) || (!in_core && !in_port))return FX_CAPABILITY;
     }
+    int (*resolver)(void *,uintptr_t,uint32_t,uint64_t *)=resolve_page;
+#if defined(FX_UNIVERSAL_CORE)
+    if(get_or_build_img_cache(s,&b))resolver=resolve_cached_page;
+#else
+    (void)s;
+#endif
     for(uintptr_t va=b.core_rx_begin;va<b.core_rx_end;va+=4096u) {
         uint32_t flags=FX_PORT_MAP_READ|FX_PORT_MAP_EXECUTE;
         if(trampoline && va==trampoline)flags|=FX_PORT_MAP_USER;
-        r=fx_port_space_map_resolved(space,va,4096u,flags,resolve_page);
+        r=fx_port_space_map_resolved(space,va,4096u,flags,resolver);
         if(r!=FX_OK)return r;
     }
     if(b.core_rw_end>b.core_rw_begin) {
         r=fx_port_space_map_resolved(space,b.core_rw_begin,(uint32_t)(b.core_rw_end-b.core_rw_begin),
-                                     FX_PORT_MAP_READ|FX_PORT_MAP_WRITE,resolve_page);
+                                     FX_PORT_MAP_READ|FX_PORT_MAP_WRITE,resolver);
         if(r!=FX_OK)return r;
     }
     for(uintptr_t va=b.port_rx_begin;va<b.port_rx_end;va+=4096u) {
         uint32_t flags=FX_PORT_MAP_READ|FX_PORT_MAP_EXECUTE;
         if(trampoline && va==trampoline)flags|=FX_PORT_MAP_USER;
-        r=fx_port_space_map_resolved(space,va,4096u,flags,resolve_page);
+        r=fx_port_space_map_resolved(space,va,4096u,flags,resolver);
         if(r!=FX_OK)return r;
     }
     if(b.port_rw_end>b.port_rw_begin) {
         r=fx_port_space_map_resolved(space,b.port_rw_begin,(uint32_t)(b.port_rw_end-b.port_rw_begin),
-                                     FX_PORT_MAP_READ|FX_PORT_MAP_WRITE,resolve_page);
+                                     FX_PORT_MAP_READ|FX_PORT_MAP_WRITE,resolver);
         if(r!=FX_OK)return r;
     }
     return FX_OK;
 #else
+    (void)s;
     uintptr_t cbegin=code_begin(),cend=code_end();
     if(cend<=cbegin)return FX_CAPABILITY;
     if(trampoline && ((trampoline&4095u) || trampoline<cbegin || trampoline>cend-4096u))return FX_CAPABILITY;
@@ -185,7 +296,8 @@ static FxResult map_port_images(FxPortAddressSpace *space,uintptr_t trampoline) 
 #endif
 }
 static FxResult user_view(FxPortModuleSession *s) {
-    FxResult r=fx_port_space_init(&s->user_space,s->user_tables,s->layout.tables,s,identity);
+    uint32_t ucnt=s->layout.user_table_count?s->layout.user_table_count:s->layout.tables;
+    FxResult r=fx_port_space_init(&s->user_space,s->user_tables,ucnt,s,identity);
     if(r!=FX_OK)return r;
     uintptr_t trampoline=(uintptr_t)fx_port_user_return;
     if(trampoline&4095u)return FX_CAPABILITY;
@@ -205,7 +317,7 @@ static FxResult user_view(FxPortModuleSession *s) {
         }
         r=fx_port_space_map(&s->user_space,va,4096u,flags);if(r!=FX_OK)return r;
     }
-    r=map_port_images(&s->user_space,trampoline);
+    r=map_port_images(s,&s->user_space,trampoline);
     if(r!=FX_OK)return r;
     return fx_port_space_seal(&s->user_space,&s->user_root);
 }
@@ -236,7 +348,7 @@ static int worker_stack(const FxPortModuleSession *s) {
     /* The private view contains only this owned native stack. Check while
      * the original tables are active, before entering the architectural gate.
      * Reserve room for nested plan/walk/exception frames, not just the SP. */
-    return !(sp&15u) && sp>=(uintptr_t)s->native_stack+16384u &&
+    return !(sp&15u) && sp>=(uintptr_t)s->native_stack+8192u &&
            sp<=(uintptr_t)s->native_stack+s->layout.native_stack_bytes;
 }
 static void *load_allocate(void *context,uint32_t bytes) {
@@ -265,10 +377,11 @@ FxResult fx_port_session_load(FxPortModuleSession *s,const char *native_path,con
     if(r==FX_OK)r=fx_loader_source_released(&s->stage.loader);
     if(r==FX_OK && (s->stage.loader.module.stacks.native_bytes!=s->layout.native_stack_bytes ||
                    s->stage.loader.module.stacks.user_bytes!=s->layout.user_stack_bytes))r=FX_INTEGRITY;
-    if(r==FX_OK)r=fx_port_space_init(&s->private_space,s->private_tables,s->layout.tables,s,identity);
+    uint32_t pcnt=s->layout.private_table_count?s->layout.private_table_count:s->layout.tables;
+    if(r==FX_OK)r=fx_port_space_init(&s->private_space,s->private_tables,pcnt,s,identity);
     if(r==FX_OK)r=fx_port_space_map(&s->private_space,s->base,(uint32_t)((uintptr_t)s->native_stack-4096u-s->base),FX_PORT_MAP_READ|FX_PORT_MAP_WRITE);
     if(r==FX_OK)r=fx_port_space_map(&s->private_space,(uintptr_t)s->native_stack,(uint32_t)(s->end-(uintptr_t)s->native_stack),FX_PORT_MAP_READ|FX_PORT_MAP_WRITE);
-    if(r==FX_OK)r=map_port_images(&s->private_space,0u);
+    if(r==FX_OK)r=map_port_images(s,&s->private_space,0u);
     if(r==FX_OK) {s->image_leaf=image_leaf(s);if(!s->image_leaf)r=FX_CAPABILITY;}
     if(r==FX_OK)r=fx_port_space_seal(&s->private_space,&s->private_root);
     s->exec.simd_enabled=(((s->stage.loader.module.required_capabilities|s->stage.loader.module.optional_capabilities)&caps&FX_SDK_SIMD)!=0u)?1u:0u;

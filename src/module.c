@@ -1,4 +1,4 @@
-#include "fenestra_module.h"
+#include "fenestra_module_lifecycle.h"
 #include "fenestra_memory.h"
 #include "fenestra_sha256.h"
 
@@ -123,10 +123,10 @@ FxResult fx_module_preflight_metadata(const uint8_t *header, uint32_t header_ava
     }
     candidate.stacks = entry_abi == FX_MODULE_ENTRY_NATIVE
         ? (FxModuleStacks){0u, 0u}
-        : (FxModuleStacks){FX_MODULE_STACK_DEFAULT, FX_MODULE_STACK_DEFAULT};
+        : (FxModuleStacks){FX_MODULE_NATIVE_STACK_DEFAULT, FX_MODULE_STACK_DEFAULT};
     if (version == 3u) {
         candidate.stacks = (FxModuleStacks){u32(header + 120u), u32(header + 124u)};
-        if (!fx_module_stacks_valid(candidate.stacks)) return FX_BOUNDS;
+        if (!fx_module_stacks_valid_v6(candidate.stacks)) return FX_BOUNDS;
     }
     candidate.abi = u32(header + 16u);
     candidate.entry_abi = entry_abi;
@@ -220,10 +220,10 @@ static FxResult inspect_core(const uint8_t *package, uint32_t size, const uint8_
     }
     candidate.stacks = entry_abi == FX_MODULE_ENTRY_NATIVE
         ? (FxModuleStacks){0u, 0u}
-        : (FxModuleStacks){FX_MODULE_STACK_DEFAULT, FX_MODULE_STACK_DEFAULT};
+        : (FxModuleStacks){FX_MODULE_NATIVE_STACK_DEFAULT, FX_MODULE_STACK_DEFAULT};
     if (version == 3u) {
         candidate.stacks = (FxModuleStacks){u32(package + 120u), u32(package + 124u)};
-        if (!fx_module_stacks_valid(candidate.stacks)) return FX_BOUNDS;
+        if (!fx_module_stacks_valid_v6(candidate.stacks)) return FX_BOUNDS;
     }
     candidate.abi = u32(package + 16u);
     candidate.entry_abi = entry_abi;

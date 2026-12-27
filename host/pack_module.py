@@ -128,10 +128,10 @@ def pack(elf: bytes, firmware: bytes, capabilities: int = 0, *, entry_abi: int =
     file_limit = FILE_LIMIT
     explicit_stacks = native_stack_bytes is not None or user_stack_bytes is not None
     if explicit_stacks:
-        native_stack_bytes = 65536 if native_stack_bytes is None else native_stack_bytes
+        native_stack_bytes = 32768 if native_stack_bytes is None else native_stack_bytes
         user_stack_bytes = 65536 if user_stack_bytes is None else user_stack_bytes
         if (entry_abi != 1 or type(native_stack_bytes) is not int or type(user_stack_bytes) is not int
-                or not 32768 <= native_stack_bytes <= STACK_LIMIT or not 4096 <= user_stack_bytes <= STACK_LIMIT
+                or not 16384 <= native_stack_bytes <= STACK_LIMIT or not 4096 <= user_stack_bytes <= STACK_LIMIT
                 or (native_stack_bytes | user_stack_bytes) & 4095):
             raise ValueError('explicit service stacks must be page aligned and within the native contract')
     if len(firmware) != 32 or not 0 <= capabilities <= 0xffffffffffffffff:

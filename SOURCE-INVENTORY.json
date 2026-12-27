@@ -329,8 +329,8 @@
     },
     {
       "path": "host/module_header.py",
-      "bytes": 9094,
-      "sha256": "e4134ad182f8bdb99fcbdd41b4af10c04d449f87469c181d04a419d40d5d8fa5"
+      "bytes": 9130,
+      "sha256": "15846144af3cfa07b0ad85109855453143c68debe32f1d653f5f605438ea3c95"
     },
     {
       "path": "host/module_manifest.py",
@@ -355,7 +355,7 @@
     {
       "path": "host/pack_module.py",
       "bytes": 18720,
-      "sha256": "2d2569490c703f108e0875542d53351565e95b4ecd07974e2ad0cce23ad46103"
+      "sha256": "7be7ac93e8cc306c6c599366c577038aee376fbe1cf02b3376eb5eafb6dd586f"
     },
     {
       "path": "host/platform_profiles.py",
@@ -664,8 +664,8 @@
     },
     {
       "path": "include/fenestra_exec.h",
-      "bytes": 3011,
-      "sha256": "3c1a5db01bd17d8232fdc0a97360e908ef084df6320126bcfa2f7fa6d1d8f49e"
+      "bytes": 3320,
+      "sha256": "a56c6de76ee80d3e342ab59dc6bcf2f1f5841379c54269e4b6729c1a1cfa3344"
     },
     {
       "path": "include/fenestra_exfat.h",
@@ -796,6 +796,11 @@
       "path": "include/fenestra_module_index.h",
       "bytes": 1678,
       "sha256": "2e6ce6a88aa7f757176b5f462c356baed9dfbeb02bedcefbc18c4bf57e980c5e"
+    },
+    {
+      "path": "include/fenestra_module_lifecycle.h",
+      "bytes": 2861,
+      "sha256": "eb56f6157956f02cb15e7846359b776a6117594a32a7a7214f801e29852ca856"
     },
     {
       "path": "include/fenestra_module_load_buffer.h",
@@ -1379,8 +1384,8 @@
     },
     {
       "path": "src/exec.c",
-      "bytes": 16940,
-      "sha256": "b7ab382240d10c59784009c03488a8fbf8fe81c58c1fad468838f5eefbd36571"
+      "bytes": 17608,
+      "sha256": "5aafdc13dd5e277e06c98571e8b925e6c21ac672976aa18033776472538fa368"
     },
     {
       "path": "src/extensions.c",
@@ -1504,8 +1509,8 @@
     },
     {
       "path": "src/module.c",
-      "bytes": 23255,
-      "sha256": "f693b9f244a0bf0365c593617a92503ae48db7e53b9efd830b07fbc8e731ab73"
+      "bytes": 23285,
+      "sha256": "1ed2a50473895a1ad6d89d465f8f459c71681a3d2e35dffc72fe867c0a8cfc52"
     },
     {
       "path": "src/module_bus.c",
@@ -1764,8 +1769,8 @@
     },
     {
       "path": "src/nvm_virtual.c",
-      "bytes": 28534,
-      "sha256": "7f48b047cf48c00cb4a3a11d584ffaebabe48750ce298b24e96883bc4f9d5b73"
+      "bytes": 28580,
+      "sha256": "24e629c53f03d03bd0296726b0e087e7136a7db9d47d433d5f2742dd8ae0ac79"
     },
     {
       "path": "src/nvm_virtual_codec.c",
@@ -1859,8 +1864,8 @@
     },
     {
       "path": "src/platform/common/port_module_session.c",
-      "bytes": 19378,
-      "sha256": "4a6e9ac6abaebd7b503e01a91f26c0bd96a5d4adaf6799c91cde09e5f8d06157"
+      "bytes": 24676,
+      "sha256": "79e8f39b994b7cef54730888a97d2ba1cec9ee35e766de957ce4d3ad6586cb8a"
     },
     {
       "path": "src/platform/common/port_module_stage.c",
@@ -1874,8 +1879,8 @@
     },
     {
       "path": "src/platform/common/port_module_worker.c",
-      "bytes": 20344,
-      "sha256": "34dfd3161d53e04bb3060717fba1ec81d34d06ebb3b97632b9bbd2adfaa38afd"
+      "bytes": 20347,
+      "sha256": "73d5c1249af99fb803cac27649f4f1ff4b5bab59dfbd7c7ae714a00bc2db5206"
     },
     {
       "path": "src/platform/common/port_nvm_guard_glue.c",
@@ -4359,8 +4364,8 @@
     },
     {
       "path": "tests/test_wave6_core_perf_lifecycle.py",
-      "bytes": 8952,
-      "sha256": "26bd9e24fb025bbb91307f5396ee1f54944c8150287f88dc83fdffbe2cfbe156"
+      "bytes": 12402,
+      "sha256": "a8029494dbc6c27c76360c3bdcda8a371ba517cca509918d983f978065a7cd99"
     },
     {
       "path": "tests/test_wsl_sanitizers.py",

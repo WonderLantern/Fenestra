@@ -1,6 +1,6 @@
 #ifndef FENESTRA_EXEC_H
 #define FENESTRA_EXEC_H
-#include "fenestra_module.h"
+#include "fenestra_module_lifecycle.h"
 
 #define FX_EXEC_PAGE 4096u
 #define FX_EXEC_PAGES 65536u
@@ -40,7 +40,11 @@ typedef struct {
     /* package/file are zero: load scratch has a separate temporary allocation. */
     uint32_t user_stack,package,file,expected,staging,image,image_bytes,package_bytes;
     uint32_t native_stack_bytes,user_stack_bytes;
+    uint32_t private_table_count,user_table_count;
 } FxExecLayout;
+FxResult fx_exec_layout_images(uint32_t metadata_bytes,uint32_t package_bytes,uint32_t image_bytes,
+                        uint32_t exchange_bytes,uint32_t extra_bytes,FxModuleStacks,
+                        uint32_t image_tables,FxExecLayout *);
 FxResult fx_exec_layout_stacks(uint32_t metadata_bytes,uint32_t package_bytes,uint32_t image_bytes,
                         uint32_t exchange_bytes,uint32_t extra_bytes,FxModuleStacks,FxExecLayout *);
 FxResult fx_exec_layout(uint32_t metadata_bytes,uint32_t package_bytes,uint32_t image_bytes,
