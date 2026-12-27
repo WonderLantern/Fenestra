@@ -6,6 +6,7 @@
 /* Shared boot-control page contract between Layer-1 Frozen Card Loader
  * (src/card_boot_native.h) and Layer-3 Core (src/core_port.c).
  * Keeps Core free of Layer-1 internal header includes (Track A2 / R-ARCH-03). */
+#ifndef FENESTRA_CARD_BOOT_NATIVE_H
 #ifndef FX_BOOT_CONTROL_ADDRESS
 #define FX_BOOT_CONTROL_ADDRESS 0x401ff000
 #endif
@@ -47,6 +48,7 @@ enum {
     FX_BOOT_STAGE_COMPLETE = 8u,
     FX_BOOT_STAGE_ATTACH_DEFERRED = 9u
 };
+#endif
 
 _Static_assert(FX_BOOT_LOADER_ABI == 3u, "Boot control loader ABI parity");
 _Static_assert(FX_BOOT_STAGE_ATTACH_DEFERRED == 9u, "Boot stage enum parity");

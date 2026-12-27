@@ -278,18 +278,7 @@ SECTIONS {{
     return elf, pie, table
 
 
-def build_core(destination, *, overwrite=False, timeout=180):
-    out = new_output(destination, overwrite=overwrite)
-    core_sources = (*SHARED, 'src/core_port.c', 'src/card_payload.c')
-    objs = compile_pie_sources(out, 'main', core_sources, defines=(*FEATURES, 'FX_UNIVERSAL_CORE=1'), timeout=timeout)
-
-    # Collect all Core exported functions and build sorted (hash64, addr) table (SL-33).
-    export_names = defined_object_functions(objs)
-    export_rows = sorted(((symbol_hash64(n), n) for n in export_names), key=lambda r: r[0])
-    for i in range(1, len(export_rows)):
-        if export_rows[i][0] == export_rows[i - 1][0]:
-            raise ValueError(f'64-bit Core export hash collision: {export_rows[i - 1][1]} vs {export_rows[i][1]}')
-
+def _write_core_exports_asm(out: Path, export_rows: list[tuple[int, str]]) -> Path:
     lines = [
         '.section .data.rel.ro.fx_core_exports,"aw",%progbits',
         '.p2align 3',
@@ -304,6 +293,21 @@ def build_core(destination, *, overwrite=False, timeout=180):
     ]
     export_src = out / 'core_exports_table.S'
     export_src.write_text('\n'.join(lines) + '\n', encoding='ascii')
+    return export_src
+
+
+def build_core(destination, *, overwrite=False, timeout=180):
+    out = new_output(destination, overwrite=overwrite)
+    core_sources = (*SHARED, 'src/core_port.c', 'src/card_payload.c')
+    objs = compile_pie_sources(out, 'main', core_sources, defines=(*FEATURES, 'FX_UNIVERSAL_CORE=1'), timeout=timeout)
+
+    export_names = defined_object_functions(objs)
+    export_rows = sorted(((symbol_hash64(n), n) for n in export_names), key=lambda r: r[0])
+    for i in range(1, len(export_rows)):
+        if export_rows[i][0] == export_rows[i - 1][0]:
+            raise ValueError(f'64-bit Core export hash collision: {export_rows[i - 1][1]} vs {export_rows[i][1]}')
+
+    export_src = _write_core_exports_asm(out, export_rows)
     export_obj = compile_pie_sources(out, 'exports', (export_src,), defines=(*FEATURES, 'FX_UNIVERSAL_CORE=1'), timeout=timeout)
 
     elf, pie, table = link_pie(
@@ -313,12 +317,10 @@ def build_core(destination, *, overwrite=False, timeout=180):
     )
     entry = table['fx_universal_core_start'][0]
 
-    # Compute canonical semantic Core<->Port ABI SHA-256 directly from Core's compiled descriptor (SL-33).
     desc_addr, desc_size, _ = table['fx_core_abi_descriptor']
     if desc_size < 40 or (desc_size % 4) != 0 or desc_addr + desc_size > pie['rx_bytes']:
         raise ValueError('invalid fx_core_abi_descriptor in Core ELF')
-    desc_bytes = pie['image'][desc_addr:desc_addr + desc_size]
-    core_abi_sha = hashlib.sha256(PORT_ABI_TAG + desc_bytes).hexdigest()
+    core_abi_sha = hashlib.sha256(PORT_ABI_TAG + pie['image'][desc_addr:desc_addr + desc_size]).hexdigest()
 
     (out / 'main.bin').write_bytes(pie['image'])
     payload = pack_pie(pie['image'], pie['rx_bytes'], pie['rw_file_bytes'], pie['rw_mem_bytes'],
@@ -329,20 +331,11 @@ def build_core(destination, *, overwrite=False, timeout=180):
 
     exports = {name: f'{h:016x}' for h, name in export_rows}
     report = dict(
-        abi=PORT_ABI,
-        pie=True,
-        core_sha256=sha(pie['image']),
-        core_abi_sha256=core_abi_sha,
-        core_bytes=len(pie['image']),
-        boot_bytes=len(payload),
-        rx_bytes=pie['rx_bytes'],
-        rw_file_bytes=pie['rw_file_bytes'],
-        rw_mem_bytes=pie['rw_mem_bytes'],
-        total_mem_bytes=pie['total_mem_bytes'],
-        reloc_count=len(pie['relocs']),
-        export_count=len(exports),
-        entry=entry,
-        exports=exports,
+        abi=PORT_ABI, pie=True, core_sha256=sha(pie['image']), core_abi_sha256=core_abi_sha,
+        core_bytes=len(pie['image']), boot_bytes=len(payload), rx_bytes=pie['rx_bytes'],
+        rw_file_bytes=pie['rw_file_bytes'], rw_mem_bytes=pie['rw_mem_bytes'],
+        total_mem_bytes=pie['total_mem_bytes'], reloc_count=len(pie['relocs']),
+        export_count=len(exports), entry=entry, exports=exports,
     )
     (out / 'core.json').write_text(json.dumps(report, indent=2) + '\n', encoding='ascii')
     return {key: value for key, value in report.items() if key != 'exports'}
@@ -601,6 +594,34 @@ const FxPortNvmSpec fx_card_port_nvm_spec = {{
     return specs_path
 
 
+def _emit_port_routes_asm(target, routes, original, boot_site, decode):
+    asm, rows, observed = [], [], set()
+    max_site = BASE + (len(original) - 4 if original is not None else 0x8000000)
+    for index, row in enumerate(routes):
+        site, extension, link, before = (
+            row['site'], _remap_core_route_symbol(target, row['symbol']), row['link'], bytes.fromhex(row['before'])
+        )
+        if (not SAFE_SYMBOL.fullmatch(extension) or type(link) is not bool or site % 4 or site in observed or
+            not BASE <= site <= max_site or (ADDRESS <= site < RESERVATION_END) or
+            (original is not None and before != original[site - BASE:site - BASE + 4])):
+            raise ValueError('native route differs from the pinned application')
+        observed.add(site)
+        label = f'fx_card_port_gate_{index}'
+        [instruction] = decode.disasm(before, site)
+        if link and instruction.mnemonic != 'bl':
+            raise ValueError(f'original native call differs at {site:#x}')
+        asm.append(f'FX_CARD_ROUTE_GATE_PREFIX {label},{extension}')
+        if site == boot_site:
+            if link:
+                raise ValueError('boot dispatch must be a tail branch')
+            before = branch(site, LOADER)
+            asm.append(f'FX_CARD_ROUTE_BOOT_FALLBACK {label},{LOADER:#x}')
+        else:
+            asm.extend(original_flow_pie(instruction, label))
+        rows.append(f'FX_CARD_ROUTE_ROW {label},{site:#x},{int.from_bytes(before, "little"):#x},{int(link)}')
+    return asm, rows
+
+
 def make_port_source(out, plan, core, original, boot_site, info=None):
     from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
     decode = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
@@ -619,6 +640,7 @@ def make_port_source(out, plan, core, original, boot_site, info=None):
         f'{ncpu["mutex_lock"]:#x}', f'{ncpu["mutex_try_lock"]:#x}', f'{ncpu["mutex_unlock"]:#x}',
         f'{ncpu["post"]:#x}', f'{ncpu["clear"]:#x}', f'{ncpu["event_wait"]:#x}',
     )
+    route_asm, rows = _emit_port_routes_asm(target, routes, original, boot_site, decode)
     asm = [
         '#include "port_card_gates.inc"',
         f'FX_CARD_PORT_HEADER_BEGIN {PORT_MAGIC:#x},{PORT_ABI},{HEADER.size}',
@@ -645,36 +667,12 @@ def make_port_source(out, plan, core, original, boot_site, info=None):
         *(f'FX_CARD_PORT_U64_ITEM {p}' for p in cpu_ptrs),
         f'FX_CARD_NOR_CPU_PROFILE_END {ncpu["ram_range"][0]:#x},{ncpu["ram_range"][1]:#x},'
         f'{ncpu["code_begin"]:#x},{info["code_end"]:#x},{len(info["protected"])}',
+        *route_asm, 'FX_CARD_ROUTE_TABLE_BEGIN', *rows,
     ]
-    rows, observed = [], set()
-    for index, row in enumerate(routes):
-        site, extension, link, before = (
-            row['site'], _remap_core_route_symbol(target, row['symbol']), row['link'], bytes.fromhex(row['before'])
-        )
-        if (not SAFE_SYMBOL.fullmatch(extension) or type(link) is not bool or site % 4 or site in observed or
-            not BASE <= site <= BASE + (len(original) - 4 if original is not None else 0x8000000) or (ADDRESS <= site < RESERVATION_END) or
-            (original is not None and before != original[site - BASE:site - BASE + 4])):
-            raise ValueError('native route differs from the pinned application')
-        observed.add(site)
-        label = f'fx_card_port_gate_{index}'
-        [instruction] = decode.disasm(before, site)
-        if link and instruction.mnemonic != 'bl':
-            raise ValueError(f'original native call differs at {site:#x}')
-        asm.append(f'FX_CARD_ROUTE_GATE_PREFIX {label},{extension}')
-        if site == boot_site:
-            if link:
-                raise ValueError('boot dispatch must be a tail branch')
-            before = branch(site, LOADER)
-            asm.append(f'FX_CARD_ROUTE_BOOT_FALLBACK {label},{LOADER:#x}')
-        else:
-            asm.extend(original_flow_pie(instruction, label))
-        rows.append(f'FX_CARD_ROUTE_ROW {label},{site:#x},{int.from_bytes(before, "little"):#x},{int(link)}')
-    asm.extend(('FX_CARD_ROUTE_TABLE_BEGIN', *rows))
     source = out / 'card_port.S'
     source.write_text('\n'.join(asm) + '\n', encoding='ascii')
     (out / 'card_port_routes.h').write_text(f'extern const FxPortRoute fx_card_port_routes[{len(rows)}];\n', encoding='ascii')
-    specs_source = _write_card_port_specs_source(out, plan, info, len(rows))
-    return source, specs_source, dispatch, len(rows)
+    return source, _write_card_port_specs_source(out, plan, info, len(rows)), dispatch, len(rows)
 
 
 def build_port_iat_source(out, core_exports: dict, port_objects):

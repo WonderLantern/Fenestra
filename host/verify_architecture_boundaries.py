@@ -288,26 +288,31 @@ def parse_public_sdk_headers(repo: Path) -> list[str]:
     return []
 
 
+def parse_core_sources_module(repo: Path) -> tuple[list[str], list[str]]:
+    """Load canonical CORE_SHARED_SOURCES and PORT_COMMON_SOURCES from host/core_sources.py."""
+    cs_path = repo / "host/core_sources.py"
+    if cs_path.is_file():
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_fenestra_core_sources_audit", cs_path)
+        if spec and spec.loader:
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            shared = sorted(str(x) for x in getattr(mod, "CORE_SHARED_SOURCES", ()))
+            port_common = sorted(str(x) for x in getattr(mod, "PORT_COMMON_SOURCES", ()))
+            return shared, port_common
+    return [], []
+
+
 def parse_core_shared_sources(repo: Path) -> list[str]:
-    """Parse canonical Core SHARED source list from host/core_sources.py or host/build_card_fenestra.py."""
-    for rel in ("host/core_sources.py", "host/build_card_fenestra.py"):
-        p = repo / rel
-        if not p.is_file():
-            continue
+    shared, _ = parse_core_sources_module(repo)
+    if shared:
+        return shared
+    p = repo / "host/build_card_fenestra.py"
+    if p.is_file():
         txt = p.read_text(encoding="utf-8", errors="replace")
-        m = re.search(r"(?:CORE_SHARED_SOURCES|SHARED)\s*=\s*tuple\(\s*'src/'\s*\+\s*\w+\s+for\s+\w+\s+in\s+'''(.*?)'''\.split\(\)\s*\)", txt, re.S)
+        m = re.search(r"SHARED\s*=\s*tuple\(\s*'src/'\s*\+\s*\w+\s+for\s+\w+\s+in\s+'''(.*?)'''\.split\(\)\s*\)", txt, re.S)
         if m:
             return sorted(f"src/{name}" for name in m.group(1).split())
-        try:
-            tree = ast.parse(txt)
-            for node in tree.body:
-                if isinstance(node, ast.Assign):
-                    for tgt in node.targets:
-                        if isinstance(tgt, ast.Name) and tgt.id in ("CORE_SHARED_SOURCES", "SHARED"):
-                            val = ast.literal_eval(node.value)
-                            return sorted(str(x) for x in val)
-        except Exception:
-            pass
     return []
 
 
@@ -524,8 +529,9 @@ def analyze_repo(repo: Path, baseline: dict | None = None) -> dict:
     closure_headers = sorted(visited - set(FROZEN_LOADER_C_FILES))
     closure_hashes = {h: sha256_bytes(raw_bytes[h]) for h in closure_headers if h in raw_bytes}
 
-    # R-ARCH-03: Layer DAG
-    core_shared = set(parse_core_shared_sources(repo)) | {"src/core_port.c"}
+    # R-ARCH-03: Layer DAG & R-ARCH-13: Thin-Port Zero Shared Runtime
+    core_shared_list, port_common_list = parse_core_sources_module(repo)
+    core_shared = set(core_shared_list) | {"src/core_port.c"}
     core_loader_includes: list[str] = []
     core_platform_includes: list[str] = []
     for cf in sorted(core_shared):
@@ -534,7 +540,7 @@ def analyze_repo(repo: Path, baseline: dict | None = None) -> dict:
         for dep in graph[cf]:
             if dep == "src/card_boot_native.h":
                 core_loader_includes.append(f"{cf} -> {dep}")
-            if dep.startswith("src/platform/") or CAMERA_HDR_RE.match(dep):
+            if (dep.startswith("src/platform/") and not dep.startswith("src/platform/common/")) or CAMERA_HDR_RE.match(dep):
                 core_platform_includes.append(f"{cf} -> {dep}")
 
     include_to_src: list[str] = []
@@ -693,6 +699,7 @@ def analyze_repo(repo: Path, baseline: dict | None = None) -> dict:
         "cam_logic_raw_addrs": cam_logic_raw_addrs,
         "make_port_source_lines": make_port_lines,
         "host_codegen_funcs": host_codegen_funcs,
+        "port_common_sources": port_common_list,
     }
 
 
@@ -912,7 +919,72 @@ def evaluate_rules(
         elif ln > gf_cg[fn]:
             fail("R-ARCH-12", fn, f"host codegen emitter grew {gf_cg[fn]} -> {ln} lines")
 
+    # R-ARCH-13: True binary thin-port invariant (PORT_COMMON_SOURCES == ())
+    for psrc in metrics.get("port_common_sources", []):
+        fail("R-ARCH-13", psrc, "PORT_COMMON_SOURCES must be empty (all shared runtime lives in BOOT.BIN)")
+
     return violations, sorted(set(ratchet_hints))
+
+
+REQUIRED_CORE_LIVE_CALLS = (
+    "fx_ptp_attach_buffers",
+    "fx_ptp_detach_buffers",
+    "fx_observation_request",
+    "fx_port_observation_request",
+    "fx_safe_format_handle",
+    "fx_nvm_virtual_activate",
+    "fx_port_ptp_ensure_buffers",
+    "fx_port_ptp_try_detach_buffers",
+    "fx_port_ptp_set_enabled",
+    "fx_about_select_easter_egg",
+)
+
+ALLOWED_PORT_LOCAL_FUNCS = frozenset({
+    "fx_z63_current_page",
+    "enable_target",
+})
+
+
+def check_binary_ratchets(core_elf: Path, port_bins_and_elfs: list[tuple[Path, Path]]) -> list[dict]:
+    """Scale-1 anti-blindspot ELF/binary audit: zero dead advertised Core APIs, <=25 imports, <=32 KiB thin Ports."""
+    import struct
+    import subprocess
+    issues: list[dict] = []
+    port_hdr = struct.Struct("<4I32s32s8I4Q")
+    if not core_elf.is_file():
+        return [{"rule": "R-BIN-01", "target": str(core_elf), "message": "Core ELF missing"}]
+    dis = subprocess.check_output(["llvm-objdump", "-d", str(core_elf)], text=True)
+    for sym in REQUIRED_CORE_LIVE_CALLS:
+        if not re.search(rf"\b(?:bl|b)\s+.*<{re.escape(sym)}>", dis):
+            issues.append({"rule": "R-BIN-01", "target": sym, "message": "advertised Core API has 0 live call sites in BOOT.BIN"})
+    for port_bin, port_elf in port_bins_and_elfs:
+        if not port_bin.is_file() or not port_elf.is_file():
+            issues.append({"rule": "R-BIN-02", "target": str(port_bin), "message": "Port binary or ELF missing"})
+            continue
+        raw_bin = port_bin.read_bytes()
+        pbytes = len(raw_bin)
+        if pbytes > 32768:
+            issues.append({"rule": "R-BIN-02", "target": port_bin.name, "message": f"port_bytes={pbytes} exceeds 32768 B ratchet"})
+        if pbytes < port_hdr.size:
+            issues.append({"rule": "R-BIN-02", "target": port_bin.name, "message": f"port_bytes={pbytes} shorter than v4 header"})
+        else:
+            hdr = port_hdr.unpack_from(raw_bin)
+            magic, abi, hdr_sz = hdr[0], hdr[1], hdr[2]
+            import_count = hdr[11]
+            if magic != 0x31504E46 or abi != 4 or hdr_sz != port_hdr.size:
+                issues.append({"rule": "R-BIN-02", "target": port_bin.name, "message": f"unexpected port header magic={magic:#x} abi={abi} size={hdr_sz}"})
+            if import_count > 25:
+                issues.append({"rule": "R-BIN-02", "target": port_bin.name, "message": f"port_core_imports={import_count} exceeds 25 ratchet"})
+        nm = subprocess.check_output(["llvm-nm", "--defined-only", "--print-size", str(port_elf)], text=True)
+        for line in nm.splitlines():
+            parts = line.split()
+            if len(parts) < 3 or parts[-2] not in ("T", "t"):
+                continue
+            sym = parts[-1]
+            sym_size = int(parts[1], 16) if len(parts) == 4 else 0
+            if sym_size > 12 and sym not in ALLOWED_PORT_LOCAL_FUNCS:
+                issues.append({"rule": "R-BIN-03", "target": f"{port_elf.name}:{sym}", "message": f"non-stub C function ({sym_size} B) linked into thin Port"})
+    return issues
 
 
 def default_repo_root() -> Path:
@@ -937,6 +1009,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--allow-loader-change", action="store_true", help="Permit changes to the 4 frozen loader .c files.")
     ap.add_argument("--allow-loader-closure-change", action="store_true", help="Permit edits to the 20 loader closure headers.")
     ap.add_argument("--allow-abi-change", action="store_true", help="Permit intentional Track-C Core ABI descriptor changes.")
+    ap.add_argument("--core-elf", type=Path, default=None, help="Optional Core main.elf for Scale-1 live-call audit.")
+    ap.add_argument("--port-pair", action="append", default=[], metavar="PORT_BIN:PORT_ELF",
+                    help="Optional Port binary:ELF pair(s) for Scale-1 thin-port binary ratchet audit.")
     args = ap.parse_args(argv)
 
     repo = args.repo.resolve()
@@ -969,6 +1044,19 @@ def main(argv: list[str] | None = None) -> int:
         allow_loader_closure_change=args.allow_loader_closure_change,
         allow_abi_change=args.allow_abi_change,
     )
+
+    if args.core_elf is not None:
+        pairs: list[tuple[Path, Path]] = []
+        for raw_pair in args.port_pair:
+            if "::" in raw_pair:
+                bp, ep = raw_pair.split("::", 1)
+            elif raw_pair.count(":") == 1:
+                bp, ep = raw_pair.split(":", 1)
+            else:
+                print(f"ERROR: --port-pair requires PORT_BIN::PORT_ELF or PORT_BIN:PORT_ELF (got {raw_pair!r})", file=sys.stderr)
+                return 2
+            pairs.append((Path(bp), Path(ep)))
+        violations.extend(check_binary_ratchets(args.core_elf, pairs))
 
     report = {
         "status": "PASS" if (not violations and (not args.ratchet_check or not ratchet_hints)) else "FAIL",

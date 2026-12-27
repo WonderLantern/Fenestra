@@ -34,6 +34,7 @@ CORE_CARD_ONLY_SOURCES = (
     'src/overlay_file.c',
     'src/overlay_service.c',
     'src/card_port_install.c',
+    'src/card_port_xip.c',
     'src/card_safe_format.c',
     'src/platform/common/port_safe_format_glue.c',
     'src/nvm_guard.c',
@@ -47,7 +48,7 @@ CORE_CARD_ONLY_SOURCES = (
 # Frozen Card Loader src/card_boot_native.c is NEVER compiled into BOOT.BIN or P_<TAG6>.BIN.
 CORE_SHARED_SOURCES = (
     *tuple('src/' + name for name in '''
-        accounting.c binding_store.c capacity.c card.c card_port_install.c card_safe_format.c
+        accounting.c binding_store.c capacity.c card.c card_port_install.c card_port_xip.c card_safe_format.c
         core_runtime.c exec.c extensions.c extensions_native.c extensions_providers.c
         extensions_streams.c file_card.c hook_vm.c hooks.c loader.c machine.c memory.c module.c
         module_bus.c module_load_buffer.c module_manager.c native_apps.c native_call.c

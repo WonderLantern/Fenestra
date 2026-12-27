@@ -213,6 +213,40 @@ def load(target,firmware):
     verify_card_capacity(target,data)
     return p,data
 
+def _thin_bindings_prefix(p,data,origin,length,solid_end,nor_access,nor_resource,nor_cpu,latched_entries):
+    rom_rows=[
+        '{'+json.dumps(name)+',FX_BIND_FUNCTION,FX_CALL_U64_8,1,FX_BIND_ESCAPE,FX_SDK_NATIVE,0,'+
+        hex(address)+'ull,{'+','.join(map(str,data[address-BASE:address-BASE+16]))+'}},'
+        for name,address in p['functions'].items()
+    ]+[
+        '{'+json.dumps(name)+',FX_BIND_TABLE,FX_CALL_BYTES,1,FX_BIND_READ|FX_BIND_ESCAPE,FX_SDK_BINDING|FX_SDK_NATIVE,'+
+        str(size)+','+hex(address)+'ull,{0}},'
+        for name,(address,size) in p['tables'].items()
+    ]
+    thin_latched=latched_entries if latched_entries else '{0u,0u,0u}'
+    return [
+        '/* Generated from a complete pinned original image (FxCorePort v4 pure-data branch). */',
+        '#ifdef FX_CARD_PORT_INPUTS',
+        '#include "fenestra_port_services.h"',
+        f'static const FxNorLatchedSlot fx_port_nor_latched_slots[]={{{thin_latched}}};',
+        'static const FxPortNorBoardSpec fx_port_nor_board_spec={',
+        f'    .nor_origin=UINT64_C({origin}),.nor_length=UINT64_C({length}),',
+        f'    .request_mutex=(uintptr_t)UINT64_C({nor_access["request_mutex"]}),',
+        f'    .try_lock=(uintptr_t)UINT64_C({nor_access["try_lock"]}),',
+        f'    .unlock=(uintptr_t)UINT64_C({nor_access["unlock"]}),',
+        f'    .describe=(uintptr_t)UINT64_C({nor_resource["describe"]}),',
+        f'    .max_resource={nor_resource["limit"]}u,.latched_count={len(nor_resource["latched_slots"])}u,',
+        f'    .code_begin=UINT64_C({nor_cpu["code_begin"]}),.code_end=UINT64_C({solid_end}),',
+        '    .latched_slots=fx_port_nor_latched_slots,',
+        '};',
+        'static const FxNamedBinding fx_port_rom_bindings[]={',
+        *rom_rows,
+        '};',
+        '#define FX_PORT_ROM_BINDING_COUNT ((uint32_t)(sizeof(fx_port_rom_bindings)/sizeof(fx_port_rom_bindings[0])))',
+        '#else',
+    ]
+
+
 def generate(target,firmware,output,overwrite=False):
     from file_io import prepare_output_dir
     from inspect_nor_layout import decode_layout
@@ -374,40 +408,8 @@ def generate(target,firmware,output,overwrite=False):
             f'#define FX_TARGET_STARTUP_SLOT0_PATH "{boot_drive}:\\\\FENESTRA\\\\S_{tag}.0"',
             f'#define FX_TARGET_STARTUP_SLOT1_PATH "{boot_drive}:\\\\FENESTRA\\\\S_{tag}.1"',
             '#define FX_TARGET_CARD_STREAM_LIMIT 30u','#define FX_TARGET_CARD_STREAM_EXHAUSTED UINT32_C(0x80000901)']
-    # Thin v4 Card Port data-only branch: pure raw ROM addresses & preimages (ZERO Core function pointers / IAT).
-    rom_rows=[]
-    for name,address in p['functions'].items():
-        at=address-BASE;original=data[at:at+16]
-        rom_rows.append('{'+json.dumps(name)+',FX_BIND_FUNCTION,FX_CALL_U64_8,1,FX_BIND_ESCAPE,FX_SDK_NATIVE,0,'+
-                        hex(address)+'ull,{'+','.join(map(str,original))+'}},')
-    for name,(address,size) in p['tables'].items():
-        rom_rows.append('{'+json.dumps(name)+',FX_BIND_TABLE,FX_CALL_BYTES,1,FX_BIND_READ|FX_BIND_ESCAPE,FX_SDK_BINDING|FX_SDK_NATIVE,'+
-                        str(size)+','+hex(address)+'ull,{0}},')
-    thin_latched=latched_entries if latched_entries else '{0u,0u,0u}'
-    thin_lines=[
-        '/* Generated from a complete pinned original image (FxCorePort v4 pure-data branch). */',
-        '#ifdef FX_CARD_PORT_INPUTS',
-        '#include "fenestra_port_services.h"',
-        f'static const FxNorLatchedSlot fx_port_nor_latched_slots[]={{{thin_latched}}};',
-        'static const FxPortNorBoardSpec fx_port_nor_board_spec={',
-        f'    .nor_origin=UINT64_C({origin}),.nor_length=UINT64_C({length}),',
-        f'    .request_mutex=(uintptr_t)UINT64_C({nor_access["request_mutex"]}),',
-        f'    .try_lock=(uintptr_t)UINT64_C({nor_access["try_lock"]}),',
-        f'    .unlock=(uintptr_t)UINT64_C({nor_access["unlock"]}),',
-        f'    .describe=(uintptr_t)UINT64_C({nor_resource["describe"]}),',
-        f'    .max_resource={nor_resource["limit"]}u,.latched_count={len(nor_resource["latched_slots"])}u,',
-        f'    .code_begin=UINT64_C({nor_cpu["code_begin"]}),.code_end=UINT64_C({solid_end}),',
-        '    .latched_slots=fx_port_nor_latched_slots,',
-        '};',
-        'static const FxNamedBinding fx_port_rom_bindings[]={',
-        *rom_rows,
-        '};',
-        '#define FX_PORT_ROM_BINDING_COUNT ((uint32_t)(sizeof(fx_port_rom_bindings)/sizeof(fx_port_rom_bindings[0])))',
-        '#else',
-        *lines,
-        '#endif',
-    ]
-    (out/'platform_bindings.h').write_text('\n'.join(thin_lines)+'\n')
+    thin_prefix=_thin_bindings_prefix(p,data,origin,length,solid_end,nor_access,nor_resource,nor_cpu,latched_entries)
+    (out/'platform_bindings.h').write_text('\n'.join([*thin_prefix,*lines,'#endif'])+'\n')
     port_header=[
         '/* Generated per-target Port constants from a complete pinned original image. */',
         '#ifndef FX_PLATFORM_PORT_PROFILE_H',
