@@ -544,8 +544,8 @@
     },
     {
       "path": "host/verify_target_rom_contracts.py",
-      "bytes": 46584,
-      "sha256": "688edb90273a4a7b2a311a4de89b23aa12464184e4416a8ae03a05cf5cd93c9f"
+      "bytes": 76001,
+      "sha256": "9d4530c1d3781bd07ea2ae23fe3233c2c8247fc0d093bc29c9df57e52b550a12"
     },
     {
       "path": "host/verify_test_quality.py",
@@ -4336,6 +4336,11 @@
       "path": "tests/test_review_fixes_e033e54.py",
       "bytes": 53805,
       "sha256": "9ea4a91bd5907e9b9f324c11bf4fa8d32d5b875c494389959aa33f2801cf8809"
+    },
+    {
+      "path": "tests/test_rom_contracts_and_hw01.py",
+      "bytes": 11419,
+      "sha256": "73efa632f193e27101b31b99a5eb34ccb0fa564f38afed3867404b9f2b605bc1"
     },
     {
       "path": "tests/test_sdk_cpp17_and_abi.py",
