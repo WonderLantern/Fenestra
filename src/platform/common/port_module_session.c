@@ -383,15 +383,7 @@ static void load_release(void *context,void *data) {
     (void)context;
     if(bp && bp->heap_release && data)FN(bp->heap_release,void (*)(void *))(data);
 }
-FxResult fx_port_session_load(FxPortModuleSession *s,const char *native_path,const char *logical_path,
-                              uint32_t bytes,const uint8_t *digest,uint64_t caps) {
-    if(!s || s->closed || s->busy || s->phase!=EMPTY)return FX_STATE;
-    if(!worker_stack(s))return fail(s,FX_CAPABILITY);
-    s->busy=1u;uint64_t clock=now();
-    FxResult r=clock==UINT64_MAX?FX_CAPABILITY:fx_module_load_buffer_open(&s->load_buffer,
-        (FxIndexMemory){0,load_allocate,load_release},s->layout.package_bytes);
-    if(r==FX_OK)r=fx_port_module_stage(&s->stage,native_path,logical_path,bytes,digest,caps,
-        s->load_buffer.data,s->load_buffer.bytes,s->load_buffer.data,s->layout.package_bytes,s->image,s->layout.image_bytes,clock);
+static FxResult session_finish_load(FxPortModuleSession *s,uint64_t caps,FxResult r) {
     FxResult cleanup=fx_module_load_buffer_finish(&s->load_buffer,&s->stage.file,&s->stage.loader.card,r);
     if(r==FX_OK)r=cleanup;
     if(r==FX_OK)r=fx_loader_source_released(&s->stage.loader);
@@ -408,6 +400,40 @@ FxResult fx_port_session_load(FxPortModuleSession *s,const char *native_path,con
     if(r==FX_OK){s->phase=STAGED;s->operation=0u;r=fx_port_exec_call(&s->exec,s->private_root,operation);}
     if(r==FX_OK && !s->exec.diagnostics.faults)s->phase=READY;else r=fail(s,r==FX_OK?FX_INTEGRITY:r);
     s->busy=0u;return r;
+}
+FxResult fx_port_session_load(FxPortModuleSession *s,const char *native_path,const char *logical_path,
+                              uint32_t bytes,const uint8_t *digest,uint64_t caps) {
+    if(!s || s->closed || s->busy || s->phase!=EMPTY)return FX_STATE;
+    if(!worker_stack(s))return fail(s,FX_CAPABILITY);
+    s->busy=1u;uint64_t clock=now();
+    FxResult r=clock==UINT64_MAX?FX_CAPABILITY:fx_module_load_buffer_open(&s->load_buffer,
+        (FxIndexMemory){0,load_allocate,load_release},s->layout.package_bytes);
+    if(r==FX_OK)r=fx_port_module_stage(&s->stage,native_path,logical_path,bytes,digest,caps,
+        s->load_buffer.data,s->load_buffer.bytes,s->load_buffer.data,s->layout.package_bytes,s->image,s->layout.image_bytes,clock);
+    return session_finish_load(s,caps,r);
+}
+static void release_preloaded(uint8_t *preloaded,FxIndexMemory mem) {
+    if(preloaded && mem.release)mem.release(mem.context,preloaded);
+}
+FxResult fx_port_session_load_preloaded(FxPortModuleSession *s,const char *native_path,const char *logical_path,
+                                        uint32_t bytes,const uint8_t *digest,uint64_t caps,
+                                        uint8_t *preloaded,uint32_t preloaded_capacity,FxIndexMemory preloaded_mem) {
+    if(!preloaded)return fx_port_session_load(s,native_path,logical_path,bytes,digest,caps);
+    if(!s || s->closed || s->busy || s->phase!=EMPTY){release_preloaded(preloaded,preloaded_mem);return FX_STATE;}
+    if(!preloaded_mem.release || preloaded_capacity<bytes || bytes<=128u || bytes>FX_CARD_LIMIT){
+        release_preloaded(preloaded,preloaded_mem);return FX_ARGUMENT;
+    }
+    if(!worker_stack(s)){release_preloaded(preloaded,preloaded_mem);return fail(s,FX_CAPABILITY);}
+    s->busy=1u;uint64_t clock=now();
+    if(s->load_buffer.data || s->load_buffer.retained){
+        release_preloaded(preloaded,preloaded_mem);s->busy=0u;return fail(s,FX_BUSY);
+    }
+    s->load_buffer.memory=preloaded_mem;s->load_buffer.data=preloaded;s->load_buffer.bytes=preloaded_capacity;
+    if(preloaded_capacity>s->load_buffer.peak)s->load_buffer.peak=preloaded_capacity;
+    if(s->load_buffer.account)(void)fx_account_acquire(s->load_buffer.account,preloaded_capacity,1u,0u);
+    FxResult r=clock==UINT64_MAX?FX_CAPABILITY:fx_port_module_stage_memory(&s->stage,native_path,logical_path,bytes,
+        digest,caps,preloaded,preloaded_capacity,s->image,s->layout.image_bytes,clock);
+    return session_finish_load(s,caps,r);
 }
 static FxResult session_invoke_ex(FxPortModuleSession *s,uint32_t budget,uint64_t grace_deadline,int has_grace,int *result) {
     if(!s || !result || (!has_grace && (!budget || budget>FX_MODULE_BUDGET_MAX)))return FX_ARGUMENT;

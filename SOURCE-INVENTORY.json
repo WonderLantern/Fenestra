@@ -182,6 +182,11 @@
       "sha256": "750034199b9c2eeb16b7097825390a7a13facf5505c37b75452239e3c642210e"
     },
     {
+      "path": "host/__pycache__/verify_architecture_boundaries.cpython-311.pyc",
+      "bytes": 67064,
+      "sha256": "ed3212a61b01d4917d240e4f21b6aa6617c94655318d64107e22ba4ba4d3494a"
+    },
+    {
       "path": "host/architecture_baseline.json",
       "bytes": 7995,
       "sha256": "2bf695471c77773ecf326f3b95d1549a5ba349637ab45a9258951f13c62633e9"
@@ -1838,8 +1843,8 @@
     },
     {
       "path": "src/platform/common/port_common.h",
-      "bytes": 4979,
-      "sha256": "ed3c4666e579fb072e33639432f96f06bffea03675de5cc128259aa3834775a2"
+      "bytes": 5358,
+      "sha256": "67f8e294d65ff4d87f2e497657f54bed11aa4c18f711cf29f5780d6cb3be7601"
     },
     {
       "path": "src/platform/common/port_exec_context.c",
@@ -1858,8 +1863,8 @@
     },
     {
       "path": "src/platform/common/port_loader.c",
-      "bytes": 23478,
-      "sha256": "ee9e153ab0758fbdf6a75b092050b4a4a1be8bf004e3c3eec579a6e002eff0b3"
+      "bytes": 25732,
+      "sha256": "c890ea498cd67331d2354de7ff6b012d05246cfd4ac130ca4df244f5af29dc58"
     },
     {
       "path": "src/platform/common/port_menu_ui.c",
@@ -1868,13 +1873,13 @@
     },
     {
       "path": "src/platform/common/port_module_session.c",
-      "bytes": 25521,
-      "sha256": "d8821a017151e6491c6b6924475a0c90e3531fc23ad3be341738d127b27b8fc4"
+      "bytes": 27333,
+      "sha256": "7b85c67ef3933a7888d5b2475f6fd252328e6f5708660722d62d03a9d01d4488"
     },
     {
       "path": "src/platform/common/port_module_stage.c",
-      "bytes": 3791,
-      "sha256": "3adab1c5ccb8be2a27aeafe1c5976d3085424bb895ffcb191405b8de4cb9927a"
+      "bytes": 5656,
+      "sha256": "ebdc9e47f8828c5616a7cbadc67717257de697e62901903bf4e3cdc7967dae30"
     },
     {
       "path": "src/platform/common/port_module_ui.c",
@@ -1883,8 +1888,8 @@
     },
     {
       "path": "src/platform/common/port_module_worker.c",
-      "bytes": 20347,
-      "sha256": "73d5c1249af99fb803cac27649f4f1ff4b5bab59dfbd7c7ae714a00bc2db5206"
+      "bytes": 22595,
+      "sha256": "022861a8214ac282e57b64d682b18328a0da4016266af23f454d6827dd61b714"
     },
     {
       "path": "src/platform/common/port_nvm_guard_glue.c",
@@ -1938,8 +1943,8 @@
     },
     {
       "path": "src/platform/common/port_worker.h",
-      "bytes": 3630,
-      "sha256": "1776b820be06a6c6f7f2871c753d1e5704f623417ac7946f4dd947cd12359fb3"
+      "bytes": 4583,
+      "sha256": "75ddd17fbb96bfa6cd850c215ba0afa2fb18dcf39100db825c8d763f48f85382"
     },
     {
       "path": "src/platform/common/private_call.S",
@@ -4368,8 +4373,8 @@
     },
     {
       "path": "tests/test_wave6_core_perf_lifecycle.py",
-      "bytes": 12402,
-      "sha256": "a8029494dbc6c27c76360c3bdcda8a371ba517cca509918d983f978065a7cd99"
+      "bytes": 17172,
+      "sha256": "98371f817c578968252085e53ab01408ba9ab17f6eea70ee8f20a50dc285fe92"
     },
     {
       "path": "tests/test_wsl_sanitizers.py",

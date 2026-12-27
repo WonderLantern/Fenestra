@@ -23,6 +23,9 @@ FxResult fx_port_session_init_stacks(void *allocation,uint32_t bytes,uint32_t pa
                                      FxModuleStacks,FxPortModuleSession **,FxPortSessionBuffers *);
 FxResult fx_port_session_load(FxPortModuleSession *,const char *native_path,const char *logical_path,
                               uint32_t module_bytes,const uint8_t *digest,uint64_t capabilities);
+FxResult fx_port_session_load_preloaded(FxPortModuleSession *,const char *native_path,const char *logical_path,
+                                        uint32_t module_bytes,const uint8_t *digest,uint64_t capabilities,
+                                        uint8_t *preloaded,uint32_t preloaded_capacity,FxIndexMemory preloaded_mem);
 FxResult fx_port_session_invoke(FxPortModuleSession *,uint32_t budget_ms,int *module_result);
 FxResult fx_port_session_invoke_grace(FxPortModuleSession *,uint64_t deadline_ms,int *module_result);
 int fx_port_session_pending(const FxPortModuleSession *);
@@ -44,6 +47,13 @@ FxResult fx_port_worker_start_wait(void *worker_allocation,uint32_t worker_bytes
                                    const FxDiscoveredModule *,uint32_t owner,uint32_t generation,
                                    uint32_t verified_capabilities,FxServiceBackend,
                                    FxWorkerWait *ready_wait,FxPortModuleWorker **out);
+FxResult fx_port_worker_start_preloaded(void *worker_allocation,uint32_t worker_bytes,
+                                        void *session_allocation,uint32_t session_bytes,
+                                        const FxDiscoveredModule *,uint32_t owner,uint32_t generation,
+                                        uint32_t verified_capabilities,FxServiceBackend,
+                                        FxWorkerWait *ready_wait,uint8_t *preloaded,
+                                        uint32_t preloaded_capacity,FxIndexMemory preloaded_mem,
+                                        FxPortModuleWorker **out);
 FxResult fx_port_worker_action(FxPortModuleWorker *,uint32_t action);
 void fx_port_worker_shutdown(FxPortModuleWorker *);
 int fx_port_worker_quiesced(const FxPortModuleWorker *);

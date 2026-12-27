@@ -85,6 +85,10 @@ FxResult fx_port_module_stage(FxPortModuleStage *,const char *native_path,const 
                               uint8_t *file_buffer,uint32_t file_capacity,
                               uint8_t *package,uint32_t package_capacity,
                               uint8_t *image,uint32_t image_capacity,uint64_t now);
+FxResult fx_port_module_stage_memory(FxPortModuleStage *,const char *native_path,const char *module_path,
+                                     uint32_t bytes,const uint8_t *digest,uint64_t capabilities,
+                                     uint8_t *preloaded,uint32_t preloaded_capacity,
+                                     uint8_t *image,uint32_t image_capacity,uint64_t now);
 
 /* --- Native per-module platform services wrapper --- */
 typedef struct { FxPlatformOwner platform;FxRuntimeAccounts accounting; } FxPortServices;

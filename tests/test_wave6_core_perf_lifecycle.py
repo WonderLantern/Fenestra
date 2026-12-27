@@ -268,6 +268,112 @@ int main(void) {
             self.assertEqual(ran.returncode, 0, f'run failed:\n{ran.stdout}\n{ran.stderr}')
             self.assertIn('SLICE_62A_TABLES_AND_STACKS_PASS', ran.stdout)
 
+    def test_03_slice62b2a_stage_memory_zero_reopen(self) -> None:
+        """Slice 6.2b2a: fx_port_module_stage_memory stages a preloaded EL0 .wlm with 0 card opens."""
+        from _native_runner import asan_exec_prefix, default_tmp_root, ensure_gcc_ready, run_cmd, to_runner_path
+
+        ensure_gcc_ready(self)
+        harness = r"""
+#include "port_common.h"
+#include "port_hal.h"
+#include "fenestra_sha256.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static uint32_t g_card_open_calls = 0u;
+static FxPortBoardProfile g_board;
+const FxPortBoardProfile *fx_port_board(void) { return &g_board; }
+char fx_port_active_drive(void) { return 'A'; }
+FxResult fx_port_card_files(FxTextFiles *out, FxPortCardScope *sc) {
+    (void)out; (void)sc;
+    ++g_card_open_calls;
+    return FX_IO;
+}
+
+static uint32_t make_el0_wlm(uint8_t *pkg, const uint8_t fw[32], uint8_t out_sha[32]) {
+    memset(pkg, 0, 512u);
+    uint32_t ver = 2u, hbytes = 128u, abi = FX_ABI, isa = FX_ISA_AARCH64;
+    uint32_t data_off = 160u, cbytes = 16u, total = data_off + cbytes;
+    uint32_t img = 4096u, segs = 1u, entry_abi = FX_MODULE_ENTRY_SERVICES;
+    uint64_t req = FX_SDK_QUERY;
+    memcpy(pkg, "FENESTRA", 8u);
+    memcpy(pkg + 8u, &ver, 4u);
+    memcpy(pkg + 12u, &hbytes, 4u);
+    memcpy(pkg + 16u, &abi, 4u);
+    memcpy(pkg + 20u, &isa, 4u);
+    memcpy(pkg + 24u, fw, 32u);
+    memcpy(pkg + 88u, &total, 4u);
+    memcpy(pkg + 92u, &img, 4u);
+    memcpy(pkg + 100u, &segs, 4u);
+    memcpy(pkg + 108u, &req, 8u);
+    memcpy(pkg + 116u, &entry_abi, 4u);
+    uint32_t s0[6] = {0u, data_off, cbytes, cbytes, FX_READ | FX_EXECUTE, 16u};
+    memcpy(pkg + 128u, s0, 24u);
+    uint32_t code[4] = {0x52800000u, 0xd65f03c0u, 0xd503201fu, 0xd503201fu};
+    memcpy(pkg + data_off, code, sizeof(code));
+    uint8_t bsha[32];
+    fx_sha256(pkg + 128u, total - 128u, bsha);
+    memcpy(pkg + 56u, bsha, 32u);
+    fx_sha256(pkg, total, out_sha);
+    return total;
+}
+
+int main(void) {
+    memset(&g_board, 0, sizeof(g_board));
+    memset(g_board.module_identity, 0xA5, 32u);
+    uint8_t pkg[512];
+    uint8_t sha[32];
+    uint32_t total = make_el0_wlm(pkg, g_board.module_identity, sha);
+    static _Alignas(4096) uint8_t img[4096];
+    FxPortModuleStage st;
+    memset(&st, 0, sizeof(st));
+    FxResult r = fx_port_module_stage_memory(&st, "A:\\FENESTRA\\fast.wlm", "FENESTRA/fast.wlm",
+        total, NULL, FX_SDK_CAPS, pkg, total + 1u, img, sizeof(img), 1000u);
+    assert(r == FX_OK);
+    assert(g_card_open_calls == 0u);
+    assert(memcmp(st.digest, sha, 32u) == 0);
+    assert(st.loader.module.entry_abi == FX_MODULE_ENTRY_SERVICES);
+    assert(st.loader.module.bytes == 4096u);
+    /* Corrupt 1 byte -> SHA-256 verification still fails closed with FX_INTEGRITY! */
+    pkg[160] ^= 0xffu;
+    memset(&st, 0, sizeof(st));
+    assert(fx_port_module_stage_memory(&st, "A:\\FENESTRA\\fast.wlm", "FENESTRA/fast.wlm",
+        total, NULL, FX_SDK_CAPS, pkg, total + 1u, img, sizeof(img), 1000u) == FX_INTEGRITY);
+    assert(g_card_open_calls == 0u);
+    puts("SLICE_62B2A_STAGE_MEMORY_PASS");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix='fx-s62b2a-', dir=str(default_tmp_root())) as tmp:
+            td = Path(tmp)
+            src = td / 's62b2a.c'
+            exe = td / 's62b2a.elf'
+            src.write_text(harness, encoding='ascii', newline='\n')
+            comp = run_cmd([
+                'gcc', '-std=c11', '-O2', '-g', '-Wall', '-Wextra', '-Werror',
+                '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                '-I', to_runner_path(ROOT / 'include'),
+                '-I', to_runner_path(ROOT / 'src'),
+                '-I', to_runner_path(ROOT / 'src/platform/common'),
+                to_runner_path(src),
+                to_runner_path(ROOT / 'src/platform/common/port_module_stage.c'),
+                to_runner_path(ROOT / 'src/file_card.c'),
+                to_runner_path(ROOT / 'src/loader.c'),
+                to_runner_path(ROOT / 'src/exec.c'),
+                to_runner_path(ROOT / 'src/module.c'),
+                to_runner_path(ROOT / 'src/card.c'),
+                to_runner_path(ROOT / 'src/runtime.c'),
+                to_runner_path(ROOT / 'src/sha256.c'),
+                to_runner_path(ROOT / 'src/memory.c'),
+                '-o', to_runner_path(exe),
+            ], capture_output=True, text=True, timeout=60)
+            self.assertEqual(comp.returncode, 0, f'compile failed:\n{comp.stdout}\n{comp.stderr}')
+            ran = run_cmd([*asan_exec_prefix(), to_runner_path(exe)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(ran.returncode, 0, f'run failed:\n{ran.stdout}\n{ran.stderr}')
+            self.assertIn('SLICE_62B2A_STAGE_MEMORY_PASS', ran.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()
