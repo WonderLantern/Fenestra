@@ -181,13 +181,29 @@ FxResult fx_port_session_init_stacks(void *allocation,uint32_t bytes,uint32_t pa
 enum { FX_PORT_IMG_PA_CACHE_MAX = 512u };
 typedef struct {
     FxImageBounds bounds;
+    uint64_t stock_ttbr0;
     uint32_t seg_off[4],seg_pages[4],total_pages;
     uint64_t pa[FX_PORT_IMG_PA_CACHE_MAX];
 } FxPortImagePaCache;
 static _Atomic(FxPortImagePaCache *) g_img_pa_cache;
+static uint64_t read_current_ttbr0(void) {
+#if defined(__aarch64__)
+    uint64_t t=0u;
+    __asm__ volatile("mrs %0,ttbr0_el1":"=r"(t));
+    return t;
+#else
+    return 0u;
+#endif
+}
+static int img_cache_ttbr0_ok(const FxPortModuleSession *s,const FxPortImagePaCache *c) {
+    uint64_t cur=read_current_ttbr0();
+    if(cur==c->stock_ttbr0)return 1;
+    return s && s->private_root &&
+           (cur&FX_EXEC_PA_MASK)==((uint64_t)s->private_root&FX_EXEC_PA_MASK);
+}
 static const FxPortImagePaCache *get_or_build_img_cache(FxPortModuleSession *s,const FxImageBounds *b) {
     FxPortImagePaCache *c=atomic_load_explicit(&g_img_pa_cache,memory_order_acquire);
-    if(c && memcmp(&c->bounds,b,sizeof(*b))==0)return c;
+    if(c && memcmp(&c->bounds,b,sizeof(*b))==0 && img_cache_ttbr0_ok(s,c))return c;
     uintptr_t bs[4]={b->core_rx_begin,b->core_rw_begin,b->port_rx_begin,b->port_rw_begin};
     uintptr_t es[4]={b->core_rx_end,b->core_rw_end,b->port_rx_end,b->port_rw_end};
     uint32_t fl[4]={FX_PORT_MAP_READ|FX_PORT_MAP_EXECUTE,FX_PORT_MAP_READ|FX_PORT_MAP_WRITE,
@@ -204,7 +220,7 @@ static const FxPortImagePaCache *get_or_build_img_cache(FxPortModuleSession *s,c
     if(!bp || !bp->heap_allocate || !bp->heap_release)return 0;
     FxPortImagePaCache *fresh=FN(bp->heap_allocate,void *(*)(uint32_t,uint32_t))((uint32_t)sizeof(*fresh),0u);
     if(!fresh)return 0;
-    memset(fresh,0,sizeof(*fresh));fresh->bounds=*b;fresh->total_pages=total;
+    memset(fresh,0,sizeof(*fresh));fresh->bounds=*b;fresh->stock_ttbr0=read_current_ttbr0();fresh->total_pages=total;
     uint32_t pos=0u;
     for(uint32_t i=0u;i<4u;++i) {
         fresh->seg_off[i]=pos;
@@ -222,17 +238,21 @@ static const FxPortImagePaCache *get_or_build_img_cache(FxPortModuleSession *s,c
     FxPortImagePaCache *exp=0;
     if(!atomic_compare_exchange_strong_explicit(&g_img_pa_cache,&exp,fresh,memory_order_acq_rel,memory_order_acquire)) {
         FN(bp->heap_release,void (*)(void *))(fresh);
-        return (exp && memcmp(&exp->bounds,b,sizeof(*b))==0)?exp:0;
+        return (exp && memcmp(&exp->bounds,b,sizeof(*b))==0 && img_cache_ttbr0_ok(s,exp))?exp:0;
     }
     return fresh;
 }
 static int resolve_cached_page(void *context,uintptr_t va,uint32_t flags,uint64_t *out_pa) {
+    FxPortModuleSession *s=context;
     FxPortImagePaCache *c=atomic_load_explicit(&g_img_pa_cache,memory_order_acquire);
-    if(c) {
+    if(c && img_cache_ttbr0_ok(s,c)) {
         uintptr_t bs[4]={c->bounds.core_rx_begin,c->bounds.core_rw_begin,c->bounds.port_rx_begin,c->bounds.port_rw_begin};
         uintptr_t es[4]={c->bounds.core_rx_end,c->bounds.core_rw_end,c->bounds.port_rx_end,c->bounds.port_rw_end};
         for(uint32_t i=0u;i<4u;++i) {
             if(va>=bs[i] && va<es[i]) {
+                int rx_seg=(i==0u || i==2u);
+                if(rx_seg && (flags&FX_PORT_MAP_WRITE))return 0;
+                if(!rx_seg && (flags&(FX_PORT_MAP_EXECUTE|FX_PORT_MAP_USER)))return 0;
                 uint32_t idx=(uint32_t)((va-bs[i])/4096u);
                 if(idx<c->seg_pages[i]){if(out_pa)*out_pa=c->pa[c->seg_off[i]+idx];return 1;}
             }

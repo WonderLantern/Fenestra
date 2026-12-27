@@ -122,6 +122,7 @@ FxCapacityRegistry *fx_port_core_capacity(FxPortState *s);
 FxNativeCapacityDomains *fx_port_core_capacity_domains(FxPortState *s);
 FxNativeApps *fx_port_core_apps_storage(FxPortState *s);
 FxWorkerWait *fx_port_core_loader_wait(FxPortState *s);
+FxWorkerWait *fx_port_core_boot_wait(FxPortState *s);
 FxLoadTiming *fx_port_core_load_timing(FxPortState *s);
 
 /* --- Menu profile & navigation helpers (port_state.c) --- */

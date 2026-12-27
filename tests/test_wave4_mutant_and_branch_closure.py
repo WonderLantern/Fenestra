@@ -5835,6 +5835,7 @@ int main(void) {
 #include "fenestra_nvm_guard.h"
 #include "fenestra_nvm_virtual.h"
 #include "fenestra_mmu_context.h"
+#include "fenestra_module_lifecycle.h"
 #include "fenestra_sha256.h"
 #include "card_port_generated_data.h"
 
@@ -6454,7 +6455,7 @@ uint32_t drv_port_common_closure(void) {
     went.image_bytes = 4096u;
     went.period_ms = 20u;
     went.budget_ms = 10u;
-    went.stacks = (FxModuleStacks){FX_MODULE_STACK_DEFAULT, FX_MODULE_STACK_DEFAULT};
+    went.stacks = (FxModuleStacks){FX_MODULE_NATIVE_STACK_DEFAULT, FX_MODULE_STACK_DEFAULT};
     memcpy(went.digest, g_wlm_sha, 32u);
 
     void *w_mem = stub_c_alloc(fx_port_worker_bytes(), 0u);
@@ -6998,6 +6999,7 @@ int run_worker_bounded(void (*fn)(void *), void *arg, uint8_t *kstack, uint32_t 
                 'uint32_t fx_port_manage_modules(void *p) { (void)p; return 1u; }\n'
                 'void fx_port_ptp_set_enabled(FxPortState *s, int e) { (void)s; (void)e; }\n'
                 'void fx_port_ptp_poll(void) {}\n'
+                'const FxPlatform *fx_platform_target(void) { return 0; }\n'
                 'FxResult fx_port_task_start(FxPortTaskScope *t, void (*fn)(void *), void *c, void *st, uint32_t sz) {\n'
                 '    (void)t; (void)st; (void)sz; g_task_fn = fn; g_task_arg = c; return FX_OK;\n'
                 '}\n'
@@ -7015,6 +7017,8 @@ int run_worker_bounded(void (*fn)(void *), void *arg, uint8_t *kstack, uint32_t 
                 'uint32_t fx_port_worker_phase(const FxPortModuleWorker *w) { (void)w; return 0u; }\n'
                 'uint32_t fx_port_worker_error(const FxPortModuleWorker *w) { (void)w; return 0u; }\n'
                 'const char *fx_port_worker_identity(const FxPortModuleWorker *w) { (void)w; return ""; }\n'
+                'FxResult fx_worker_wait_init(FxWorkerWait *w, const FxPlatform *p, uint32_t ms) { (void)w; (void)p; (void)ms; return FX_OK; }\n'
+                'void fx_worker_wait_signal(void *w) { (void)w; }\n'
                 'uint64_t fx_worker_wait_ticket(const FxWorkerWait *w) { (void)w; return 0u; }\n'
                 'FxResult fx_worker_wait_step(FxWorkerWait *w, uint64_t t, uint32_t d, uint32_t *e) { (void)w; (void)t; (void)d; if (e) *e = 1u; return FX_OK; }\n'
                 'void fx_module_manager_resume(FxModuleManager *m) { (void)m; }\n'

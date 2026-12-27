@@ -16,6 +16,15 @@ extern int fx_card_port_nvm_clear(void);
 extern uint32_t fx_card_port_nvm_status(int clearing);
 #endif
 
+static FxWorkerWait *boot_ready_wait(FxPortState *s) {
+    return s ? fx_port_core_boot_wait(s) : 0;
+}
+
+static void signal_boot_ready(FxPortState *s) {
+    FxWorkerWait *bw = boot_ready_wait(s);
+    if (bw && bw->initialized) fx_worker_wait_signal(bw);
+}
+
 static uint32_t current_nvm_status(FxPortState *s) {
 #if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
     const FxPortServicesV4 *svc = fx_core_services();
@@ -49,6 +58,7 @@ static void loader_step_nvm_and_settle(FxPortState *s, FxStartupService *startup
              (card_mounted || startup->journal.error != FX_IO || startup->inspect_attempts >= 100u))) {
             startup->automatic_attempted = 1u;
             atomic_store_explicit(&s->boot_settled, 1u, memory_order_release);
+            signal_boot_ready(s);
         }
     }
 }
@@ -152,6 +162,8 @@ void fx_port_ensure_loader_started(FxPortState *s) {
     if (!atomic_compare_exchange_strong_explicit(&s->loader_started, &zero, 1u,
             memory_order_acq_rel, memory_order_acquire))
         return;
+    FxWorkerWait *bw = boot_ready_wait(s);
+    if (bw && !bw->initialized) (void)fx_worker_wait_init(bw, fx_platform_target(), 5u);
     void *stack = fx_port_allocate(65536u + 16u);
     FxResult started = stack
         ? fx_port_task_start(&s->task, loader, s, (void *)(((uintptr_t)stack + 15u) & ~(uintptr_t)15u), 65536u)
@@ -170,6 +182,7 @@ void fx_port_ensure_loader_started(FxPortState *s) {
         atomic_store(&startup->error, (uint32_t)started);
         atomic_store(&startup->phase, FX_STARTUP_IO_ERROR);
         atomic_store_explicit(&s->boot_settled, 1u, memory_order_release);
+        signal_boot_ready(s);
     }
 }
 
@@ -180,10 +193,12 @@ static FxResult wait_boot_ready(void) {
     FxStartupService *startup = fx_port_core_startup(s);
     uint32_t start_err = atomic_load_explicit(&s->task_start_error, memory_order_acquire);
     if (start_err) return (FxResult)start_err;
+    FxWorkerWait *bw = boot_ready_wait(s);
     uint64_t start = 0u, hz = 0u;
     __asm__ volatile("mrs %0,cntpct_el0; mrs %1,cntfrq_el0" : "=r"(start), "=r"(hz));
     uint64_t budget = hz ? (hz * 8u) : 0u;
     for (uint32_t step = 0u; step < 1600u; ++step) {
+        uint64_t ticket = (bw && bw->initialized) ? fx_worker_wait_ticket(bw) : 0u;
         /* R95: Cancel/abort takes strict precedence over boot_settled. */
         if (fx_startup_service_shutting_down(startup) || fx_card_port_boot_aborted())
             return FX_INTERRUPTED;
@@ -196,7 +211,11 @@ static FxResult wait_boot_ready(void) {
             __asm__ volatile("mrs %0,cntpct_el0" : "=r"(cur));
             if (cur - start >= budget) return FX_TIMEOUT;
         }
-        if (fx_port_task_delay_ticks(5u) != FX_OK) return FX_IO;
+        if (bw && bw->initialized) {
+            uint32_t expired = 0u;
+            if (fx_worker_wait_step(bw, ticket, 5u, &expired) == FX_OK) continue;
+        }
+        if (fx_port_task_delay_ticks(1u) != FX_OK) return FX_IO;
     }
     return FX_TIMEOUT;
 }
@@ -220,6 +239,7 @@ static void handle_shutdown_event(void) {
     if (!s) return;
     FxStartupService *startup = fx_port_core_startup(s);
     uint32_t ep = fx_startup_service_begin_shutdown(startup);
+    signal_boot_ready(s);
     if (atomic_load_explicit(&s->loader_started, memory_order_acquire) &&
         !atomic_load_explicit(&s->task_start_error, memory_order_acquire)) {
         for (uint32_t i = 0u; i < 60u && !fx_startup_service_shutdown_completed(startup, ep); ++i) {

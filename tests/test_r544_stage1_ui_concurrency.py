@@ -2196,6 +2196,7 @@ FxNativeLinuxProfile fx_native_linux_profile = {
 static int test_hw01_native_linux_rx_staging(void) {
     memset(&g_linux_bridge, 0, sizeof(g_linux_bridge));
     fx_ptp_init(&g_linux_ptp);
+    fx_ptp_enable(&g_linux_ptp, 1);
     g_pool_addr_val = (uint64_t)(uintptr_t)g_pool;
     fx_native_linux_profile.pool = g_pool_addr_val;
     fx_native_linux_profile.queue_block_end = g_pool_addr_val + sizeof(g_pool);

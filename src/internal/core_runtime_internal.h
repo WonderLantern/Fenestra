@@ -38,6 +38,7 @@ struct FxCoreRuntime {
     FxNativeCapacityDomains capacity_domains;
     FxNvmVirtualStore nvm_store;
     FxWorkerWait loader_wait;
+    FxWorkerWait boot_ready_wait;
     FxLoadTiming load_timing;
 };
 

@@ -199,6 +199,7 @@ static const uint32_t fx_core_sub_offsets[FX_CORE_SUB_COUNT] = {
     [FX_CORE_SUB_CAPACITY_DOMAINS] = (uint32_t)offsetof(FxCoreRuntime, capacity_domains),
     [FX_CORE_SUB_NVM_STORE]        = (uint32_t)offsetof(FxCoreRuntime, nvm_store),
     [FX_CORE_SUB_LOADER_WAIT]      = (uint32_t)offsetof(FxCoreRuntime, loader_wait),
+    [FX_CORE_SUB_BOOT_WAIT]        = (uint32_t)offsetof(FxCoreRuntime, boot_ready_wait),
     [FX_CORE_SUB_LOAD_TIMING]      = (uint32_t)offsetof(FxCoreRuntime, load_timing),
     [FX_CORE_SUB_TEXT_SLOT_0]      = (uint32_t)offsetof(FxCoreRuntime, text_region_slots[0]),
     [FX_CORE_SUB_TEXT_SLOT_1]      = (uint32_t)offsetof(FxCoreRuntime, text_region_slots[1]),

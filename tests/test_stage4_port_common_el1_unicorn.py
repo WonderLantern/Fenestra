@@ -634,6 +634,7 @@ uint32_t drv_run_all(void) {
             extra_c.write_text(r"""
 #include "port_state.h"
 #include "port_worker.h"
+#include "fenestra_module_lifecycle.h"
 #include "fenestra_memory.h"
 
 /* Exercise public/HAL entrypoints of port_state, port_lifecycle, port_menu_ui,
@@ -715,7 +716,7 @@ uint32_t drv_exercise_session_and_worker(void) {
     dm.image_bytes = 8192u;
     dm.period_ms = FX_MODULE_PERIOD_DEFAULT;
     dm.budget_ms = FX_MODULE_BUDGET_DEFAULT;
-    dm.stacks = (FxModuleStacks){FX_MODULE_STACK_DEFAULT, FX_MODULE_STACK_DEFAULT};
+    dm.stacks = (FxModuleStacks){FX_MODULE_NATIVE_STACK_DEFAULT, FX_MODULE_STACK_DEFAULT};
     dm.preflight_only = 1u;
     FxPortModuleWorker *worker = NULL;
     FxServiceBackend be = {&drv_svc, drv_be_call, drv_be_stop};

@@ -165,6 +165,7 @@ FxCapacityRegistry *fx_port_core_capacity(FxPortState *s) { return s ? (FxCapaci
 FxNativeCapacityDomains *fx_port_core_capacity_domains(FxPortState *s) { return s ? (FxNativeCapacityDomains *)fx_core_subsys(s->runtime, FX_CORE_SUB_CAPACITY_DOMAINS) : 0; }
 FxNativeApps *fx_port_core_apps_storage(FxPortState *s) { return s ? (FxNativeApps *)fx_core_subsys(s->runtime, FX_CORE_SUB_APPS_STORAGE) : 0; }
 FxWorkerWait *fx_port_core_loader_wait(FxPortState *s) { return s ? (FxWorkerWait *)fx_core_subsys(s->runtime, FX_CORE_SUB_LOADER_WAIT) : 0; }
+FxWorkerWait *fx_port_core_boot_wait(FxPortState *s) { return s ? (FxWorkerWait *)fx_core_subsys(s->runtime, FX_CORE_SUB_BOOT_WAIT) : 0; }
 FxLoadTiming *fx_port_core_load_timing(FxPortState *s) { return s ? (FxLoadTiming *)fx_core_subsys(s->runtime, FX_CORE_SUB_LOAD_TIMING) : 0; }
 
 const FxNativeEvent *fx_port_nav_table(const FxPortState *s) {

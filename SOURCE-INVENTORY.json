@@ -1,6 +1,5 @@
 {
   "schema": "fenestra.source-inventory/v1",
-  "version": "1.0.0",
   "files": [
     {
       "path": ".gitattributes",
@@ -176,6 +175,11 @@
       "path": "fenestra.py",
       "bytes": 19736,
       "sha256": "12f6efaa92103b5046aa3f1232ad607f86c8b47b0ca2b7834d77752feebad2db"
+    },
+    {
+      "path": "host/__pycache__/core_sources.cpython-311.pyc",
+      "bytes": 4237,
+      "sha256": "750034199b9c2eeb16b7097825390a7a13facf5505c37b75452239e3c642210e"
     },
     {
       "path": "host/architecture_baseline.json",
@@ -624,8 +628,8 @@
     },
     {
       "path": "include/fenestra_core_runtime.h",
-      "bytes": 4993,
-      "sha256": "43eb8054620afb37364f98b766c19a60d51993185cadf859daf374c234417438"
+      "bytes": 5020,
+      "sha256": "7a50945a87d0248b0f23136adc2a83afbf524981e6ddf371cf7e71e77c180909"
     },
     {
       "path": "include/fenestra_critical.h",
@@ -1374,8 +1378,8 @@
     },
     {
       "path": "src/core_runtime.c",
-      "bytes": 20224,
-      "sha256": "8211d338de7612cc641222f455ceb523aff28e1ac8ad535ad10a63d6df8f6bc9"
+      "bytes": 20313,
+      "sha256": "1a844ef7bd695d0be03f3e8bd0ece6aa0b9c4e68c576724fc6cc185da6c1fa20"
     },
     {
       "path": "src/debug.c",
@@ -1434,8 +1438,8 @@
     },
     {
       "path": "src/internal/core_runtime_internal.h",
-      "bytes": 1380,
-      "sha256": "c8d45760b51f119fb3751350288b085a89cb7b7da3862cd3327150eb93224fee"
+      "bytes": 1414,
+      "sha256": "0c273a5fdd8a4818d2d8c5d39bf432016d4b816bf27d8aae5541f2fa41fa3676"
     },
     {
       "path": "src/internal/extensions_internal.h",
@@ -1849,8 +1853,8 @@
     },
     {
       "path": "src/platform/common/port_lifecycle.c",
-      "bytes": 12624,
-      "sha256": "2ed8cad8ec6155dedbd6132ab5ef49d29359a992848faa7028a63ae19741640c"
+      "bytes": 13393,
+      "sha256": "d738a0873213f913401396f8fe356cd589c87474a88ce7b66292537a860029de"
     },
     {
       "path": "src/platform/common/port_loader.c",
@@ -1864,8 +1868,8 @@
     },
     {
       "path": "src/platform/common/port_module_session.c",
-      "bytes": 24676,
-      "sha256": "79e8f39b994b7cef54730888a97d2ba1cec9ee35e766de957ce4d3ad6586cb8a"
+      "bytes": 25521,
+      "sha256": "d8821a017151e6491c6b6924475a0c90e3531fc23ad3be341738d127b27b8fc4"
     },
     {
       "path": "src/platform/common/port_module_stage.c",
@@ -1914,13 +1918,13 @@
     },
     {
       "path": "src/platform/common/port_state.c",
-      "bytes": 21089,
-      "sha256": "81f3ae54cbcf0e13f207ca43f15eede2d53d739f236e2cc26c98b07ce712f91c"
+      "bytes": 21228,
+      "sha256": "c2d10b9e1f21b0c8d5c7ce0d6e07a11d9505014d50917c71f58f9c31080f1a52"
     },
     {
       "path": "src/platform/common/port_state.h",
-      "bytes": 13014,
-      "sha256": "d1a90bbd949c5e4f2331e0bb19068e1be654245696b429aa5d7bd71c07ce058b"
+      "bytes": 13068,
+      "sha256": "4592f06a04740d30b293afddf94a9401a5208d7fb55216c60ad62dd591534ec4"
     },
     {
       "path": "src/platform/common/port_task.c",
@@ -3934,8 +3938,8 @@
     },
     {
       "path": "tests/test_branch_and_mutant_closure.py",
-      "bytes": 179299,
-      "sha256": "54a2c379565e719fe0add81f00ea1c7e30fb0af7d054077a03a6de03b8481890"
+      "bytes": 179454,
+      "sha256": "e79e14102b81b4f1ccae5895c90ca1a0609a98ed0e797146f437d3f5cc8a146b"
     },
     {
       "path": "tests/test_camera_ports_and_profiles_exhaustive.py",
@@ -4004,8 +4008,8 @@
     },
     {
       "path": "tests/test_loader_lifecycle.py",
-      "bytes": 59025,
-      "sha256": "531380ace0afe7621692aa71d7a1550635dfc7dbc6eb2bc8125093fd9c778384"
+      "bytes": 59334,
+      "sha256": "553f29a01b820ae9cb718b273b62f43d5233870a51eb690d5dc62ef39a875fe7"
     },
     {
       "path": "tests/test_locate_profile.py",
@@ -4164,8 +4168,8 @@
     },
     {
       "path": "tests/test_r544_stage1_ui_concurrency.py",
-      "bytes": 108513,
-      "sha256": "7c1c2406d65cc26b379c92db94fffa4b7c63a761aa081f116b7c89f71825a4c4"
+      "bytes": 108549,
+      "sha256": "a9080c0c8e5a4aab9a24bba8d426dc1ffd05c75df788d2fa48cc055274c15dfb"
     },
     {
       "path": "tests/test_r544_stage2_core.py",
@@ -4279,8 +4283,8 @@
     },
     {
       "path": "tests/test_stage4_port_common_el1_unicorn.py",
-      "bytes": 39607,
-      "sha256": "a9863e47e4e131ac7edae31e76a93fc9a41bb613f951e58de2d2e4387cfffff6"
+      "bytes": 39653,
+      "sha256": "e6c2a4dcb022b2f46bba2d156d5de6308c82f4eb3386074ac724b3ab1f5969bd"
     },
     {
       "path": "tests/test_stage4_port_common_host_ui.py",
@@ -4354,8 +4358,8 @@
     },
     {
       "path": "tests/test_wave4_mutant_and_branch_closure.py",
-      "bytes": 748337,
-      "sha256": "2d81d5ea45ab4ae04a92665b4af20d9b2e69b62ab2f423908e947c9adc8dc971"
+      "bytes": 748675,
+      "sha256": "056a72f4c08e97cd1b804b94d0b29e4922eefd9fc1dad62fd5360fc4316cacf2"
     },
     {
       "path": "tests/test_wave4_zr_and_mmu_fixes.py",

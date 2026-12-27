@@ -1722,6 +1722,8 @@ int main(void) {
 
     /* Bind minimal FxPortServicesV4 so fx_native_linux_profile and fx_native_ram_contains resolve */
     memset(&g_lbridge, 0, sizeof(g_lbridge));
+    memset(&g_lptp, 0, sizeof(g_lptp));
+    atomic_store(&g_lptp.enabled, 1u);
     g_lpool_addr = (uintptr_t)g_lpool;
     g_lcb = (uintptr_t)l_orig_rx;
     g_lqueue_mem[0] = 0u;
@@ -3051,6 +3053,7 @@ FxPortState *fx_port_ensure_early_state(void) { return &g_s; }
 void fx_port_release_unanchored_state(FxPortState *s, int c) { (void)s; (void)c; }
 FxStartupService *fx_port_core_startup(FxPortState *s) { (void)s; return &g_startup; }
 FxWorkerWait *fx_port_core_loader_wait(FxPortState *s) { (void)s; return &g_lw; }
+FxWorkerWait *fx_port_core_boot_wait(FxPortState *s) { (void)s; return 0; }
 FxSharedAccounts *fx_port_core_accounts(FxPortState *s) { (void)s; return &g_acc; }
 FxCapacityRegistry *fx_port_core_capacity(FxPortState *s) { (void)s; return &g_cap; }
 FxNativeCapacityDomains *fx_port_core_capacity_domains(FxPortState *s) { (void)s; return &g_cap_dom; }
