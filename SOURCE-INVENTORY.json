@@ -38,8 +38,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 11150,
-      "sha256": "6a47aa966f7f532e023caf9940bd440f5c410c10dacd5f3682d00ef853920a27"
+      "bytes": 12066,
+      "sha256": "7eb2f6172090adc1028a3e9a8695b25e2bb65ac98e3ccb26a835cc99a7845a97"
     },
     {
       "path": "docs/anyzcam.md",
@@ -53,13 +53,13 @@
     },
     {
       "path": "docs/architecture.md",
-      "bytes": 12018,
-      "sha256": "642ac1fcd29021d1d45e51db77cdd9893d69c3bc2101367e4969bd1cf28e7627"
+      "bytes": 20164,
+      "sha256": "0f41b309e33a6cdcc9bf3e08b15eb0cb98f8e200ddc81b447ce46dab18401c75"
     },
     {
       "path": "docs/card-payload.md",
-      "bytes": 31382,
-      "sha256": "e7e4c77a476990a6d708ca35468d28aeedee111ab201ceab5c407f70ff0eeab3"
+      "bytes": 24879,
+      "sha256": "bd7c7a24210b17ea3d5845f65f329c17dc48bd5cd30b8b62f67208d0f95d0ae6"
     },
     {
       "path": "docs/compatibility.md",
@@ -68,13 +68,18 @@
     },
     {
       "path": "docs/debugging.md",
-      "bytes": 13419,
-      "sha256": "90bac38a0c2bd766642c0df2bd93b7b642116a0fd57dfa13ffba622349989e7e"
+      "bytes": 19745,
+      "sha256": "13716f4f4ce3066ca929e8ccb6f41ab703094684440d7c68160c7cb8b84db652"
     },
     {
       "path": "docs/design-decisions.md",
       "bytes": 23705,
       "sha256": "630cde37ee67da91bb18fd80b310f3a54e7a6ab1cd46162bf1e08f542abc7274"
+    },
+    {
+      "path": "docs/engineering-lessons.md",
+      "bytes": 26394,
+      "sha256": "7f19d1f3b6812dfcc78b8bc57de74b550744b7ded56714a49c1fd20918bd697a"
     },
     {
       "path": "docs/file-substitution.md",
@@ -123,8 +128,8 @@
     },
     {
       "path": "docs/validation.md",
-      "bytes": 31768,
-      "sha256": "8798ea0cf50d4eb7f67aeedc1e5b4d7439a9e35eaa31d2b4ceae0f7d10ff28f8"
+      "bytes": 12108,
+      "sha256": "c20f7a4f8037fb489657e0c9d346060a233363aad854e764cbe41e3fc8ea18ef"
     },
     {
       "path": "emulation/c110_menu.ld",
