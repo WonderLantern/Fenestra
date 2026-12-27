@@ -1723,7 +1723,6 @@ int main(void) {
     /* Bind minimal FxPortServicesV4 so fx_native_linux_profile and fx_native_ram_contains resolve */
     memset(&g_lbridge, 0, sizeof(g_lbridge));
     memset(&g_lptp, 0, sizeof(g_lptp));
-    atomic_store(&g_lptp.enabled, 1u);
     g_lpool_addr = (uintptr_t)g_lpool;
     g_lcb = (uintptr_t)l_orig_rx;
     g_lqueue_mem[0] = 0u;
@@ -1764,10 +1763,25 @@ int main(void) {
     fx_linux_revoke();
     assert(g_lbridge.stage_raw == NULL);
 
-    /* Session init op=1 (8-byte nonzero nonce) installs RX hook and allocates s->shared! */
+    /* Session init op=1 (8-byte nonzero nonce):
+     *  - exact 3-byte heap buffer rejected with FX_PTP_ARGUMENT (kills native_linux.c:469 4u->3u via ASan 1-byte OOB);
+     *  - unexpected callback slot fails install() with FX_PTP_UNSUPPORTED (kills native_linux.c:247 0->1);
+     *  - disabled PTP fails closed with FX_PTP_CLOSED; then enabled PTP installs RX hook & allocates s->shared! */
+    uint8_t *short3 = (uint8_t *)malloc(3u);
+    assert(short3 != NULL);
+    short3[0] = 1u; short3[1] = 0u; short3[2] = 0u;
+    assert(fx_linux_request(short3, 3u, out_b, &out_n) == FX_PTP_ARGUMENT);
+    free(short3);
     uint8_t init_pkt[12] = {0};
     fx_ptp_put32(init_pkt, 1u);
     fx_ptp_put64(init_pkt + 4u, UINT64_C(0x1122334455667788));
+    g_lcb = (uintptr_t)l_pfree;
+    assert(fx_linux_request(init_pkt, 12u, out_b, &out_n) == FX_PTP_UNSUPPORTED);
+    g_lcb = (uintptr_t)l_orig_rx;
+    assert(fx_linux_request(init_pkt, 12u, out_b, &out_n) == FX_PTP_CLOSED);
+    atomic_store(&g_lptp.enabled, 1u);
+    atomic_store(&g_lptp.generation, 1u);
+    atomic_store(&g_lptp.backend_session, 1u);
     assert(fx_linux_request(init_pkt, 12u, out_b, &out_n) == FX_PTP_OK);
 
     /* Typed bootstrap op=7: < 8 payload bytes rejected (with non-NUL stack poison!); stage 0, stage 1, stage 2;

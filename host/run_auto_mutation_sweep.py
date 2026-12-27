@@ -103,6 +103,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         subsystem='nvm_virtual',
         compile_kind='core',
         test_targets=(
+            '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_01_nvm_virtual_activate_io_budget_n11_n32',
             '?test_branch_and_mutant_closure.BranchAndMutantClosureTests.test_03_nvm_virtual_and_codec_branches',
             'test_stage4_core_closure_resident_platform_nvm',
             'test_torn_write_crash_consistency.TornWriteCrashConsistencyTests.test_05_torn_clear_and_torn_reset_no_time_travel_resurrection',
@@ -117,6 +118,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         subsystem='nvm_virtual_codec',
         compile_kind='core',
         test_targets=(
+            '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_01_nvm_virtual_activate_io_budget_n11_n32',
             '?test_branch_and_mutant_closure.BranchAndMutantClosureTests.test_03_nvm_virtual_and_codec_branches',
             'test_torn_write_crash_consistency.TornWriteCrashConsistencyTests.test_04_negative_controls_detect_planted_torn_write_clobber',
             'test_torn_write_crash_consistency.TornWriteCrashConsistencyTests.test_02_fx_nvm_virtual_exhaustive_byte_level_power_cut_multi_block_and_next_slot_targeting',
@@ -275,6 +277,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         subsystem='module',
         compile_kind='core',
         test_targets=(
+            '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_05_wlm_header_compat_and_pack_module_roundtrip',
             '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_02_module_manager_bus_runtime_and_capture_closure',
             'test_model_segments_and_text_lock.ModelSegmentsAndTextLockTests.test_b6_segment_perm_mask_differential_and_mutant',
             'test_batch_b_runtime_video_ui.BatchBRuntimeVideoUiTests.test_domain3_elf_relro_relr_init_array_schedule_and_portable_nor',
@@ -554,6 +557,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         subsystem='port_module_session',
         compile_kind='port_common',
         test_targets=(
+            '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_06_aarch64_unicorn_at_probe_scaling_probe',
             '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_08_port_common_el1_unicorn_closure',
             'test_stage4_port_common_el1_unicorn.Stage4PortCommonEl1UnicornTests.test_port_common_shell_6_modules_el1_unicorn',
             '?test_camera_ports_and_profiles_exhaustive.CameraPortsAndProfilesExhaustiveTests.test_02_port_common_core_shell_el1_modules_exhaustive_closure_unicorn',
@@ -1235,6 +1239,44 @@ EQUIVALENT_PROOFS: dict[tuple[str, str, str, str], str] = {
         'include/fenestra_ptp.h & include/fenestra_platform.h: FX_PTP_OK == 0u == FX_OK '
         '(exact integer constant identity 0u; zero object-code delta).'
     ),
+    (
+        'src/native_linux.c',
+        'SKIP',
+        'clean(fresh+64,64u);',
+        '(void)0;',
+    ): (
+        'src/native_linux.c:12-20,461: on host x86_64/non-AArch64 builds clean() expands to a '
+        'no-op ((void)address;(void)bytes;) identical to (void)0; ARMv8 DC CVAC cache clean '
+        'is architecture-only.'
+    ),
+    (
+        'src/nvm_virtual.c',
+        'REL',
+        'while (d2[pos] && pos + 9u < sizeof(probe)) { probe[pos] = d2[pos]; ++pos; }',
+        'while (d2[pos] && pos + 9u <= sizeof(probe)) { probe[pos] = d2[pos]; ++pos; }',
+    ): (
+        'src/nvm_virtual.c:171-175: d2 is built by fxi_nvm_format_dir() as "<D>:\\\\FENESTRA\\\\NVM_<6HEX>" '
+        'with exact length 22 bytes, whereas sizeof(probe) == 64; thus pos <= 22 => pos + 9 <= 31 < 64 '
+        'and the boundary pos + 9 == 64 is mathematically unreachable.'
+    ),
+}
+
+# Context-scoped equivalent proofs keyed by (rel_path, family, prev_line, orig_line, mut_line)
+# so identical defensive guards in different functions never cross-match.
+SCOPED_EQUIVALENT_PROOFS: dict[tuple[str, str, str, str, str], str] = {
+    (
+        'src/platform/common/port_about_ui.c',
+        'LOG',
+        'static void sync_easter_egg_row(FxAboutState *ab, uint32_t row_id, const FxAboutEasterEgg *egg) {',
+        'if (!ab || !atomic_load_explicit(&ab->initialized, memory_order_acquire)) return;',
+        'if (!ab && !atomic_load_explicit(&ab->initialized, memory_order_acquire)) return;',
+    ): (
+        'src/platform/common/port_about_ui.c:33-34,57,61,166,170 & include/fenestra_about.h:543: '
+        'static sync_easter_egg_row is called solely from sync_fenestra_egg (dominated by L57 '
+        '!ab || !initialized return) and about_page_opened (dominated by L166 ab && initialized); '
+        'ab->initialized is monotonically 0->1 and never cleared, so !ab == 0 and !initialized == 0 '
+        'at every call site (scoped via prev_line so sync_fenestra_egg L57 remains strictly tested).'
+    ),
 }
 
 FAMILIES = ('REL', 'EQ', 'LOG', 'OBO', 'RET', 'SKIP')
@@ -1848,7 +1890,7 @@ def main():
                     tmp_c = cchk_dir / f'f{f_i}_r{rnd}_{bi}.c'
                     tmp_c.write_text(orig_s[:c['start']] + c['repl_tok'] + orig_s[c['end']:], encoding='utf-8')
                     cmd = [*gcc_flags(c['compile_kind'], base, synth_inc), str(tmp_c)]
-                    r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+                    r = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
                     ok = (r.returncode == 0)
                     if ok and c['compile_kind'] == 'core' and c['rel_path'] == 'src/native_linux.c':
                         r2 = subprocess.run([*gcc_flags('universal_core', base, synth_inc), str(tmp_c)],
@@ -2210,7 +2252,7 @@ def _eval_port_common_mutants(
                         '-I', str(repo / 'src' / 'platform' / 'common'),
                         '-c', str(tc), '-o', os.devnull,
                     ]
-                    r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+                    r = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
                     try:
                         tc.unlink()
                     except OSError:
@@ -2572,12 +2614,20 @@ def main(argv: list[str] | None = None) -> int:
     baseline_verified = h_base + p_base
     all_raw_results = h_raw + p_raw
 
+    src_lines_cache: dict[str, list[str]] = {}
     final_results: list[AutoMutantResult] = []
     for idx, r in enumerate(all_raw_results, 1):
         c = r['cand']
         st = r['status']
         eq_key = (c['rel_path'], c['family'], c['orig_line'], c['mut_line'])
         eq_proof = EQUIVALENT_PROOFS.get(eq_key)
+        if eq_proof is None and SCOPED_EQUIVALENT_PROOFS:
+            rp = c['rel_path']
+            if rp not in src_lines_cache:
+                src_lines_cache[rp] = (repo / rp).read_text(encoding='utf-8').splitlines()
+            ln_no = int(c['line'])
+            prev_ln = src_lines_cache[rp][ln_no - 2].strip() if ln_no >= 2 and ln_no - 2 < len(src_lines_cache[rp]) else ''
+            eq_proof = SCOPED_EQUIVALENT_PROOFS.get((rp, c['family'], prev_ln, c['orig_line'], c['mut_line']))
         if st == 'SURVIVED' and eq_proof is not None:
             st = 'EQUIVALENT'
         final_results.append(AutoMutantResult(

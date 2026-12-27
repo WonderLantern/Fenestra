@@ -1543,7 +1543,9 @@ int main(void) {
     memcpy(g_dialog_hdr + 4u, &bg_id, 4u);
     memcpy(g_dialog_hdr + 72u, &txt_id, 4u);
 
-    /* 1. Default build: 7 rows, NULL Fenestra egg & NULL Port egg -> BOTH author rows strictly non-enterable */
+    /* 1. Default build: pre-init egg update while s->about==NULL must not crash (kills port_about_ui.c:57 ||->&&);
+     *    7 rows, NULL Fenestra egg & NULL Port egg -> BOTH author rows strictly non-enterable */
+    fx_about_set_fenestra_easter_egg(NULL);
     assert(fx_about_get_fenestra_easter_egg() == NULL);
     assert(fx_port_about_open_action(NULL) == 1u);
     FxAboutState *ab = fx_port_about_ensure(&g_state);

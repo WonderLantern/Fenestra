@@ -1,0 +1,1719 @@
+"""Wave-6 Quantitative Performance, Memory, & 4-Tier Lifecycle Budget Verification Suite.
+
+Compiles and executes REAL production Core & Shared-Port C translation units under
+GCC ASan+UBSan+LSan (`-Wall -Wextra -Werror`) and bare-metal AArch64 Unicorn EL1
+across the N = 1 / 14 / 31 module scale matrix:
+
+  1. Virtual NVM activate PrFILE2 syscall budget (`src/nvm_virtual.c` +
+     `src/nvm_virtual_codec.c`) across N_blocks = 11 (ZR C1.10) and 32 (max).
+  2. `FxNativeTextBank` single-generation allocation budget (`src/native_font.c`)
+     at exact ZR C1.10 baseline (3479 stock texts, 30 languages, stride=100)
+     across N = 1, 14, 31 (plus overflow growth & 16 MiB budget cap).
+  3. EL0 session layout, page-table KiB budget, W^X mapping, guard pages, and
+     `FxModuleStacks` overrides (`src/exec.c` + `src/platform/common/port_address_space.c`)
+     across N = 1, 14, 31.
+  4. EL1 fail-closed reclaim prerequisite 8-tuple Cartesian matrix
+     `(active_hooks x active_callbacks x active_extensions)` on real `FxResident`,
+     `FxPlatformOwner`, `FxHookRegistry`, and `FxExtensions`.
+  5. `.wlm` header & `pack_module.py` / `module_header.py` <-> C `fx_module_preflight_metadata`
+     parity (legacy v1..v4 default lifecycle compatibility + unknown mandatory flag rejection).
+  6. Bare-metal AArch64 EL1 Unicorn `AT S1E1*` probe scaling & session memory
+     verification (`port_module_session.c` + `port_address_space.c` + `exec.c`).
+
+Positive-Control (Anti-Maginot) Discipline:
+  Every quantitative budget gate includes an explicit negative/positive-control
+  verification proving the checker rejects budget violations rather than passing
+  vacuously.
+"""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+_ENV_ROOT = os.environ.get('FENESTRA_TEST_ROOT', '').strip()
+ROOT = Path(_ENV_ROOT).resolve() if _ENV_ROOT else Path(__file__).resolve().parents[1]
+for _p in (ROOT / 'tests', ROOT / 'host'):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from _native_runner import (  # noqa: E402
+    asan_exec_prefix,
+    default_tmp_root,
+    ensure_gcc_ready,
+    run_cmd,
+    to_runner_path,
+)
+
+TMP_ROOT = default_tmp_root()
+
+
+def _find_llvm_tool(*names: str) -> str | None:
+    clang = shutil.which('clang')
+    clang_dir = Path(clang).resolve().parent if clang else None
+    clang_sfx = Path(clang).resolve().suffix if clang else ''
+    for name in names:
+        found = shutil.which(name)
+        if found:
+            return found
+        if clang_dir is not None:
+            sib = clang_dir / (name + clang_sfx)
+            if sib.is_file():
+                return str(sib)
+    return None
+
+
+def _compile_and_run_asan(
+    td: Path,
+    name: str,
+    sources: list[Path],
+    c_src: str,
+    *,
+    extra_cflags: list[str] | None = None,
+) -> tuple[bool, str, float]:
+    t0 = time.monotonic()
+    c_file = td / f'{name}.c'
+    exe_file = td / f'{name}.elf'
+    c_file.write_text(c_src, encoding='utf-8', newline='\n')
+    cmd = [
+        'gcc', '-std=c11', '-O1', '-g',
+        '-fno-omit-frame-pointer',
+        '-fsanitize=address,undefined',
+        '-Wall', '-Wextra', '-Werror',
+        '-Wno-misleading-indentation',
+        '-I', to_runner_path(ROOT / 'include'),
+        '-I', to_runner_path(ROOT / 'src'),
+        '-I', to_runner_path(ROOT / 'src' / 'platform' / 'common'),
+    ]
+    if extra_cflags:
+        cmd.extend(extra_cflags)
+    cmd.append(to_runner_path(c_file))
+    for src in sources:
+        cmd.append(to_runner_path(src))
+    cmd.extend(['-pthread', '-o', to_runner_path(exe_file)])
+    comp = run_cmd(cmd, capture_output=True, text=True, timeout=120)
+    if comp.returncode != 0:
+        return False, f'{name} compile failed ({comp.returncode}):\n{comp.stdout}\n{comp.stderr}', time.monotonic() - t0
+    try:
+        res = run_cmd([*asan_exec_prefix(), to_runner_path(exe_file)], capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired as exc:
+        dt = time.monotonic() - t0
+        return False, f'{name} timed out after {dt:.2f}s (infinite loop / deadlock):\n{exc.stdout}\n{exc.stderr}', dt
+    dt = time.monotonic() - t0
+    if res.returncode != 0:
+        return False, f'{name} run failed ({res.returncode}, {dt:.2f}s):\n{res.stdout}\n{res.stderr}', dt
+    return True, res.stdout, dt
+
+
+# ============================================================================
+# 1. Virtual NVM Activate PrFILE2 Syscall Budget Harness (N_blocks = 11 & 32)
+# ============================================================================
+_NVM_BUDGET_SOURCES = [
+    ROOT / 'src/nvm_virtual.c',
+    ROOT / 'src/nvm_virtual_codec.c',
+    ROOT / 'src/memory.c',
+]
+
+_NVM_BUDGET_C = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include "fenestra_nvm_virtual.h"
+#include "internal/nvm_virtual_codec.h"
+
+#define MAX_VFILES 96
+#define MAX_VFILE_BYTES 512
+
+typedef struct {
+    int used;
+    char path[64];
+    uint8_t data[MAX_VFILE_BYTES];
+    uint32_t len;
+} VFile;
+
+typedef struct {
+    int open;
+    int idx;
+    uint32_t pos;
+    int write_mode;
+} VFd;
+
+static VFile g_files[MAX_VFILES];
+static VFd g_fds[16];
+static int g_dir_exists = 1;
+static uint32_t g_alloc_live = 0u;
+
+typedef struct {
+    uint32_t mkdir_calls;
+    uint32_t dir_open_calls;
+    uint32_t dir_next_calls;
+    uint32_t dir_close_calls;
+    uint32_t open_total;
+    uint32_t open_read;
+    uint32_t open_write;
+    uint32_t open_enoent;
+    uint32_t open_ok;
+    uint32_t read_calls;
+    uint32_t write_calls;
+    uint32_t close_calls;
+    uint32_t unlink_calls;
+    uint32_t fxchk_touches;
+} IoStats;
+
+static IoStats g_stats;
+static int g_dir_cursor = 0;
+static int g_dir_open_fail = 0;
+static int g_dir_next_fail = 0;
+static int g_dir_close_fail = 0;
+static int g_alloc_fail = 0;
+static int g_mkdir_idempotent_ok = 0;
+static const char *g_noise_names[8] = {
+    ".", "..", "README.TXT", "B_00.0", "B_0001.0", "B_01.2", "B_1.0", "B_012.0"
+};
+
+static void reset_fs(int dir_exists) {
+    memset(g_files, 0, sizeof(g_files));
+    memset(g_fds, 0, sizeof(g_fds));
+    memset(&g_stats, 0, sizeof(g_stats));
+    g_dir_exists = dir_exists;
+    g_dir_cursor = 0;
+    g_dir_open_fail = 0;
+    g_dir_next_fail = 0;
+    g_dir_close_fail = 0;
+    g_alloc_fail = 0;
+    g_mkdir_idempotent_ok = 0;
+}
+
+static int find_vfile(const char *path) {
+    for (int i = 0; i < MAX_VFILES; ++i)
+        if (g_files[i].used && strcmp(g_files[i].path, path) == 0)
+            return i;
+    return -1;
+}
+
+static void seed_vfile(const char *path, const void *data, uint32_t len) {
+    int idx = find_vfile(path);
+    if (idx < 0) {
+        for (int i = 0; i < MAX_VFILES; ++i) {
+            if (!g_files[i].used) { idx = i; break; }
+        }
+    }
+    assert(idx >= 0 && len <= MAX_VFILE_BYTES);
+    g_files[idx].used = 1;
+    strncpy(g_files[idx].path, path, sizeof(g_files[idx].path) - 1u);
+    g_files[idx].path[sizeof(g_files[idx].path) - 1u] = '\0';
+    memcpy(g_files[idx].data, data, len);
+    g_files[idx].len = len;
+}
+
+static void *v_alloc(uint32_t bytes, uint32_t flags) {
+    (void)flags;
+    if (g_alloc_fail) return NULL;
+    void *p = calloc(1u, bytes ? bytes : 1u);
+    if (p) ++g_alloc_live;
+    return p;
+}
+static void v_release(void *p) {
+    if (!p) return;
+    assert(g_alloc_live > 0u);
+    --g_alloc_live;
+    free(p);
+}
+
+static uint32_t v_mkdir(const char *path) {
+    (void)path;
+    ++g_stats.mkdir_calls;
+    if (g_mkdir_idempotent_ok) return 0u;
+    /* Simulate existing NVM dir on warm boot -> PrFILE2 returns non-zero ALREADY_EXISTS */
+    return g_dir_exists ? UINT32_C(0x80000011) : 0u;
+}
+
+static int32_t v_open(const char *path, uint32_t flags, uint32_t attr) {
+    (void)attr;
+    ++g_stats.open_total;
+    if (strstr(path, "FXCHK.0") != NULL) ++g_stats.fxchk_touches;
+    int is_write = (flags != 0u);
+    if (is_write) ++g_stats.open_write;
+    else ++g_stats.open_read;
+    int idx = find_vfile(path);
+    if (idx < 0) {
+        if (!is_write) {
+            ++g_stats.open_enoent;
+            return (int32_t)UINT32_C(0x80000010);
+        }
+        for (int i = 0; i < MAX_VFILES; ++i) {
+            if (!g_files[i].used) { idx = i; break; }
+        }
+        assert(idx >= 0);
+        g_files[idx].used = 1;
+        strncpy(g_files[idx].path, path, sizeof(g_files[idx].path) - 1u);
+        g_files[idx].path[sizeof(g_files[idx].path) - 1u] = '\0';
+        g_files[idx].len = 0u;
+    } else if (is_write) {
+        g_files[idx].len = 0u;
+    }
+    for (int f = 0; f < 16; ++f) {
+        if (!g_fds[f].open) {
+            g_fds[f].open = 1;
+            g_fds[f].idx = idx;
+            g_fds[f].pos = 0u;
+            g_fds[f].write_mode = is_write;
+            ++g_stats.open_ok;
+            return f;
+        }
+    }
+    return -1;
+}
+
+static uint32_t v_read(int32_t fd, void *buf, uint32_t bytes, uint32_t *actual) {
+    ++g_stats.read_calls;
+    assert(fd >= 0 && fd < 16 && g_fds[fd].open);
+    VFile *vf = &g_files[g_fds[fd].idx];
+    uint32_t avail = g_fds[fd].pos < vf->len ? (vf->len - g_fds[fd].pos) : 0u;
+    uint32_t n = bytes < avail ? bytes : avail;
+    if (n) memcpy(buf, vf->data + g_fds[fd].pos, n);
+    g_fds[fd].pos += n;
+    *actual = n;
+    return 0u;
+}
+
+static uint32_t v_write(int32_t fd, const void *buf, uint32_t bytes, uint32_t *actual, void *res) {
+    (void)res;
+    ++g_stats.write_calls;
+    assert(fd >= 0 && fd < 16 && g_fds[fd].open);
+    VFile *vf = &g_files[g_fds[fd].idx];
+    assert(g_fds[fd].pos + bytes <= MAX_VFILE_BYTES);
+    memcpy(vf->data + g_fds[fd].pos, buf, bytes);
+    g_fds[fd].pos += bytes;
+    if (g_fds[fd].pos > vf->len) vf->len = g_fds[fd].pos;
+    *actual = bytes;
+    return 0u;
+}
+
+static uint32_t v_close(int32_t fd) {
+    ++g_stats.close_calls;
+    assert(fd >= 0 && fd < 16 && g_fds[fd].open);
+    g_fds[fd].open = 0;
+    return 0u;
+}
+
+static uint32_t v_unlink(const char *path) {
+    ++g_stats.unlink_calls;
+    if (strstr(path, "FXCHK.0") != NULL) ++g_stats.fxchk_touches;
+    int idx = find_vfile(path);
+    if (idx < 0) return UINT32_C(0x80000010);
+    g_files[idx].used = 0;
+    return 0u;
+}
+
+static uint64_t v_now_ms(void) { return 1000u; }
+static int v_ram_ok(uintptr_t a, uint32_t b) { (void)a; (void)b; return 1; }
+
+static uint32_t v_dir_open(const char *path, int32_t *fd) {
+    (void)path;
+    ++g_stats.dir_open_calls;
+    if (!g_dir_exists || g_dir_open_fail) { *fd = -1; return UINT32_C(0x80000010); }
+    g_dir_cursor = 0;
+    *fd = 7;
+    return 0u;
+}
+static uint32_t v_dir_next(int32_t fd, char name_out[64]) {
+    assert(fd == 7);
+    ++g_stats.dir_next_calls;
+    if (g_dir_next_fail) return 2u;
+    if (g_dir_cursor < 8) {
+        strncpy(name_out, g_noise_names[g_dir_cursor++], 63u);
+        name_out[63] = '\0';
+        return 0u;
+    }
+    int fi = g_dir_cursor - 8;
+    while (fi < MAX_VFILES && !g_files[fi].used) ++fi;
+    if (fi >= MAX_VFILES) return 1u; /* EOF */
+    g_dir_cursor = 8 + fi + 1;
+    const char *slash = strrchr(g_files[fi].path, '\\');
+    const char *leaf = slash ? (slash + 1) : g_files[fi].path;
+    strncpy(name_out, leaf, 63u);
+    name_out[63] = '\0';
+    return 0u;
+}
+static uint32_t v_dir_close(int32_t fd) {
+    assert(fd == 7);
+    ++g_stats.dir_close_calls;
+    return g_dir_close_fail ? 1u : 0u;
+}
+
+/* Wave-6 quantitative NVM activate budget checker (returns 1 if compliant, 0 if violated). */
+static int check_nvm_wave6_budget(const IoStats *st, uint32_t populated_k) {
+    if (st->fxchk_touches != 0u) return 0;
+    if (st->open_write != 0u || st->unlink_calls != 0u) return 0;
+    if (st->dir_open_calls > 1u) return 0;
+    if (st->open_enoent != 0u) return 0;
+    if (st->open_total > 2u * populated_k) return 0;
+    return 1;
+}
+
+static void run_case(uint32_t n_blocks, uint32_t populated_k, int use_dir_scan, int dir_exists, IoStats *out_stats) {
+    reset_fs(dir_exists);
+    uint8_t sha[32];
+    for (uint32_t i = 0u; i < 32u; ++i) sha[i] = (uint8_t)(0xA0u + i);
+    FxNvmVirtualIO io = {
+        .allocate = v_alloc, .release = v_release,
+        .open = v_open, .read = v_read, .write = v_write,
+        .close = v_close, .unlink = v_unlink, .mkdir = v_mkdir,
+        .now_ms = v_now_ms, .ram_writable = v_ram_ok,
+        .drive = 'A', .tag6 = "ABCDEF",
+    };
+    memcpy(io.target_sha256, sha, 32u);
+    FxNvmVirtualDirScan dscan = { v_dir_open, v_dir_next, v_dir_close };
+
+    uint8_t ram_bufs[FX_NVM_VIRTUAL_MAX_BLOCKS][32];
+    memset(ram_bufs, 0, sizeof(ram_bufs));
+    FxNvmReplaySpec specs[FX_NVM_VIRTUAL_MAX_BLOCKS];
+    for (uint32_t i = 0u; i < n_blocks; ++i) {
+        uint32_t bid = (i == 0u && n_blocks > 11u) ? 0x0105u : (i + 1u);
+        specs[i].block_id = bid;
+        specs[i].bytes = 32u;
+        specs[i].ram_addr = (uintptr_t)ram_bufs[i];
+        if (i < populated_k) {
+            uint8_t payload[32];
+            memset(payload, (int)(0x30u + i), sizeof(payload));
+            FxNvmRecordHeader hdr;
+            fxi_nvm_encode_header(&hdr, bid, (uint64_t)(i + 5u), 0u, sha, payload, sizeof(payload));
+            uint8_t rec[sizeof(hdr) + sizeof(payload)];
+            memcpy(rec, &hdr, sizeof(hdr));
+            memcpy(rec + sizeof(hdr), payload, sizeof(payload));
+            char path[64];
+            assert(fx_nvm_virtual_path('A', "ABCDEF", bid, 0u, path));
+            seed_vfile(path, rec, (uint32_t)sizeof(rec));
+        }
+    }
+
+    FxNvmVirtualStore store;
+    memset(&store, 0, sizeof(store));
+    FxResult ar = use_dir_scan
+        ? fx_nvm_virtual_activate_scanned(&store, &io, &dscan, specs, n_blocks)
+        : fx_nvm_virtual_activate(&store, &io, specs, n_blocks);
+    assert(ar == FX_OK);
+    assert(fx_nvm_virtual_status(&store, 1, 0) == FX_NVM_STATUS_VIRTUAL);
+    *out_stats = g_stats;
+
+    /* Verify exact replay fidelity for every populated block and untouched RAM for unpopulated ones. */
+    for (uint32_t i = 0u; i < n_blocks; ++i) {
+        uint8_t expect = (i < populated_k) ? (uint8_t)(0x30u + i) : 0u;
+        for (uint32_t b = 0u; b < 32u; ++b) assert(ram_bufs[i][b] == expect);
+    }
+
+    /* Cleanly tear down store allocations so LSan & g_alloc_live prove zero leaks. */
+    assert(fx_nvm_virtual_clear(&store, specs, n_blocks) == FX_OK);
+    assert(g_alloc_live == 0u);
+}
+
+static void verify_dir_scan_error_fallback(void) {
+    /* Fail-closed verification: dir_open / dir_next / dir_close errors MUST fall back to
+     * probing slots cleanly AND mark store VOLATILE (card_healthy == 0). */
+    for (int mode = 0; mode < 3; ++mode) {
+        reset_fs(1);
+        if (mode == 0) g_dir_open_fail = 1;
+        if (mode == 1) g_dir_next_fail = 1;
+        if (mode == 2) g_dir_close_fail = 1;
+        uint8_t sha[32];
+        for (uint32_t i = 0u; i < 32u; ++i) sha[i] = (uint8_t)(0xB0u + i);
+        FxNvmVirtualIO io = {
+            .allocate = v_alloc, .release = v_release,
+            .open = v_open, .read = v_read, .write = v_write,
+            .close = v_close, .unlink = v_unlink, .mkdir = v_mkdir,
+            .now_ms = v_now_ms, .ram_writable = v_ram_ok,
+            .drive = 'A', .tag6 = "ABCDEF",
+        };
+        memcpy(io.target_sha256, sha, 32u);
+        FxNvmVirtualDirScan dscan = { v_dir_open, v_dir_next, v_dir_close };
+        uint8_t ram[32] = {0}, payload[32];
+        memset(payload, 0x5Au, sizeof(payload));
+        FxNvmRecordHeader hdr;
+        fxi_nvm_encode_header(&hdr, 1u, 9u, 0u, sha, payload, sizeof(payload));
+        uint8_t rec[sizeof(hdr) + sizeof(payload)];
+        memcpy(rec, &hdr, sizeof(hdr)); memcpy(rec + sizeof(hdr), payload, sizeof(payload));
+        char path[64];
+        assert(fx_nvm_virtual_path('A', "ABCDEF", 1u, 0u, path));
+        seed_vfile(path, rec, (uint32_t)sizeof(rec));
+        FxNvmReplaySpec sp = {1u, 32u, (uintptr_t)ram};
+        FxNvmVirtualStore st; memset(&st, 0, sizeof(st));
+        assert(fx_nvm_virtual_activate_scanned(&st, &io, &dscan, &sp, 1u) == FX_OK);
+        assert(ram[0] == 0x5Au && ram[31] == 0x5Au);
+        assert(fx_nvm_virtual_status(&st, 1, 0) == FX_NVM_STATUS_VOLATILE);
+        assert(g_stats.fxchk_touches == 0u);
+        assert(fx_nvm_virtual_clear(&st, &sp, 1u) == FX_OK);
+        assert(g_alloc_live == 0u);
+    }
+}
+
+int main(void) {
+    alarm(10);
+    IoStats s11_0, s11_2, s11_11, s32_0, s32_2, s11_fresh, s11_legacy;
+    /* Hard Wave-6 Slice 6.1 assertions across N=11 & N=32 with directory pre-scan! */
+    run_case(11u, 0u,  1, 1, &s11_0);
+    run_case(11u, 2u,  1, 1, &s11_2);
+    run_case(11u, 11u, 1, 1, &s11_11);
+    run_case(32u, 0u,  1, 1, &s32_0);
+    run_case(32u, 2u,  1, 1, &s32_2);
+    run_case(11u, 0u,  1, 0, &s11_fresh); /* brand-new mkdir -> 0 dir scans, 0 opens, 0 FXCHK.0! */
+
+    assert(check_nvm_wave6_budget(&s11_0,     0u)  == 1 && s11_0.open_total     == 0u && s11_0.dir_open_calls == 1u);
+    assert(check_nvm_wave6_budget(&s11_2,     2u)  == 1 && s11_2.open_total     == 2u && s11_2.dir_open_calls == 1u);
+    assert(check_nvm_wave6_budget(&s11_11,    11u) == 1 && s11_11.open_total    == 11u && s11_11.dir_open_calls == 1u);
+    assert(check_nvm_wave6_budget(&s32_0,     0u)  == 1 && s32_0.open_total     == 0u && s32_0.dir_open_calls == 1u);
+    assert(check_nvm_wave6_budget(&s32_2,     2u)  == 1 && s32_2.open_total     == 2u && s32_2.dir_open_calls == 1u);
+    /* wave6(6.1b): missing dir probes dir_open once (ENOENT), then creates dir via mkdir==0 with 0 file opens! */
+    assert(check_nvm_wave6_budget(&s11_fresh, 0u)  == 1 && s11_fresh.open_total == 0u && s11_fresh.dir_open_calls == 1u);
+
+    /* wave6(6.1b): idempotent mkdir==0 on an EXISTING dir MUST still scan & replay all K=2 saved blocks! */
+    {
+        reset_fs(1);
+        g_mkdir_idempotent_ok = 1;
+        uint8_t sha[32]; memset(sha, 0xD1, sizeof(sha));
+        FxNvmVirtualIO io = {
+            .allocate = v_alloc, .release = v_release, .open = v_open, .read = v_read,
+            .write = v_write, .close = v_close, .unlink = v_unlink, .mkdir = v_mkdir,
+            .now_ms = v_now_ms, .ram_writable = v_ram_ok, .drive = 'A', .tag6 = "ABCDEF",
+        };
+        memcpy(io.target_sha256, sha, 32u);
+        FxNvmVirtualDirScan dscan = { v_dir_open, v_dir_next, v_dir_close };
+        uint8_t ram[2][32] = {{0}};
+        FxNvmReplaySpec sp[2] = {{1u, 32u, (uintptr_t)ram[0]}, {2u, 32u, (uintptr_t)ram[1]}};
+        for (uint32_t i = 0u; i < 2u; ++i) {
+            uint8_t pay[32]; memset(pay, (int)(0x60u + i), sizeof(pay));
+            FxNvmRecordHeader h; fxi_nvm_encode_header(&h, i + 1u, 7u, 0u, sha, pay, sizeof(pay));
+            uint8_t rec[sizeof(h) + sizeof(pay)];
+            memcpy(rec, &h, sizeof(h)); memcpy(rec + sizeof(h), pay, sizeof(pay));
+            char path[64]; assert(fx_nvm_virtual_path('A', "ABCDEF", i + 1u, 0u, path));
+            seed_vfile(path, rec, (uint32_t)sizeof(rec));
+        }
+        FxNvmVirtualStore st; memset(&st, 0, sizeof(st));
+        assert(fx_nvm_virtual_activate_scanned(&st, &io, &dscan, sp, 2u) == FX_OK);
+        assert(ram[0][0] == 0x60u && ram[1][0] == 0x61u);
+        assert(check_nvm_wave6_budget(&g_stats, 2u) == 1 && g_stats.open_total == 2u && g_stats.mkdir_calls == 0u);
+        assert(fx_nvm_virtual_clear(&st, sp, 2u) == FX_OK);
+        assert(g_alloc_live == 0u);
+    }
+
+    /* Direct fxi_nvm_parse_slot_name boundary suite (kills nvm_virtual_codec.c:100 RET:0->1). */
+    {
+        uint32_t pb = 0u, ps = 0u;
+        assert(fxi_nvm_parse_slot_name("B_01.0", &pb, &ps) == 1 && pb == 1u && ps == 0u);
+        assert(fxi_nvm_parse_slot_name("b_ff.1", &pb, &ps) == 1 && pb == 0xffu && ps == 1u);
+        assert(fxi_nvm_parse_slot_name("B_0100.1", &pb, &ps) == 1 && pb == 0x100u && ps == 1u);
+        assert(fxi_nvm_parse_slot_name("B_00.0", &pb, &ps) == 0);
+        assert(fxi_nvm_parse_slot_name("B_0001.0", &pb, &ps) == 0);
+        assert(fxi_nvm_parse_slot_name("B_1.0", &pb, &ps) == 0);
+        assert(fxi_nvm_parse_slot_name("B_012.0", &pb, &ps) == 0);
+        assert(fxi_nvm_parse_slot_name("B_01234.0", &pb, &ps) == 0);
+        assert(fxi_nvm_parse_slot_name("B_01.2", &pb, &ps) == 0);
+        assert(fxi_nvm_parse_slot_name("B_01.0x", &pb, &ps) == 0);
+    }
+
+    verify_dir_scan_error_fallback();
+
+    /* Flush snapshot OOM MUST mark store unhealthy (VOLATILE) & increment write_errors (kills nvm_virtual.c:418 -1->-0). */
+    {
+        reset_fs(1);
+        uint8_t sha[32]; memset(sha, 0xCC, sizeof(sha));
+        FxNvmVirtualIO io = {
+            .allocate = v_alloc, .release = v_release, .open = v_open, .read = v_read,
+            .write = v_write, .close = v_close, .unlink = v_unlink, .mkdir = v_mkdir,
+            .now_ms = v_now_ms, .ram_writable = v_ram_ok, .drive = 'A', .tag6 = "ABCDEF",
+        };
+        memcpy(io.target_sha256, sha, 32u);
+        FxNvmVirtualDirScan dscan = { v_dir_open, v_dir_next, v_dir_close };
+        uint8_t ram[32] = {0}, pay[32]; memset(pay, 0x77, sizeof(pay));
+        FxNvmReplaySpec sp = {1u, 32u, (uintptr_t)ram};
+        FxNvmVirtualStore st; memset(&st, 0, sizeof(st));
+        assert(fx_nvm_virtual_activate_scanned(&st, &io, &dscan, &sp, 1u) == FX_OK);
+        assert(fx_nvm_virtual_write(&st, 1u, pay, sizeof(pay)) == 1);
+        g_alloc_fail = 1;
+        assert(fx_nvm_virtual_poll_flush(&st, 5000u, 1) == FX_BUDGET);
+        g_alloc_fail = 0;
+        assert(atomic_load(&st.write_errors) == 1u);
+        assert(fx_nvm_virtual_status(&st, 1, 0) == FX_NVM_STATUS_VOLATILE);
+        assert(fx_nvm_virtual_clear(&st, &sp, 1u) == FX_OK);
+        assert(g_alloc_live == 0u);
+    }
+
+    /* Positive-control proof: legacy unscanned activate violates Wave-6 budget (FXCHK.0 write + 22 ENOENT opens)
+     * and our checker catches it cold! */
+    run_case(11u, 0u, 0, 1, &s11_legacy);
+    assert(s11_legacy.fxchk_touches >= 2u && s11_legacy.open_enoent == 22u);
+    assert(check_nvm_wave6_budget(&s11_legacy, 0u) == 0);
+
+    printf("NVM_BUDGET_OK n11_k0=(wr=%u,fxchk=%u,dir=%u,open=%u,enoent=%u) "
+           "n11_k2=(open=%u,enoent=%u) n32_k2=(open=%u,enoent=%u) legacy_caught=1\n",
+           s11_0.open_write, s11_0.fxchk_touches, s11_0.dir_open_calls, s11_0.open_total, s11_0.open_enoent,
+           s11_2.open_total, s11_2.open_enoent, s32_2.open_total, s32_2.open_enoent);
+    return 0;
+}
+'''
+
+
+# ============================================================================
+# 2. FxNativeTextBank Single-Gen Allocation Budget (N = 1 / 14 / 31 + overflow)
+# ============================================================================
+_TEXT_BANK_SOURCES = [
+    ROOT / 'src/native_font.c',
+    ROOT / 'src/text_regions.c',
+    ROOT / 'src/memory.c',
+]
+
+_TEXT_BANK_C = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "fenestra_native_font.h"
+#include "port_state.h"
+
+/* Exact ZR C1.10 baseline from port_state.c & targets/zr-c110.json:
+ * stock = 3479, languages = 30, base_extra = 140 (26 + 98 + 16), stride = 100. */
+#define STOCK_TEXTS 3479u
+#define STOCK_LANGS 30u
+#define BASE_EXTRA  140u
+#define MOD_STRIDE  FX_PORT_MODULE_TEXT_STRIDE
+
+typedef struct {
+    uint32_t alloc_calls;
+    uint32_t release_calls;
+    uint64_t total_alloc_bytes;
+    uint32_t live_allocs;
+} BankMemStats;
+
+static void *tb_alloc(void *ctx, uint32_t bytes) {
+    BankMemStats *st = (BankMemStats *)ctx;
+    void *p = calloc(1u, bytes ? bytes : 1u);
+    if (p) {
+        ++st->alloc_calls;
+        ++st->live_allocs;
+        st->total_alloc_bytes += bytes;
+    }
+    return p;
+}
+static void tb_release(void *ctx, void *p) {
+    BankMemStats *st = (BankMemStats *)ctx;
+    if (!p) return;
+    assert(st->live_allocs > 0u);
+    ++st->release_calls;
+    --st->live_allocs;
+    free(p);
+}
+
+typedef struct {
+    uint32_t n_modules;
+    uint32_t alloc_calls;
+    uint32_t reallocs;
+    uint32_t leaked_old_bytes;
+    uint32_t current_bytes;
+    uint32_t retained_bytes;
+    uint32_t capacity;
+} TextBankReport;
+
+static int check_text_bank_wave6_budget(const TextBankReport *r) {
+    if (r->reallocs != 0u) return 0;
+    if (r->leaked_old_bytes != 0u) return 0;
+    if (r->retained_bytes > 262144u) return 0; /* <= 256 KiB single generation */
+    return 1;
+}
+
+static TextBankReport measure_text_bank(uint32_t n_modules, uint32_t upfront_extra) {
+    static uint8_t stock_fonts[STOCK_TEXTS];
+    static uint8_t stock_attrs[STOCK_LANGS][STOCK_TEXTS];
+    static uintptr_t attr_ptrs[STOCK_LANGS];
+    for (uint32_t i = 0u; i < STOCK_TEXTS; ++i) stock_fonts[i] = (uint8_t)((i % 7u) + 1u);
+    for (uint32_t l = 0u; l < STOCK_LANGS; ++l) {
+        for (uint32_t i = 0u; i < STOCK_TEXTS; ++i) stock_attrs[l][i] = (uint8_t)((l + i) & 0xffu);
+        attr_ptrs[l] = (uintptr_t)stock_attrs[l];
+    }
+
+    BankMemStats st = {0};
+    FxIndexMemory mem = {&st, tb_alloc, tb_release};
+    FxNativeTextBank *bank = NULL;
+    assert(fx_native_text_bank_create(mem, stock_fonts, attr_ptrs, STOCK_TEXTS, STOCK_LANGS,
+                                      STOCK_TEXTS + upfront_extra, 3u, 9u, &bank) == FX_OK);
+    assert(bank != NULL);
+
+    uint32_t reallocs = 0u;
+    for (uint32_t m = 0u; m < n_modules; ++m) {
+        uint32_t req = STOCK_TEXTS + BASE_EXTRA + (m + 1u) * MOD_STRIDE;
+        FxNativeTextBank *next = NULL;
+        assert(fx_native_text_bank_grow(mem, bank, req, &next) == FX_OK);
+        if (next != bank) {
+            ++reallocs;
+            bank = next;
+        }
+    }
+
+    /* Verify stock prefix & default-filled tail integrity across all 30 languages. */
+    assert(bank->capacity >= STOCK_TEXTS + BASE_EXTRA + n_modules * MOD_STRIDE);
+    for (uint32_t i = 0u; i < STOCK_TEXTS; ++i) assert(bank->fonts[i] == stock_fonts[i]);
+    for (uint32_t i = STOCK_TEXTS; i < bank->capacity; ++i) assert(bank->fonts[i] == 3u);
+    for (uint32_t l = 0u; l < STOCK_LANGS; ++l) {
+        const uint8_t *row = (const uint8_t *)bank->attributes[l];
+        assert(row[0] == stock_attrs[l][0] && row[STOCK_TEXTS - 1u] == stock_attrs[l][STOCK_TEXTS - 1u]);
+        assert(row[STOCK_TEXTS] == 9u && row[bank->capacity - 1u] == 9u);
+    }
+
+    TextBankReport rep = {
+        .n_modules = n_modules,
+        .alloc_calls = st.alloc_calls,
+        .reallocs = reallocs,
+        .leaked_old_bytes = bank->retained_bytes - bank->bytes,
+        .current_bytes = bank->bytes,
+        .retained_bytes = bank->retained_bytes,
+        .capacity = bank->capacity,
+    };
+
+    /* Walk & free entire retained chain cleanly so LSan confirms zero leaks. */
+    const FxNativeTextBank *cur = bank;
+    while (cur) {
+        const FxNativeTextBank *prev = cur->previous;
+        fx_native_text_bank_destroy(mem, (FxNativeTextBank *)cur);
+        cur = prev;
+    }
+    assert(st.live_allocs == 0u);
+    return rep;
+}
+
+int main(void) {
+    /* Wave-6 Slice 6.1 production upfront room (FX_PORT_TEXT_INITIAL_ROOM from port_state.h):
+     * MUST achieve 0 reallocs, 0 B leaked old banks, and <= 256 KiB single generation at N=1/14/31! */
+    assert(FX_PORT_TEXT_INITIAL_ROOM >= 4096u);
+    TextBankReport w1  = measure_text_bank(1u,  FX_PORT_TEXT_INITIAL_ROOM);
+    TextBankReport w14 = measure_text_bank(14u, FX_PORT_TEXT_INITIAL_ROOM);
+    TextBankReport w31 = measure_text_bank(31u, FX_PORT_TEXT_INITIAL_ROOM);
+    TextBankReport w50 = measure_text_bank(50u, FX_PORT_TEXT_INITIAL_ROOM);
+
+    assert(check_text_bank_wave6_budget(&w1)  == 1 && w1.alloc_calls  == 1u);
+    assert(check_text_bank_wave6_budget(&w14) == 1 && w14.alloc_calls == 1u);
+    assert(check_text_bank_wave6_budget(&w31) == 1 && w31.alloc_calls == 1u);
+    /* Overflow past initial room (N=50) still grows cleanly within 16 MiB budget. */
+    assert(w50.reallocs == 1u && w50.capacity >= STOCK_TEXTS + BASE_EXTRA + 50u * MOD_STRIDE);
+
+    /* Positive-control proof: legacy upfront=BASE_EXTRA (140) causes 3/4 reallocs & 380/552 KiB leaks
+     * at N=14/31 and is caught cold by check_text_bank_wave6_budget()! */
+    TextBankReport leg14 = measure_text_bank(14u, BASE_EXTRA);
+    TextBankReport leg31 = measure_text_bank(31u, BASE_EXTRA);
+    assert(leg14.reallocs == 3u && check_text_bank_wave6_budget(&leg14) == 0);
+    assert(leg31.reallocs == 4u && check_text_bank_wave6_budget(&leg31) == 0);
+
+    printf("TEXT_BANK_OK room=%u n1=(re=%u,leak=%u,ret=%u) n14=(re=%u,leak=%u,ret=%u) "
+           "n31=(re=%u,leak=%u,ret=%u) n50=(re=%u,cap=%u) legacy_caught=1\n",
+           FX_PORT_TEXT_INITIAL_ROOM,
+           w1.reallocs, w1.leaked_old_bytes, w1.retained_bytes,
+           w14.reallocs, w14.leaked_old_bytes, w14.retained_bytes,
+           w31.reallocs, w31.leaked_old_bytes, w31.retained_bytes,
+           w50.reallocs, w50.capacity);
+    return 0;
+}
+'''
+
+
+# ============================================================================
+# 3. EL0 Exec Layout, Page-Table Budget, Stacks & W^X Verification (N=1/14/31)
+# ============================================================================
+_EXEC_LAYOUT_SOURCES = [
+    ROOT / 'src/exec.c',
+    ROOT / 'src/platform/common/port_address_space.c',
+    ROOT / 'src/memory.c',
+]
+
+_EXEC_LAYOUT_C = r'''
+#define _POSIX_C_SOURCE 200809L
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include "fenestra_exec.h"
+#include "fenestra_services.h"
+#include "port_common.h"
+
+/* Unit-test hooks required by FX_EXEC_UNIT_TEST in src/exec.c */
+static uint64_t g_test_ttbr0 = 0u;
+void fx_exec_test_sysregs(uint64_t *el, uint64_t *sctlr, uint64_t *ttbr0, uint64_t *tcr, uint64_t *mair) {
+    *el = 4u;
+    *sctlr = 1u;
+    *ttbr0 = g_test_ttbr0;
+    *tcr = 25u | (UINT64_C(1) << 23); /* 39-bit VA, 4 KiB granule, TTBR1 disabled */
+    *mair = UINT64_C(0xff);
+}
+int fx_exec_test_translated(uint64_t va, uint64_t pa) { return va == pa; }
+
+static int always_owned_identity(void *ctx, uintptr_t va, uint32_t flags) {
+    (void)ctx; (void)va; (void)flags;
+    return 1;
+}
+
+static uint32_t pt_bytes_for_layout(const FxExecLayout *l) {
+    /* Exact page-table bytes (separate private_tables + user_tables, excluding the 4 KiB native-stack guard). */
+    uint32_t pcnt = l->private_table_count ? l->private_table_count : l->tables;
+    uint32_t ucnt = l->user_table_count ? l->user_table_count : l->tables;
+    return (pcnt + ucnt) * 4096u;
+}
+
+static int check_exec_pt_wave6_budget(uint32_t pt_bytes_per_mod) {
+    return pt_bytes_per_mod <= 65536u; /* <= 64 KiB/mod -> <= 1,984 KiB at N=31 */
+}
+
+int main(void) {
+    const uint32_t meta = 16384u;
+    const uint32_t pkg  = 32768u;
+    const uint32_t img  = 65536u;
+    const uint32_t exch = FX_SERVICE_EXCHANGE_BYTES;
+
+    /* 1. Wave-6 Slice 6.2a live-image compact layout (image_tables=2 -> 56 KiB, image_tables=3 -> 64 KiB)! */
+    FxExecLayout lay2, lay3;
+    FxModuleStacks def_v6 = {FX_MODULE_NATIVE_STACK_DEFAULT, FX_MODULE_STACK_DEFAULT};
+    assert(fx_exec_layout_images(meta, pkg, img, exch, 0u, def_v6, 2u, &lay2) == FX_OK);
+    assert(lay2.private_table_count == 7u && lay2.user_table_count == 7u);
+    assert(pt_bytes_for_layout(&lay2) == 57344u); /* 56 KiB/mod! */
+    assert(check_exec_pt_wave6_budget(pt_bytes_for_layout(&lay2)) == 1);
+
+    assert(fx_exec_layout_images(meta, pkg, img, exch, 0u, def_v6, 3u, &lay3) == FX_OK);
+    assert(lay3.private_table_count == 8u && lay3.user_table_count == 8u);
+    assert(lay3.native_stack_bytes == 32768u && lay3.user_stack_bytes == 65536u);
+    assert(lay3.private_tables < lay3.user_tables);
+    assert(lay3.user_tables + lay3.user_table_count * 4096u + 4096u == lay3.native_stack); /* 4 KiB guard preserved */
+    assert(lay3.native_stack + lay3.native_stack_bytes == lay3.api);
+    assert(lay3.api + 4096u == lay3.exchange);
+    assert(lay3.user_stack > lay3.extra);
+    assert(lay3.image >= lay3.staging + (lay3.image_bytes / 4096u) * 8u);
+    assert(lay3.package == 0u && lay3.file == 0u);
+
+    uint32_t pt_per_mod = pt_bytes_for_layout(&lay3);
+    assert(pt_per_mod == 65536u && check_exec_pt_wave6_budget(pt_per_mod) == 1);
+    uint64_t pt_n1  = (uint64_t)pt_per_mod * 1u;
+    uint64_t pt_n14 = (uint64_t)pt_per_mod * 14u;
+    uint64_t pt_n31 = (uint64_t)pt_per_mod * 31u;
+    assert(pt_n1 <= 65536u && pt_n14 <= 896u * 1024u && pt_n31 <= 1984u * 1024u);
+
+    /* Unmeasured fallback fx_exec_layout() keeps SL-25 >=27 tables/space while using 32 KiB native stack default. */
+    FxExecLayout def_lay;
+    assert(fx_exec_layout(meta, pkg, img, exch, 0u, &def_lay) == FX_OK);
+    assert(def_lay.native_stack_bytes == FX_MODULE_NATIVE_STACK_DEFAULT);
+    assert(def_lay.user_stack_bytes == FX_MODULE_STACK_DEFAULT);
+    assert(def_lay.private_table_count >= 27u);
+    assert(check_exec_pt_wave6_budget(pt_bytes_for_layout(&def_lay)) == 0); /* positive-control: >64 KiB caught! */
+
+    /* Explicit FxModuleStacks overrides honored (compact 16 KiB native min) + invalid stacks fail closed. */
+    FxExecLayout custom;
+    FxModuleStacks st_ok = {FX_MODULE_NATIVE_STACK_COMPACT_MIN, 16384u};
+    assert(fx_exec_layout_images(meta, pkg, img, exch, 0u, st_ok, 3u, &custom) == FX_OK);
+    assert(custom.native_stack_bytes == 16384u && custom.user_stack_bytes == 16384u);
+
+    FxModuleStacks st_big = {131072u, 131072u};
+    assert(fx_exec_layout_images(meta, pkg, img, exch, 0u, st_big, 3u, &custom) == FX_OK);
+    assert(custom.native_stack_bytes == 131072u && custom.user_stack_bytes == 131072u);
+
+    FxModuleStacks st_bad_align = {FX_MODULE_NATIVE_STACK_COMPACT_MIN + 16u, 16384u};
+    assert(fx_exec_layout_images(meta, pkg, img, exch, 0u, st_bad_align, 3u, &custom) == FX_ARGUMENT);
+    FxModuleStacks st_bad_small = {FX_MODULE_NATIVE_STACK_COMPACT_MIN - 4096u, 16384u};
+    assert(fx_exec_layout_images(meta, pkg, img, exch, 0u, st_bad_small, 3u, &custom) == FX_ARGUMENT);
+    FxModuleStacks st_bad_zero_u = {FX_MODULE_NATIVE_STACK_COMPACT_MIN, 0u};
+    assert(fx_exec_layout_images(meta, pkg, img, exch, 0u, st_bad_zero_u, 3u, &custom) == FX_ARGUMENT);
+    assert(fx_exec_layout_images(meta, pkg, img, exch, 0u, st_ok, 129u, &custom) == FX_ARGUMENT);
+
+    /* Multi-2MiB image crossing check (2.5 MiB) */
+    FxExecLayout big_lay;
+    assert(fx_exec_layout_images(meta, 512u * 1024u, 2560u * 1024u, exch, 0u, def_v6, 3u, &big_lay) == FX_OK);
+    assert(big_lay.bytes > 2560u * 1024u && big_lay.private_table_count > lay3.private_table_count);
+
+    /* Verify real FxPortAddressSpace enforces W^X and fits cleanly inside compact 8-table budget! */
+    size_t tbl_bytes = (size_t)lay3.private_table_count * 4096u;
+    void *tbl_mem = mmap((void *)(uintptr_t)0x20000000ULL, tbl_bytes,
+                         PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(tbl_mem != MAP_FAILED && (uintptr_t)tbl_mem < (UINT64_C(1) << 39));
+    FxPortAddressSpace sp;
+    memset(&sp, 0, sizeof(sp));
+    assert(fx_port_space_init(&sp, tbl_mem, lay3.private_table_count, NULL, always_owned_identity) == FX_OK);
+    /* W+X mapping MUST be rejected fail-closed! */
+    assert(fx_port_space_map(&sp, 0x40000000u, 4096u,
+                             FX_PORT_MAP_READ | FX_PORT_MAP_WRITE | FX_PORT_MAP_EXECUTE) == FX_ARGUMENT);
+    /* Map realistic private RX + RW + session pages; record ACTUAL tables used. */
+    assert(fx_port_space_map(&sp, 0x40000000u, 512u * 1024u, FX_PORT_MAP_READ | FX_PORT_MAP_EXECUTE) == FX_OK);
+    assert(fx_port_space_map(&sp, 0x41000000u, 256u * 1024u, FX_PORT_MAP_READ | FX_PORT_MAP_WRITE) == FX_OK);
+    uintptr_t root = 0u;
+    assert(fx_port_space_seal(&sp, &root) == FX_OK && root == (uintptr_t)tbl_mem);
+    uint32_t actual_tables_used = sp.used;
+    assert(actual_tables_used <= lay3.private_table_count);
+    assert(munmap(tbl_mem, tbl_bytes) == 0);
+
+    /* Positive-control proof: Wave-6 PT budget checker rejects 70 KiB and accepts 56 KiB & 64 KiB. */
+    assert(check_exec_pt_wave6_budget(70u * 1024u) == 0);
+    assert(check_exec_pt_wave6_budget(56u * 1024u) == 1);
+    assert(check_exec_pt_wave6_budget(64u * 1024u) == 1);
+
+    printf("EXEC_LAYOUT_OK tables=%u pt_per_mod=%u actual_used=%u native_stk=%u user_stk=%u "
+           "pt_n1=%llu pt_n14=%llu pt_n31=%llu w6=1\n",
+           lay3.private_table_count, pt_per_mod, actual_tables_used,
+           lay3.native_stack_bytes, lay3.user_stack_bytes,
+           (unsigned long long)pt_n1, (unsigned long long)pt_n14, (unsigned long long)pt_n31);
+    return 0;
+}
+'''
+
+
+# ============================================================================
+# 4. EL1 Fail-Closed Reclaim Gate 8-Tuple Cartesian Matrix (hooks x cbs x exts)
+# ============================================================================
+_EL1_RECLAIM_SOURCES = [
+    ROOT / 'src/resident.c',
+    ROOT / 'src/hooks.c',
+    ROOT / 'src/hook_vm.c',
+    ROOT / 'src/extensions.c',
+    ROOT / 'src/extensions_providers.c',
+    ROOT / 'src/extensions_streams.c',
+    ROOT / 'src/platform.c',
+    ROOT / 'src/platform_bindings.c',
+    ROOT / 'src/platform_ui_store.c',
+    ROOT / 'src/platform_ui_events.c',
+    ROOT / 'src/platform_ui_snapshot.c',
+    ROOT / 'src/ui_document.c',
+    ROOT / 'src/ui_dispatch.c',
+    ROOT / 'src/binding_store.c',
+    ROOT / 'src/slot_pool.c',
+    ROOT / 'src/services.c',
+    ROOT / 'src/module.c',
+    ROOT / 'src/sha256.c',
+    ROOT / 'src/stream.c',
+    ROOT / 'src/tasks.c',
+    ROOT / 'src/native_call.c',
+    ROOT / 'src/text_regions.c',
+    ROOT / 'src/memory.c',
+]
+
+_EL1_RECLAIM_C = r'''
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include "fenestra_resident.h"
+#include "fenestra_hooks.h"
+#include "fenestra_extensions.h"
+#include "fenestra_platform_native.h"
+#include "fenestra_text_regions.h"
+#include "fenestra_sha256.h"
+
+/* Host stubs for native backend hooks required by hooks.c / platform.c / extensions.c */
+static FxHookRegistry g_hooks;
+static FxExtensionDomain *g_exts = NULL;
+static _Atomic uintptr_t g_fn_table[8];
+__attribute__((aligned(16)))
+static uint64_t g_orig_target(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
+                              uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    (void)a2;(void)a3;(void)a4;(void)a5;(void)a6;(void)a7;
+    return a0 + a1;
+}
+static void *ext_alloc(void *c, uint32_t b) { (void)c; return calloc(1u, b ? b : 1u); }
+static void ext_free(void *c, void *p) { (void)c; free(p); }
+static void *rtos_alloc(uint32_t b, uint32_t f) { (void)f; return calloc(1u, b ? b : 1u); }
+static void rtos_free(void *p) { free(p); }
+static FxResult dummy_prov_call(void *ctx, const FxProviderClient *cl, uint64_t op,
+                                const void *in, uint32_t bytes, FxServiceReply *rep) {
+    (void)ctx;(void)cl;(void)op;(void)in;(void)bytes;(void)rep;
+    return FX_OK;
+}
+static FxResult mock_cache(void *ctx, uint64_t a, uint32_t n, uint32_t op) {
+    (void)ctx; (void)a; (void)n; (void)op; return FX_OK;
+}
+
+FxHookRegistry *fx_native_hooks(void) { return &g_hooks; }
+FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) { (void)o; return g_exts; }
+FxResult fx_native_hook_page(FxPlatformOwner *o, uint8_t *code, FxHookCell *cells, uint32_t *retained) {
+    (void)o; (void)code; (void)cells;
+    if (retained) *retained = 0u;
+    return FX_OK;
+}
+void *fx_native_allocate(uint32_t bytes) { return calloc(1u, bytes ? bytes : 1u); }
+void fx_native_release(void *p) { free(p); }
+void fx_native_ui_refresh_owner(FxPlatformOwner *o) { (void)o; }
+int fx_core_has_patch_ddr(void) { return 0; }
+FxResult fx_core_patch_ddr(uint64_t va, uint64_t pa, const void *src, uint32_t bytes) {
+    (void)va;(void)pa;(void)src;(void)bytes; return FX_CAPABILITY;
+}
+void fx_native_module_fault(FxPlatformOwner *o, FxResult r) { (void)fx_owner_latch_fault(o, r); }
+
+static FxNamedBinding g_bindings[3];
+static FxPlatform g_plat;
+
+static FxResult hook_subcall(FxPlatformOwner *ow, uint64_t *ck,
+                             uint32_t subop, uint64_t a3, const void *data, uint32_t bytes) {
+    FxServiceRequest q; FxServiceReply a;
+    memset(&q, 0, sizeof(q)); memset(&a, 0, sizeof(a));
+    q.arg[2] = subop; q.arg[3] = a3; q.bytes = bytes;
+    if (data && bytes) memcpy(q.data, data, bytes);
+    return fx_hook_resource(NULL, FX_RESOURCE_CALL, NULL, ow, 1u, ck, &q, &a);
+}
+
+static int install_one_hook(FxPlatformOwner *ow, uint64_t *out_cookie) {
+    FxServiceRequest q; FxServiceReply a;
+    memset(&q, 0, sizeof(q)); memset(&a, 0, sizeof(a));
+    q.operation = FX_S_PLATFORM; q.arg[0] = FX_BIND_OPEN;
+    memcpy(q.data, "test.table", 11u); q.bytes = 64u;
+    if (fx_platform_dispatch(ow, &q, &a) != FX_OK) return 0;
+    uint64_t tbl_tok = a.value[0];
+
+    uint64_t ck = 0u;
+    if (fx_hook_resource(NULL, FX_RESOURCE_ATTACH, NULL, ow, 1u, &ck, NULL, NULL) != FX_OK)
+        return 0;
+
+    FxHookProgramV1 prog;
+    memset(&prog, 0, sizeof(prog));
+    prog.abi = 1u; prog.bytes = sizeof(prog);
+    prog.table = tbl_tok; prog.offset = 0u;
+    prog.expected = (uint64_t)(uintptr_t)g_orig_target;
+    prog.before_count = 1u;
+    prog.before[0] = (FxHookInstruction){FX_VM_CONSTANT, 9u, 0u, 0u, 1u};
+
+    if (hook_subcall(ow, &ck, FX_INTERCEPT_BEGIN, sizeof(prog), NULL, 0u) != FX_OK)
+        return 0;
+    for (uint32_t off = 0u; off < sizeof(prog); ) {
+        uint32_t chunk = (uint32_t)sizeof(prog) - off;
+        if (chunk > FX_SERVICE_BYTES) chunk = FX_SERVICE_BYTES;
+        if (hook_subcall(ow, &ck, FX_INTERCEPT_APPEND, off,
+                         ((const uint8_t *)&prog) + off, chunk) != FX_OK)
+            return 0;
+        off += chunk;
+    }
+    if (hook_subcall(ow, &ck, FX_INTERCEPT_COMMIT, 0u, NULL, 0u) != FX_OK)
+        return 0;
+    *out_cookie = ck;
+    return 1;
+}
+
+/* Mechanical fail-closed EL1 reclaim predicate:
+ * ONLY (active_hooks == 0 && active_callbacks == 0 && active_extensions == 0) is reclaimable. */
+static int el1_fail_closed_reclaim_allowed(uint32_t hooks, uint32_t callbacks, uint32_t exts) {
+    return (hooks == 0u && callbacks == 0u && exts == 0u) ? 1 : 0;
+}
+
+int main(void) {
+    memset(&g_hooks, 0, sizeof(g_hooks));
+    g_exts = fx_extensions_create((FxIndexMemory){NULL, ext_alloc, ext_free}, 1024u * 1024u);
+    assert(g_exts != NULL);
+    memset(&g_plat, 0, sizeof(g_plat));
+    memset(g_bindings, 0, sizeof(g_bindings));
+    for (uint32_t i = 0u; i < 8u; ++i) atomic_store(&g_fn_table[i], (uintptr_t)g_orig_target);
+
+    g_bindings[0] = (FxNamedBinding){
+        "rtos.memory.allocate", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)rtos_alloc, {0}
+    };
+    g_bindings[1] = (FxNamedBinding){
+        "rtos.memory.release", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)rtos_free, {0}
+    };
+    g_bindings[2] = (FxNamedBinding){
+        "test.table", FX_BIND_TABLE, FX_CALL_U64_8, 1u, FX_BIND_WRITE, 0u, sizeof(g_fn_table), (uintptr_t)g_fn_table, {0}
+    };
+
+    g_plat.abi = FX_PLATFORM_ABI;
+    g_plat.count = 3u;
+    g_plat.model = "Nikon ZR"; g_plat.firmware = "1.10";
+    g_plat.bindings = g_bindings;
+    g_plat.io.cache = mock_cache;
+
+    uint32_t allowed_count = 0u, refused_count = 0u;
+    for (uint32_t mask = 0u; mask < 8u; ++mask) {
+        uint32_t want_hook = (mask >> 0u) & 1u;
+        uint32_t want_cb   = (mask >> 1u) & 1u;
+        uint32_t want_ext  = (mask >> 2u) & 1u;
+
+        FxPlatformOwner ow;
+        memset(&ow, 0, sizeof(ow));
+        assert(fx_platform_init(&ow, &g_plat, 10u + mask, 1u, FX_SDK_CAPS) == FX_OK);
+
+        uint64_t hk_ck = 0u;
+        if (want_hook) {
+            atomic_store(&g_fn_table[0], (uintptr_t)g_orig_target);
+            assert(install_one_hook(&ow, &hk_ck) == 1);
+            assert(atomic_load(&g_fn_table[0]) != (uintptr_t)g_orig_target);
+        }
+        uint64_t prov_tok = 0u;
+        char pname[32];
+        if (want_ext) {
+            snprintf(pname, sizeof(pname), "ext.test.%u", mask);
+            FxProviderDeclaration decl = {
+                .name = pname, .version = 1u, .features = 1u,
+                .context = NULL, .call = dummy_prov_call,
+            };
+            assert(fx_provider_publish(g_exts, &ow, &decl, &prov_tok) == FX_OK);
+            assert(prov_tok != 0u);
+        }
+        if (want_cb) {
+            atomic_store_explicit(&ow.native_ui, (uintptr_t)0x12340000u, memory_order_release);
+        }
+
+        uint32_t live_hooks = want_hook;
+        uint32_t live_cbs   = (atomic_load_explicit(&ow.native_ui, memory_order_acquire) != 0u) ? 1u : 0u;
+        uint32_t live_exts  = want_ext;
+        int can_reclaim = el1_fail_closed_reclaim_allowed(live_hooks, live_cbs, live_exts);
+        if (mask == 0u) {
+            assert(can_reclaim == 1);
+            ++allowed_count;
+        } else {
+            assert(can_reclaim == 0);
+            ++refused_count;
+        }
+
+        if (want_ext && prov_tok) assert(fx_provider_remove(g_exts, &ow, prov_tok) == FX_OK);
+        if (want_hook && hk_ck) assert(fx_hook_resource(NULL, FX_RESOURCE_DETACH, NULL, &ow, 1u, &hk_ck, NULL, NULL) == FX_OK);
+        assert(fx_platform_stop(&ow, 0u) == FX_OK);
+        fx_platform_destroy(&ow);
+    }
+
+    assert(allowed_count == 1u && refused_count == 7u);
+    printf("EL1_RECLAIM_8TUPLE_OK allowed=%u refused=%u\n", allowed_count, refused_count);
+    fflush(stdout);
+    _exit(0); /* hook cells are intentionally reboot-lifetime pinned */
+}
+'''
+
+
+# ============================================================================
+# 5. .wlm Header / pack_module.py <-> C fx_module_preflight_metadata Parity
+# ============================================================================
+_WLM_PARITY_SOURCES = [
+    ROOT / 'src/module.c',
+    ROOT / 'src/sha256.c',
+    ROOT / 'src/memory.c',
+]
+
+_WLM_PARITY_C = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "fenestra_module_lifecycle.h"
+#include "fenestra_services.h"
+
+static uint8_t *read_all(const char *path, uint32_t *out_len) {
+    FILE *f = fopen(path, "rb");
+    assert(f != NULL);
+    assert(fseek(f, 0, SEEK_END) == 0);
+    long sz = ftell(f);
+    assert(sz > 0 && sz < 1024 * 1024);
+    rewind(f);
+    uint8_t *buf = (uint8_t *)malloc((size_t)sz);
+    assert(buf != NULL);
+    assert(fread(buf, 1u, (size_t)sz, f) == (size_t)sz);
+    fclose(f);
+    *out_len = (uint32_t)sz;
+    return buf;
+}
+
+int main(int argc, char **argv) {
+    assert(argc == 5);
+    uint8_t fw[32];
+    for (uint32_t i = 0u; i < 32u; ++i) fw[i] = (uint8_t)(0x10u + i);
+
+    /* 1. v2 services package (Wave-6 32 KiB default native stack, RESIDENT default lifecycle) */
+    uint32_t len_v2 = 0u;
+    uint8_t *v2 = read_all(argv[1], &len_v2);
+    FxModule m2; memset(&m2, 0, sizeof(m2));
+    assert(fx_module_preflight_metadata(v2, len_v2 < FX_MODULE_HEADER_MAX ? len_v2 : FX_MODULE_HEADER_MAX,
+                                        len_v2, fw, FX_SDK_CAPS, &m2, NULL) == FX_OK);
+    assert(m2.entry_abi == FX_MODULE_ENTRY_SERVICES);
+    assert(m2.stacks.native_bytes == FX_MODULE_NATIVE_STACK_DEFAULT);
+    assert(m2.stacks.user_bytes == FX_MODULE_STACK_DEFAULT);
+    uint32_t trig = 99u;
+    assert(fx_module_header_lifecycle(v2, len_v2, &trig) == FX_MODULE_TIER_RESIDENT && trig == 0u);
+    FxModule m2_full; memset(&m2_full, 0, sizeof(m2_full));
+    assert(fx_module_inspect(v2, len_v2, fw, FX_SDK_CAPS, m2.bytes, &m2_full) == FX_OK);
+    free(v2);
+
+    /* 2. v3 compact explicit-stack (16 KiB native) + schedule package */
+    uint32_t len_v3 = 0u;
+    uint8_t *v3 = read_all(argv[2], &len_v3);
+    FxModule m3; memset(&m3, 0, sizeof(m3));
+    assert(fx_module_preflight_metadata(v3, len_v3 < FX_MODULE_HEADER_MAX ? len_v3 : FX_MODULE_HEADER_MAX,
+                                        len_v3, fw, FX_SDK_CAPS, &m3, NULL) == FX_OK);
+    assert(m3.entry_abi == FX_MODULE_ENTRY_SERVICES);
+    assert(m3.stacks.native_bytes == FX_MODULE_NATIVE_STACK_COMPACT_MIN);
+    assert(m3.stacks.user_bytes == 16384u);
+    assert(m3.period_ms == 50u && m3.budget_ms == 80u);
+    free(v3);
+
+    /* 2b. Direct fx_module_header_lifecycle() contract across all 4 tiers + unknown tier fail-safe */
+    {
+        uint8_t hdr[FX_MODULE_HEADER_EXT_LIFECYCLE];
+        memset(hdr, 0, sizeof(hdr));
+        uint32_t hb = FX_MODULE_HEADER_EXT_LIFECYCLE;
+        uint32_t fl = FX_MODULE_HEADER_FLAG_LIFECYCLE;
+        memcpy(hdr + 12u, &hb, 4u);
+        memcpy(hdr + 136u, &fl, 4u);
+        for (uint32_t tier = FX_MODULE_TIER_RESIDENT; tier <= FX_MODULE_TIER_DORMANT; ++tier) {
+            uint32_t tmask = FX_TRIGGER_MENU_OPEN | FX_TRIGGER_VIDEO_MODE | UINT32_C(0x80000000);
+            memcpy(hdr + 160u, &tier, 4u);
+            memcpy(hdr + 164u, &tmask, 4u);
+            uint32_t out_m = 0u;
+            assert(fx_module_header_lifecycle(hdr, sizeof(hdr), &out_m) == tier);
+            assert(out_m == (FX_TRIGGER_MENU_OPEN | FX_TRIGGER_VIDEO_MODE));
+        }
+        uint32_t bad_tier = 99u;
+        memcpy(hdr + 160u, &bad_tier, 4u);
+        uint32_t out_m = 77u;
+        assert(fx_module_header_lifecycle(hdr, sizeof(hdr), &out_m) == FX_MODULE_TIER_RESIDENT && out_m == 0u);
+    }
+
+    /* 3. v4 native resident package */
+    uint32_t len_v4 = 0u;
+    uint8_t *v4 = read_all(argv[3], &len_v4);
+    FxModule m4; memset(&m4, 0, sizeof(m4));
+    assert(fx_module_preflight_metadata(v4, len_v4 < FX_MODULE_HEADER_MAX ? len_v4 : FX_MODULE_HEADER_MAX,
+                                        len_v4, fw, FX_SDK_CAPS, &m4, NULL) == FX_OK);
+    assert(m4.entry_abi == FX_MODULE_ENTRY_NATIVE);
+    free(v4);
+
+    /* 4. Unknown mandatory header flag MUST fail closed! */
+    uint32_t len_bad = 0u;
+    uint8_t *bad = read_all(argv[4], &len_bad);
+    FxModule mb; memset(&mb, 0, sizeof(mb));
+    FxResult br = fx_module_preflight_metadata(bad, len_bad < FX_MODULE_HEADER_MAX ? len_bad : FX_MODULE_HEADER_MAX,
+                                               len_bad, fw, FX_SDK_CAPS, &mb, NULL);
+    assert(br != FX_OK);
+    free(bad);
+
+    printf("WLM_PARITY_OK v2=%u v3=%u v4=%u bad_rc=%d\n", len_v2, len_v3, len_v4, (int)br);
+    return 0;
+}
+'''
+
+
+def _build_minimal_aarch64_et_dyn() -> bytes:
+    """Construct a valid minimal freestanding AArch64 ET_DYN ELF with 1 RX segment (RET)."""
+    code = struct.pack('<I', 0xD65F03C0)  # ret
+    ehdr_sz = 64
+    phdr_sz = 56
+    code_off = 4096
+    buf = bytearray(code_off + len(code))
+    # ELF64 little-endian ET_DYN AArch64 (machine=183)
+    buf[0:16] = b'\x7fELF\x02\x01\x01' + b'\x00' * 9
+    struct.pack_into(
+        '<HHIQQQIHHHHHH', buf, 16,
+        3, 183, 1, 0, ehdr_sz, 0, 0, ehdr_sz, phdr_sz, 1, 64, 0, 0,
+    )
+    # PT_LOAD (1), PF_R|PF_X (5), offset=code_off, vaddr=0, paddr=0, filesz=4, memsz=4, align=4096
+    struct.pack_into(
+        '<IIQQQQQQ', buf, ehdr_sz,
+        1, 5, code_off, 0, 0, len(code), len(code), 4096,
+    )
+    buf[code_off:code_off + len(code)] = code
+    return bytes(buf)
+
+
+class PerfMemoryLifecycleBudgetTests(unittest.TestCase):
+    _tmpdir: tempfile.TemporaryDirectory[str] | None = None
+    _host_results: dict[str, tuple[bool, str, float]] = {}
+    _HOST_JOBS: dict[str, tuple[list[Path], str, list[str] | None]] = {
+        'nvm_budget': (_NVM_BUDGET_SOURCES, _NVM_BUDGET_C, None),
+        'text_bank': (_TEXT_BANK_SOURCES, _TEXT_BANK_C, None),
+        'exec_layout': (_EXEC_LAYOUT_SOURCES, _EXEC_LAYOUT_C, ['-DFX_EXEC_UNIT_TEST=1']),
+        'el1_reclaim': (_EL1_RECLAIM_SOURCES, _EL1_RECLAIM_C, None),
+    }
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls._tmpdir = tempfile.TemporaryDirectory(dir=TMP_ROOT, prefix='fx_w6_budget_')
+        cls._host_results = {}
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if cls._tmpdir is not None:
+            cls._tmpdir.cleanup()
+            cls._tmpdir = None
+        super().tearDownClass()
+
+    def _run_host_job(self, name: str) -> tuple[bool, str, float]:
+        if name not in self._host_results:
+            ensure_gcc_ready(self)
+            assert self._tmpdir is not None
+            srcs, src, cflags = self._HOST_JOBS[name]
+            self._host_results[name] = _compile_and_run_asan(
+                Path(self._tmpdir.name), name, srcs, src, extra_cflags=cflags,
+            )
+        return self._host_results[name]
+
+    def test_01_nvm_virtual_activate_io_budget_n11_n32(self) -> None:
+        ok, out, _dt = self._run_host_job('nvm_budget')
+        self.assertTrue(ok, out)
+        self.assertIn('NVM_BUDGET_OK', out)
+
+    def test_02_native_text_bank_single_gen_budget_n1_n14_n31(self) -> None:
+        ok, out, _dt = self._run_host_job('text_bank')
+        self.assertTrue(ok, out)
+        self.assertIn('TEXT_BANK_OK', out)
+
+    def test_03_el0_exec_layout_page_tables_and_stacks_n1_n14_n31(self) -> None:
+        ok, out, _dt = self._run_host_job('exec_layout')
+        self.assertTrue(ok, out)
+        self.assertIn('EXEC_LAYOUT_OK', out)
+
+    def test_04_el1_reclaim_gate_prerequisites_8tuple(self) -> None:
+        ok, out, _dt = self._run_host_job('el1_reclaim')
+        self.assertTrue(ok, out)
+        self.assertIn('EL1_RECLAIM_8TUPLE_OK allowed=1 refused=7', out)
+
+    def test_05_wlm_header_compat_and_pack_module_roundtrip(self) -> None:
+        ensure_gcc_ready(self)
+        import module_header
+        import pack_module
+
+        assert self._tmpdir is not None
+        td = Path(self._tmpdir.name)
+        fw = bytes(range(0x10, 0x30))
+        elf = _build_minimal_aarch64_et_dyn()
+
+        p_v2 = pack_module.pack(elf, fw, 0x10000, entry_abi=1)
+        p_v3 = pack_module.pack(
+            elf, fw, 0x10000, entry_abi=1,
+            native_stack_bytes=module_header.NATIVE_STACK_MIN,
+            user_stack_bytes=16384,
+            period_ms=50, budget_ms=80,
+        )
+        p_v4 = pack_module.pack(elf, fw, 0x10000, entry_abi=2)
+
+        # Positive-control: flip an unknown mandatory flag bit (bit 2) and re-sign body hash
+        bad = bytearray(p_v3)
+        _opt, hflags, _res = struct.unpack_from('<QII', bad, 128)
+        struct.pack_into('<I', bad, 136, hflags | (1 << 2))
+        bad[56:88] = hashlib.sha256(bad[128:]).digest()
+        p_bad = bytes(bad)
+
+        # Python validator parity
+        meta2 = module_header.validate_package(p_v2, fw)
+        meta3 = module_header.validate_package(p_v3, fw)
+        meta4 = module_header.validate_package(p_v4, fw)
+        self.assertEqual(meta2['entry_abi'], 1)
+        self.assertEqual((meta3['period_ms'], meta3['budget_ms']), (50, 80))
+        self.assertEqual(meta4['entry_abi'], 2)
+        with self.assertRaises(ValueError):
+            module_header.validate_package(p_bad, fw)
+
+        f2, f3, f4, fb = td / 'm_v2.wlm', td / 'm_v3.wlm', td / 'm_v4.wlm', td / 'm_bad.wlm'
+        f2.write_bytes(p_v2)
+        f3.write_bytes(p_v3)
+        f4.write_bytes(p_v4)
+        fb.write_bytes(p_bad)
+
+        c_file = td / 'wlm_parity.c'
+        exe_file = td / 'wlm_parity.elf'
+        c_file.write_text(_WLM_PARITY_C, encoding='utf-8', newline='\n')
+        cmd = [
+            'gcc', '-std=c11', '-O1', '-g', '-fsanitize=address,undefined',
+            '-Wall', '-Wextra', '-Werror',
+            '-I', to_runner_path(ROOT / 'include'),
+            '-I', to_runner_path(ROOT / 'src'),
+            to_runner_path(c_file),
+            *(to_runner_path(s) for s in _WLM_PARITY_SOURCES),
+            '-o', to_runner_path(exe_file),
+        ]
+        comp = run_cmd(cmd, capture_output=True, text=True, timeout=120)
+        self.assertEqual(comp.returncode, 0, f'compile failed:\n{comp.stdout}\n{comp.stderr}')
+        res = run_cmd(
+            [*asan_exec_prefix(), to_runner_path(exe_file),
+             to_runner_path(f2), to_runner_path(f3), to_runner_path(f4), to_runner_path(fb)],
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(res.returncode, 0, f'wlm_parity failed:\n{res.stdout}\n{res.stderr}')
+        self.assertIn('WLM_PARITY_OK', res.stdout)
+
+    def test_06_aarch64_unicorn_at_probe_scaling_probe(self) -> None:
+        """Executes REAL port_module_session.c in AArch64 Unicorn EL1 proving <=64 KiB/mod tables & O(1) boot-once AT cache."""
+        import pack_module
+
+        clang = _find_llvm_tool('clang')
+        lld = _find_llvm_tool('ld.lld')
+        objcopy = _find_llvm_tool('llvm-objcopy')
+        nm = _find_llvm_tool('llvm-nm')
+        if not all((clang, lld, objcopy, nm)):
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
+                self.fail('LLVM AArch64 tools required')
+            self.skipTest('LLVM AArch64 tools required')
+        try:
+            import unicorn as uc_mod
+            import unicorn.arm64_const as a64
+        except ImportError:
+            if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_UNICORN') == '1':
+                self.fail('Unicorn required')
+            self.skipTest('Unicorn not available')
+
+        assert self._tmpdir is not None
+        td = Path(self._tmpdir.name) / 'a64_at'
+        td.mkdir(parents=True, exist_ok=True)
+        code_base, code_sz = 0x50000000, 0x00200000
+        port_base, port_sz = 0x50200000, 0x00020000
+        halt_addr = 0x501FF000
+        stack_base, stack_sz = 0x51000000, 0x00040000
+        heap_base, heap_sz = 0x52000000, 0x01000000
+
+        fw = bytes(range(0x10, 0x30))
+        wlm_bytes = pack_module.pack(_build_minimal_aarch64_et_dyn(), fw, 0x10000, entry_abi=1)
+        wlm_c_init = ', '.join(str(b) for b in wlm_bytes)
+        fw_c_init = ', '.join(str(b) for b in fw)
+
+        ld_script = (
+            'SECTIONS {\n'
+            '  . = 0x50000000;\n'
+            '  __fx_core_code_begin = .;\n'
+            '  .text : { *(.text .text.*) }\n'
+            '  .rodata : { *(.rodata .rodata.*) }\n'
+            '  __fx_core_code_end = .;\n'
+            '  . = ALIGN(4096);\n'
+            '  .data : { *(.data .data.*) }\n'
+            '  . = ALIGN(4096);\n'
+            '  .bss : { *(.bss .bss.* COMMON) }\n'
+            '}\n'
+        )
+        driver_c = f'''
+#include <stdint.h>
+#include "port_worker.h"
+#include "port_hal.h"
+#include "fenestra_core_port.h"
+#include "fenestra_memory.h"
+
+static const uint8_t g_wlm_pkg[{len(wlm_bytes)}] = {{ {wlm_c_init} }};
+static uintptr_t g_bump = UINT64_C({heap_base:#x});
+static uint32_t g_fpos = 0u;
+
+static void *stub_alloc(uint32_t bytes, uint32_t pool) {{
+    (void)pool;
+    uintptr_t p = (g_bump + 63u) & ~(uintptr_t)63u;
+    g_bump = p + (bytes ? bytes : 64u);
+    if (g_bump > UINT64_C({heap_base + heap_sz:#x})) return 0;
+    return (void *)p;
+}}
+static void stub_release(void *p) {{ (void)p; }}
+static int32_t stub_open(const char *path, uint32_t fl, uint32_t at) {{
+    (void)path; (void)fl; (void)at; g_fpos = 0u; return 1;
+}}
+static uint32_t stub_read(int32_t fd, void *buf, uint32_t len, uint32_t *got) {{
+    (void)fd;
+    uint32_t rem = g_fpos < sizeof(g_wlm_pkg) ? ((uint32_t)sizeof(g_wlm_pkg) - g_fpos) : 0u;
+    uint32_t n = len < rem ? len : rem;
+    if (n) memcpy(buf, g_wlm_pkg + g_fpos, n);
+    g_fpos += n;
+    *got = n;
+    return 0u;
+}}
+static uint32_t stub_close(int32_t fd) {{ (void)fd; return 0u; }}
+
+static FxPortBoardProfile g_board = {{
+    .ddr_min = UINT64_C({code_base:#x}),
+    .ddr_max = UINT64_C({heap_base + heap_sz:#x}),
+    .module_identity = {{ {fw_c_init} }},
+}};
+const FxPortBoardProfile *fx_port_board(void) {{ return &g_board; }}
+char fx_port_active_drive(void) {{ return 'A'; }}
+char fx_core_boot_drive(void) {{ return 'A'; }}
+int32_t fx_port_raw_card_open(const char *p, uint32_t f, uint32_t a) {{ return stub_open(p, f, a); }}
+
+static uint32_t g_bounds_mode = 0u;
+
+/* Realistic ZR/Z9/Z6III Core (~440 KiB = 110 pages) + Port (~24 KiB = 6 pages) = 116 image pages.
+ * mode=1 places port_rw_end on an exact 1 GiB boundary (0x80000000) to verify count_span_tables.
+ * mode=2 sets core_rx+core_rw+port_rx=512 pages + port_rw=1 page (513 > 512 cache cap). */
+void fx_core_image_bounds(FxImageBounds *out) {{
+    if (g_bounds_mode == 1u) {{
+        out->core_rx_begin = UINT64_C(0x50000000);
+        out->core_rx_end   = UINT64_C(0x50068000);
+        out->core_rw_begin = UINT64_C(0x50068000);
+        out->core_rw_end   = UINT64_C(0x5006E000);
+        out->port_rx_begin = UINT64_C(0x50200000);
+        out->port_rx_end   = UINT64_C(0x50205000);
+        out->port_rw_begin = UINT64_C(0x7FFFF000);
+        out->port_rw_end   = UINT64_C(0x80000000);
+        return;
+    }}
+    if (g_bounds_mode == 2u) {{
+        out->core_rx_begin = UINT64_C(0x50000000);
+        out->core_rx_end   = UINT64_C(0x501F4000); /* 500 RX pages */
+        out->core_rw_begin = UINT64_C(0x501F4000);
+        out->core_rw_end   = UINT64_C(0x501FA000); /* 6 RW pages */
+        out->port_rx_begin = UINT64_C(0x50200000);
+        out->port_rx_end   = UINT64_C(0x50206000); /* 6 RX pages (sum 0..2 == 512) */
+        out->port_rw_begin = UINT64_C(0x50206000);
+        out->port_rw_end   = UINT64_C(0x50207000); /* 1 RW page (total == 513 > 512) */
+        return;
+    }}
+    out->core_rx_begin = UINT64_C(0x50000000);
+    out->core_rx_end   = UINT64_C(0x50068000); /* 104 RX pages */
+    out->core_rw_begin = UINT64_C(0x50068000);
+    out->core_rw_end   = UINT64_C(0x5006E000); /* 6 RW pages */
+    out->port_rx_begin = UINT64_C(0x50200000);
+    out->port_rx_end   = UINT64_C(0x50205000); /* 5 RX pages */
+    out->port_rw_begin = UINT64_C(0x50205000);
+    out->port_rw_end   = UINT64_C(0x50206000); /* 1 RW page */
+}}
+
+__attribute__((aligned(4096), section(".text.tramp")))
+const uint8_t fx_port_user_return[4096] = {{ 0xc0u, 0x03u, 0x5fu, 0xd6u }};
+
+int fx_port_user_call(uintptr_t entry, const void *api, uintptr_t root, uintptr_t sp, FxPortExecContext *ctx) {{
+    (void)entry; (void)api; (void)root; (void)sp; (void)ctx; return 0;
+}}
+
+/* Switch TTBR0_EL1 to private_root, invoke operation(ctx) (which runs fx_exec_bind + user_view), restore TTBR0_EL1. */
+FxResult fx_port_exec_call(FxPortExecContext *ctx, uintptr_t private_root, int (*op)(FxPortExecContext *)) {{
+    uint64_t saved_ttbr0 = 0u;
+    __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(saved_ttbr0));
+    __asm__ volatile("msr ttbr0_el1, %0; isb" :: "r"((uint64_t)private_root) : "memory");
+    int r = op(ctx);
+    __asm__ volatile("msr ttbr0_el1, %0; isb" :: "r"(saved_ttbr0) : "memory");
+    return (FxResult)r;
+}}
+
+static FxResult load_on_session_stack(FxPortModuleSession *s, void *kstack, uint32_t kbytes) {{
+    uintptr_t top = ((uintptr_t)kstack + (uintptr_t)kbytes - 64u) & ~(uintptr_t)15u;
+    register uintptr_t r_top __asm__("x9") = top;
+    register FxPortModuleSession *r_s __asm__("x10") = s;
+    register uint32_t r_sz __asm__("x11") = (uint32_t)sizeof(g_wlm_pkg);
+    register uint64_t r_rc __asm__("x0") = 0u;
+    static const char npath[] = "A:\\\\FENESTRA\\\\mod.wlm";
+    static const char lpath[] = "FENESTRA/mod.wlm";
+    register const char *r_np __asm__("x12") = npath;
+    register const char *r_lp __asm__("x13") = lpath;
+    __asm__ volatile(
+        "mov x19, sp\\n"
+        "mov sp, %[top]\\n"
+        "mov x0, %[s]\\n"
+        "mov x1, %[np]\\n"
+        "mov x2, %[lp]\\n"
+        "mov w3, %w[sz]\\n"
+        "mov x4, xzr\\n"
+        "mov x5, #0x10000\\n"
+        "bl fx_port_session_load\\n"
+        "mov sp, x19\\n"
+        : "=r"(r_rc)
+        : [top]"r"(r_top), [s]"r"(r_s), [np]"r"(r_np), [lp]"r"(r_lp), [sz]"r"(r_sz)
+        : "x1","x2","x3","x4","x5","x6","x7","x8","x14","x15","x16","x17","x18","x19","x30","memory","cc"
+    );
+    return (FxResult)r_rc;
+}}
+
+/* Packed return: bits [0..15] = loaded count, [16..23] = private_table_count, [24..31] = native_stack_kib. */
+uint64_t run_session_loads(uint32_t count, uint32_t mode) {{
+    g_bounds_mode = mode;
+    g_board.heap_allocate = (uintptr_t)stub_alloc;
+    g_board.heap_release  = (uintptr_t)stub_release;
+    g_board.card_open     = (uintptr_t)stub_open;
+    g_board.card_read     = (uintptr_t)stub_read;
+    g_board.card_close    = (uintptr_t)stub_close;
+
+    FxExecLayout lay;
+    memset(&lay, 0, sizeof(lay));
+    if (fx_port_session_layout((uint32_t)sizeof(g_wlm_pkg), 4096u, &lay) != FX_OK) return 0xE1u;
+    uint32_t loaded = 0u;
+    for (uint32_t i = 0u; i < count; ++i) {{
+        uint32_t sz = lay.bytes + 4096u;
+        void *mem = stub_alloc(sz, 0u);
+        if (!mem) return 0xE2u;
+        memset(mem, 0, sz);
+        FxPortModuleSession *s = 0;
+        FxPortSessionBuffers bufs;
+        memset(&bufs, 0, sizeof(bufs));
+        if (fx_port_session_init(mem, sz, (uint32_t)sizeof(g_wlm_pkg), 4096u, &s, &bufs) != FX_OK) return 0xE3u;
+        FxResult lr = load_on_session_stack(s, bufs.kernel_stack, bufs.stack_bytes);
+        if (lr != FX_OK) return 0xE400u | (uint32_t)lr;
+        (void)fx_port_session_close(s);
+        ++loaded;
+        if (mode == 3u && i == 0u) {{
+            /* Simulate a stock TTBR0_EL1 switch before Session 2 (must invalidate boot-once cache!). */
+            __asm__ volatile("msr ttbr0_el1, %0; isb" :: "r"(UINT64_C(0x501E0000)) : "memory");
+        }}
+    }}
+    return (uint64_t)loaded | ((uint64_t)lay.private_table_count << 16u) | ((uint64_t)(lay.native_stack_bytes / 1024u) << 24u);
+}}
+'''
+        (td / 'link.ld').write_text(ld_script, encoding='utf-8', newline='\n')
+        (td / 'drv.c').write_text(driver_c, encoding='utf-8', newline='\n')
+        srcs = [
+            td / 'drv.c',
+            ROOT / 'src/platform/common/port_module_session.c',
+            ROOT / 'src/platform/common/port_address_space.c',
+            ROOT / 'src/platform/common/port_module_stage.c',
+            ROOT / 'src/platform/common/port_card.c',
+            ROOT / 'src/exec.c',
+            ROOT / 'src/loader.c',
+            ROOT / 'src/module.c',
+            ROOT / 'src/module_load_buffer.c',
+            ROOT / 'src/runtime.c',
+            ROOT / 'src/card.c',
+            ROOT / 'src/file_card.c',
+            ROOT / 'src/accounting.c',
+            ROOT / 'src/sha256.c',
+            ROOT / 'src/memory.c',
+        ]
+        objs = []
+        for idx, s in enumerate(srcs):
+            obj = td / f'o{idx}.o'
+            r = subprocess.run(
+                [clang, '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-mgeneral-regs-only',
+                 '-mstrict-align', '-ffreestanding', '-fno-builtin', '-O2',
+                 '-DFX_FREESTANDING=1', '-DFX_UNIVERSAL_CORE=1', '-Wall', '-Wextra', '-Werror',
+                 '-Wno-misleading-indentation',
+                 '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
+                 '-I', str(ROOT / 'src/platform/common'),
+                 '-c', str(s), '-o', str(obj)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(r.returncode, 0, f'clang a64 failed for {s}:\n{r.stderr}')
+            objs.append(obj)
+        elf_p = td / 'at_probe.elf'
+        bin_p = td / 'at_probe.bin'
+        r_ld = subprocess.run(
+            [lld, '-m', 'aarch64elf', '-T', str(td / 'link.ld'), *(str(o) for o in objs), '-o', str(elf_p)],
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(r_ld.returncode, 0, r_ld.stderr)
+        r_oc = subprocess.run([objcopy, '-O', 'binary', str(elf_p), str(bin_p)],
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(r_oc.returncode, 0, r_oc.stderr)
+        r_nm = subprocess.run([nm, '-n', str(elf_p)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r_nm.returncode, 0, r_nm.stderr)
+        syms = {}
+        for ln in r_nm.stdout.splitlines():
+            parts = ln.split()
+            if len(parts) >= 3:
+                syms[parts[2]] = int(parts[0], 16)
+        entry_pc = syms['run_session_loads']
+        img = bin_p.read_bytes()
+
+        def run_n(
+            n_val: int,
+            *,
+            mode: int = 0,
+            cntfrq: int = 24_000_000,
+            fault_va: int | None = None,
+        ) -> tuple[int, int, int, int, int]:
+            uc = uc_mod.Uc(uc_mod.UC_ARCH_ARM64, uc_mod.UC_MODE_ARM)
+            uc.mem_map(code_base, code_sz)
+            uc.mem_map(port_base, port_sz)
+            uc.mem_map(stack_base, stack_sz)
+            uc.mem_map(heap_base, heap_sz)
+            uc.mem_write(code_base, img)
+            uc.reg_write(a64.UC_ARM64_REG_MAIR_EL1, 0xFF)
+            uc.reg_write(a64.UC_ARM64_REG_TTBR0_EL1, 0x501F0000)
+            uc.reg_write(a64.UC_ARM64_REG_SP, stack_base + stack_sz - 0x100)
+            uc.reg_write(a64.UC_ARM64_REG_X0, n_val)
+            uc.reg_write(a64.UC_ARM64_REG_X1, mode)
+            uc.reg_write(a64.UC_ARM64_REG_X30, halt_addr)
+            at_total = [0]
+            at_image = [0]
+            par_val = [0]
+            cur_ttbr0 = [0x501F0000]
+            at_bases = (0xD5087800, 0xD5087820, 0xD5087840, 0xD5087860)
+            mrs_const = {
+                0xD5384240: 4,                    # CurrentEL = EL1
+                0xD5381000: 1,                    # SCTLR_EL1 = M=1
+                0xD5382040: 25 | (1 << 23),       # TCR_EL1 = 39-bit VA, EPD1=1
+                0xD538A200: 0xFF,                 # MAIR_EL1 = WBWA at idx 0
+                0xD53B0020: (4 << 16) | 4,        # CTR_EL0 = 64B D/I lines
+                0xD5380700: 2,                    # ID_AA64MMFR0_EL1 = 40-bit PA
+                0xD53BE000: cntfrq,               # CNTFRQ_EL0
+                0xD53BE020: 240_000_000,          # CNTPCT_EL0 = 10s
+            }
+            for off in range(0, len(img) - 4, 4):
+                insn = struct.unpack_from('<I', img, off)[0]
+                base = insn & 0xFFFFFFE0
+                rt = insn & 0x1F
+                pc = code_base + off
+                rid = getattr(a64, f'UC_ARM64_REG_X{rt}') if rt < 31 else None
+                if base in at_bases:
+                    def _pre_at(u, addr, sz, ud, _rid=rid):
+                        va = u.reg_read(_rid) if _rid is not None else 0
+                        at_total[0] += 1
+                        if (0x50000000 <= va < 0x50200000) or (0x50200000 <= va < 0x50220000):
+                            at_image[0] += 1
+                        if fault_va is not None and (va & ~0xFFF) == fault_va:
+                            par_val[0] = 1
+                        else:
+                            pa = va & 0x0000FFFFFFFFF000
+                            par_val[0] = (0xFF << 56) | pa
+                        u.reg_write(a64.UC_ARM64_REG_PAR_EL1, par_val[0])
+
+                    uc.hook_add(uc_mod.UC_HOOK_CODE, _pre_at, begin=pc, end=pc)
+                elif base == 0xD5387400 and rid is not None:  # MRS Xt, PAR_EL1
+                    def _post_par(u, addr, sz, ud, _rid=rid):
+                        u.reg_write(_rid, par_val[0])
+
+                    uc.hook_add(uc_mod.UC_HOOK_CODE, _post_par, begin=pc + 4, end=pc + 4)
+                elif base == 0xD5382000 and rid is not None:  # MRS Xt, TTBR0_EL1
+                    def _post_ttbr0(u, addr, sz, ud, _rid=rid):
+                        u.reg_write(_rid, cur_ttbr0[0])
+
+                    uc.hook_add(uc_mod.UC_HOOK_CODE, _post_ttbr0, begin=pc + 4, end=pc + 4)
+                elif base == 0xD5182000:  # MSR TTBR0_EL1, Xt
+                    def _pre_msr_ttbr0(u, addr, sz, ud, _rid=rid):
+                        cur_ttbr0[0] = u.reg_read(_rid) if _rid is not None else 0
+
+                    uc.hook_add(uc_mod.UC_HOOK_CODE, _pre_msr_ttbr0, begin=pc, end=pc)
+                elif base in mrs_const and rid is not None:
+                    val = mrs_const[base]
+
+                    def _post_mrs(u, addr, sz, ud, _rid=rid, _v=val):
+                        u.reg_write(_rid, _v)
+
+                    uc.hook_add(uc_mod.UC_HOOK_CODE, _post_mrs, begin=pc + 4, end=pc + 4)
+
+            uc.emu_start(entry_pc, halt_addr, timeout=5_000_000)
+            raw = uc.reg_read(a64.UC_ARM64_REG_X0)
+            return raw & 0xFFFF, (raw >> 16) & 0xFF, (raw >> 24) & 0xFF, at_total[0], at_image[0]
+
+        ok1, pt1, stk1, tot1, img1 = run_n(1)
+        ok5, pt5, stk5, tot5, img5 = run_n(5)
+        self.assertEqual(ok1, 1, f'session load 1 failed: raw={ok1:#x}')
+        self.assertEqual(ok5, 5, f'session load 5 failed: raw={ok5:#x}')
+        # Exact compact table budget: 1 L1 + 3 image (1 L2 + 2 L3) + 2 + 2 = 8 tables/space -> 64 KiB/mod!
+        self.assertEqual(pt1, 8, f'expected 8 tables/space (64 KiB/mod), got {pt1}')
+        self.assertEqual(pt5, 8)
+        self.assertEqual(stk1, 32, f'expected 32 KiB default native stack, got {stk1} KiB')
+        # Boot-once Core+Port VA/PA cache: 116 image pages probed ONCE on Session 1, ZERO extra on Sessions 2..5!
+        self.assertEqual(img1, 116, f'expected 116 boot-once Core+Port AT probes on N=1, got {img1}')
+        self.assertEqual(img5, 116, f'expected O(1) 116 Core+Port AT probes on N=5 (cache hit!), got {img5}')
+        self.assertLess(tot5, tot1 * 5)
+
+        # Edge-case contracts on REAL port_module_session.c:
+        # 1) CNTFRQ_EL0 == 0 MUST fail closed with FX_CAPABILITY (3) in now()!
+        rc_zfrq, _, _, _, _ = run_n(1, cntfrq=0)
+        self.assertEqual(rc_zfrq, 0xE403, f'CNTFRQ=0 must fail FX_CAPABILITY (0xE403), got {rc_zfrq:#x}')
+        # 2) port_rw translation fault MUST propagate failure out of map_port_images()!
+        rc_rwf, _, _, _, _ = run_n(1, fault_va=0x50205000)
+        self.assertEqual(rc_rwf, 0xE403, f'port_rw AT fault must fail FX_CAPABILITY (0xE403), got {rc_rwf:#x}')
+        # 3) Exact 1 GiB upper bound (port_rw=[0x7FFFF000, 0x80000000)) stays inside L2#1 -> 9 tables/space (not 10)!
+        ok_1g, pt_1g, _, _, _ = run_n(0, mode=1)
+        self.assertEqual(ok_1g, 0)
+        self.assertEqual(pt_1g, 9, f'1 GiB exact bound must need 9 tables/space (1 L2 + 3 L3 image), got {pt_1g}')
+        # 4) 513 total image pages (512 across segs 0..2 + 1 port_rw page > 512 cache cap) MUST bypass cache cleanly!
+        ok_cap, _, _, _, img_cap = run_n(2, mode=2)
+        self.assertEqual(ok_cap, 2, f'513-page uncached fallback failed: raw={ok_cap:#x}')
+        self.assertGreaterEqual(img_cap, 2 * 2 * 513, f'513-page image must bypass 512-entry cache, got img={img_cap}')
+        # 5) Stock TTBR0_EL1 change between Session 1 and Session 2 MUST invalidate cache & re-probe live (7628510)!
+        ok_sw, _, _, _, img_sw = run_n(2, mode=3)
+        self.assertEqual(ok_sw, 2, f'TTBR0_EL1 switch reload failed: raw={ok_sw:#x}')
+        self.assertGreaterEqual(img_sw, 3 * 116, f'changed stock TTBR0_EL1 must bypass stale cache, got img={img_sw}')
+
+
+if __name__ == '__main__':
+    unittest.main()

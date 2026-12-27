@@ -106,7 +106,11 @@ def _compile_and_run_one(
         return False, f'{name} ({mode}) compile failed ({comp.returncode}):\n{comp.stdout}\n{comp.stderr}', time.monotonic() - t0
 
     prefix = tsan_exec_prefix() if mode == 'tsan' else asan_exec_prefix()
-    res = run_cmd([*prefix, to_runner_path(exe_file)], capture_output=True, text=True, timeout=60)
+    try:
+        res = run_cmd([*prefix, to_runner_path(exe_file)], capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired as exc:
+        dt = time.monotonic() - t0
+        return False, f'{name} ({mode}) timed out ({dt:.2f}s):\n{exc.stdout or ""}\n{exc.stderr or ""}', dt
     dt = time.monotonic() - t0
     if res.returncode != 0:
         return False, f'{name} ({mode}) run failed ({res.returncode}, {dt:.2f}s):\n{res.stdout}\n{res.stderr}', dt
@@ -3078,6 +3082,379 @@ int main(void) {
 '''
 
 
+# ============================================================================
+# Subsystem 7: Wave-6 NVM Pre-Scan + Upfront Single-Gen NativeTextBank
+# ============================================================================
+_SUB7_SOURCES = [
+    ROOT / 'src/nvm_virtual.c',
+    ROOT / 'src/nvm_virtual_codec.c',
+    ROOT / 'src/native_font.c',
+    ROOT / 'src/text_regions.c',
+    ROOT / 'src/memory.c',
+]
+
+_SUB7_COMMON_PREFIX = r'''
+#define _POSIX_C_SOURCE 200809L
+#include <assert.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include "fenestra_nvm_virtual.h"
+#include "fenestra_native_font.h"
+#include "port_state.h"
+#include "fx_fault_fuzzer.h"
+
+#define S7_MAX_FILES 64u
+#define S7_MAX_BYTES 1024u
+typedef struct {
+    int used;
+    char path[96];
+    uint8_t data[S7_MAX_BYTES];
+    uint32_t len;
+} S7File;
+typedef struct {
+    int open;
+    int file_idx;
+    uint32_t pos;
+    uint32_t mode;
+} S7Fd;
+
+static pthread_mutex_t g_fs_mu = PTHREAD_MUTEX_INITIALIZER;
+static S7File g_files[S7_MAX_FILES];
+static S7Fd g_fds[32];
+static _Atomic uint32_t g_alloc_live = 0u;
+static _Atomic uint32_t g_oom_fail = 0u;
+static _Atomic uint32_t g_dir_open_rc = 0u;
+static _Atomic uint32_t g_dir_next_err = 0u;
+static _Atomic uint32_t g_dir_close_rc = 0u;
+static _Atomic uint32_t g_mkdir_rc = 0u;
+static _Atomic uint64_t g_now_ms = 1000u;
+static _Atomic uint32_t g_fxchk_writes = 0u;
+
+typedef struct {
+    int open;
+    uint32_t cursor;
+    char names[S7_MAX_FILES][64];
+    uint32_t count;
+} S7Dir;
+static S7Dir g_dirs[8];
+
+static void s7_reset_fs(void) {
+    pthread_mutex_lock(&g_fs_mu);
+    memset(g_files, 0, sizeof(g_files));
+    memset(g_fds, 0, sizeof(g_fds));
+    memset(g_dirs, 0, sizeof(g_dirs));
+    pthread_mutex_unlock(&g_fs_mu);
+    atomic_store(&g_oom_fail, 0u);
+    atomic_store(&g_dir_open_rc, 0u);
+    atomic_store(&g_dir_next_err, 0u);
+    atomic_store(&g_dir_close_rc, 0u);
+    atomic_store(&g_mkdir_rc, 0u);
+    atomic_store(&g_fxchk_writes, 0u);
+}
+
+static void *s7_alloc(uint32_t bytes, uint32_t pool) {
+    (void)pool;
+    if (atomic_load(&g_oom_fail)) return NULL;
+    void *p = malloc(bytes ? bytes : 1u);
+    if (p) atomic_fetch_add(&g_alloc_live, 1u);
+    return p;
+}
+static void s7_free(void *p) {
+    if (p) { atomic_fetch_sub(&g_alloc_live, 1u); free(p); }
+}
+static int32_t s7_open(const char *path, uint32_t flags, uint32_t attr) {
+    (void)attr;
+    pthread_mutex_lock(&g_fs_mu);
+    if (strstr(path, "FXCHK.0") && (flags & 0x301u)) atomic_fetch_add(&g_fxchk_writes, 1u);
+    int fidx = -1;
+    for (int i = 0; i < (int)S7_MAX_FILES; ++i)
+        if (g_files[i].used && strcmp(g_files[i].path, path) == 0) { fidx = i; break; }
+    if (fidx < 0) {
+        if (!(flags & 0x301u)) { pthread_mutex_unlock(&g_fs_mu); return -1; }
+        for (int i = 0; i < (int)S7_MAX_FILES; ++i)
+            if (!g_files[i].used) { fidx = i; g_files[i].used = 1; snprintf(g_files[i].path, 96u, "%s", path); g_files[i].len = 0u; break; }
+        if (fidx < 0) { pthread_mutex_unlock(&g_fs_mu); return -1; }
+    } else if (flags & 0x200u) {
+        g_files[fidx].len = 0u;
+    }
+    int fd = -1;
+    for (int i = 1; i < 32; ++i) if (!g_fds[i].open) { fd = i; g_fds[i] = (S7Fd){1, fidx, 0u, flags}; break; }
+    pthread_mutex_unlock(&g_fs_mu);
+    return fd;
+}
+static uint32_t s7_read(int32_t fd, void *buf, uint32_t len, uint32_t *got) {
+    pthread_mutex_lock(&g_fs_mu);
+    if (fd <= 0 || fd >= 32 || !g_fds[fd].open) { pthread_mutex_unlock(&g_fs_mu); return 1u; }
+    S7File *f = &g_files[g_fds[fd].file_idx];
+    uint32_t rem = g_fds[fd].pos < f->len ? f->len - g_fds[fd].pos : 0u;
+    uint32_t n = len < rem ? len : rem;
+    if (n) memcpy(buf, f->data + g_fds[fd].pos, n);
+    g_fds[fd].pos += n;
+    if (got) *got = n;
+    pthread_mutex_unlock(&g_fs_mu);
+    return 0u;
+}
+static uint32_t s7_write(int32_t fd, const void *buf, uint32_t len, uint32_t *done, void *ctx) {
+    (void)ctx;
+    pthread_mutex_lock(&g_fs_mu);
+    if (fd <= 0 || fd >= 32 || !g_fds[fd].open) { pthread_mutex_unlock(&g_fs_mu); return 1u; }
+    S7File *f = &g_files[g_fds[fd].file_idx];
+    if (g_fds[fd].pos + len > S7_MAX_BYTES) { pthread_mutex_unlock(&g_fs_mu); return 1u; }
+    if (len) memcpy(f->data + g_fds[fd].pos, buf, len);
+    g_fds[fd].pos += len;
+    if (g_fds[fd].pos > f->len) f->len = g_fds[fd].pos;
+    if (done) *done = len;
+    pthread_mutex_unlock(&g_fs_mu);
+    return 0u;
+}
+static uint32_t s7_close(int32_t fd) {
+    pthread_mutex_lock(&g_fs_mu);
+    if (fd <= 0 || fd >= 32 || !g_fds[fd].open) { pthread_mutex_unlock(&g_fs_mu); return 1u; }
+    g_fds[fd].open = 0;
+    pthread_mutex_unlock(&g_fs_mu);
+    return 0u;
+}
+static uint32_t s7_unlink(const char *path) {
+    pthread_mutex_lock(&g_fs_mu);
+    for (uint32_t i = 0u; i < S7_MAX_FILES; ++i)
+        if (g_files[i].used && strcmp(g_files[i].path, path) == 0) { g_files[i].used = 0; break; }
+    pthread_mutex_unlock(&g_fs_mu);
+    return 0u;
+}
+static uint32_t s7_mkdir(const char *path) { (void)path; return atomic_load(&g_mkdir_rc); }
+static uint64_t s7_now_ms(void) { return atomic_fetch_add(&g_now_ms, 5u); }
+static uint32_t s7_dir_open(const char *path, int32_t *fd_out) {
+    uint32_t rc = atomic_load(&g_dir_open_rc);
+    if (rc) return rc;
+    pthread_mutex_lock(&g_fs_mu);
+    int d = -1;
+    for (int i = 1; i < 8; ++i) if (!g_dirs[i].open) { d = i; break; }
+    if (d < 0) { pthread_mutex_unlock(&g_fs_mu); return 1u; }
+    g_dirs[d].open = 1; g_dirs[d].cursor = 0u; g_dirs[d].count = 0u;
+    size_t plen = strlen(path);
+    for (uint32_t i = 0u; i < S7_MAX_FILES; ++i) {
+        if (!g_files[i].used) continue;
+        if (strncmp(g_files[i].path, path, plen) == 0 && g_files[i].path[plen] == '\\') {
+            snprintf(g_dirs[d].names[g_dirs[d].count++], 64u, "%s", g_files[i].path + plen + 1u);
+        }
+    }
+    *fd_out = d;
+    pthread_mutex_unlock(&g_fs_mu);
+    return 0u;
+}
+static uint32_t s7_dir_next(int32_t fd, char out[64]) {
+    if (atomic_load(&g_dir_next_err)) return 2u;
+    pthread_mutex_lock(&g_fs_mu);
+    if (fd <= 0 || fd >= 8 || !g_dirs[fd].open) { pthread_mutex_unlock(&g_fs_mu); return 2u; }
+    if (g_dirs[fd].cursor >= g_dirs[fd].count) { pthread_mutex_unlock(&g_fs_mu); return 1u; }
+    snprintf(out, 64u, "%s", g_dirs[fd].names[g_dirs[fd].cursor++]);
+    pthread_mutex_unlock(&g_fs_mu);
+    return 0u;
+}
+static uint32_t s7_dir_close(int32_t fd) {
+    pthread_mutex_lock(&g_fs_mu);
+    if (fd > 0 && fd < 8) g_dirs[fd].open = 0;
+    pthread_mutex_unlock(&g_fs_mu);
+    return atomic_load(&g_dir_close_rc);
+}
+static FxNvmVirtualIO s7_make_io(void) {
+    FxNvmVirtualIO io;
+    memset(&io, 0, sizeof(io));
+    io.allocate = s7_alloc; io.release = s7_free;
+    io.open = s7_open; io.read = s7_read; io.write = s7_write;
+    io.close = s7_close; io.unlink = s7_unlink; io.mkdir = s7_mkdir;
+    io.now_ms = s7_now_ms; io.drive = 'A';
+    memcpy(io.tag6, "ABCDEF", 6u);
+    for (uint32_t i = 0u; i < 32u; ++i) io.target_sha256[i] = (uint8_t)(0x30u + i);
+    return io;
+}
+static const FxNvmVirtualDirScan g_s7_dir = { s7_dir_open, s7_dir_next, s7_dir_close };
+'''
+
+_SUB7_ASAN_C = _SUB7_COMMON_PREFIX + r'''
+static void *tb_alloc(void *ctx, uint32_t bytes) { (void)ctx; return s7_alloc(bytes, 0u); }
+static void tb_free(void *ctx, void *p) { (void)ctx; s7_free(p); }
+
+int main(void) {
+    alarm(25);
+    FxNvmVirtualIO io = s7_make_io();
+    static uint8_t replay_ram[32];
+    FxNvmReplaySpec reps[2] = {
+        { 1u, 16u, (uintptr_t)replay_ram },
+        { 2u, 16u, (uintptr_t)(replay_ram + 16u) },
+    };
+
+    /* 1. 32-tuple Cartesian matrix: (dir_open_rc x dir_next_err x dir_close_rc x mkdir_rc x seeded) */
+    for (uint32_t mask = 0u; mask < 32u; ++mask) {
+        s7_reset_fs();
+        if (mask & 16u) {
+            FxNvmVirtualStore seed;
+            memset(&seed, 0, sizeof(seed));
+            assert(fx_nvm_virtual_activate_scanned(&seed, &io, &g_s7_dir, reps, 2u) == FX_OK);
+            uint8_t pay[16] = {0x5Au, (uint8_t)mask};
+            assert(fx_nvm_virtual_write(&seed, 1u, pay, 16u) == 1);
+            assert(fx_nvm_virtual_poll_flush(&seed, 9000u, 1) == FX_OK);
+            for (uint32_t si = 0u; si < seed.slot_count; ++si) {
+                if (seed.slots[si].data) s7_free(seed.slots[si].data);
+            }
+        }
+        atomic_store(&g_dir_open_rc, (mask & 1u) ? 0x80000010u : 0u);
+        atomic_store(&g_dir_next_err, (mask & 2u) ? 1u : 0u);
+        atomic_store(&g_dir_close_rc, (mask & 4u) ? 1u : 0u);
+        atomic_store(&g_mkdir_rc, (mask & 8u) ? 0x80000030u : 0u);
+
+        FxNvmVirtualStore st;
+        memset(&st, 0, sizeof(st));
+        FxResult r = fx_nvm_virtual_activate_scanned(&st, &io, &g_s7_dir, reps, 2u);
+        assert(r == FX_OK);
+        assert(atomic_load(&g_fxchk_writes) == 0u);
+        uint32_t status = fx_nvm_virtual_status(&st, 1, 0);
+        int scan_ok = ((mask & 1u) == 0u && (mask & 2u) == 0u && (mask & 4u) == 0u);
+        int mkdir_ok = ((mask & 8u) == 0u);
+        if (scan_ok || mkdir_ok)
+            assert(status == FX_NVM_STATUS_VIRTUAL);
+        else
+            assert(status == FX_NVM_STATUS_VOLATILE);
+        for (uint32_t si = 0u; si < st.slot_count; ++si) {
+            if (st.slots[si].data) s7_free(st.slots[si].data);
+        }
+    }
+
+    /* 2. TextBank upfront single-gen + OOM fuzzing */
+    s7_reset_fs();
+    {
+        static uint8_t sf[3479];
+        static uint8_t sa[30][3479];
+        static uintptr_t ap[30];
+        for (uint32_t l = 0u; l < 30u; ++l) ap[l] = (uintptr_t)sa[l];
+        FxIndexMemory tmem = {NULL, tb_alloc, tb_free};
+        for (uint32_t fail_mode = 0u; fail_mode < 2u; ++fail_mode) {
+            FxNativeTextBank *bank = NULL;
+            atomic_store(&g_oom_fail, fail_mode);
+            FxResult r = fx_native_text_bank_create(tmem, sf, ap, 3479u, 30u,
+                                                    3479u + FX_PORT_TEXT_INITIAL_ROOM, 3u, 9u, &bank);
+            if (fail_mode) {
+                assert(r == FX_BUDGET && bank == NULL);
+            } else {
+                assert(r == FX_OK && bank != NULL);
+                FxNativeTextBank *next = NULL;
+                assert(fx_native_text_bank_grow(tmem, bank, 3479u + 3500u, &next) == FX_OK && next == bank);
+                s7_free(bank);
+            }
+        }
+    }
+
+    /* 3. 10,000-step stateful fuzz over nvm_virtual scanned activate/write/erase/read/flush/clear */
+    s7_reset_fs();
+    FxNvmVirtualStore fz;
+    memset(&fz, 0, sizeof(fz));
+    assert(fx_nvm_virtual_activate_scanned(&fz, &io, &g_s7_dir, reps, 2u) == FX_OK);
+    FxFaultRng rng;
+    fx_rng_seed(&rng, 0x62B20007ULL);
+    for (uint32_t step = 0u; step < 10000u; ++step) {
+        uint32_t op = fx_rng_u32(&rng) % 5u;
+        uint32_t bid = 1u + (fx_rng_u32(&rng) % 4u);
+        uint8_t buf[16];
+        memset(buf, (uint8_t)(step & 0xFFu), sizeof(buf));
+        if (op == 0u) (void)fx_nvm_virtual_write(&fz, bid, buf, 16u);
+        else if (op == 1u) (void)fx_nvm_virtual_erase(&fz, bid);
+        else if (op == 2u) { uint8_t out[16]; (void)fx_nvm_virtual_read(&fz, bid, out, 16u); }
+        else if (op == 3u) (void)fx_nvm_virtual_poll_flush(&fz, s7_now_ms(), (step & 7u) == 0u);
+        else (void)fx_nvm_virtual_status(&fz, 1, (int)(step & 1u));
+    }
+    assert(fx_nvm_virtual_clear(&fz, reps, 2u) == FX_OK);
+    for (uint32_t si = 0u; si < fz.slot_count; ++si)
+        if (fz.slots[si].data) { s7_free(fz.slots[si].data); fz.slots[si].data = NULL; }
+    assert(atomic_load(&g_fxchk_writes) == 0u);
+    assert(atomic_load(&g_alloc_live) == 0u);
+    printf("SUB7_ASAN_OK edges=%u\n", fx_fault_unique_pcs());
+    return 0;
+}
+'''
+
+_SUB7_TSAN_C = _SUB7_COMMON_PREFIX + r'''
+static FxNvmVirtualStore g_ts_store;
+static _Atomic uint32_t g_ts_stop = 0u;
+static _Atomic uint32_t g_ts_iters = 0u;
+static uint8_t g_ts_replay[32];
+
+static void *t_writer(void *arg) {
+    (void)arg;
+    for (uint32_t i = 0u; i < 600u; ++i) {
+        uint8_t b[16];
+        memset(b, (uint8_t)i, sizeof(b));
+        (void)fx_nvm_virtual_write(&g_ts_store, 1u + (i & 3u), b, 16u);
+        if ((i & 7u) == 0u) (void)fx_nvm_virtual_erase(&g_ts_store, 1u + ((i >> 3u) & 3u));
+        atomic_fetch_add(&g_ts_iters, 1u);
+    }
+    atomic_store_explicit(&g_ts_stop, 1u, memory_order_release);
+    return NULL;
+}
+static void *t_reader(void *arg) {
+    (void)arg;
+    while (!atomic_load_explicit(&g_ts_stop, memory_order_acquire)) {
+        uint8_t out[16];
+        for (uint32_t b = 1u; b <= 4u; ++b) (void)fx_nvm_virtual_read(&g_ts_store, b, out, 16u);
+        (void)fx_nvm_virtual_status(&g_ts_store, 1, 0);
+        sched_yield();
+    }
+    return NULL;
+}
+static void *t_flusher(void *arg) {
+    (void)arg;
+    while (!atomic_load_explicit(&g_ts_stop, memory_order_acquire)) {
+        (void)fx_nvm_virtual_poll_flush(&g_ts_store, s7_now_ms(), 1);
+        sched_yield();
+    }
+    return NULL;
+}
+static void *t_recheck(void *arg) {
+    (void)arg;
+    FxNvmVirtualIO io = s7_make_io();
+    FxNvmReplaySpec reps[2] = {
+        { 1u, 16u, (uintptr_t)g_ts_replay },
+        { 2u, 16u, (uintptr_t)(g_ts_replay + 16u) },
+    };
+    while (!atomic_load_explicit(&g_ts_stop, memory_order_acquire)) {
+        (void)fx_nvm_virtual_activate_scanned(&g_ts_store, &io, &g_s7_dir, reps, 2u);
+        sched_yield();
+    }
+    return NULL;
+}
+
+int main(void) {
+    alarm(25);
+    s7_reset_fs();
+    memset(&g_ts_store, 0, sizeof(g_ts_store));
+    FxNvmVirtualIO io = s7_make_io();
+    FxNvmReplaySpec reps[2] = {
+        { 1u, 16u, (uintptr_t)g_ts_replay },
+        { 2u, 16u, (uintptr_t)(g_ts_replay + 16u) },
+    };
+    assert(fx_nvm_virtual_activate_scanned(&g_ts_store, &io, &g_s7_dir, reps, 2u) == FX_OK);
+    pthread_t th[4];
+    assert(pthread_create(&th[0], NULL, t_writer, NULL) == 0);
+    assert(pthread_create(&th[1], NULL, t_reader, NULL) == 0);
+    assert(pthread_create(&th[2], NULL, t_flusher, NULL) == 0);
+    assert(pthread_create(&th[3], NULL, t_recheck, NULL) == 0);
+    for (int i = 0; i < 4; ++i) assert(pthread_join(th[i], NULL) == 0);
+    assert(fx_nvm_virtual_clear(&g_ts_store, reps, 2u) == FX_OK);
+    for (uint32_t si = 0u; si < g_ts_store.slot_count; ++si)
+        if (g_ts_store.slots[si].data) { s7_free(g_ts_store.slots[si].data); g_ts_store.slots[si].data = NULL; }
+    assert(atomic_load(&g_fxchk_writes) == 0u);
+    assert(atomic_load(&g_alloc_live) == 0u);
+    printf("SUB7_TSAN_OK iters=%u\n", atomic_load(&g_ts_iters));
+    return 0;
+}
+'''
+
+
 _JOBS: list[tuple[str, list[Path], str, str, list[str] | None, str]] = [
     ('sub1_asan', _SUB1_SOURCES, _SUB1_ASAN_C, 'asan_cov', _SUB1_CFLAGS, 'SUB1_ASAN_OK'),
     ('sub1_tsan', _SUB1_SOURCES, _SUB1_TSAN_C, 'tsan',     _SUB1_CFLAGS, 'SUB1_TSAN_OK'),
@@ -3091,6 +3468,8 @@ _JOBS: list[tuple[str, list[Path], str, str, list[str] | None, str]] = [
     ('sub5_tsan', _SUB5_SOURCES, _SUB5_TSAN_C, 'tsan',     _SUB5_CFLAGS, 'SUB5_TSAN_OK'),
     ('sub6_asan', _SUB6_SOURCES, _SUB6_ASAN_C, 'asan_cov', None,         'SUB6_ASAN_OK'),
     ('sub6_tsan', _SUB6_SOURCES, _SUB6_TSAN_C, 'tsan',     None,         'SUB6_TSAN_OK'),
+    ('sub7_asan', _SUB7_SOURCES, _SUB7_ASAN_C, 'asan_cov', None,         'SUB7_ASAN_OK'),
+    ('sub7_tsan', _SUB7_SOURCES, _SUB7_TSAN_C, 'tsan',     None,         'SUB7_TSAN_OK'),
 ]
 
 
@@ -3148,6 +3527,9 @@ class DeterministicConcurrencyCheckerTests(unittest.TestCase):
 
     def test_06_nor_redirect_and_hooks(self) -> None:
         self._assert_pair('sub6_asan', 'sub6_tsan', 'SUB6_ASAN_OK', 'SUB6_TSAN_OK')
+
+    def test_07_wave6_nvm_prescan_and_text_bank(self) -> None:
+        self._assert_pair('sub7_asan', 'sub7_tsan', 'SUB7_ASAN_OK', 'SUB7_TSAN_OK')
 
 
 if __name__ == '__main__':

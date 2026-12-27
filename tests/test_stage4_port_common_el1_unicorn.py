@@ -285,9 +285,39 @@ static const FxPortNvmSpec drv_nvm_spec = {
     .tag6 = FX_PORT_NVM_TAG6,
     .target_sha256 = FX_PORT_NVM_TARGET_SHA,
 };
+static uint32_t drv_dir_calls = 0u;
+static uint32_t drv_dir_open(const char *path, int32_t *fd) {
+    (void)path;
+    if (!fd) return UINT32_C(0x80000001);
+    drv_dir_calls = 0u;
+    *fd = 7;
+    return 0u;
+}
+static uint32_t drv_dir_next(int32_t fd, void *data) {
+    if (fd != 7 || !data) return UINT32_C(0x80000001);
+    uint32_t step = drv_dir_calls++;
+    if (step == 0u) {
+        static const char fname[] = "B_01.0";
+        uint8_t *d = (uint8_t *)data;
+        memset(d, 0, 0x220u);
+        for (uint32_t i = 0u; fname[i]; ++i) {
+            d[14u + 2u * i] = (uint8_t)fname[i];
+            d[15u + 2u * i] = 0u;
+        }
+        return 0u;
+    }
+    return UINT32_C(0x80000030); /* PrFILE2 EOF */
+}
+static uint32_t drv_dir_close(int32_t fd) { return (fd == 7) ? 0u : UINT32_C(0x80000001); }
+static const FxPortBoardProfile drv_board = {
+    .card_dir_open = (uintptr_t)drv_dir_open,
+    .card_dir_next = (uintptr_t)drv_dir_next,
+    .card_dir_close = (uintptr_t)drv_dir_close,
+};
 static const FxPortServicesV4 drv_svc = {
     .abi = FX_PORT_SERVICES_ABI,
     .bytes = (uint32_t)sizeof(FxPortServicesV4),
+    .board = &drv_board,
     .nvm = &drv_nvm_spec,
 };
 const FxPortServicesV4 *fx_core_services(void) { return &drv_svc; }
@@ -327,9 +357,9 @@ typedef struct {
 } SchemaDesc;
 
 uint32_t drv_run_all(void) {
-    /* --- Part A: port_nvm_guard_glue.c (all 11 entrypoints) --- */
+    /* --- Part A: port_nvm_guard_glue.c (all 11 entrypoints + PrFILE2 dir pre-scan) --- */
     if (fx_card_port_nvm_on_latch() != FX_OK) return 10u;
-    if (fx_card_port_nvm_status(0) == 0u) return 11u;
+    if (fx_card_port_nvm_status(0) != FX_NVM_STATUS_VIRTUAL || drv_dir_calls != 2u) return 11u;
     if (fx_card_port_nvm_status(1) != FX_NVM_STATUS_CLEARING) return 12u;
     if (fx_card_port_nvm_should_block(1u) != 1) return 13u;
     if (fx_card_port_nvm_should_block(99u) != 0) return 14u;
