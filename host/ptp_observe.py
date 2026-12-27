@@ -37,9 +37,9 @@ def status_decode(raw):
     capture,boot,activation=struct.unpack_from('<3Q',raw,16)
     template,flags,period,duration,maximum,records,used,budget,reason,error=struct.unpack_from('<10I',raw,56)
     start,end,frequency=struct.unpack_from('<3Q',raw,96)
-    demand(capture and boot and activation and frequency and template==1 and flags<=1 and
+    demand(capture and boot and activation and frequency and template in (1,2) and flags<=1 and
            100<=period<=300000 and 1<=duration<=300000 and 1<=maximum<=256 and
-           records<=maximum and ((records==0 and used==0) or (records>0 and used%records==0 and 128<=used//records<=8192)) and
+           records<=maximum and ((records==0 and used==0) or (records>0 and used%records==0 and 128<=used//records<=524288)) and
            used<=budget<=524288,
            'observation status bounds')
     demand(raw[120:128]==bytes(8),'unknown observation proof flags')
@@ -67,33 +67,69 @@ def replace_owned_receipt(path,result):
 
 
 def records_decode(raw, ticket):
-    demand(len(raw)==ticket['bytes'] and len(raw)%2154==0,'record export length')
-    records=[]
-    for offset in range(0,len(raw),2154):
-        r=raw[offset:offset+2154]
-        demand(r[:12]==struct.pack('<4sII',b'FXOR',1,2154),'record schema')
+    demand(len(raw)==ticket['bytes'],'record export length')
+    tpl=ticket.get('template',1)
+    if tpl==1:
+        demand(len(raw)%2154==0,'record export length')
+        records=[]
+        for offset in range(0,len(raw),2154):
+            r=raw[offset:offset+2154]
+            demand(r[:12]==struct.pack('<4sII',b'FXOR',1,2154),'record schema')
+            sequence=struct.unpack_from('<I',r,12)[0]
+            demand(sequence==len(records) and r[16:40]==ticket_bytes(ticket),'record identity/sequence')
+            begin,end,frequency=struct.unpack_from('<3Q',r,40)
+            trigger,template,count,errors,stable=struct.unpack_from('<5I',r,64)
+            demand((trigger,template,count)==(1,1,10) and stable<=1 and
+                   r[84:96]==bytes(12) and r[96:128].hex()==ticket['build_identity'] and
+                   begin<=end and frequency==ticket['frequency'],'record provenance')
+            at=128;segments=[]
+            for label,address,size in SEGMENTS:
+                actual,length,copied,before,after,par,error,flags=struct.unpack_from('<QIIQQQII',r,at)
+                demand(actual==address and length==size and copied in (0,size) and before<=after and
+                       flags==0 and error in (0,1) and bool(error)==(copied==0),'context segment bounds')
+                data=r[at+48:at+48+size]
+                demand(len(data)==size and (copied or not any(data)),'context segment payload')
+                segments.append(dict(name=label,address=hex(address),bytes=size,copied=copied,
+                    begin_ticks=before,end_ticks=after,par=hex(par),error=error,raw_hex=data.hex()))
+                at+=48+size
+            demand(at==2154 and errors==sum(s['error'] for s in segments),'record length/error count')
+            records.append(dict(sequence=sequence,begin_ticks=begin,end_ticks=end,frequency=frequency,
+                trigger='periodic-software-context',context_equal_before_after=bool(stable),
+                source_atomic=False,recording_active_proved=False,frame_association_proved=False,
+                buffer_generation_proved=False,format_decoded=False,segments=segments))
+        return records
+    demand(tpl==2,'unsupported observation template')
+    records=[];offset=0
+    while offset<len(raw):
+        demand(len(raw)-offset>=128,'truncated custom record header')
+        magic,ver,rec_bytes=struct.unpack_from('<4sII',raw,offset)
+        demand(magic==b'FXOR' and ver==1 and 128<=rec_bytes<=len(raw)-offset,'custom record schema')
+        r=raw[offset:offset+rec_bytes]
         sequence=struct.unpack_from('<I',r,12)[0]
         demand(sequence==len(records) and r[16:40]==ticket_bytes(ticket),'record identity/sequence')
         begin,end,frequency=struct.unpack_from('<3Q',r,40)
         trigger,template,count,errors,stable=struct.unpack_from('<5I',r,64)
-        demand((trigger,template,count)==(1,1,10) and stable<=1 and
+        demand(trigger==1 and template==2 and 1<=count<=16 and stable<=1 and
                r[84:96]==bytes(12) and r[96:128].hex()==ticket['build_identity'] and
-               begin<=end and frequency==ticket['frequency'],'record provenance')
+               begin<=end and frequency==ticket['frequency'],'custom record provenance')
         at=128;segments=[]
-        for label,address,size in SEGMENTS:
+        for idx in range(count):
+            demand(at+48<=rec_bytes,'custom segment header truncated')
             actual,length,copied,before,after,par,error,flags=struct.unpack_from('<QIIQQQII',r,at)
-            demand(actual==address and length==size and copied in (0,size) and before<=after and
-                   flags==0 and error in (0,1) and bool(error)==(copied==0),'context segment bounds')
-            data=r[at+48:at+48+size]
-            demand(len(data)==size and (copied or not any(data)),'context segment payload')
-            segments.append(dict(name=label,address=hex(address),bytes=size,copied=copied,
+            demand(length>0 and at+48+length<=rec_bytes and copied in (0,length) and before<=after and
+                   flags==0 and error in (0,1) and bool(error)==(copied==0),'custom segment bounds')
+            data=r[at+48:at+48+length]
+            demand(len(data)==length and (copied or not any(data)),'custom segment payload')
+            segments.append(dict(name=f'seg{idx}',address=hex(actual),bytes=length,copied=copied,
                 begin_ticks=before,end_ticks=after,par=hex(par),error=error,raw_hex=data.hex()))
-            at+=48+size
-        demand(at==2154 and errors==sum(s['error'] for s in segments),'record length/error count')
+            at+=48+length
+        demand(at==rec_bytes and errors==sum(s['error'] for s in segments),'custom record length/error count')
         records.append(dict(sequence=sequence,begin_ticks=begin,end_ticks=end,frequency=frequency,
             trigger='periodic-software-context',context_equal_before_after=bool(stable),
             source_atomic=False,recording_active_proved=False,frame_association_proved=False,
             buffer_generation_proved=False,format_decoded=False,segments=segments))
+        offset+=rec_bytes
+    demand(len(records)==ticket['records'],'custom record count differs')
     return records
 
 
@@ -109,9 +145,10 @@ class Observation:
         demand(len(raw)==224 and raw[:12]==struct.pack('<4sII',b'FXOV',1,224),'observation schema')
         caps,chunk,budget,duration,hz,records,jobs,template,record_size=struct.unpack_from('<9I',raw,12)
         boot,activation=struct.unpack_from('<2Q',raw,48)
-        demand(caps&~255==0 and 1<=chunk<=262144 and 1<=budget<=524288 and
+        demand(caps&~511==0 and 1<=chunk<=262144 and 1<=budget<=524288 and
                1<=duration<=300000 and 0<=hz<=16 and 1<=records<=256 and 1<=jobs<=128 and
-               template==1 and 128<=record_size<=8192 and boot and activation,'observation limits')
+               template in (1,2) and ((template==2 and record_size==0) or 128<=record_size<=8192) and
+               boot and activation,'observation limits')
         is_zr_fixed=bool(caps&2)
         if is_zr_fixed:
             demand(raw[64:96].hex()==BASE and raw[128:160].hex()==PACKAGE,'observation target/base differs')
@@ -122,7 +159,8 @@ class Observation:
                (not is_zr_fixed or struct.unpack_from('<2Q',raw,168)==(POOL_START,POOL_END)) and not any(raw[184:]),
                'unsupported observation policy')
         names=('normal_ram_read','video_pool_read','configuration_snapshot','offline_observation',
-               'software_submit_trace','real_rec_events','frame_completion_and_lease','roi_sample')
+               'software_submit_trace','real_rec_events','frame_completion_and_lease','roi_sample',
+               'generic_segments')
         from platform_profiles import PROFILES as PLATFORM_PROFILES
         ddr_min, ddr_max = PLATFORM_PROFILES[_OBS_TARGET].get('ddr_range', (0xa00000000, 0xa40000000)) if is_zr_fixed else (None, None)
         base_sha = raw[64:96].hex()
@@ -154,15 +192,25 @@ class Observation:
                    result['nonce']==ticket['nonce'],'different retained capture')
         return result
 
-    def arm(self,nonce,*,period_ms=1000,duration_ms=30000,maximum=32,allow_disconnect=False,snapshot=False):
+    def arm(self,nonce,*,period_ms=1000,duration_ms=30000,maximum=32,allow_disconnect=False,snapshot=False,segments=None):
         d=self.ensure('configuration_snapshot' if snapshot else 'offline_observation')
         max_dur=d['maximum_duration_ms'];max_rec=d['maximum_records']
         demand(isinstance(nonce,bytes) and len(nonce)==16 and any(nonce),'nonzero 16-byte arm nonce')
         demand(100<=period_ms<=max_dur and 1<=duration_ms<=max_dur and 1<=maximum<=max_rec and
                isinstance(allow_disconnect,bool),'arm limits')
         if snapshot:demand(maximum==1 and not allow_disconnect,'snapshot limits')
-        raw=self.query(1 if snapshot else 2,nonce+struct.pack('<6I',1,period_ms,duration_ms,
-            maximum,int(allow_disconnect),0))
+        if segments is not None:
+            self.ensure('generic_segments')
+            segs=list(segments)
+            demand(1<=len(segs)<=16,'custom segment count 1..16')
+            body=bytearray(nonce+struct.pack('<6I',2,period_ms,duration_ms,maximum,int(allow_disconnect),len(segs)))
+            for addr,length in segs:
+                demand(isinstance(addr,int) and 0<=addr<1<<64 and isinstance(length,int) and 1<=length<=262128,'custom segment bounds')
+                body.extend(struct.pack('<QII',addr,length,0))
+            raw=self.query(1 if snapshot else 2,bytes(body))
+        else:
+            raw=self.query(1 if snapshot else 2,nonce+struct.pack('<6I',1,period_ms,duration_ms,
+                maximum,int(allow_disconnect),0))
         result=self.check_status(raw);demand(result['nonce']==nonce.hex(),'arm nonce differs')
         return result
 
@@ -244,7 +292,15 @@ def main():
     parser.add_argument('--duration-ms',type=int,default=30000)
     parser.add_argument('--maximum',type=int,default=32)
     parser.add_argument('--allow-disconnect',action='store_true')
+    parser.add_argument('--segment',action='append',default=None,help='Template-2 read-only segment ADDR:LEN (repeatable, 1..16)')
     args=parser.parse_args()
+    custom_segments=None
+    if args.segment is not None:
+        custom_segments=[]
+        for spec in args.segment:
+            if ':' not in spec:parser.error('--segment requires ADDR:LEN')
+            a_str,n_str=spec.split(':',1)
+            custom_segments.append((int(a_str,0),int(n_str,0)))
     if args.command in ('arm','snapshot','find','probe64','read') and args.output is None:
         parser.error('new --output required; arm nonce is retained before transmission')
     if args.output and os.path.lexists(args.output):parser.error('--output already exists')
@@ -266,7 +322,8 @@ def main():
                 json.dump(dict(nonce=nonce.hex(),state='submitting',description=description),stream,indent=2)
             result=observer.arm(nonce,period_ms=args.period_ms,duration_ms=args.duration_ms,
                 maximum=1 if args.command=='snapshot' else args.maximum,
-                allow_disconnect=args.allow_disconnect,snapshot=args.command=='snapshot')
+                allow_disconnect=args.allow_disconnect,snapshot=args.command=='snapshot',
+                segments=custom_segments)
             replace_owned_receipt(args.output,result)
         elif args.command=='find':result=observer.find(nonce)
         elif args.command=='probe64':result=observer.probe64()

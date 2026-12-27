@@ -2,26 +2,36 @@
 #include "fenestra_port_services.h"
 #include "fenestra_core_runtime.h"
 #include "fenestra_native_menu.h"
-#include "fenestra_version.h"
 #include "fenestra_memory.h"
 #include <stddef.h>
 
-_Static_assert(FX_CORE_PORT_ABI == FX_CORE_PORT_ABI_VER, "core-port ABI constant sync");
+_Static_assert(FX_CORE_PORT_ABI == 4u && FX_PORT_SERVICES_ABI == 4u, "FxCorePort v4 ABI constant sync");
 _Static_assert(sizeof(FxNativePage) < 256u && sizeof(FxNativeDescriptor) < 256u &&
                sizeof(FxNativeRow) < 256u && sizeof(FxNativeEvent) < 256u,
                "stock Nikon GUI struct sizes fit in 8-bit lanes");
 
-/* Canonical semantic Core<->Port v3 ABI descriptor (14 uint32_t words = 56 B,
+/* Canonical semantic Core<->Port v4 ABI descriptor (25 uint32_t words = 100 B,
  * read directly from Core's ELF by host/build_card_fenestra.py). Covers every
- * struct crossing Core<->Port by value or via FxPortServicesV3 while all ~95
- * mutable Core state structs remain opaque inside Core-allocated FxCoreRuntime. */
+ * immutable data-profile struct crossing Core<->Port v4 while all runtime state
+ * and logic stay inside BOOT.BIN. */
 const uint32_t fx_core_abi_descriptor[] = {
     FX_CORE_PORT_ABI,
     (uint32_t)sizeof(FxCorePort),
     (uint32_t)sizeof(FxCardPayloadBoot),
     (uint32_t)sizeof(FxImageBounds),
-    (uint32_t)sizeof(FxPortServicesV3),
+    (uint32_t)sizeof(FxPortServicesV4),
     (uint32_t)sizeof(FxPortCoreCallbacks),
+    (uint32_t)sizeof(FxPortHal),
+    (uint32_t)sizeof(FxPortBoardProfile),
+    (uint32_t)sizeof(FxPortAboutInfo),
+    (uint32_t)sizeof(FxAboutEasterEgg),
+    (uint32_t)sizeof(FxPortInstallSpec),
+    (uint32_t)sizeof(FxPortRoute),
+    (uint32_t)sizeof(FxPortSafeFormatSpec),
+    (uint32_t)sizeof(FxPortNvmSpec),
+    (uint32_t)sizeof(FxPortNorBoardSpec),
+    (uint32_t)sizeof(FxPortObservationProfile),
+    (uint32_t)sizeof(FxNamedBinding),
     (uint32_t)sizeof(FxNativeDisplayProfile),
     (uint32_t)sizeof(FxNativeUiDispatchProfile),
     (uint32_t)sizeof(FxNativePtpProfile),
@@ -36,7 +46,7 @@ const uint32_t fx_core_abi_descriptor[] = {
 };
 
 void fx_core_port_abi_digest(uint8_t out[32]) {
-    static const char tag[] = "FXPORT-ABI-v3:";
+    static const char tag[] = "FXPORT-ABI-v4:";
     uint8_t buf[sizeof(tag) - 1u + sizeof(fx_core_abi_descriptor)];
     memcpy(buf, tag, sizeof(tag) - 1u);
     uint32_t count = (uint32_t)(sizeof(fx_core_abi_descriptor) / sizeof(fx_core_abi_descriptor[0]));
@@ -106,11 +116,11 @@ static FxResult validate_relocs_and_entries(const uint8_t *raw, const FxCorePort
     if (!pie_rx_offset(port->install, port->rx_bytes) ||
         !pie_rx_offset(port->attach, port->rx_bytes) ||
         !pie_rx_offset(port->dispatch, port->rx_bytes) ||
-        !pie_rx_struct(port->services, (uint32_t)sizeof(FxPortServicesV3), port->rx_bytes))
+        !pie_rx_struct(port->services, (uint32_t)sizeof(FxPortServicesV4), port->rx_bytes))
         return FX_BOUNDS;
-    FxPortServicesV3 svc_hdr;
+    FxPortServicesV4 svc_hdr;
     memcpy(&svc_hdr, raw + port->services, sizeof(svc_hdr));
-    if (svc_hdr.abi != FX_PORT_SERVICES_ABI || svc_hdr.bytes < sizeof(FxPortServicesV3))
+    if (svc_hdr.abi != FX_PORT_SERVICES_ABI || svc_hdr.bytes < sizeof(FxPortServicesV4))
         return FX_INTEGRITY;
     return FX_OK;
 }
@@ -223,13 +233,19 @@ static int live_opt_obj(const void *ptr, uint32_t size, uintptr_t port_base, uin
     return !ptr || live_rx_obj(ptr, size, port_base, rx_bytes);
 }
 
+static int live_rw_u32(const void *ptr, uintptr_t port_base, uint32_t rx_bytes, uint32_t total_mem) {
+    uintptr_t a = (uintptr_t)ptr;
+    if (!ptr || (a & 3u) || total_mem <= rx_bytes || port_base > UINTPTR_MAX - total_mem) return 0;
+    return a >= port_base + rx_bytes && a <= port_base + total_mem - 4u;
+}
+
 static int validate_live_callbacks(uintptr_t port_base, uint32_t rx_bytes, const FxPortCoreCallbacks *cb) {
-    return live_rx_code((uintptr_t)cb->allocate, port_base, rx_bytes) &&
-           live_rx_code((uintptr_t)cb->release, port_base, rx_bytes) &&
-           live_rx_code((uintptr_t)cb->module_fault, port_base, rx_bytes) &&
-           live_rx_code((uintptr_t)cb->module_loaded, port_base, rx_bytes) &&
-           live_rx_code((uintptr_t)cb->apps_flush_native, port_base, rx_bytes) &&
-           live_rx_code((uintptr_t)cb->ui_flush_owner, port_base, rx_bytes) &&
+    return live_opt_code((uintptr_t)cb->allocate, port_base, rx_bytes) &&
+           live_opt_code((uintptr_t)cb->release, port_base, rx_bytes) &&
+           live_opt_code((uintptr_t)cb->module_fault, port_base, rx_bytes) &&
+           live_opt_code((uintptr_t)cb->module_loaded, port_base, rx_bytes) &&
+           live_opt_code((uintptr_t)cb->apps_flush_native, port_base, rx_bytes) &&
+           live_opt_code((uintptr_t)cb->ui_flush_owner, port_base, rx_bytes) &&
            live_opt_code((uintptr_t)cb->delay_ms, port_base, rx_bytes) &&
            live_opt_code((uintptr_t)cb->now_ms, port_base, rx_bytes) &&
            live_opt_code((uintptr_t)cb->ram_writable, port_base, rx_bytes) &&
@@ -240,27 +256,50 @@ static int validate_live_callbacks(uintptr_t port_base, uint32_t rx_bytes, const
            live_opt_obj(cb->observation_io, (uint32_t)sizeof(FxObservationIO), port_base, rx_bytes);
 }
 
-static int validate_live_services(uintptr_t port_base, uint32_t rx_bytes, const FxPortServicesV3 *svc) {
+static int validate_live_services(uintptr_t port_base, uint32_t rx_bytes, uint32_t total_mem, const FxPortServicesV4 *svc) {
     if (!live_rx_obj(svc, (uint32_t)sizeof(*svc), port_base, rx_bytes)) return 0;
     if (svc->abi != FX_PORT_SERVICES_ABI || svc->bytes < sizeof(*svc)) return 0;
     if (!validate_live_callbacks(port_base, rx_bytes, &svc->callbacks)) return 0;
+    if (!live_rx_obj(svc->hal, (uint32_t)sizeof(FxPortHal), port_base, rx_bytes) ||
+        !live_rx_obj(svc->board, (uint32_t)sizeof(FxPortBoardProfile), port_base, rx_bytes))
+        return 0;
+    int has_heap = (svc->callbacks.allocate && svc->callbacks.release) ||
+                   (svc->board->heap_allocate && svc->board->heap_release);
+    if (!has_heap) return 0;
+    if (svc->install) {
+        if (!live_rx_obj(svc->install, (uint32_t)sizeof(FxPortInstallSpec), port_base, rx_bytes)) return 0;
+        if (!svc->install->route_count || svc->install->route_count > FX_PORT_MAX_ROUTES ||
+            !live_rx_obj(svc->install->routes, svc->install->route_count * (uint32_t)sizeof(FxPortRoute), port_base, rx_bytes) ||
+            !live_rw_u32(svc->install->phase_word, port_base, rx_bytes, total_mem))
+            return 0;
+    }
+    if (!live_opt_obj(svc->safe_format, (uint32_t)sizeof(FxPortSafeFormatSpec), port_base, rx_bytes) ||
+        !live_opt_obj(svc->nvm, (uint32_t)sizeof(FxPortNvmSpec), port_base, rx_bytes) ||
+        !live_opt_obj(svc->nor_board, (uint32_t)sizeof(FxPortNorBoardSpec), port_base, rx_bytes) ||
+        !live_opt_obj(svc->observation, (uint32_t)sizeof(FxPortObservationProfile), port_base, rx_bytes))
+        return 0;
+    if (svc->rom_binding_count) {
+        if (svc->rom_binding_count > 1024u ||
+            !live_rx_obj(svc->rom_bindings, svc->rom_binding_count * (uint32_t)sizeof(FxNamedBinding), port_base, rx_bytes))
+            return 0;
+    }
     return live_rx_obj(svc->display_ui.display, (uint32_t)sizeof(FxNativeDisplayProfile), port_base, rx_bytes) &&
            live_rx_obj(svc->display_ui.ui_dispatch, (uint32_t)sizeof(FxNativeUiDispatchProfile), port_base, rx_bytes) &&
            live_rx_obj(svc->display_ui.font, (uint32_t)sizeof(FxNativeFontProfile), port_base, rx_bytes) &&
            live_rx_obj(svc->comm.ptp, (uint32_t)sizeof(FxNativePtpProfile), port_base, rx_bytes) &&
            live_rx_obj(svc->comm.linux_ipc, (uint32_t)sizeof(FxNativeLinuxProfile), port_base, rx_bytes) &&
            live_rx_obj(svc->comm.rtos, (uint32_t)sizeof(FxNativeRtosProfile), port_base, rx_bytes) &&
-           live_rx_obj(svc->comm.startup_files, (uint32_t)sizeof(FxStartupFileProfile), port_base, rx_bytes) &&
+           live_opt_obj(svc->comm.startup_files, (uint32_t)sizeof(FxStartupFileProfile), port_base, rx_bytes) &&
            live_opt_obj(svc->nor.nor_cpu, (uint32_t)sizeof(FxNorCpuNativeProfile), port_base, rx_bytes);
 }
 
-static int validate_live_port(uintptr_t port_base, uint32_t rx_bytes) {
+static int validate_live_port(uintptr_t port_base, uint32_t rx_bytes, uint32_t total_mem) {
     const FxCorePort *live = (const FxCorePort *)port_base;
-    const FxPortServicesV3 *svc = (const FxPortServicesV3 *)(uintptr_t)live->services;
+    const FxPortServicesV4 *svc = (const FxPortServicesV4 *)(uintptr_t)live->services;
     return live_rx_code((uintptr_t)live->install, port_base, rx_bytes) &&
            live_rx_code((uintptr_t)live->attach, port_base, rx_bytes) &&
            live_rx_code((uintptr_t)live->dispatch, port_base, rx_bytes) &&
-           validate_live_services(port_base, rx_bytes, svc);
+           validate_live_services(port_base, rx_bytes, total_mem, svc);
 }
 
 static void clear_active_port(void) {
@@ -305,7 +344,7 @@ static FxResult publish(void *context, const void *data, uint32_t bytes) {
             hdr.core_import_count,
             (const void **)(port_base + hdr.core_iat_offset));
     }
-    if (result == FX_OK && !validate_live_port(port_base, hdr.rx_bytes))
+    if (result == FX_OK && !validate_live_port(port_base, hdr.rx_bytes, total_mem))
         result = FX_INTEGRITY;
     if (result != FX_OK) {
         load->boot->io->release(load->boot->io->context, raw);
@@ -320,8 +359,8 @@ static FxResult publish(void *context, const void *data, uint32_t bytes) {
     }
 
     const FxCorePort *live = (const FxCorePort *)port_base;
-    const FxPortServicesV3 *svc = (const FxPortServicesV3 *)(uintptr_t)live->services;
-    if (!validate_live_port(port_base, hdr.rx_bytes)) {
+    const FxPortServicesV4 *svc = (const FxPortServicesV4 *)(uintptr_t)live->services;
+    if (!validate_live_port(port_base, hdr.rx_bytes, total_mem)) {
         record_boot_status(load->control_alias, FX_BOOT_STAGE_PORT_VALIDATE, FX_INTEGRITY);
         return FX_INTEGRITY;
     }

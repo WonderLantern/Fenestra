@@ -5,6 +5,26 @@
 #include "fenestra_memory.h"
 #include "fenestra_native_rtos.h"
 #include "native_translation_impl.h"
+#ifdef FX_UNIVERSAL_CORE
+extern FxPtp *fx_port_menu_ptp(void) __attribute__((weak));
+#endif
+static FxPtp *mon_ptp(void) {
+    if (fx_native_rtos_profile.ptp) return fx_native_rtos_profile.ptp();
+#ifdef FX_UNIVERSAL_CORE
+    return fx_port_menu_ptp ? fx_port_menu_ptp() : 0;
+#else
+    return 0;
+#endif
+}
+static int mon_has_mmu_ops(void) {
+    int has_attr = fx_native_rtos_profile.mmu_attributes != 0 ||
+        (fx_native_rtos_profile.mmu_ctx && fx_native_rtos_profile.spin_try &&
+         fx_native_rtos_profile.spin_unlock && fx_native_rtos_profile.ctx_attributes);
+    int has_prot = fx_native_rtos_profile.mmu_protect != 0 ||
+        (fx_native_rtos_profile.mmu_ctx && fx_native_rtos_profile.spin_try &&
+         fx_native_rtos_profile.spin_unlock && fx_native_rtos_profile.ctx_protect);
+    return has_attr && has_prot && fx_native_rtos_profile.mmu_invalidate != 0;
+}
 static uint64_t translate(uint64_t address,int write) {
     return fx_translation_probe(address,write?FX_TRANSLATE_EL1_WRITE:FX_TRANSLATE_EL1_READ);
 }
@@ -43,8 +63,7 @@ uint32_t fx_rtos_debug(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t *n
         memset(out,0,96u);memcpy(out,"FXT1",4u);fx_ptp_put32(out+4,1u);
         uint32_t caps=63u|128u; /* bit 7: op=10 recover + op=11/12 AAPCS64 ext call & result */
         if(fx_native_rtos_profile.allocate && fx_native_rtos_profile.release &&
-           fx_native_rtos_profile.mmu_attributes && fx_native_rtos_profile.mmu_protect &&
-           fx_native_rtos_profile.mmu_invalidate)caps|=64u; /* op=9 programmable binary loader */
+           mon_has_mmu_ops())caps|=64u; /* op=9 programmable binary loader */
         fx_ptp_put32(out+8,caps);
         for(uint32_t i=0;i<10u;++i)fx_ptp_put64(out+16u+i*8u,r[i]);
         *n=96u;return FX_PTP_OK;
@@ -56,7 +75,7 @@ uint32_t fx_rtos_debug(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t *n
     }
     if(op==2u || op==3u) {
         if(bytes<12u)return FX_PTP_ARGUMENT;
-        FxPtp *ptp_cur=fx_native_rtos_profile.ptp?fx_native_rtos_profile.ptp():0;
+        FxPtp *ptp_cur=mon_ptp();
         uint32_t p_lim=ptp_cur?fx_ptp_payload_limit(ptp_cur):FX_PTP_PAYLOAD;
         uint32_t max_rw=p_lim>16u?p_lim-16u:0u;
         uint64_t address=fx_ptp_get64(in);uint32_t count=fx_ptp_get32(in+8);

@@ -13,6 +13,12 @@ FxResult fx_native_nor_redirect_resource(const FxNorRedirectPort *port, uint32_t
 }
 uint32_t fx_native_nor_copy_submit(uint32_t channel, uint64_t dst, uint64_t src,
     uint32_t bytes, void *desc, const FxNorCopySubmitPort *port) {
+    if (port && (!port->base.source || !port->base.destination)) {
+        FxNorCopySubmitPort local = *port;
+        if (!local.base.source) local.base.source = fx_native_nor_source;
+        if (!local.base.destination) local.base.destination = fx_native_nor_destination;
+        return fx_nor_redirect_copy_submit(fx_core_nor_redirect(), &local, channel, dst, src, bytes, desc);
+    }
     return fx_nor_redirect_copy_submit(fx_core_nor_redirect(), port, channel, dst, src, bytes, desc);
 }
 static int in_window(uintptr_t address, uint32_t bytes, uint64_t begin, uint64_t end) {
