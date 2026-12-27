@@ -180,7 +180,7 @@
     {
       "path": "host/architecture_baseline.json",
       "bytes": 8960,
-      "sha256": "0a3e5c6f6f54ac12e452d4263488ee6f7a8de5644aacaf0affb98f5f8fd58980"
+      "sha256": "934ecdba0a3ebd661e826c05f13dd711dbf0da699c57fb72ee5d671aa05ea784"
     },
     {
       "path": "host/build_c110_menu.py",
@@ -1354,8 +1354,8 @@
     },
     {
       "path": "src/card_boot_native.c",
-      "bytes": 19416,
-      "sha256": "67eecbcbb76a3c19ebdfeb1442be73e4745c4e23e19a4cc80083b01576832ed6"
+      "bytes": 19434,
+      "sha256": "52c3a84e59a9bbcd78a7cf272866b086d807e64647e61314f94e49209652ae9f"
     },
     {
       "path": "src/card_boot_native.h",
@@ -4489,5 +4489,5 @@
     }
   ],
   "file_count": 897,
-  "total_bytes": 8345459
+  "total_bytes": 8345477
 }

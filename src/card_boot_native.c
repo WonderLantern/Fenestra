@@ -281,7 +281,7 @@ static int32_t mmu_op(uint32_t op,uintptr_t va,uint64_t len,uint64_t pa,uint32_t
 #if defined(FX_BOOT_CTX_MAP) && defined(FX_BOOT_CTX_UNMAP) && defined(FX_BOOT_CTX_PROTECT) && defined(FX_BOOT_CTX_ATTRIBUTES)
                 for(uint32_t rb=i;rb>0u;--rb) {
                     int32_t rbs=ctx_op_one(op==MMU_OP_MAP?MMU_OP_UNMAP:MMU_OP_PROTECT,src,roots[rb-1u],va,len,0u,
-                                           prev_attrs[rb-1u],0);
+                                           op==MMU_OP_MAP?0u:prev_attrs[rb-1u],0);
                     if(rbs)st=rbs;
                 }
 #endif
