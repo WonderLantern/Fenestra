@@ -7,9 +7,9 @@
 #include "fenestra_worker_wait.h"
 #include "fenestra_worker_pace.h"
 #include "fenestra_native_scene.h"
-#include "platform_port_profile.h"
+#include "port_hal.h"
 #include "fenestra_port_card_shim.h"
-#ifdef FX_CARD_PORT_INPUTS
+#if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
 #include "fenestra_core_port.h"
 #endif
 #include <stdatomic.h>
@@ -32,15 +32,16 @@ static uint64_t clock_ms(void) {
     return hz && hz<=UINT32_MAX?n/hz*1000u+n%hz*1000u/hz:UINT64_MAX;
 }
 static int native_ram(const void *p,uint32_t n) {
+    const FxPortBoardProfile *b=fx_port_board();
     uintptr_t a=(uintptr_t)p;
-    return p && !(a&7u) && a>=FX_PORT_DDR_MIN && a<=FX_PORT_DDR_MAX-n;
+    return b && p && !(a&7u) && a>=b->ddr_min && a<=b->ddr_max-n;
 }
 static int overlap(const void *a,uint32_t an,const void *b,uint32_t bn) {
     return (uintptr_t)a<(uintptr_t)b+bn && (uintptr_t)b<(uintptr_t)a+an;
 }
 static int callback(uintptr_t a){
     if(a&3u)return 0;
-#ifdef FX_CARD_PORT_INPUTS
+#if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
     FxImageBounds b={0};
     fx_core_image_bounds(&b);
     return (a>=b.port_rx_begin && a<b.port_rx_end) || (a>=b.core_rx_begin && a<b.core_rx_end);
@@ -313,3 +314,20 @@ int fx_port_worker_quiesced(const FxPortModuleWorker *w) {
 uint32_t fx_port_worker_phase(const FxPortModuleWorker *w){return w && w->magic==MAGIC?atomic_load_explicit(&w->phase,memory_order_acquire):FX_PORT_WORKER_EMPTY;}
 uint32_t fx_port_worker_error(const FxPortModuleWorker *w){return w && w->magic==MAGIC?atomic_load_explicit(&w->error,memory_order_acquire):FX_ARGUMENT;}
 const char *fx_port_worker_identity(const FxPortModuleWorker *w){return w && w->magic==MAGIC?w->entry.id:0;}
+const FxPortExecDiagnostics *fx_port_worker_diagnostics(const FxPortModuleWorker *w) {
+    return (w && w->magic==MAGIC && w->session)?fx_port_session_diagnostics(w->session):0;
+}
+int fx_port_worker_image_region(const FxPortModuleWorker *w,const uint8_t **start,uint32_t *size,
+                                uint32_t *entry_offset,uint32_t *package_bytes) {
+    if(!w || w->magic!=MAGIC || !w->session)return 0;
+    uint32_t ph=atomic_load_explicit(&w->phase,memory_order_acquire);
+    if(ph!=FX_PORT_WORKER_ACTIVE && ph!=FX_PORT_WORKER_FINISHED)return 0;
+    if(!w->buffers.image || !w->buffers.image_bytes || !w->buffers.module || !w->buffers.module->prepared)return 0;
+    uint32_t mbytes=w->buffers.module->bytes;
+    if(!mbytes || mbytes>w->buffers.image_bytes)return 0;
+    if(start)*start=(const uint8_t *)w->buffers.image;
+    if(size)*size=mbytes;
+    if(entry_offset)*entry_offset=w->buffers.module->entry_offset;
+    if(package_bytes)*package_bytes=w->entry.bytes;
+    return 1;
+}

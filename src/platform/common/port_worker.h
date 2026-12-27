@@ -50,4 +50,7 @@ int fx_port_worker_quiesced(const FxPortModuleWorker *);
 uint32_t fx_port_worker_phase(const FxPortModuleWorker *);
 uint32_t fx_port_worker_error(const FxPortModuleWorker *);
 const char *fx_port_worker_identity(const FxPortModuleWorker *);
+const FxPortExecDiagnostics *fx_port_worker_diagnostics(const FxPortModuleWorker *);
+int fx_port_worker_image_region(const FxPortModuleWorker *, const uint8_t **start, uint32_t *size,
+                                uint32_t *entry_offset, uint32_t *package_bytes);
 #endif

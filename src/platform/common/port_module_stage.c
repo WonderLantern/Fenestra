@@ -1,9 +1,7 @@
 #include "port_common.h"
 #include "fenestra_memory.h"
-#include "platform_port_profile.h"
+#include "port_hal.h"
 #include "fenestra_port_card_shim.h"
-/* Independently pinned target identity generated from platform_port_profile.h. */
-static const uint8_t target[32]=FX_PORT_TARGET_IDENTITY;
 static int overlap(const void *a,uint32_t an,const void *b,uint32_t bn) {
     uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;
     return x>UINTPTR_MAX-an || y>UINTPTR_MAX-bn || (x<y+bn && y<x+an);
@@ -53,13 +51,15 @@ FxResult fx_port_module_stage(FxPortModuleStage *s,const char *native_path,const
     FxResult r=fx_port_card_files(&files,&s->native);
     if(r==FX_OK)r=fx_file_card_load_observed(&s->file,&files,native,s->module_path,file_buffer,file_capacity,bytes,s->file_observer);
     if(r==FX_OK) {
+        const FxPortBoardProfile *b=fx_port_board();
+        if(!b){s->result=FX_CAPABILITY;return FX_CAPABILITY;}
         fx_file_card_io(&s->file,&io);
         uint64_t budget=(uint64_t)package_capacity+image_capacity;
         fx_loader_init(&s->loader,capabilities,budget);
         r=pinned
-            ? fx_loader_prepare(&s->loader,&io,s->module_path,bytes,s->digest,target,package,package_capacity,
+            ? fx_loader_prepare(&s->loader,&io,s->module_path,bytes,s->digest,b->module_identity,package,package_capacity,
                                 image,image_capacity,now,10000u)
-            : fx_loader_prepare_self_verified(&s->loader,&io,s->module_path,bytes,target,package,package_capacity,
+            : fx_loader_prepare_self_verified(&s->loader,&io,s->module_path,bytes,b->module_identity,package,package_capacity,
                                               image,image_capacity,now,10000u);
         if(r==FX_OK && !pinned)memcpy(s->digest,s->loader.package_sha256,32u);
     }

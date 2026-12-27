@@ -3,9 +3,9 @@
 #include "fenestra_services.h"
 #include "fenestra_memory.h"
 #include "fenestra_module_load_buffer.h"
-#include "platform_port_profile.h"
+#include "port_hal.h"
 #include "../../native_translation_impl.h"
-#ifdef FX_CARD_PORT_INPUTS
+#if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
 #include "fenestra_core_port.h"
 #endif
 #define FN(a,t) ((t)(uintptr_t)(a))
@@ -16,7 +16,7 @@
 _Static_assert(sizeof(FxServiceExchange)<=FX_SERVICE_EXCHANGE_BYTES,"service wire fits copied exchange pages");
 extern const uint8_t __fx_core_code_begin[],__fx_core_code_end[];
 static uintptr_t align(uintptr_t n){return (n+4095u)&~(uintptr_t)4095u;}
-#ifndef FX_CARD_PORT_INPUTS
+#if !defined(FX_UNIVERSAL_CORE) && !defined(FX_CARD_PORT_INPUTS)
 static uintptr_t code_begin(void){return (uintptr_t)__fx_core_code_begin;}
 static uintptr_t code_end(void){return align((uintptr_t)__fx_core_code_end);}
 #endif
@@ -58,8 +58,9 @@ static FxResult fail(FxPortModuleSession *s,FxResult error) {
 }
 static int resolve_page(void *context,uintptr_t va,uint32_t flags,uint64_t *out_pa) {
     FxPortModuleSession *s=context;
+    const FxPortBoardProfile *bp=fx_port_board();
     int is_heap=(va>=s->base && va<=s->end-4096u);
-#ifdef FX_CARD_PORT_INPUTS
+#if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
     FxImageBounds b={0};
     fx_core_image_bounds(&b);
     int is_rx=(!(flags&FX_PORT_MAP_WRITE) &&
@@ -75,7 +76,7 @@ static int resolve_page(void *context,uintptr_t va,uint32_t flags,uint64_t *out_
     if((par&1u) || (par>>56)!=255u)return 0;
     uint64_t pa=par&FX_EXEC_PA_MASK;
     if(is_heap && pa!=va)return 0;
-    if(is_code && pa!=va && !(pa>=FX_PORT_DDR_MIN && pa<FX_PORT_DDR_MAX))return 0;
+    if(is_code && pa!=va && (!bp || pa<bp->ddr_min || pa>=bp->ddr_max))return 0;
     if(out_pa)*out_pa=pa;
     return 1;
 }
@@ -112,9 +113,10 @@ FxResult fx_port_session_init_stacks(void *allocation,uint32_t bytes,uint32_t pa
                                      FxModuleStacks stacks,FxPortModuleSession **out,FxPortSessionBuffers *buffers) {
     FxExecLayout layout;FxResult planned=fx_port_session_layout_stacks(package,image,stacks,&layout);
     if(planned!=FX_OK)return planned;
-    if(!allocation || !out || *out || !buffers || bytes<layout.bytes+4096u || bytes>layout.bytes+8192u ||
-       (uintptr_t)allocation<FX_PORT_DDR_MIN ||
-       (uintptr_t)allocation>FX_PORT_DDR_MAX-bytes ||
+    const FxPortBoardProfile *bp=fx_port_board();
+    if(!bp || !allocation || !out || *out || !buffers || bytes<layout.bytes+4096u || bytes>layout.bytes+8192u ||
+       (uintptr_t)allocation<bp->ddr_min ||
+       (uintptr_t)allocation>bp->ddr_max-bytes ||
        overlaps((uintptr_t)allocation,bytes,(uintptr_t)out,sizeof(*out)) ||
        overlaps((uintptr_t)allocation,bytes,(uintptr_t)buffers,sizeof(*buffers)) ||
        overlaps((uintptr_t)out,sizeof(*out),(uintptr_t)buffers,sizeof(*buffers)))return FX_ARGUMENT;
@@ -137,14 +139,19 @@ FxResult fx_port_session_init_stacks(void *allocation,uint32_t bytes,uint32_t pa
 }
 static FxResult map_port_images(FxPortAddressSpace *space,uintptr_t trampoline) {
     FxResult r=FX_OK;
-#ifdef FX_CARD_PORT_INPUTS
+#if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
     FxImageBounds b={0};
     fx_core_image_bounds(&b);
     if(b.core_rx_end<=b.core_rx_begin || b.port_rx_end<=b.port_rx_begin)return FX_CAPABILITY;
-    if(trampoline && ((trampoline&4095u) || trampoline<b.port_rx_begin || trampoline>b.port_rx_end-4096u))
-        return FX_CAPABILITY;
+    if(trampoline) {
+        int in_core=(trampoline>=b.core_rx_begin && trampoline<=b.core_rx_end-4096u);
+        int in_port=(trampoline>=b.port_rx_begin && trampoline<=b.port_rx_end-4096u);
+        if((trampoline&4095u) || (!in_core && !in_port))return FX_CAPABILITY;
+    }
     for(uintptr_t va=b.core_rx_begin;va<b.core_rx_end;va+=4096u) {
-        r=fx_port_space_map_resolved(space,va,4096u,FX_PORT_MAP_READ|FX_PORT_MAP_EXECUTE,resolve_page);
+        uint32_t flags=FX_PORT_MAP_READ|FX_PORT_MAP_EXECUTE;
+        if(trampoline && va==trampoline)flags|=FX_PORT_MAP_USER;
+        r=fx_port_space_map_resolved(space,va,4096u,flags,resolve_page);
         if(r!=FX_OK)return r;
     }
     if(b.core_rw_end>b.core_rw_begin) {
@@ -235,10 +242,14 @@ static int worker_stack(const FxPortModuleSession *s) {
 static void *load_allocate(void *context,uint32_t bytes) {
     /* The original Heap pool (index 1) holds temporary, non-executable file
      * bytes. Retained sessions/images keep the separate General pool. */
-    (void)context;return FN(FX_PORT_HEAP_ALLOCATE,void *(*)(uint32_t,uint32_t))(bytes,1u);
+    const FxPortBoardProfile *bp=fx_port_board();
+    (void)context;
+    return (bp && bp->heap_allocate)?FN(bp->heap_allocate,void *(*)(uint32_t,uint32_t))(bytes,1u):0;
 }
 static void load_release(void *context,void *data) {
-    (void)context;FN(FX_PORT_HEAP_RELEASE,void (*)(void *))(data);
+    const FxPortBoardProfile *bp=fx_port_board();
+    (void)context;
+    if(bp && bp->heap_release && data)FN(bp->heap_release,void (*)(void *))(data);
 }
 FxResult fx_port_session_load(FxPortModuleSession *s,const char *native_path,const char *logical_path,
                               uint32_t bytes,const uint8_t *digest,uint64_t caps) {

@@ -19,17 +19,18 @@
 #include "fenestra_accounting_service.h"
 #include "fenestra_resident.h"
 #include "fenestra_load_sequence.h"
-#include "platform_port_profile.h"
 #include "fenestra_port_card_shim.h"
 
 #define FX_PORT_FN(a, t) ((t)(uintptr_t)(a))
-#define FX_PORT_SETUP_ID FX_PORT_SETUP_PAGE_ID
+#define FX_PORT_SETUP_ID (fx_port_board()->setup_page_id)
 #define FX_PORT_FENESTRA_ID FX_NATIVE_FENESTRA_PAGE
 #define FX_PORT_WONDER_ID FX_NATIVE_WONDER_PAGE
-#define FX_PORT_TEXT_BASE FX_PORT_STOCK_TEXT_COUNT
+#define FX_PORT_TEXT_BASE (fx_port_board()->stock_text_count)
 #define FX_PORT_UI_PAGE_BASE FX_NATIVE_MODULE_PAGE_BASE
 #define FX_PORT_MODULE_TEXT_STRIDE (FX_NATIVE_UI_TEXTS + 2u)
-#define FX_PORT_LANGUAGES FX_PORT_STOCK_LANGUAGE_COUNT
+#define FX_PORT_LANGUAGES (fx_port_board()->stock_language_count)
+
+typedef struct FxPortObservationState FxPortObservationState;
 
 struct FxPortState {
     /* Must remain at offset 0: Nikon Setup page->descriptor points to (uintptr_t)s. */
@@ -38,8 +39,8 @@ struct FxPortState {
     _Atomic uint32_t installed, menu_attached, menu_claiming;
     _Atomic uint32_t safe_format_off, nvm_guard_latched, clear_nvm_requested;
     _Atomic uint32_t activation, phase, error;
-    FxNativeRow rows[FX_PORT_SETUP_STOCK_ROW_COUNT + 2u];
-    uintptr_t events[FX_PORT_SETUP_STOCK_ROW_COUNT + 2u];
+    FxNativeRow rows[FX_PORT_MAX_SETUP_ROWS + 2u];
+    uintptr_t events[FX_PORT_MAX_SETUP_ROWS + 2u];
     FxNativeEvent entry_events[2][18];
     FxNativeEvent navigation[18];
     _Atomic(FxNativeTextBank *) text_bank;
@@ -63,7 +64,10 @@ struct FxPortState {
     _Atomic(FxObservation *) observation;
     _Atomic uint64_t observation_boot, observation_disconnect;
     _Atomic uint32_t boot_settled, task_start_error, loader_started;
-    void *feature_state;
+    void *ptp_ext_slab;
+    uint32_t ptp_ext_payload, ptp_ext_tried;
+    _Atomic uint32_t ptp_ext_detach_pending;
+    FxPortObservationState *obs_state;
     FxCoreRuntime *runtime;
 };
 _Static_assert(offsetof(FxPortState, setup) == 0, "Setup descriptor prefix at offset 0");
@@ -85,12 +89,17 @@ void fx_port_map_release(void *context, void *memory);
 uint32_t fx_port_noop(void *p);
 FxPortState *fx_port_ensure_early_state(void);
 void fx_port_release_unanchored_state(FxPortState *s, int created_unanchored);
+void fx_port_module_fault(FxPlatformOwner *owner, FxResult error);
+uint32_t fx_port_module_loaded(const char *id);
+FxResult fx_port_apps_flush_native(void);
+FxResult fx_port_ui_flush_owner(FxPlatformOwner *owner);
 
-/* --- Core<->Port v3 immutable services bundle (port_state.c) --- */
-extern const FxPortServicesV3 fx_port_services;
-extern const FxNativeFontProfile fx_port_font_profile;
+/* --- Core<->Port v4 immutable services bundle (defined in Port hal_profile.c) --- */
+#ifndef FX_UNIVERSAL_CORE
+extern const FxPortServicesV4 fx_port_services;
+#endif
 
-/* --- v3-ready opaque Core-struct accessors (port_state.c) --- */
+/* --- Core-owned runtime subsystem accessors (port_state.c) --- */
 FxNativeMenu *fx_port_core_menu(FxPortState *s);
 FxNativeMenu *fx_port_core_wonder(FxPortState *s);
 FxHookRegistry *fx_port_core_hooks(FxPortState *s);
@@ -116,11 +125,11 @@ FxLoadTiming *fx_port_core_load_timing(FxPortState *s);
 const FxNativeEvent *fx_port_nav_table(const FxPortState *s);
 FxNativeMenuProfile fx_port_make_menu_profile(const FxPortState *s, const FxNativePage *parent,
                                               const FxNativeRow *template_row, uint64_t back);
-#ifdef FX_PORT_SETUP_TEMPLATE_ROW_INDEX
 static inline const FxNativeRow *fx_port_setup_template_row(const FxPortState *s) {
-    return &s->rows[FX_PORT_SETUP_TEMPLATE_ROW_INDEX + 2u];
+    const FxPortBoardProfile *b = fx_port_board();
+    uint32_t idx = (b && b->setup_template_row_index < FX_PORT_MAX_SETUP_ROWS) ? b->setup_template_row_index : 0u;
+    return &s->rows[idx + 2u];
 }
-#endif
 
 /* --- Global service state getters (port_state.c) --- */
 FxPtp *fx_port_menu_ptp(void);
@@ -131,14 +140,21 @@ FxObservation *fx_port_menu_observation(int create);
 uint64_t fx_port_menu_observation_boot(void);
 uint64_t fx_port_menu_observation_disconnect_epoch(int bump);
 
-/* --- PTP & startup files shell (port_ptp_shell.c) --- */
-extern const FxStartupFileProfile fx_port_startup_file_profile;
+/* --- PTP, Observation & startup files shell (port_ptp_shell.c / port_observation.c) --- */
+const FxStartupFileProfile *fx_port_startup_file_profile(FxPortState *s);
 void fx_port_ptp_disconnect(void);
 void fx_port_ptp_init(FxPtp *p);
+void fx_port_ptp_ensure_buffers(FxPortState *s);
+void fx_port_ptp_try_detach_buffers(FxPortState *s);
+void fx_port_ptp_set_enabled(FxPortState *s, int enabled);
 const FxNativePtpDescriptor *fx_port_ptp_lookup(uint32_t op);
 void fx_port_ptp_session(uint32_t session);
 uint32_t fx_port_ptp_operations(uint8_t *out, uint32_t capacity, const uint8_t *operations);
 void fx_port_ptp_poll(void);
+uint32_t fx_port_observation_request(FxPortState *s, const uint8_t *in, uint32_t bytes,
+                                     uint8_t *out, uint32_t *count);
+void fx_port_observation_cancel(FxPortState *s, uint32_t reason);
+int fx_port_observation_quiesced(FxPortState *s);
 
 /* --- Module loader & startup backend (port_loader.c) --- */
 void fx_port_load_once(FxPortState *s);
@@ -149,12 +165,14 @@ uint64_t fx_port_startup_token(void *context);
 
 /* --- Lifecycle, attach, system dispatch (port_lifecycle.c) --- */
 void fx_port_ensure_loader_started(FxPortState *s);
-#ifdef FX_CARD_PORT_INPUTS
+#if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
 FxResult fx_port_card_port_attach(void);
 #endif
 uint64_t fx_port_system_dispatch(void *message, uint32_t sync);
 
-/* --- About & font hooks (port_about_ui.c) --- */
+/* --- About, easter egg & font hooks (port_about_ui.c) --- */
+extern const FxAboutEasterEgg *fx_core_fenestra_easter_egg;
+void fx_about_set_fenestra_easter_egg(const FxAboutEasterEgg *egg);
 FxAboutState *fx_port_about_ensure(FxPortState *s);
 uint32_t fx_port_about_open_action(void *p);
 void fx_port_font_enter(const void *request);
@@ -184,14 +202,11 @@ uint64_t fx_port_menu_navigate(uint32_t page);
         FX_TARGET_MODEL, FX_TARGET_VERSION, (app_sha), (mod_sha), (bld_sha) \
     }
 
+/* In v4 thin Card Ports (FX_CARD_PORT_INPUTS), route gates jump directly to Core
+ * fx_port_* entrypoints; zero target-prefixed wrapper functions are emitted in Port. */
 #ifdef FX_CARD_PORT_INPUTS
-#define FX_PORT_DEFINE_CARD_ATTACH(prefix) \
-    FxResult fx_##prefix##_card_port_attach(void) { return fx_port_card_port_attach(); }
+#define FX_PORT_DEFINE_TARGET_EXPORTS(prefix)
 #else
-#define FX_PORT_DEFINE_CARD_ATTACH(prefix)
-#endif
-
-/* Helper macro defining target-prefixed entry adapters forwarding to shared port_* shell. */
 #define FX_PORT_DEFINE_TARGET_EXPORTS(prefix) \
     FxNativePage *fx_##prefix##_menu_page(uint32_t g, uint32_t id) { return fx_port_menu_page(g, id); } \
     void fx_##prefix##_menu_text(int32_t l, int32_t id, const uint16_t **t, uint32_t *b) { fx_port_menu_text(l, id, t, b); } \
@@ -206,8 +221,8 @@ uint64_t fx_port_menu_navigate(uint32_t page);
     FxPtp *fx_##prefix##_menu_ptp(void) { return fx_port_menu_ptp(); } \
     FxRtos *fx_##prefix##_menu_rtos(void) { return fx_port_menu_rtos(); } \
     FxLinuxBridge *fx_##prefix##_menu_linux(void) { return fx_port_menu_linux(); } \
-    int fx_##prefix##_menu_ptp_active(void) { return fx_port_menu_ptp_active(); } \
-    FX_PORT_DEFINE_CARD_ATTACH(prefix)
+    int fx_##prefix##_menu_ptp_active(void) { return fx_port_menu_ptp_active(); }
+#endif
 
 #define FX_PORT_DEFINE_CORE_METADATA(prefix, startup_magic, ptp_magic) \
     const uint32_t fx_##prefix##_startup_metadata[] = { \

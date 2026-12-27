@@ -37,6 +37,17 @@ extern uint32_t fx_port_shim_test_rename(const char *, const char *);
     ((uint32_t (*)(int32_t, void *))(uintptr_t)(FX_PORT_CARD_DIR_NEXT))((fd), (buf))
 #define FX_PORT_SHIM_RAW_RENAME(a, b) \
     ((uint32_t (*)(const char *, const char *))(uintptr_t)(FX_PORT_CARD_RENAME))((a), (b))
+#else
+extern int32_t fx_port_raw_card_open(const char *, uint32_t, uint32_t);
+extern uint32_t fx_port_raw_card_unlink(const char *);
+extern uint32_t fx_port_raw_card_dir_open(const char *, int32_t *);
+extern uint32_t fx_port_raw_card_dir_next(int32_t, void *);
+extern uint32_t fx_port_raw_card_rename(const char *, const char *);
+#define FX_PORT_SHIM_RAW_OPEN(p, f, a) fx_port_raw_card_open((p), (f), (a))
+#define FX_PORT_SHIM_RAW_UNLINK(p) fx_port_raw_card_unlink((p))
+#define FX_PORT_SHIM_RAW_DIR_OPEN(p, fd) fx_port_raw_card_dir_open((p), (fd))
+#define FX_PORT_SHIM_RAW_DIR_NEXT(fd, buf) fx_port_raw_card_dir_next((fd), (buf))
+#define FX_PORT_SHIM_RAW_RENAME(a, b) fx_port_raw_card_rename((a), (b))
 #endif
 
 #ifndef FX_PORT_BOOT_DRIVE
@@ -207,7 +218,6 @@ static inline void fx_port_decode_module_dirent_name(const uint8_t data[0x220], 
     }
 }
 
-#if defined(FX_PORT_SHIM_TEST) || defined(FX_PORT_CARD_OPEN)
 static inline int32_t fx_port_card_open(const char *path, uint32_t flags, uint32_t attr) {
     int32_t fd = FX_PORT_SHIM_RAW_OPEN(path, flags, attr);
     if (fd < 0 && flags == 0u) {
@@ -257,6 +267,5 @@ static inline uint32_t fx_port_card_rename(const char *from, const char *to) {
     }
     return r;
 }
-#endif
 
 #endif
