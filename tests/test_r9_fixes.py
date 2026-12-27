@@ -97,11 +97,11 @@ def _check_rtos_disasm_order(dis_text: str) -> tuple[bool, str]:
     isb_i = next((i for i in range((ic_i or dc_i) + 1, len(insns)) if insns[i][1] == 'isb'), None)
     if ic_i is None or isb_i is None:
         return False, f'missing ic/isb after dc: dc={dc_i} ic={ic_i} isb={isb_i}'
-    # Immediately after isb (within 8 insns, before any str #2 RX commit), expect blr(mmu_protect) + cbz w0.
+    # Immediately after isb (within 8 insns, before any str #2 RX commit), expect call(rtos_mmu_protect) + cbz w0.
     window = [s for _, s in insns[isb_i + 1:isb_i + 9]]
-    blr_rel = next((k for k, s in enumerate(window) if s.startswith('blr\t')), None)
+    blr_rel = next((k for k, s in enumerate(window) if s.startswith('blr\t') or (s.startswith('bl\t') and '<rtos_mmu_protect>' in s)), None)
     if blr_rel is None:
-        return False, f'no blr(mmu_protect) within 8 insns after isb: {window}'
+        return False, f'no call(rtos_mmu_protect) within 8 insns after isb: {window}'
     cbz_ok = blr_rel + 1 < len(window) and window[blr_rel + 1].startswith('cbz\tw0')
     detail = f'dc={insns[dc_i][0]:#x} ic={insns[ic_i][0]:#x} isb={insns[isb_i][0]:#x} blr={insns[isb_i + 1 + blr_rel][0]:#x} cbz={cbz_ok}'
     return cbz_ok, detail
@@ -366,7 +366,7 @@ int main(void) {
     def test_high3_three_port_attach_text_lock_order_tsan_and_mutant(self) -> None:
         ensure_tsan_ready(self)
         ports = [
-            ('common', 'src/platform/common/port_menu_ui.c', 'uintptr_t expected_desc = FX_PORT_SETUP_DESCRIPTOR;', 'fx_port_ensure_loader_started(s);'),
+            ('common', 'src/platform/common/port_menu_ui.c', 'uintptr_t expected_desc = b->setup_descriptor;', 'fx_port_ensure_loader_started(s);'),
         ]
         with tempfile.TemporaryDirectory(dir=default_tmp_root(), prefix='r9-h3-') as td:
             folder = Path(td)
@@ -407,6 +407,8 @@ int main(void) {
                         self.assertNotEqual(blk, raw_block)
                     for src_name, content in (('blk', blk), ('te', te_body)):
                         barrier_repl = 'fx_test_attach_barrier();' if src_name == 'blk' else '(void)0;'
+                        content = content.replace('const FxPortBoardProfile *b = fx_port_board();', 'int b_ok = 1;')
+                        content = content.replace('!s || !b ||', '!s || !b_ok ||')
                         content = content.replace('fx_port_text_ensure', 'text_ensure')
                         content = content.replace('FxPortState', 'State')
                         content = content.replace('fx_port_map_allocate', 'map_allocate').replace('fx_port_map_release', 'map_release')
@@ -415,17 +417,15 @@ int main(void) {
                         content = content.replace('fx_port_core_accounts(s)', '&s->accounting')
                         content = content.replace('__asm__ volatile("dmb ish":::"memory");', barrier_repl)
                         content = content.replace('__asm__ volatile("dmb ish" ::: "memory");', barrier_repl)
-                        content = content.replace('*(volatile uintptr_t *)(uintptr_t)FX_PORT_FONT_MAP_ROOT', 'g_font_root')
-                        content = content.replace('*(volatile uintptr_t *)(uintptr_t)FX_PORT_TEXT_ATTR_ROOT', 'g_attr_root')
-                        content = content.replace('FX_PORT_SETUP_DESCRIPTOR', '0x1111u')
-                        content = content.replace('FX_PORT_SETUP_TEMPLATE_TEXT_ID', '0u')
-                        content = content.replace('FX_PORT_SETUP_FIRST_TEXT_ID', '0u')
-                        content = content.replace('FX_PORT_TEXT_BASE', '10u').replace('fx_port_text_count()', '4u').replace('FX_PORT_TEXT_COUNT', '4u').replace('FX_PORT_LANGUAGES', '2u')
-                        content = content.replace('STOCK_TEXT_COUNT', '10u').replace('STOCK_LANGUAGE_COUNT', '2u').replace('CUSTOM_TEXT_COUNT', '4u')
-                        content = content.replace('TEXT_COUNT', '4u').replace('LANGUAGES', '2u').replace('TEXT', '10u')
+                        content = content.replace('*(volatile uintptr_t *)b->font_map_root', 'g_font_root')
+                        content = content.replace('*(volatile uintptr_t *)b->text_attr_root', 'g_attr_root')
+                        content = content.replace('b->setup_descriptor', '0x1111u')
+                        content = content.replace('b->setup_template_text_id', '0u')
+                        content = content.replace('b->setup_first_text_id', '0u')
+                        content = content.replace('b->stock_text_count', '10u').replace('fx_port_text_count()', '4u').replace('b->stock_language_count', '2u')
                         content = content.replace('font_map', 'g_font_arr').replace('attribute_roots', 'g_attr_arr')
                         content = re.sub(r'fx_retained_account\(fx_shared_text_account\(&s->accounting\),\s*&bank->accounted,\s*bank->bytes\);', '(void)0;', content)
-                        content = re.sub(r'(?:FX_PORT_)?FN\(FX_PORT_TASK_DELAY,\s*int32_t \(\*\)\(uint32_t\)\)\(1u\)', 'delay_tick()', content)
+                        content = re.sub(r'if\s*\(b->task_delay\)\s*\(void\)FX_PORT_FN\(b->task_delay,\s*int32_t \(\*\)\(uint32_t\)\)\(1u\)', 'delay_tick()', content)
                         content = content.replace('fx_port_ensure_loader_started(s);', 'return 1;')
                         content = content.replace('ensure_loader_started(s);', 'return 1;')
                         content = content.replace('fx_c110_menu_ui_ready()', '0')
@@ -1030,12 +1030,12 @@ int main(void) {{
         rtos_src = (ROOT / 'src/native_rtos.c').read_text(encoding='utf-8')
         old_blk = (
             '        bin_sync_icache(b->address,b->span);\n'
-            '        if(fx_native_rtos_profile.mmu_protect(b->address,b->span,attr)!=0) {'
+            '        if(rtos_mmu_protect(b->address,b->span,attr)!=0) {'
         )
         self.assertIn(old_blk, rtos_src)
         mut_src = rtos_src.replace(
             old_blk,
-            '        if(fx_native_rtos_profile.mmu_protect(b->address,b->span,attr)!=0) {',
+            '        if(rtos_mmu_protect(b->address,b->span,attr)!=0) {',
             1,
         ).replace(
             '        fx_native_rtos_profile.mmu_invalidate();\n        b->state=FX_RTOS_BIN_RX;',

@@ -60,7 +60,7 @@ class ReviewFixesE033e54Tests(unittest.TestCase):
 #include <stdio.h>
 #include <string.h>
 
-extern const uint32_t fx_core_abi_descriptor[14];
+extern const uint32_t fx_core_abi_descriptor[25];
 
 static void build_port(uint8_t *buf, uint32_t *out_bytes, const uint8_t app[32],
                        const uint8_t core_abi[32]) {
@@ -84,7 +84,7 @@ static void build_port(uint8_t *buf, uint32_t *out_bytes, const uint8_t app[32],
     p.core_import_hashes_offset = 512u;
     p.core_iat_offset = rx_bytes;
     p.install = 256u; p.attach = 260u; p.dispatch = 264u; p.services = 1024u;
-    FxPortServicesV3 svc;
+    FxPortServicesV4 svc;
     memset(&svc, 0, sizeof(svc));
     svc.abi = FX_PORT_SERVICES_ABI;
     svc.bytes = (uint32_t)sizeof(svc);
@@ -100,7 +100,7 @@ static void build_port(uint8_t *buf, uint32_t *out_bytes, const uint8_t app[32],
 }
 
 int main(void) {
-    const uint32_t desc_count = 14u;
+    const uint32_t desc_count = 25u;
     uint8_t digest[32];
     fx_core_port_abi_digest(digest);
     for (uint32_t i = 0u; i < 32u; ++i) printf("%02x", digest[i]);
@@ -109,16 +109,16 @@ int main(void) {
         printf("%u%c", fx_core_abi_descriptor[i], i + 1u == desc_count ? '\n' : ',');
     assert(fx_core_abi_descriptor[0] == FX_CORE_PORT_ABI);
     assert(fx_core_abi_descriptor[1] == (uint32_t)sizeof(FxCorePort));
-    assert(fx_core_abi_descriptor[4] == (uint32_t)sizeof(FxPortServicesV3));
+    assert(fx_core_abi_descriptor[4] == (uint32_t)sizeof(FxPortServicesV4));
 
-    /* Legacy v2 domain tag AND truncated 10-word v3 digest MUST fail closed with FX_INTEGRITY. */
+    /* Legacy v2/v3 domain tags AND truncated 14-word v4 digest MUST fail closed with FX_INTEGRITY. */
     uint8_t app[32], old_abi[32], buf[8192];
     memset(app, 0x33, sizeof(app));
     uint32_t len = 0u;
-    const char *tags[2] = { "FXPORT-ABI-v2:", "FXPORT-ABI-v3:" };
-    const uint32_t lens[2] = { 14u, 10u };
-    for (uint32_t t = 0u; t < 2u; ++t) {
-        uint8_t raw[14 + 56];
+    const char *tags[3] = { "FXPORT-ABI-v2:", "FXPORT-ABI-v3:", "FXPORT-ABI-v4:" };
+    const uint32_t lens[3] = { 25u, 14u, 14u };
+    for (uint32_t t = 0u; t < 3u; ++t) {
+        uint8_t raw[14 + 100];
         memcpy(raw, tags[t], 14u);
         for (uint32_t i = 0u; i < lens[t]; ++i) {
             uint32_t v = fx_core_abi_descriptor[i];
@@ -137,18 +137,18 @@ int main(void) {
     return 0;
 }
 '''
-        desc_count = 14
+        desc_count = 25
         out = _run_c(self, ['src/core_port.c', 'src/card_payload.c', 'src/sha256.c', 'src/memory.c'], code)
         lines = out.strip().splitlines()
         c_digest = lines[0]
         words = [int(x) for x in lines[1].split(',')]
         self.assertEqual(len(words), desc_count)
-        py_digest = hashlib.sha256(b'FXPORT-ABI-v3:' + struct.pack(f'<{desc_count}I', *words)).hexdigest()
-        py_legacy_v2 = hashlib.sha256(b'FXPORT-ABI-v2:' + struct.pack(f'<{desc_count}I', *words)).hexdigest()
-        py_trunc10 = hashlib.sha256(b'FXPORT-ABI-v3:' + struct.pack('<10I', *words[:10])).hexdigest()
+        py_digest = hashlib.sha256(b'FXPORT-ABI-v4:' + struct.pack(f'<{desc_count}I', *words)).hexdigest()
+        py_legacy_v3 = hashlib.sha256(b'FXPORT-ABI-v3:' + struct.pack('<14I', *words[:14])).hexdigest()
+        py_trunc14 = hashlib.sha256(b'FXPORT-ABI-v4:' + struct.pack('<14I', *words[:14])).hexdigest()
         self.assertEqual(c_digest, py_digest)
-        self.assertNotEqual(c_digest, py_legacy_v2)
-        self.assertNotEqual(c_digest, py_trunc10)
+        self.assertNotEqual(c_digest, py_legacy_v3)
+        self.assertNotEqual(c_digest, py_trunc14)
         bcf = (ROOT / 'host/build_card_fenestra.py').read_text(encoding='utf-8')
         self.assertIn('CORE_SHARED_SOURCES', bcf)
         self.assertEqual(len(re.findall(r'desc_size < 40 or \(desc_size % 4\) != 0', bcf)), 2)

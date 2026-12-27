@@ -353,7 +353,7 @@ static void build_port(uint8_t *buf, uint32_t *out_bytes, const uint8_t app[32],
     p.attach = 260u;
     p.dispatch = 264u;
     p.services = 1024u;
-    FxPortServicesV3 svc;
+    FxPortServicesV4 svc;
     memset(&svc, 0, sizeof(svc));
     svc.abi = FX_PORT_SERVICES_ABI;
     svc.bytes = (uint32_t)sizeof(svc);

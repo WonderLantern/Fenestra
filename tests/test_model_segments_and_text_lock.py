@@ -168,15 +168,17 @@ int main(void) {
                 raw_body = m.group(0)
                 for mode in ('ok', 'mut_cas', 'mut_inlock'):
                     body = raw_body
+                    body = body.replace('const FxPortBoardProfile *b = fx_port_board();', 'int b_ok = 1;')
+                    body = body.replace('!s || !b ||', '!s || !b_ok ||')
                     body = body.replace('fx_port_text_ensure', 'text_ensure')
                     body = body.replace('FxPortState', 'State')
                     body = body.replace('fx_port_map_allocate', 'map_allocate')
                     body = body.replace('fx_port_map_release', 'map_release')
                     body = body.replace('fx_port_core_accounts(s)', '&s->accounting')
                     body = re.sub(r'__asm__ volatile\("dmb ish"\s*:::\s*"memory"\);', '(void)0;', body)
-                    body = re.sub(r'(?:FX_PORT_)?FN\(FX_PORT_TASK_DELAY,\s*int32_t \(\*\)\(uint32_t\)\)\(1u\)', 'test_tick_delay()', body)
-                    body = re.sub(r'\*\(volatile uintptr_t \*\)\(uintptr_t\)FX_PORT_FONT_MAP_ROOT\s*=', 'g_font_root=', body)
-                    body = re.sub(r'\*\(volatile uintptr_t \*\)\(uintptr_t\)FX_PORT_TEXT_ATTR_ROOT\s*=', 'g_attr_root=', body)
+                    body = re.sub(r'if\s*\(b->task_delay\)\s*\(void\)FX_PORT_FN\(b->task_delay,\s*int32_t \(\*\)\(uint32_t\)\)\(1u\)', 'test_tick_delay()', body)
+                    body = re.sub(r'\*\(volatile uintptr_t \*\)b->font_map_root\s*=', 'g_font_root=', body)
+                    body = re.sub(r'\*\(volatile uintptr_t \*\)b->text_attr_root\s*=', 'g_attr_root=', body)
                     body = re.sub(r'fx_retained_account\(fx_shared_text_account\(&s->accounting\),\s*&bank->accounted,\s*bank->bytes\);', '(void)0;', body)
                     if mode == 'mut_cas':
                         cas_pat = r'if\s*\(atomic_compare_exchange_strong_explicit\(&s->text_lock,\s*&expected,\s*1u,\s*memory_order_acquire,\s*memory_order_relaxed\)\)'
