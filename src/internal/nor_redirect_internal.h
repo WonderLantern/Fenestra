@@ -156,7 +156,8 @@ FxResult fxi_nor_batch_validate_spans(FxNorRedirectRegistry *r, const FxNorRedir
 FxResult fxi_nor_batch_prepare_shadow_and_l3(FxNorRedirectRegistry *r, const FxNorRedirectPort *port,
     FxNorCpuPort *cpu, void *(*alloc_fn)(uint32_t, uint32_t), void (*free_fn)(void *),
     FxNorGlobalSpan *const *spans, uint32_t span_count, int is_commit,
-    FxNorPagePlan *plans, uint32_t page_count);
+    FxNorPagePlan *plans, uint32_t page_count,
+    const FxNorDdrPlan *ddr_plans, uint32_t ddr_count);
 void fxi_nor_batch_sync_latched_slots(FxNorRedirectRegistry *r, const FxNorRedirectPort *port,
     const FxNorResPlan *rp, FxNorResourceOverride *prev_ov, FxNorResourceOverride *next_ov);
 void fxi_nor_batch_cleanup_failure(FxNorRedirectRegistry *r, void (*free_fn)(void *), FxResult result,

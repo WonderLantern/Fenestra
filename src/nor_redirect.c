@@ -281,7 +281,7 @@ FxResult fxi_nor_global_apply_batch(FxNorRedirectRegistry *r, const FxNorRedirec
                                   ddr_plans, &ddr_count, plans, &page_count);
     if (result == FX_OK)
         result = fxi_nor_batch_prepare_shadow_and_l3(r, port, &cpu, alloc_fn, free_fn, spans, span_count,
-                                                     is_commit, plans, page_count);
+                                                     is_commit, plans, page_count, ddr_plans, ddr_count);
     if (result == FX_OK)
         result = batch_prepare_res_plans(r, port, alloc_fn, free_fn, cache_fn, cache_ctx, spans, span_count,
                                          is_commit, is_commit ? NULL : inline_res, FXI_NOR_INLINE_PLANS,

@@ -75,29 +75,36 @@ void rtos_apply_xip_seeds_phys(const FxQemuTargetConfig *cfg) {
         phys_copy_bytes(dst, src, seeds[i].byte_len);
         clean_inval_dcache_range(dst, seeds[i].byte_len);
     }
+    if (cfg->nor_ddr_code_va >= UINT32_C(0x40200000) && cfg->nor_ddr_code_va < UINT32_C(0x48000000)) {
+        uint64_t src_pg = RTOS_XIP_PA_BASE + ((uint64_t)(cfg->nor_ddr_code_va & ~UINT32_C(0xfff)) - RTOS_XIP_VA_BASE);
+        phys_copy_bytes((uintptr_t)RTOS_SOLID_DDR_PA, (const uint8_t *)(uintptr_t)src_pg, 4096u);
+        clean_inval_dcache_range((uintptr_t)RTOS_SOLID_DDR_PA, 4096u);
+    }
     static const uint8_t k_nonid_tag[8] = { 'P', 'A', '!', '=', 'V', 'A', 'O', 'K' };
     phys_copy_bytes((uintptr_t)(RTOS_NONID_RO_PA + UINT64_C(0x001fd000)), k_nonid_tag, sizeof(k_nonid_tag));
     clean_inval_dcache_range((uintptr_t)(RTOS_NONID_RO_PA + UINT64_C(0x001fd000)), sizeof(k_nonid_tag));
 }
 
-static void populate_pagetables_at(uint64_t l1_a_base, uint64_t l1_b_base, uint64_t pool_base) {
-    uint64_t *l1_a     = (uint64_t *)(uintptr_t)l1_a_base;
-    uint64_t *l1_b     = (uint64_t *)(uintptr_t)l1_b_base;
-    uint64_t *l2_low_a = (uint64_t *)(uintptr_t)(pool_base + 0u * 4096u);
-    uint64_t *l2_low_b = (uint64_t *)(uintptr_t)(pool_base + 1u * 4096u);
-    uint64_t *l3_0_a   = (uint64_t *)(uintptr_t)(pool_base + 2u * 4096u);
-    uint64_t *l3_0_b   = (uint64_t *)(uintptr_t)(pool_base + 3u * 4096u);
-    uint64_t *l2_ddr_a = (uint64_t *)(uintptr_t)(pool_base + 4u * 4096u);
-    uint64_t *l2_ddr_b = (uint64_t *)(uintptr_t)(pool_base + 5u * 4096u);
-    uint64_t *l3_pt_a  = (uint64_t *)(uintptr_t)(pool_base + 6u * 4096u);
-    uint64_t *l3_pt_b  = (uint64_t *)(uintptr_t)(pool_base + 7u * 4096u);
+static void populate_pagetables_at(uint64_t l1_a_base, uint64_t l1_b_base, uint64_t pool_base, uint64_t nor_ddr_code_va) {
+    uint64_t *l1_a          = (uint64_t *)(uintptr_t)l1_a_base;
+    uint64_t *l1_b          = (uint64_t *)(uintptr_t)l1_b_base;
+    uint64_t *l2_low_a      = (uint64_t *)(uintptr_t)(pool_base + 0u * 4096u);
+    uint64_t *l2_low_b      = (uint64_t *)(uintptr_t)(pool_base + 1u * 4096u);
+    uint64_t *l3_0_a        = (uint64_t *)(uintptr_t)(pool_base + 2u * 4096u);
+    uint64_t *l3_0_b        = (uint64_t *)(uintptr_t)(pool_base + 3u * 4096u);
+    uint64_t *l2_ddr_a      = (uint64_t *)(uintptr_t)(pool_base + 4u * 4096u);
+    uint64_t *l2_ddr_b      = (uint64_t *)(uintptr_t)(pool_base + 5u * 4096u);
+    uint64_t *l3_pt_a       = (uint64_t *)(uintptr_t)(pool_base + 6u * 4096u);
+    uint64_t *l3_pt_b       = (uint64_t *)(uintptr_t)(pool_base + 7u * 4096u);
+    uint64_t *l3_ddr_sol_a  = (uint64_t *)(uintptr_t)(pool_base + 8u * 4096u);
+    uint64_t *l3_ddr_sol_b  = (uint64_t *)(uintptr_t)(pool_base + 9u * 4096u);
 
-    /* Clear unused pool pages [8..159] and unused L1/L2/L3 slots carefully so
+    /* Clear unused pool pages [10..159] and unused L1/L2/L3 slots carefully so
      * live kernel mappings at L2[96..119] (0x4c000000) and L2[320] (0x68000000)
      * never experience a transient unmap if called while MMU is already ON! */
-    memset((void *)(uintptr_t)(pool_base + 8u * 4096u), 0, (RTOS_POOL_PAGES - 8u) * 4096u);
+    memset((void *)(uintptr_t)(pool_base + 10u * 4096u), 0, (RTOS_POOL_PAGES - 10u) * 4096u);
 
-    /* Populate L3_0_a & L3_0_b: VA [0x40000000, 0x40200000) -> PA [0x50000000, 0x50200000)
+    /* Populate L3_0_a & L3_0_b: VA [0x40000000, 0x40200000) -> identity PA (FxNorNative mapped == physical)
      * Pages 0..510 are RO+Exec; Page 511 (0x401ff000) is RO+NX non-DDR! */
     for (uint32_t i = 0u; i < 512u; ++i) {
         uint64_t pa = RTOS_XIP_PA_BASE + (uint64_t)i * 4096u;
@@ -127,10 +134,13 @@ static void populate_pagetables_at(uint64_t l1_a_base, uint64_t l1_b_base, uint6
         l3_pt_b[i] = 0u;
     }
 
-    /* Populate L2_ddr_a & L2_ddr_b: VA [0xa00000000, 0xa10000000) 128 x 2 MiB RW+NX blocks */
+    /* Populate L2_ddr_a & L2_ddr_b: VA [0xa00000000, 0xa0fe00000) 127 x 2 MiB RW+NX blocks.
+     * Leave slot 127 ([0xa0fe00000, 0xa10000000)) UNMAPPED so RTOS_SOLID_DDR_PA is NOT
+     * identity-mapped RW, exercising fx_native_mmu_patch_ddr_in_place() Fallback path 2
+     * (temporary RW scratch VA via FxNativeL3Pool) on real hardware MMU! */
     memset(l2_ddr_a, 0, 4096u);
     memset(l2_ddr_b, 0, 4096u);
-    for (uint32_t i = 0u; i < 128u; ++i) {
+    for (uint32_t i = 0u; i < 127u; ++i) {
         uint64_t pa = RTOS_DDR_BASE + ((uint64_t)i << 21u);
         uint64_t blk = make_pte(pa, 0u, 1, 0, 0);
         l2_ddr_a[i] = blk;
@@ -139,7 +149,7 @@ static void populate_pagetables_at(uint64_t l1_a_base, uint64_t l1_b_base, uint6
 
     /* Populate L2_low_a & L2_low_b:
      *  - [0]        -> L3_0_a / L3_0_b
-     *  - [1..63]    -> 2 MiB RO+Exec XIP blocks -> PA [0x50200000, 0x58000000) (PA != VA!)
+     *  - [1..63]    -> 2 MiB RO+Exec XIP blocks -> identity PA [0x40200000, 0x48000000)
      *  - [64..95]   -> 0 (unmapped)
      *  - [96..119]  -> 2 MiB RWX micro-RTOS kernel + target blob [0x4c000000, 0x4f000000)
      *  - [120..319] -> 0 (COMPLETELY UNMAPPED: covers ALL XIP PAs 0x50..0x58 and PT PAs 0x58..!)
@@ -153,6 +163,19 @@ static void populate_pagetables_at(uint64_t l1_a_base, uint64_t l1_b_base, uint6
         uint64_t blk = make_pte(pa, 0u, 0, 1, 0);
         l2_low_a[i] = blk;
         l2_low_b[i] = blk;
+    }
+    if (nor_ddr_code_va >= UINT64_C(0x40200000) && nor_ddr_code_va < RTOS_XIP_VA_END) {
+        uint32_t blk_i2 = (uint32_t)((nor_ddr_code_va - RTOS_XIP_VA_BASE) >> 21u);
+        uint64_t blk_pa = RTOS_XIP_PA_BASE + ((uint64_t)blk_i2 << 21u);
+        uint32_t target_i3 = (uint32_t)((nor_ddr_code_va >> 12u) & 511u);
+        for (uint32_t k = 0u; k < 512u; ++k) {
+            uint64_t pa = (k == target_i3) ? RTOS_SOLID_DDR_PA : (blk_pa + (uint64_t)k * 4096ULL);
+            uint64_t pte = make_pte(pa, 0u, 0, 1, 1); /* stock SOLID OS 0x...7cf RO+Exec */
+            l3_ddr_sol_a[k] = pte;
+            l3_ddr_sol_b[k] = pte;
+        }
+        l2_low_a[blk_i2] = (RTOS_PT_PA_POOL + 8u * 4096u) | UINT64_C(3);
+        l2_low_b[blk_i2] = (RTOS_PT_PA_POOL + 9u * 4096u) | UINT64_C(3);
     }
     for (uint32_t i = 64u; i < 96u; ++i) {
         l2_low_a[i] = 0u;
@@ -197,9 +220,10 @@ static void populate_pagetables_at(uint64_t l1_a_base, uint64_t l1_b_base, uint6
     l1_b[40] = (RTOS_PT_PA_POOL + 5u * 4096u) | UINT64_C(3);
 }
 
-void rtos_build_dual_pagetables_phys(void) {
+void rtos_build_dual_pagetables_phys(const FxQemuTargetConfig *cfg) {
     memset((void *)(uintptr_t)RTOS_PT_PA_L1_A, 0, 8192u);
-    populate_pagetables_at(RTOS_PT_PA_L1_A, RTOS_PT_PA_L1_B, RTOS_PT_PA_POOL);
+    populate_pagetables_at(RTOS_PT_PA_L1_A, RTOS_PT_PA_L1_B, RTOS_PT_PA_POOL,
+                           cfg ? (uint64_t)cfg->nor_ddr_code_va : 0u);
     clean_inval_dcache_range((uintptr_t)RTOS_PT_PA_L1_A, 8192u);
     clean_inval_dcache_range((uintptr_t)RTOS_PT_PA_POOL, RTOS_POOL_PAGES * 4096u);
 }
@@ -213,7 +237,8 @@ void rtos_enable_core_mmu(uint32_t core_id) {
 void rtos_populate_mmu_context_ram(const FxQemuTargetConfig *cfg) {
     /* Rebuilds dual page tables via VA 0x68000000+ (when MMU is already ON) and
      * initializes Nikon's 88-byte FxNativeMmuContext in DDR with private_roots = 1! */
-    populate_pagetables_at(RTOS_PT_VA_L1_A, RTOS_PT_VA_L1_B, RTOS_PT_VA_POOL);
+    populate_pagetables_at(RTOS_PT_VA_L1_A, RTOS_PT_VA_L1_B, RTOS_PT_VA_POOL,
+                           cfg ? (uint64_t)cfg->nor_ddr_code_va : 0u);
     clean_dcache_range((uintptr_t)RTOS_PT_VA_L1_A, 8192u);
     clean_dcache_range((uintptr_t)RTOS_PT_VA_POOL, RTOS_POOL_PAGES * 4096u);
     rtos_mmu_invalidate_all();
@@ -223,7 +248,8 @@ void rtos_populate_mmu_context_ram(const FxQemuTargetConfig *cfg) {
     ctx->root = (uintptr_t)RTOS_PT_VA_L1_A;
     ctx->pool = (uintptr_t)RTOS_PT_VA_POOL;
     ctx->pages = RTOS_POOL_PAGES;
-    ctx->allocated[0] = 0xffu; /* Pages 0..7 pre-allocated for L2/L3 tables of roots A & B */
+    ctx->allocated[0] = 0xffu; /* Pages 0..9 pre-allocated for L2/L3 tables of roots A & B */
+    ctx->allocated[1] = 0x03u;
     ctx->physical_root = RTOS_PT_PA_L1_A;
     ctx->physical_pool = RTOS_PT_PA_POOL;
     ctx->private_roots = 1u;
@@ -236,7 +262,7 @@ void rtos_populate_mmu_context_ram(const FxQemuTargetConfig *cfg) {
 int rtos_run_planted_pa_deref_control(uint32_t core_id, uint64_t unmapped_pa) {
     /* Planted PA == VA dereference negative control (#214):
      * Attempt an actual hardware LDR from `unmapped_pa` (e.g. TTBR0_EL1 PA 0x58000000/0x58001000
-     * or XIP PA 0x501fd000). MUST fault in hardware with ESR_EL1.EC == 0x25 and FAR == unmapped_pa! */
+     * or non-identity control PA 0x501fd000). MUST fault with ESR_EL1.EC == 0x25 and FAR == unmapped_pa! */
     atomic_store_explicit(&g_caught_esr[core_id], 0u, memory_order_relaxed);
     atomic_store_explicit(&g_caught_far[core_id], 0u, memory_order_relaxed);
     atomic_store_explicit(&g_expect_data_abort[core_id], 1u, memory_order_release);
@@ -276,7 +302,7 @@ static uint64_t *table_pa_to_va(const FxNativeMmuContext *view, uint64_t pa) {
     }
     if (pa >= RTOS_PT_PA_POOL && pa < RTOS_PT_PA_POOL + (uint64_t)RTOS_POOL_PAGES * 4096ULL)
         return (uint64_t *)(uintptr_t)(RTOS_PT_VA_POOL + (pa - RTOS_PT_PA_POOL));
-    if (pa >= RTOS_DDR_BASE && pa < RTOS_DDR_END)
+    if (pa >= RTOS_DDR_BASE && pa < RTOS_SOLID_DDR_PA)
         return (uint64_t *)(uintptr_t)pa;
     return NULL;
 }

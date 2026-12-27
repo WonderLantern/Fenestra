@@ -6,13 +6,20 @@ Executes unmodified production AArch64 Fenestra v3 binaries on stock
 instruction rewriting on production code and ZERO copyrighted firmware bytes
 required in ``--synthetic`` mode (also supporting ``--firmware`` stock ROMs):
 
-  1. True hardware Stage-1 ``TTBR0_EL1`` 39-bit L1/L2/L3 page tables with strict
-     ``PA != VA`` (XIP ``VA [0x40000000, 0x48000000) -> PA [0x50000000, 0x58000000)``,
-     page-table roots & 160-page pool ``VA [0x68000000, 0x680b0000) -> PA [0x58000000,
-     0x580b0000)``, EXPEED 7 high DDR ``[0xa00000000, 0xa10000000)`` via ``pc-dimm``,
-     and ``VA [0x50000000, 0x68000000)`` completely unmapped in hardware) +
-     dual distinct ``TTBR0_EL1`` roots (``private_roots = 1`` on Core 2) +
-     planted ``PA == VA`` dereference negative controls faulting with ``ESR_EL1.EC == 0x25``.
+  1. True hardware Stage-1 ``TTBR0_EL1`` 39-bit L1/L2/L3 page tables. XIP
+     ``VA [0x40000000, 0x48000000)`` is identity-mapped because production
+     ``FxNorNative`` windows are generated with ``mapped == physical``
+     (``host/platform_profiles.py``); the page-table roots and 160-page pool are
+     strictly ``PA != VA`` (``VA [0x68000000, 0x680b0000) -> PA [0x58000000,
+     0x580b0000)``), plus a non-identity RO+Exec control window
+     ``VA [0x69000000, 0x69200000) -> PA [0x50000000, 0x50200000)``, EXPEED 7 high DDR
+     ``[0xa00000000, 0xa10000000)`` via ``pc-dimm``, and ``VA [0x4f000000, 0x68000000)``
+     unmapped in hardware) + dual distinct ``TTBR0_EL1`` roots (``private_roots = 1``
+     on Core 2) + planted ``PA == VA`` dereference negative controls faulting with
+     ``ESR_EL1.EC == 0x25``. Also models a stock SOLID-region page copied to DDR
+     (``nor_ddr_code_va -> PA 0xa0fe00000``, ``0x...7cf`` RO+Exec leaf with ``L2_ddr[127]``
+     unmapped) so ``.nor`` exercises BOTH XIP shadow-page remap AND DDR in-place
+     Fallback path 2 (temporary RW scratch alias via ``FxNativeL3Pool``) on real hardware MMU.
   2. 4 active PSCI SMP cores + real GICv2 (``0x08000000``/``0x08010000``) + ARM
      Generic Timer (``CNTP`` PPI ``INTID 30``) preemptive IRQs asynchronously
      interrupting both EL1 tasks and EL0 ``.wlm`` execution through unmodified
@@ -197,6 +204,8 @@ def build_qemu_wlm_and_nor_packages(
     work_dir: Path,
     nor_code_off: int,
     orig_code_bytes: bytes,
+    nor_ddr_code_off: int,
+    orig_ddr_code_bytes: bytes,
     nor_res1_off: int,
     orig_res1_bytes: bytes,
 ) -> dict[str, bytes]:
@@ -259,10 +268,12 @@ def build_qemu_wlm_and_nor_packages(
     ], check=True, timeout=60)
     el0_dabort_wlm = pack_wlm(dab_elf.read_bytes(), target_mod_id, FX_SDK_QUERY, entry_abi=1)
 
-    # 5. External FNOR .nor patching BOTH a live SOLID XIP page (< solid_end -> 2-root MMU shadow remap)
+    # 5. External FNOR .nor patching a live SOLID XIP page (< solid_end -> 2-root MMU shadow remap),
+    #    a DDR-backed SOLID RO+Exec page (< solid_end, PA 0xa0fe00000 -> DDR in-place Fallback path 2),
     #    AND SNOR_USER resource 1 (>= solid_end -> pointer gate substitution)!
     patch_nor = pack_nor(target_app_sha, [
         (nor_code_off, b'NOR_SHADOW_PAGE!', orig_code_bytes),
+        (nor_ddr_code_off, b'NOR_INPLACE_DDR!', orig_ddr_code_bytes),
         (nor_res1_off, b'FENESTRA_NOR_OK!', orig_res1_bytes),
     ])
     nor_mod_wlm = pack_nor_module(
@@ -290,15 +301,21 @@ def _pack_unwind(spec: tuple[int, list[tuple[int, int]]]) -> bytes:
     return bytes(buf)
 
 
-def _select_clean_solid_nor_page(solid_end: int, protected: list[tuple[int, int]], used_vas: set[int]) -> int:
+def _select_clean_solid_nor_page(
+    solid_end: int,
+    protected: list[tuple[int, int]],
+    used_vas: set[int],
+    *,
+    min_va: int = 0x44500000,
+) -> int:
     used_pages = {v & ~0xFFF for v in used_vas}
-    for pg in range(0x44500000, solid_end - 0x10000, 0x1000):
+    for pg in range(min_va, solid_end - 0x10000, 0x1000):
         if pg in used_pages:
             continue
         if any(pg < b and (pg + 0x1000) > a for a, b in protected):
             continue
         return pg
-    raise RuntimeError('no clean SOLID page found for .nor MMU shadow-page test')
+    raise RuntimeError(f'no clean SOLID page found >= {min_va:#x} for .nor MMU test')
 
 
 def build_target_blob(artifacts: dict, work_dir: Path, *, self_test_pa_only: bool = False) -> Path:
@@ -330,9 +347,12 @@ def build_target_blob(artifacts: dict, work_dir: Path, *, self_test_pa_only: boo
         from inspect_nor_access import verify_nor_access
         na = verify_nor_access(target, rom)
         nor_guard_mutex_va = int(str(na['request_mutex']), 0)
+        _sysc_obj, sysc_lock_fn, sysc_unlock_fn = bcl.extract_sysc_lock(rom, boot_site)
         nor_access_traps = [
             (int(str(na['try_lock']), 0), TRAP_ZERO),
             (int(str(na['unlock']), 0), TRAP_ZERO),
+            (sysc_lock_fn, TRAP_ZERO),
+            (sysc_unlock_fn, TRAP_ZERO),
         ]
 
     # Build prologue unwind table (slots 0..9 fixed + displaced continuations 10..)
@@ -501,17 +521,23 @@ def build_target_blob(artifacts: dict, work_dir: Path, *, self_test_pa_only: boo
     nor_code_va = _select_clean_solid_nor_page(
         solid_end, info['protected'], set(trap_map) | route_sites,
     )
+    nor_ddr_code_va = _select_clean_solid_nor_page(
+        solid_end, info['protected'], set(trap_map) | route_sites | {nor_code_va},
+        min_va=((nor_code_va >> 21) + 1) << 21,
+    )
     nor_res1_rom_va = solid_end + 0x1000
     orig_code_bytes = b'STOCK_SOLID_XIP!'
+    orig_ddr_code_bytes = b'STOCK_SOLID_DDR!'
     orig_res1_bytes = b'STOCK_NOR_RES01!'
 
     wlms = build_qemu_wlm_and_nor_packages(
         target, work_dir,
         nor_code_va - 0x40000000, orig_code_bytes,
+        nor_ddr_code_va - 0x40000000, orig_ddr_code_bytes,
         nor_res1_rom_va - 0x40000000, orig_res1_bytes,
     )
 
-    # Assemble XIP seeds (offsets relative to 0x40000000 -> loaded at PA 0x50000000 + off)
+    # Assemble XIP seeds (offsets relative to 0x40000000 -> loaded at identity PA 0x40000000 + off)
     xip_chunks: list[tuple[int, bytes]] = []
     if synthetic:
         for site_va, pre_word in sorted(artifacts['synthetic_preimages'].items()):
@@ -546,8 +572,9 @@ def build_target_blob(artifacts: dict, work_dir: Path, *, self_test_pa_only: boo
             struct.pack_into('<Q', nav_buf, 64, nav_term)
         xip_chunks.append((nav_va - 0x40000000, bytes(nav_buf)))
 
-    # Seed NOR test spans (both SOLID < solid_end and SNOR_USER >= solid_end)
+    # Seed NOR test spans (SOLID XIP < solid_end, SOLID DDR < solid_end, and SNOR_USER >= solid_end)
     xip_chunks.append((nor_code_va - 0x40000000, orig_code_bytes))
+    xip_chunks.append((nor_ddr_code_va - 0x40000000, orig_ddr_code_bytes))
     xip_chunks.append((nor_res1_rom_va - 0x40000000, orig_res1_bytes))
 
     # Seed BRK #trap_id instructions at all trapped stock ROM VAs
@@ -694,7 +721,7 @@ def build_target_blob(artifacts: dict, work_dir: Path, *, self_test_pa_only: boo
         len(info['routes']), routes_off,
         len(xip_chunks), xip_seeds_off,
         len(init_files), init_files_off,
-        0,
+        nor_ddr_code_va,
     )
     hdr_full = head_bytes + b''.join(padded_unwinds) + tail_bytes
     if len(hdr_full) != 2800:

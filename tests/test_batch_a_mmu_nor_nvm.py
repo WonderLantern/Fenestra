@@ -280,6 +280,8 @@ static uint8_t res300_cache[512];
 static int g_patch_ddr_calls = 0;
 static int g_tx_calls = 0;
 static int g_prepare_tables_calls = 0;
+static uint32_t g_last_prepare_need = 0u;
+static int g_fail_prepare_tables = 0;
 static int g_in_tx = 0;
 static int g_fail_patch_once = 0;
 
@@ -313,7 +315,7 @@ static uint32_t describe_res(uint32_t id, FxNorResourceInfo *info) {
     return 0u;
 }
 static FxResult cpu_roots(void *ctx, uint64_t *out, uint32_t cap, uint32_t *req) {
-    (void)ctx; *req = 1u; if (cap < 1u) return FX_BUDGET; out[0] = 0x1000u; return FX_OK;
+    (void)ctx; *req = 2u; if (cap < 2u) return FX_BUDGET; out[0] = 0x1000u; out[1] = 0x2000u; return FX_OK;
 }
 static FxResult cpu_query(void *ctx, uint64_t root, uint64_t va, uint64_t *pa, uint32_t *attr) {
     (void)ctx; (void)root;
@@ -386,9 +388,11 @@ static FxResult cpu_patch_ddr(void *ctx, uint64_t va, uint64_t pa, const void *s
     return FX_CAPABILITY;
 }
 static FxResult cpu_prepare_tables(void *ctx, uint32_t need, void *(*a)(uint32_t, uint32_t), void (*f)(void *)) {
-    (void)ctx; (void)need; (void)a; (void)f;
+    (void)ctx; (void)a; (void)f;
     assert(!g_in_tx);
     ++g_prepare_tables_calls;
+    g_last_prepare_need = need;
+    if (g_fail_prepare_tables) return FX_BUDGET;
     return FX_OK;
 }
 static FxNorCpuPort make_cpu(const void *ctx) {
@@ -543,6 +547,17 @@ int main(void) {
     }
     assert(fx_nor_redirect_resource(&g_reg, &g_port, FX_RESOURCE_DETACH, &g_owner, 2u, &fail_cookie, NULL, NULL) == FX_OK);
 
+    /* Pure-DDR batch (page_count == 0, ddr_count == 2) MUST strictly pre-allocate max_roots * 3 L3 tables on commit! */
+    int prep_before = g_prepare_tables_calls;
+    int tx_oom_before = g_tx_calls;
+    g_fail_prepare_tables = 1;
+    assert(call_svc(&cookie, FX_NOR_REDIRECT_COMMIT_BATCH, NULL, 0u, &rep) == FX_BUDGET);
+    g_fail_prepare_tables = 0;
+    assert(g_prepare_tables_calls == prep_before + 1 && g_last_prepare_need == 6u);
+    assert(g_tx_calls == tx_oom_before);
+    assert(memcmp(ddr_code + 4096u + 0x104u, orig_code, 16u) == 0);
+    assert(memcmp(live_data + 128u, orig_live, 32u) == 0);
+
     g_fail_patch_once = 2; /* Fail on 2nd span (live_data) AFTER 1st span (ddr_code) already patched -> proves real rollback! */
     assert(call_svc(&cookie, FX_NOR_REDIRECT_COMMIT_BATCH, NULL, 0u, &rep) == FX_IO);
     assert(memcmp(ddr_code + 4096u + 0x104u, orig_code, 16u) == 0);
@@ -558,8 +573,11 @@ int main(void) {
     stage_span(&cookie, FX_NOR_REDIRECT_ADD_SPAN, FX_NOR_REDIRECT_LIVE_DATA,
                LIVE_DATA_VA + 128u, 0u, orig_live, rep_live, 32u);
     int tx_before = g_tx_calls;
+    prep_before = g_prepare_tables_calls;
+    g_last_prepare_need = 0u;
     assert(call_svc(&cookie, FX_NOR_REDIRECT_COMMIT_BATCH, NULL, 0u, &rep) == FX_OK);
     assert(g_tx_calls == tx_before + 1);
+    assert(g_prepare_tables_calls == prep_before + 1 && g_last_prepare_need == 6u);
     assert(memcmp(ddr_code + 4096u + 0x104u, rep_code, 16u) == 0);
     assert(memcmp(live_data + 128u, rep_live, 32u) == 0);
 
@@ -600,8 +618,13 @@ int main(void) {
     assert(fx_nor_redirect_copy_submit(&g_reg, &dma_port, 1u, (uint64_t)(uintptr_t)g_dma_dst,
            CODE_BASE + 8u * 4096u + 64u, 256u, bad_chain) == 3u);
 
-    /* Atomic RESTORE restores BOTH DDR spans and resource 300! */
+    /* Atomic RESTORE restores BOTH DDR spans and resource 300 even under 100%-OOM prepare_tables failure! */
+    prep_before = g_prepare_tables_calls;
+    g_last_prepare_need = 0u;
+    g_fail_prepare_tables = 1;
     assert(call_svc(&cookie, FX_NOR_REDIRECT_RESTORE, NULL, 0u, &rep) == FX_OK);
+    g_fail_prepare_tables = 0;
+    assert(g_prepare_tables_calls == prep_before + 1 && g_last_prepare_need == 3u);
     assert(memcmp(ddr_code + 4096u + 0x104u, orig_code, 16u) == 0);
     assert(memcmp(live_data + 128u, orig_live, 32u) == 0);
     assert(fx_nor_redirect_resolve(&g_reg, 300u, (uintptr_t)res300_cache) == (uintptr_t)res300_cache);

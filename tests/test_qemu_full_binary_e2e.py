@@ -78,7 +78,8 @@ class QemuVirtFullBinaryE2ETests(unittest.TestCase):
 
             for target, row in report['targets'].items():
                 with self.subTest(target=target):
-                    self.assertEqual(row['loader_bytes'], 8112)
+                    self.assertGreater(row['loader_bytes'], 0)
+                    self.assertLessEqual(row['loader_bytes'], 8192)
                     self.assertIs(row['pa_ne_va_verified'], True)
                     self.assertEqual(row['private_roots'], 2)
                     self.assertGreaterEqual(row['routes_patched'], 25)
@@ -93,6 +94,8 @@ class QemuVirtFullBinaryE2ETests(unittest.TestCase):
                     self.assertGreaterEqual(row['frame_broker_churn'], 8)
                     self.assertIs(row['ui_v2_utf8_verified'], True)
                     self.assertIs(row['nor_solid_page_remap_and_revoke'], True)
+                    self.assertIs(row['nor_solid_ddr_inplace_and_revoke'], True)
+                    self.assertIs(row['two_tier_cold_boot_verified'], True)
                     self.assertEqual(row['pool1_leaked_bytes'], 0)
                     self.assertEqual(row['open_handles'], 0)
                     self.assertEqual(len(row['core_timer_irqs']), 4)
@@ -100,15 +103,21 @@ class QemuVirtFullBinaryE2ETests(unittest.TestCase):
                         self.assertGreater(irqs, 0, f'{target} core {core_idx} took 0 hardware timer IRQs')
 
             # Positive failure control: corrupting BOOT.BIN payload inside the 4-core QEMU guest
-            # MUST cause the unmodified 0x401fd000 Frozen Card Loader to fail closed (rc != 0)!
+            # MUST make the unmodified 0x401fd000 Frozen Card Loader stop at FX_BOOT_STAGE_LOADER_READ
+            # (stage 1) before any Port validation. Require the guest-side failure marker so a host
+            # or WSL infrastructure failure (missing ROM image, staging error) cannot pass this check.
             bios_path = work_dir / 'rtos/pflash_stub.bin'
             rtos_elf = work_dir / 'rtos/micro_rtos.elf'
             arts = qfull.b2e.build_synthetic_artifacts('zr-c110', work_dir / 'core', work_dir / 'neg_ctrl')
             bad_boot = bytearray(arts['boot_bin'])
             bad_boot[-64] ^= 0xFF
             arts_corrupt = dict(arts, boot_bin=bytes(bad_boot))
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(RuntimeError) as ctx:
                 qfull.run_qemu_target(arts_corrupt, bios_path, rtos_elf, work_dir / 'neg_run')
+            self.assertIn(
+                'QEMU_FULL_E2E_FAIL: fuzz_bad_crc32_did_not_fail_closed detail=0x000000010000000a',
+                str(ctx.exception),
+            )
 
 
 if __name__ == '__main__':

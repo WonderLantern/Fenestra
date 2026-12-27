@@ -103,9 +103,12 @@ static _Atomic uint32_t g_smp_phase = SMP_PHASE_INIT;
 static _Atomic uint32_t g_sec_ack_park[4];
 static _Atomic uint32_t g_core2_warmed = 0u;
 static _Atomic uint64_t g_core2_pre_nor_word = 0u;
+static _Atomic uint64_t g_core2_pre_ddr_word = 0u;
 static _Atomic uint64_t g_core2_live_nor_word = 0u;
+static _Atomic uint64_t g_core2_live_ddr_word = 0u;
 static _Atomic uint64_t g_core2_live_res_word = 0u;
 static _Atomic uint64_t g_core2_post_nor_word = 0u;
+static _Atomic uint64_t g_core2_post_ddr_word = 0u;
 static _Atomic uint32_t g_core2_smp_done = 0u;
 static _Atomic uint32_t g_core3_smp_done = 0u;
 
@@ -169,15 +172,21 @@ void secondary_main(uint64_t core_id) {
                 atomic_store_explicit(&g_sec_ack_park[2], 0u, memory_order_release);
             } else if (ph == SMP_PHASE_WARM_PREBOOT2 && !atomic_load_explicit(&g_core2_warmed, memory_order_relaxed)) {
                 uint64_t pre_nor = *(const volatile uint64_t *)(uintptr_t)cfg->nor_code_va;
+                uint64_t pre_ddr = cfg->nor_ddr_code_va
+                    ? *(const volatile uint64_t *)(uintptr_t)cfg->nor_ddr_code_va : 0u;
                 /* Warm I-cache on unpatched menu_page_site (preimage ret or stock prologue) */
                 volatile uint32_t pre_insn = *(const volatile uint32_t *)(uintptr_t)cfg->menu_page_site;
                 (void)pre_insn;
                 atomic_store_explicit(&g_core2_pre_nor_word, pre_nor, memory_order_relaxed);
+                atomic_store_explicit(&g_core2_pre_ddr_word, pre_ddr, memory_order_relaxed);
                 atomic_store_explicit(&g_core2_warmed, 1u, memory_order_release);
             } else if (ph == SMP_PHASE_RUN_RESIDENT_SMP && !atomic_load_explicit(&g_core2_smp_done, memory_order_relaxed)) {
-                /* 1) Read live .nor SOLID shadow page through private g_l1_b! */
+                /* 1) Read live .nor SOLID XIP shadow page & SOLID DDR in-place page through private g_l1_b! */
                 uint64_t live_nor = *(const volatile uint64_t *)(uintptr_t)cfg->nor_code_va;
+                uint64_t live_ddr = cfg->nor_ddr_code_va
+                    ? *(const volatile uint64_t *)(uintptr_t)cfg->nor_ddr_code_va : 0u;
                 atomic_store_explicit(&g_core2_live_nor_word, live_nor, memory_order_relaxed);
+                atomic_store_explicit(&g_core2_live_ddr_word, live_ddr, memory_order_relaxed);
                 /* 2) Call live patched XIP veneer nor_ptr_site(1) through private g_l1_b! */
                 uint64_t (*nor_fn)(uint64_t) = (uint64_t (*)(uint64_t))(uintptr_t)cfg->nor_ptr_site;
                 uint64_t rptr = nor_fn(1u);
@@ -191,6 +200,9 @@ void secondary_main(uint64_t core_id) {
                 atomic_store_explicit(&g_core2_smp_done, 1u, memory_order_release);
             } else if (ph == SMP_PHASE_VERIFY_POST_SHUTDOWN && atomic_load_explicit(&g_core2_post_nor_word, memory_order_relaxed) == 0u) {
                 uint64_t post_nor = *(const volatile uint64_t *)(uintptr_t)cfg->nor_code_va;
+                uint64_t post_ddr = cfg->nor_ddr_code_va
+                    ? *(const volatile uint64_t *)(uintptr_t)cfg->nor_ddr_code_va : 0u;
+                atomic_store_explicit(&g_core2_post_ddr_word, post_ddr, memory_order_relaxed);
                 atomic_store_explicit(&g_core2_post_nor_word, post_nor, memory_order_release);
             }
             __asm__ volatile("yield" ::: "memory");
@@ -398,9 +410,9 @@ void kernel_main(void) {
     if (cfg->magic != FX_BLOB_MAGIC)
         rtos_fail("bad_blob_magic", cfg->magic);
 
-    /* 1. Seed physical XIP RAM (PA 0x50000000+) & build dual PA != VA page tables (PA 0x58000000+) */
+    /* 1. Seed identity XIP RAM (PA 0x40000000+) & build dual page tables whose roots/pool are PA != VA */
     rtos_apply_xip_seeds_phys(cfg);
-    rtos_build_dual_pagetables_phys();
+    rtos_build_dual_pagetables_phys(cfg);
     rtos_enable_core_mmu(0u);
     rtos_gic_init_distributor();
     rtos_gic_init_cpu_and_timer(0u);
@@ -494,16 +506,32 @@ void kernel_main(void) {
         verify_zero_routes_mutated(cfg);
     }
 
-    /* 5. Phase 3A (Boot 1): Fresh card cold boot -> Setup Menu OOM rollback + retry -> Enable toggle -> Shutdown */
+    /* 5. Phase 3A (Boot 1): Realistic two-tier cold boot (pre-power PENDING 0-wait -> PowerOnBoot
+     *    -> slot-0 CARD_MOUNT READY) -> Setup Menu OOM rollback + retry -> Enable toggle -> Shutdown */
     cold_power_cycle(cfg, 1);
     atomic_store_explicit(&g_core1_sched_active, 1u, memory_order_release);
+    atomic_store_explicit(&g_drive_status_override, UINT32_C(0x80001003), memory_order_release);
     (void)dispatch_system_event(cfg, cfg->evt_create_2nd);
+    (void)dispatch_system_event(cfg, cfg->evt_app_ready);
+    if (*(const volatile uint32_t *)(uintptr_t)(FX_CONTROL_VA + 0u) != 0u ||
+        rtos_spawned_worker_count() != 0u)
+        rtos_fail("boot1_pending_should_not_start",
+                  *(const volatile uint32_t *)(uintptr_t)(FX_CONTROL_VA + 0u));
+    (void)dispatch_system_event(cfg, cfg->evt_app_ready + 1u); /* PowerOnBoot */
+    if (*(const volatile uint32_t *)(uintptr_t)(FX_CONTROL_VA + 0u) != 0u ||
+        (*(const volatile uint64_t *)(uintptr_t)(FX_CONTROL_VA + 48u) & 1ULL) == 0ULL)
+        rtos_fail("boot1_power_on_ctrl48_missing",
+                  *(const volatile uint64_t *)(uintptr_t)(FX_CONTROL_VA + 48u));
+    atomic_store_explicit(&g_drive_status_override, 0u, memory_order_release);
+    (void)dispatch_system_event(cfg, cfg->evt_app_ready + 5u); /* Slot-0 CARD_MOUNT */
     if (*(const volatile uint32_t *)(uintptr_t)(FX_CONTROL_VA + 20u) != FX_BOOT_STAGE_COMPLETE ||
         *(const volatile uint32_t *)(uintptr_t)(FX_CONTROL_VA + 24u) != FX_OK)
         rtos_fail("boot1_did_not_complete", *(const volatile uint32_t *)(uintptr_t)(FX_CONTROL_VA + 20u));
     uint64_t boot1_state = *(const volatile uint64_t *)(uintptr_t)(FX_CONTROL_VA + 8u);
     uint64_t setup_page_va = RTOS_PAGE_ARRAY_BASE + (uint64_t)cfg->setup_page_id * 96ULL;
 
+    /* Pause Core-1 loader() retry ticks across deterministic one-shot OOM menu-rollback check */
+    atomic_store_explicit(&g_core1_sched_active, 0u, memory_order_release);
     *(uint64_t *)(uintptr_t)(cfg->page_roots + 16u) = RTOS_PAGE_ARRAY_BASE;
     rtos_set_oom_trigger(0u, 0u, 0u, 2048u);
     (void)dispatch_system_event(cfg, cfg->evt_app_ready);
@@ -512,6 +540,7 @@ void kernel_main(void) {
     (void)dispatch_system_event(cfg, cfg->evt_app_ready);
     if (*(const uint64_t *)(uintptr_t)(setup_page_va + 80u) != boot1_state)
         rtos_fail("boot1_setup_retry_failed", *(const uint64_t *)(uintptr_t)(setup_page_va + 80u));
+    atomic_store_explicit(&g_core1_sched_active, 1u, memory_order_release);
 
     uint64_t (*menu_page_fn)(uint64_t, uint64_t) =
         (uint64_t (*)(uint64_t, uint64_t))(uintptr_t)cfg->menu_page_site;
@@ -532,10 +561,13 @@ void kernel_main(void) {
     /* 6. Phase 3B (Boot 2): Cold reboot preserving card S_<TAG6>.0 + pre-seeded Virtual NVM A/B slots! */
     cold_power_cycle(cfg, 0);
 
-    /* Pre-seed Virtual NVM A/B slots (.0 valid gen 1, .1 corrupt CRC-32 gen 2) */
-    uint8_t replay_expect[256], nvm_rec_buf[512];
+    /* Pre-seed Virtual NVM A/B slots (.0 valid gen 1, .1 corrupt CRC-32 gen 2) using DDR scratch */
+    uint8_t *replay_expect = (uint8_t *)(uintptr_t)(RTOS_NVM_SCRATCH + UINT64_C(0x00400000));
+    uint8_t *nvm_rec_buf   = (uint8_t *)(uintptr_t)(RTOS_NVM_SCRATCH + UINT64_C(0x00500000));
+    uint8_t *ff_buf        = (uint8_t *)(uintptr_t)(RTOS_NVM_SCRATCH + UINT64_C(0x00700000));
+    uint8_t *final_nvm     = (uint8_t *)(uintptr_t)(RTOS_NVM_SCRATCH + UINT64_C(0x00800000));
     uint32_t bsz = cfg->nvm_bid0_sz;
-    if (bsz > 256u) rtos_fail("nvm_bid0_sz_too_large", bsz);
+    if (!bsz || bsz > (UINT32_C(0x00100000) - 72u)) rtos_fail("nvm_bid0_sz_too_large", bsz);
     for (uint32_t i = 0u; i < bsz; ++i)
         replay_expect[i] = (uint8_t)"REPLAY_OK_GEN01!"[i & 15u];
     char nvm_s0_path[96], nvm_s1_path[96];
@@ -543,7 +575,6 @@ void kernel_main(void) {
     make_nvm_slot_path(cfg->tag6, cfg->nvm_bid0, 1u, nvm_s1_path);
     pack_fnvm_record(cfg, cfg->nvm_bid0, 1u, replay_expect, bsz, 0, nvm_rec_buf);
     rtos_seed_card_file(nvm_s0_path, nvm_rec_buf, 72u + bsz);
-    uint8_t ff_buf[256];
     memset(ff_buf, 0xff, bsz);
     pack_fnvm_record(cfg, cfg->nvm_bid0, 2u, ff_buf, bsz, 1, nvm_rec_buf);
     rtos_seed_card_file(nvm_s1_path, nvm_rec_buf, 72u + bsz);
@@ -556,10 +587,14 @@ void kernel_main(void) {
     atomic_store_explicit(&g_smp_phase, SMP_PHASE_WARM_PREBOOT2, memory_order_release);
     while (!atomic_load_explicit(&g_core2_warmed, memory_order_acquire))
         __asm__ volatile("yield" ::: "memory");
-    uint64_t expect_stock_solid_word = 0u;
+    uint64_t expect_stock_solid_word = 0u, expect_stock_ddr_word = 0u;
     memcpy(&expect_stock_solid_word, "STOCK_SOLID_XIP!", 8u);
+    memcpy(&expect_stock_ddr_word,   "STOCK_SOLID_DDR!", 8u);
     if (atomic_load_explicit(&g_core2_pre_nor_word, memory_order_acquire) != expect_stock_solid_word)
         rtos_fail("core2_pre_nor_word_mismatch", atomic_load_explicit(&g_core2_pre_nor_word, memory_order_acquire));
+    if (cfg->nor_ddr_code_va &&
+        atomic_load_explicit(&g_core2_pre_ddr_word, memory_order_acquire) != expect_stock_ddr_word)
+        rtos_fail("core2_pre_ddr_word_mismatch", atomic_load_explicit(&g_core2_pre_ddr_word, memory_order_acquire));
 
     /* Execute Boot 2 via unmodified 0x401fd000 Frozen Card Loader while Core 1 scheduler runs concurrently! */
     atomic_store_explicit(&g_smp_phase, SMP_PHASE_RUN_BOOT2, memory_order_release);
@@ -680,12 +715,21 @@ void kernel_main(void) {
         sleep_ms(2u);
     }
 
-    uint64_t expect_nor_shadow_word = 0u, expect_nor_res_word = 0u;
+    uint64_t expect_nor_shadow_word = 0u, expect_nor_ddr_word = 0u, expect_nor_res_word = 0u;
     memcpy(&expect_nor_shadow_word, "NOR_SHADOW_PAGE!", 8u);
+    memcpy(&expect_nor_ddr_word,    "NOR_INPLACE_DDR!", 8u);
     memcpy(&expect_nor_res_word,    "FENESTRA_NOR_OK!", 8u);
     if (atomic_load_explicit(&g_core2_live_nor_word, memory_order_acquire) != expect_nor_shadow_word)
         rtos_fail("core2_private_root_nor_shadow_mismatch",
                   atomic_load_explicit(&g_core2_live_nor_word, memory_order_acquire));
+    if (cfg->nor_ddr_code_va) {
+        if (*(const volatile uint64_t *)(uintptr_t)cfg->nor_ddr_code_va != expect_nor_ddr_word)
+            rtos_fail("core0_nor_solid_ddr_inplace_mismatch",
+                      *(const volatile uint64_t *)(uintptr_t)cfg->nor_ddr_code_va);
+        if (atomic_load_explicit(&g_core2_live_ddr_word, memory_order_acquire) != expect_nor_ddr_word)
+            rtos_fail("core2_private_root_nor_ddr_inplace_mismatch",
+                      atomic_load_explicit(&g_core2_live_ddr_word, memory_order_acquire));
+    }
     if (atomic_load_explicit(&g_core2_live_res_word, memory_order_acquire) != expect_nor_res_word)
         rtos_fail("core2_private_root_nor_res_mismatch",
                   atomic_load_explicit(&g_core2_live_res_word, memory_order_acquire));
@@ -744,7 +788,6 @@ void kernel_main(void) {
         rtos_internal_nor_nvm_writes() != 0u)
         rtos_fail("nvm_erase_failed", 0u);
 
-    uint8_t final_nvm[256];
     for (uint32_t i = 0u; i < bsz; ++i) {
         final_nvm[i] = (uint8_t)"SHUTDOWN_NVM_OK!"[i & 15u];
         wbuf[i] = final_nvm[i];
@@ -984,6 +1027,10 @@ void kernel_main(void) {
     if (*(const volatile uint64_t *)(uintptr_t)cfg->nor_code_va != expect_stock_solid_word)
         rtos_fail("shutdown_did_not_revoke_nor_solid_page_core0",
                   *(const volatile uint64_t *)(uintptr_t)cfg->nor_code_va);
+    if (cfg->nor_ddr_code_va &&
+        *(const volatile uint64_t *)(uintptr_t)cfg->nor_ddr_code_va != expect_stock_ddr_word)
+        rtos_fail("shutdown_did_not_revoke_nor_ddr_inplace_core0",
+                  *(const volatile uint64_t *)(uintptr_t)cfg->nor_ddr_code_va);
 
     atomic_store_explicit(&g_smp_phase, SMP_PHASE_VERIFY_POST_SHUTDOWN, memory_order_release);
     uint64_t c2_t0 = now_ms();
@@ -995,6 +1042,10 @@ void kernel_main(void) {
     if (atomic_load_explicit(&g_core2_post_nor_word, memory_order_acquire) != expect_stock_solid_word)
         rtos_fail("shutdown_did_not_revoke_nor_solid_page_core2_private_root",
                   atomic_load_explicit(&g_core2_post_nor_word, memory_order_acquire));
+    if (cfg->nor_ddr_code_va &&
+        atomic_load_explicit(&g_core2_post_ddr_word, memory_order_acquire) != expect_stock_ddr_word)
+        rtos_fail("shutdown_did_not_revoke_nor_ddr_inplace_core2_private_root",
+                  atomic_load_explicit(&g_core2_post_ddr_word, memory_order_acquire));
 
     /* Verify synchronous final dirty Virtual NVM flush + zero Pool-1 / handle / heap leaks! */
     const uint8_t *s0_d = NULL, *s1_d = NULL;
@@ -1032,6 +1083,8 @@ void kernel_main(void) {
     uart_puts("\"frame_broker_churn\":"); uart_dec(atomic_load_explicit(&mb->churn_cycles, memory_order_relaxed)); uart_puts(",");
     uart_puts("\"ui_v2_utf8_verified\":true,");
     uart_puts("\"nor_solid_page_remap_and_revoke\":true,");
+    uart_puts("\"nor_solid_ddr_inplace_and_revoke\":true,");
+    uart_puts("\"two_tier_cold_boot_verified\":true,");
     uart_puts("\"pool1_leaked_bytes\":0,");
     uart_puts("\"open_handles\":0,");
     uart_puts("\"core_timer_irqs\":[");

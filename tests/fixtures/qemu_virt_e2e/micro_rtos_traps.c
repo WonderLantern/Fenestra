@@ -6,6 +6,7 @@ _Atomic uint64_t g_caught_esr[4];
 _Atomic uint64_t g_caught_far[4];
 _Atomic uint64_t g_core_timer_irqs[4];
 _Atomic uint32_t g_core1_sched_active = 0u;
+_Atomic uint32_t g_drive_status_override = 0u;
 
 static const FxQemuTargetConfig *g_cfg = NULL;
 
@@ -146,7 +147,7 @@ uint64_t rtos_first_core_runtime_addr(void) { return g_first_core_rt_addr; }
 #define MAX_FS_FILES 48u
 #define MAX_FS_DIRS  32u
 #define MAX_FS_FDS   32u
-#define FS_STORE_BYTES (6u * 1024u * 1024u)
+#define FS_STORE_BYTES (10u * 1024u * 1024u)
 
 typedef struct {
     char     path[96];
@@ -548,6 +549,7 @@ void rtos_reset_runtime_services(const FxQemuTargetConfig *cfg, int reset_card_f
     g_oom_min_bytes = 0u;
     g_oom_max_bytes = 0u;
     g_oom_oneshot_min = 0u;
+    atomic_store_explicit(&g_drive_status_override, 0u, memory_order_release);
 
     memset(g_mutexes, 0, sizeof(g_mutexes));
     g_next_mutex_id = 8u;
@@ -752,9 +754,11 @@ El1FullFrame *el1_sync_handler(El1FullFrame *tf) {
         ret = (spec && c0 == 'A' && spec[1] == ':') ? 0u : UINT32_C(0x80000001);
         break;
     }
-    case TRAP_DRIVE_STATUS:
-        ret = ((uint32_t)tf->x[0] == 0u) ? 0u : UINT32_C(0x80001001);
+    case TRAP_DRIVE_STATUS: {
+        uint32_t ov = atomic_load_explicit(&g_drive_status_override, memory_order_acquire);
+        ret = ((uint32_t)tf->x[0] == 0u) ? ov : UINT32_C(0x80001001);
         break;
+    }
     case TRAP_CARD_OPEN: {
         char norm[96];
         norm_card_path((const char *)(uintptr_t)tf->x[0], norm);
@@ -814,7 +818,8 @@ El1FullFrame *el1_sync_handler(El1FullFrame *tf) {
         FsFile *f = &g_fs_files[h->file_idx];
         uint32_t end = h->offset + sz;
         if (end > f->cap) {
-            uint32_t new_cap = (end + 4095u) & ~4095u;
+            uint32_t new_cap = f->cap ? f->cap * 2u : 4096u;
+            while (new_cap < end) new_cap *= 2u;
             uint8_t *nb = fs_alloc_locked(new_cap);
             if (f->data && f->len) memcpy(nb, f->data, f->len);
             f->data = nb;

@@ -41,6 +41,7 @@
 #define RTOS_POOL_PAGES      160u
 
 #define RTOS_DDR_BASE        UINT64_C(0xa00000000)
+#define RTOS_SOLID_DDR_PA    UINT64_C(0xa0fe00000)
 #define RTOS_DDR_END         UINT64_C(0xa10000000)
 #define RTOS_HEAP_BASE       UINT64_C(0xa08000000)
 #define RTOS_HEAP_SIZE       UINT64_C(0x02000000)
@@ -250,7 +251,7 @@ typedef struct {
     uint32_t xip_seeds_offset;
     uint32_t init_file_count;
     uint32_t init_files_offset;
-    uint32_t tail_pad;
+    uint32_t nor_ddr_code_va;
 } FxQemuTargetConfig;
 _Static_assert(sizeof(FxPrologueUnwind) == 72u, "FxPrologueUnwind binary ABI");
 _Static_assert(sizeof(FxQemuTargetConfig) == 2800u, "FxQemuTargetConfig binary ABI");
@@ -288,7 +289,7 @@ static inline void rtos_spin_unlock(_Atomic uint32_t *lk) {
 
 /* MMU engine (micro_rtos_mmu.c) */
 void rtos_apply_xip_seeds_phys(const FxQemuTargetConfig *cfg);
-void rtos_build_dual_pagetables_phys(void);
+void rtos_build_dual_pagetables_phys(const FxQemuTargetConfig *cfg);
 void rtos_enable_core_mmu(uint32_t core_id);
 void rtos_populate_mmu_context_ram(const FxQemuTargetConfig *cfg);
 int  rtos_run_planted_pa_deref_control(uint32_t core_id, uint64_t unmapped_pa);
@@ -305,6 +306,7 @@ extern _Atomic uint64_t g_caught_esr[4];
 extern _Atomic uint64_t g_caught_far[4];
 extern _Atomic uint64_t g_core_timer_irqs[4];
 extern _Atomic uint32_t g_core1_sched_active;
+extern _Atomic uint32_t g_drive_status_override;
 
 void rtos_gic_init_distributor(void);
 void rtos_gic_init_cpu_and_timer(uint32_t core_id);

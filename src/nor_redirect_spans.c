@@ -395,8 +395,9 @@ FxResult fxi_nor_batch_validate_spans(FxNorRedirectRegistry *r, const FxNorRedir
 
 static FxResult batch_prepare_l3_tables(FxNorRedirectRegistry *r, const FxNorRedirectPort *port,
     FxNorCpuPort *cpu, void *(*alloc_fn)(uint32_t, uint32_t), void (*free_fn)(void *),
-    const FxNorPagePlan *plans, uint32_t page_count) {
-    if (!page_count || !cpu->prepare_tables) return FX_OK;
+    int is_commit, const FxNorPagePlan *plans, uint32_t page_count,
+    const FxNorDdrPlan *ddr_plans, uint32_t ddr_count) {
+    if ((!page_count && !ddr_count) || !cpu->prepare_tables) return FX_OK;
     uint64_t new_blocks = 0u;
     uint32_t max_roots = 1u;
     for (uint32_t i = 0u; i < page_count; ++i) {
@@ -413,15 +414,33 @@ static FxResult batch_prepare_l3_tables(FxNorRedirectRegistry *r, const FxNorRed
                 (plans[j].sp->va >> 21u) == blk) { dup = 1; break; }
         if (!dup && !fxi_nor_block_already_split(r, port->code_begin, sp->va)) ++new_blocks;
     }
-    if (!new_blocks) return FX_OK;
+    for (uint32_t d = 0u; d < ddr_count; ++d) {
+        if (ddr_plans[d].meta && ddr_plans[d].meta->root_count > max_roots)
+            max_roots = ddr_plans[d].meta->root_count;
+    }
+    /* DDR in-place fallback path 2 may allocate up to 3 page-table levels per active root
+     * for its temporary RW scratch VA. Reserve max_roots * 3 tables strictly on commit so
+     * every root is covered; on revoke, keep any shadow-block reserve strict and top up
+     * DDR scratch reserve best-effort so 100%-OOM shutdown revoke still succeeds from the
+     * commit-time reserve. */
     uint64_t need = new_blocks * (uint64_t)max_roots * 2u;
-    return need > UINT32_MAX ? FX_BUDGET : cpu->prepare_tables(cpu->context, (uint32_t)need, alloc_fn, free_fn);
+    if (is_commit && ddr_count)
+        need += (uint64_t)max_roots * 3u;
+    if (need) {
+        FxResult tr = need > UINT32_MAX ? FX_BUDGET
+            : cpu->prepare_tables(cpu->context, (uint32_t)need, alloc_fn, free_fn);
+        if (tr != FX_OK) return tr;
+    }
+    if (!is_commit && ddr_count)
+        (void)cpu->prepare_tables(cpu->context, 3u, alloc_fn, free_fn);
+    return FX_OK;
 }
 
 FxResult fxi_nor_batch_prepare_shadow_and_l3(FxNorRedirectRegistry *r, const FxNorRedirectPort *port,
     FxNorCpuPort *cpu, void *(*alloc_fn)(uint32_t, uint32_t), void (*free_fn)(void *),
     FxNorGlobalSpan *const *spans, uint32_t span_count, int is_commit,
-    FxNorPagePlan *plans, uint32_t page_count) {
+    FxNorPagePlan *plans, uint32_t page_count,
+    const FxNorDdrPlan *ddr_plans, uint32_t ddr_count) {
     uint32_t shadow_alloc_size = FX_NOR_CPU_PAGE + (FX_NOR_CPU_PAGE - 1u);
     FxResult result = FX_OK;
     for (uint32_t i = 0u; i < page_count && result == FX_OK; ++i) {
@@ -464,7 +483,9 @@ FxResult fxi_nor_batch_prepare_shadow_and_l3(FxNorRedirectRegistry *r, const FxN
         plans[i].raw_alloc = raw; plans[i].aligned_img = img;
         plans[i].target_pa = new_pa; plans[i].target_mapped = FXI_PAGE_SHADOW;
     }
-    if (result == FX_OK) result = batch_prepare_l3_tables(r, port, cpu, alloc_fn, free_fn, plans, page_count);
+    if (result == FX_OK)
+        result = batch_prepare_l3_tables(r, port, cpu, alloc_fn, free_fn, is_commit,
+                                         plans, page_count, ddr_plans, ddr_count);
     return result;
 }
 

@@ -484,8 +484,8 @@
     },
     {
       "path": "host/run_qemu_virt_full_binary_e2e.py",
-      "bytes": 37111,
-      "sha256": "4d96bb43b676005ea306fdee33b10cdcdcc5bdd09d0a479e0a6cee01b2928726"
+      "bytes": 38525,
+      "sha256": "b1d5519f09383cf792fec00fffddac6f4a1270efd006fd65f954767a9209534a"
     },
     {
       "path": "host/run_tests_parallel.py",
@@ -1484,8 +1484,8 @@
     },
     {
       "path": "src/internal/nor_redirect_internal.h",
-      "bytes": 10781,
-      "sha256": "6a60a864382f76bb8a3a22793ee883d8f62ec1fa6913a65e6e69583bda1b2ab5"
+      "bytes": 10836,
+      "sha256": "bde6f37d98d0ec51949414729753805c7fb1237ec984d651cfb10ddf5a5965ec"
     },
     {
       "path": "src/internal/nvm_virtual_codec.h",
@@ -1754,8 +1754,8 @@
     },
     {
       "path": "src/nor_redirect.c",
-      "bytes": 30810,
-      "sha256": "e4389f62c66621871afe1ccc41f6da3aeaafb409169ce25cbe275bd315b65404"
+      "bytes": 30832,
+      "sha256": "d52819e06b692f5a04afb04765ceb3cdf170ea01ad8ecf22800b6d3a4861bc2d"
     },
     {
       "path": "src/nor_redirect_dma.c",
@@ -1774,8 +1774,8 @@
     },
     {
       "path": "src/nor_redirect_spans.c",
-      "bytes": 29491,
-      "sha256": "e065fd59d431c3ce7f61568b62332f4e6f072d28ab08d627004921a993d3d71d"
+      "bytes": 30535,
+      "sha256": "c513e82df6a99cab1bcb66950af336825030c3465d017139d4e19e339fb71f3c"
     },
     {
       "path": "src/nvm_guard.c",
@@ -2439,8 +2439,8 @@
     },
     {
       "path": "tests/fixtures/qemu_virt_e2e/micro_rtos.h",
-      "bytes": 10801,
-      "sha256": "0691635a81f4cb837121ad580c29715d08e157f05584b08e8ea2050310dec427"
+      "bytes": 10933,
+      "sha256": "f0b59b708bf21a502560246fe2d079f5f30c894fac5c75d3a97bd6892c41e750"
     },
     {
       "path": "tests/fixtures/qemu_virt_e2e/micro_rtos.ld",
@@ -2449,18 +2449,18 @@
     },
     {
       "path": "tests/fixtures/qemu_virt_e2e/micro_rtos_main.c",
-      "bytes": 53975,
-      "sha256": "4f656b7c6a74c1402ce888542b816f756284eee9effef2a7e4d4cae17d150476"
+      "bytes": 58153,
+      "sha256": "f99637f0c5df0dd030b05e5000f391028360308de6fcc6db011d5f9793ee9df2"
     },
     {
       "path": "tests/fixtures/qemu_virt_e2e/micro_rtos_mmu.c",
-      "bytes": 20340,
-      "sha256": "db2076373aea89e485406d94e6e2e65c86ab5faee36034b489ca1ecb251bf1ae"
+      "bytes": 22233,
+      "sha256": "5bf537a09bc629ed0f811ec13b09d55068f8f5b687eaee5602635f69978d251d"
     },
     {
       "path": "tests/fixtures/qemu_virt_e2e/micro_rtos_traps.c",
-      "bytes": 49914,
-      "sha256": "9414bd84447c9021ab0a693eefa361a8d922a54250c67dc7918326fb78783d09"
+      "bytes": 50196,
+      "sha256": "7238d42973d5d849dbbe061ed3d80248fc98bc85cafa39909f5bb66bdb598de3"
     },
     {
       "path": "tests/fixtures/qemu_virt_e2e/res_smp.c",
@@ -4039,8 +4039,8 @@
     },
     {
       "path": "tests/test_batch_a_mmu_nor_nvm.py",
-      "bytes": 57197,
-      "sha256": "0c9d8d23aa04217e132025f82e6c3329c599ce6876b2afa133a46622a8dc5283"
+      "bytes": 58389,
+      "sha256": "3ab90a4a589f1f4fc32de19197aaec564319c84111cb8b440ac3b8a4b1a41db8"
     },
     {
       "path": "tests/test_batch_b_runtime_video_ui.py",
@@ -4244,8 +4244,8 @@
     },
     {
       "path": "tests/test_qemu_full_binary_e2e.py",
-      "bytes": 5315,
-      "sha256": "ad57a5ff223e6dc8c5f03ca9991c52d7bfee5e904a91e2ce2978505071d15e9c"
+      "bytes": 5933,
+      "sha256": "8057b58b08d3ed2fb7e3b0f81dfb91b1ab4cc00a50228d4cde3b234873af00c9"
     },
     {
       "path": "tests/test_r14_fixes.py",
@@ -4487,5 +4487,7 @@
       "bytes": 1626,
       "sha256": "78a3b93b3817957eda2e9bc6ad01005f310a055e86dabcb294f7b1a0096f65e4"
     }
-  ]
+  ],
+  "file_count": 897,
+  "total_bytes": 8345459
 }
