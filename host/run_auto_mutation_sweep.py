@@ -254,6 +254,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         subsystem='hooks',
         compile_kind='core',
         test_targets=(
+            '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_04_el1_reclaim_gate_prerequisites_8tuple',
             '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_01_hooks_resident_extensions_and_mmu_nor_closure',
             'test_stage4_core_closure_ext_hooks_misc',
             'test_v3_core_coverage_closure_part2.V3CoreCoverageClosurePart2Tests.test_03_display_vg_restore_display_and_hooks_vm_closure',
@@ -265,6 +266,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         subsystem='resident',
         compile_kind='core',
         test_targets=(
+            '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_04_el1_reclaim_gate_prerequisites_8tuple',
             '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_01_hooks_resident_extensions_and_mmu_nor_closure',
             'test_review_fixes_7f7f183.ReviewFixes7f7f183Tests.test_real_resident_wake_isolation_owner_fault_and_busy_retry',
             'test_v3_core_coverage_closure_part2.V3CoreCoverageClosurePart2Tests.test_07_resident_memory_runtime_lifecycle_and_ui_navigation_closure',
@@ -1271,6 +1273,16 @@ EQUIVALENT_PROOFS: dict[tuple[str, str, str, str], str] = {
         'src/nvm_virtual.c:171-175: d2 is built by fxi_nvm_format_dir() as "<D>:\\\\FENESTRA\\\\NVM_<6HEX>" '
         'with exact length 22 bytes, whereas sizeof(probe) == 64; thus pos <= 22 => pos + 9 <= 31 < 64 '
         'and the boundary pos + 9 == 64 is mathematically unreachable.'
+    ),
+    (
+        'src/platform/common/port_worker_pool.c',
+        'REL',
+        'if (max_slots > FX_PORT_POOL_SLOTS) max_slots = FX_PORT_POOL_SLOTS;',
+        'if (max_slots >= FX_PORT_POOL_SLOTS) max_slots = FX_PORT_POOL_SLOTS;',
+    ): (
+        'src/platform/common/port_worker_pool.c:123: min(max_slots, FX_PORT_POOL_SLOTS) clamp; '
+        'at the sole boundary max_slots == FX_PORT_POOL_SLOTS, assigning FX_PORT_POOL_SLOTS writes '
+        'the identical value.'
     ),
 }
 

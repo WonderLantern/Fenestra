@@ -909,6 +909,7 @@ _EL1_RECLAIM_C = r'''
 #include <string.h>
 #include <unistd.h>
 #include "fenestra_resident.h"
+#include "fenestra_module_lifecycle.h"
 #include "fenestra_hooks.h"
 #include "fenestra_extensions.h"
 #include "fenestra_platform_native.h"
@@ -1002,10 +1003,68 @@ static int install_one_hook(FxPlatformOwner *ow, uint64_t *out_cookie) {
     return 1;
 }
 
-/* Mechanical fail-closed EL1 reclaim predicate:
- * ONLY (active_hooks == 0 && active_callbacks == 0 && active_extensions == 0) is reclaimable. */
-static int el1_fail_closed_reclaim_allowed(uint32_t hooks, uint32_t callbacks, uint32_t exts) {
-    return (hooks == 0u && callbacks == 0u && exts == 0u) ? 1 : 0;
+/* Real FxResident start + stop + mechanical fail-closed fx_resident_reclaim_eligible/reclaim! */
+static _Atomic uint32_t g_res_live_allocs = 0u;
+static _Atomic uint32_t g_protect_rw_calls = 0u;
+static uint8_t g_nat_pkg[512];
+static uint32_t g_nat_pkg_len = 0u;
+static uint8_t g_nat_sha[32];
+
+static void *res_alloc(void *c, uint32_t b) {
+    (void)c;
+    void *p = calloc(1u, b ? b : 1u);
+    if (p) atomic_fetch_add(&g_res_live_allocs, 1u);
+    return p;
+}
+static void res_free(void *c, void *p) {
+    (void)c;
+    if (!p) return;
+    atomic_fetch_sub(&g_res_live_allocs, 1u);
+    free(p);
+}
+static FxResult res_dir_ok(void *c) { (void)c; return FX_OK; }
+static FxResult res_dir_empty(void *c, FxModuleDirectoryEntry *e) { (void)c; (void)e; return FX_EMPTY; }
+static FxResult res_dir_read(void *c, const char *f, uint8_t *out, uint32_t cap, uint32_t *got) {
+    (void)c; (void)f;
+    if (cap < g_nat_pkg_len) return FX_BOUNDS;
+    memcpy(out, g_nat_pkg, g_nat_pkg_len);
+    *got = g_nat_pkg_len;
+    return FX_OK;
+}
+static FxResult res_protect(void *c, FxPlatformOwner *o, uint8_t *img, uint32_t n, uint32_t perms) {
+    (void)c; (void)o; (void)img; (void)n;
+    if (perms == (FX_READ | FX_WRITE)) atomic_fetch_add(&g_protect_rw_calls, 1u);
+    return FX_OK;
+}
+static FxResult res_notify(void *c, uint32_t ev) { (void)c; (void)ev; return FX_OK; }
+static int res_enter(void *c, uintptr_t addr, const FxNativeBootstrap *b, FxNativeExports *e) {
+    (void)c; (void)addr; (void)b;
+    e->abi = FX_RESIDENT_ABI;
+    e->bytes = FX_NATIVE_EXPORTS_V1_BYTES;
+    e->notify = res_notify;
+    return 0;
+}
+static void build_native_wlm(const uint8_t fw[32]) {
+    memset(g_nat_pkg, 0, sizeof(g_nat_pkg));
+    uint32_t ver = 4u, hb = 128u, abi = FX_ABI, isa = FX_ISA_AARCH64;
+    uint32_t doff = 160u, clen = 16u, tot = doff + clen, img = 4096u, segs = 1u, eabi = FX_MODULE_ENTRY_NATIVE;
+    uint64_t req = FX_SDK_QUERY;
+    memcpy(g_nat_pkg, "FENESTRA", 8u);
+    memcpy(g_nat_pkg + 8u, &ver, 4u); memcpy(g_nat_pkg + 12u, &hb, 4u);
+    memcpy(g_nat_pkg + 16u, &abi, 4u); memcpy(g_nat_pkg + 20u, &isa, 4u);
+    memcpy(g_nat_pkg + 24u, fw, 32u);
+    memcpy(g_nat_pkg + 88u, &tot, 4u); memcpy(g_nat_pkg + 92u, &img, 4u);
+    memcpy(g_nat_pkg + 100u, &segs, 4u); memcpy(g_nat_pkg + 108u, &req, 8u);
+    memcpy(g_nat_pkg + 116u, &eabi, 4u);
+    uint32_t s0[6] = {0u, doff, clen, clen, FX_READ | FX_EXECUTE, 16u};
+    memcpy(g_nat_pkg + 128u, s0, 24u);
+    uint32_t code[4] = {0x52800000u, 0xd65f03c0u, 0xd503201fu, 0xd503201fu};
+    memcpy(g_nat_pkg + doff, code, sizeof(code));
+    uint8_t bsha[32];
+    fx_sha256(g_nat_pkg + 128u, tot - 128u, bsha);
+    memcpy(g_nat_pkg + 56u, bsha, 32u);
+    fx_sha256(g_nat_pkg, tot, g_nat_sha);
+    g_nat_pkg_len = tot;
 }
 
 int main(void) {
@@ -1029,8 +1088,21 @@ int main(void) {
     g_plat.abi = FX_PLATFORM_ABI;
     g_plat.count = 3u;
     g_plat.model = "Nikon ZR"; g_plat.firmware = "1.10";
+    memset(g_plat.module_identity, 0x33, 32u);
     g_plat.bindings = g_bindings;
     g_plat.io.cache = mock_cache;
+    build_native_wlm(g_plat.module_identity);
+
+    FxModuleDirectory dio = {NULL, res_dir_ok, res_dir_empty, res_dir_ok, res_dir_read};
+    FxResidentHost host;
+    memset(&host, 0, sizeof(host));
+    host.memory = (FxIndexMemory){NULL, res_alloc, res_free};
+    host.source_memory = (FxIndexMemory){NULL, ext_alloc, ext_free};
+    host.protect = res_protect;
+    host.enter = res_enter;
+
+    assert(fx_resident_reclaim_eligible(NULL, &g_hooks) == 0);
+    assert(fx_resident_reclaim(NULL, &g_hooks) == FX_ARGUMENT);
 
     uint32_t allowed_count = 0u, refused_count = 0u;
     for (uint32_t mask = 0u; mask < 8u; ++mask) {
@@ -1038,15 +1110,34 @@ int main(void) {
         uint32_t want_cb   = (mask >> 1u) & 1u;
         uint32_t want_ext  = (mask >> 2u) & 1u;
 
-        FxPlatformOwner ow;
-        memset(&ow, 0, sizeof(ow));
-        assert(fx_platform_init(&ow, &g_plat, 10u + mask, 1u, FX_SDK_CAPS) == FX_OK);
+        FxDiscoveredModule ent;
+        memset(&ent, 0, sizeof(ent));
+        snprintf(ent.id, sizeof(ent.id), "el1_%u", mask);
+        snprintf(ent.file, sizeof(ent.file), "el1_%u.wlm", mask);
+        ent.enabled = 1u; ent.entry_abi = FX_MODULE_ENTRY_NATIVE;
+        ent.bytes = g_nat_pkg_len; ent.image_bytes = 4096u;
+        ent.period_ms = FX_MODULE_PERIOD_DEFAULT; ent.budget_ms = FX_MODULE_BUDGET_DEFAULT;
+        ent.stacks = (FxModuleStacks){0u, 0u};
+        memcpy(ent.digest, g_nat_sha, 32u);
 
+        uint32_t live_before = atomic_load(&g_res_live_allocs);
+        FxResident *res = NULL;
+        FxResult sr = fx_resident_start(&res, &g_plat, &ent, 10u + mask, 1u, &dio, host);
+        if (sr != FX_OK) { fprintf(stderr, "fx_resident_start mask=%u rc=%d\n", mask, (int)sr); }
+        assert(sr == FX_OK && res != NULL);
+        assert(fx_resident_phase(res) == FX_RESIDENT_RUNNING);
+        /* While RUNNING, MUST refuse reclaim even before attaching anything! */
+        assert(fx_resident_reclaim_eligible(res, &g_hooks) == 0);
+        assert(fx_resident_reclaim(res, &g_hooks) == FX_BUSY);
+
+        FxPlatformOwner *ow = fx_resident_owner(res);
+        assert(ow != NULL);
         uint64_t hk_ck = 0u;
         if (want_hook) {
             atomic_store(&g_fn_table[0], (uintptr_t)g_orig_target);
-            assert(install_one_hook(&ow, &hk_ck) == 1);
+            assert(install_one_hook(ow, &hk_ck) == 1);
             assert(atomic_load(&g_fn_table[0]) != (uintptr_t)g_orig_target);
+            assert(fx_hooks_owner_count(&g_hooks, ow) == 1u);
         }
         uint64_t prov_tok = 0u;
         char pname[32];
@@ -1056,29 +1147,53 @@ int main(void) {
                 .name = pname, .version = 1u, .features = 1u,
                 .context = NULL, .call = dummy_prov_call,
             };
-            assert(fx_provider_publish(g_exts, &ow, &decl, &prov_tok) == FX_OK);
+            assert(fx_provider_publish(g_exts, ow, &decl, &prov_tok) == FX_OK);
             assert(prov_tok != 0u);
         }
         if (want_cb) {
-            atomic_store_explicit(&ow.native_ui, (uintptr_t)0x12340000u, memory_order_release);
+            atomic_store_explicit(&ow->native_ui, (uintptr_t)0x12340000u, memory_order_release);
         }
 
-        uint32_t live_hooks = want_hook;
-        uint32_t live_cbs   = (atomic_load_explicit(&ow.native_ui, memory_order_acquire) != 0u) ? 1u : 0u;
-        uint32_t live_exts  = want_ext;
-        int can_reclaim = el1_fail_closed_reclaim_allowed(live_hooks, live_cbs, live_exts);
+        /* Stop resident -> phase transitions cleanly to FX_RESIDENT_STOPPED */
+        fx_resident_request_stop(res, 0u);
+        assert(fx_resident_poll(res) == FX_OK);
+        assert(fx_resident_phase(res) == FX_RESIDENT_STOPPED);
+
+        /* Re-verify the real mechanical fail-closed gate on ALL 8 Cartesian tuples! */
+        int elig = fx_resident_reclaim_eligible(res, &g_hooks);
         if (mask == 0u) {
-            assert(can_reclaim == 1);
+            uint32_t rw0 = atomic_load(&g_protect_rw_calls);
+            assert(elig == 1);
+            assert(fx_resident_reclaim(res, &g_hooks) == FX_OK);
+            assert(atomic_load(&g_protect_rw_calls) == rw0 + 1u);
+            assert(atomic_load(&g_res_live_allocs) == live_before); /* 0 B retained RAM! */
             ++allowed_count;
         } else {
-            assert(can_reclaim == 0);
+            assert(elig == 0);
+            assert(fx_resident_reclaim(res, &g_hooks) == FX_BUSY);
             ++refused_count;
+            if (want_ext && prov_tok) {
+                assert(fx_provider_remove(g_exts, ow, prov_tok) == FX_OK);
+                /* Extension domain retains Client/Provider->owner pointer -> MUST stay refused fail-closed! */
+                assert(fx_resident_reclaim_eligible(res, &g_hooks) == 0);
+            }
+            if (want_hook && hk_ck) {
+                assert(fx_hook_resource(NULL, FX_RESOURCE_DETACH, NULL, ow, 1u, &hk_ck, NULL, NULL) == FX_OK);
+                /* Pinned hook trampoline still references ow -> MUST stay refused fail-closed! */
+                assert(fx_hooks_owner_count(&g_hooks, ow) >= 1u);
+                assert(fx_resident_reclaim_eligible(res, &g_hooks) == 0);
+            }
+            if (!want_hook && !want_ext && want_cb) {
+                atomic_store_explicit(&ow->native_ui, 0u, memory_order_release);
+                /* Also verify tick_subscriptions fail-closed guard before clean reclaim. */
+                atomic_store_explicit(&ow->tick_subscriptions, 1u, memory_order_release);
+                assert(fx_resident_reclaim_eligible(res, &g_hooks) == 0);
+                atomic_store_explicit(&ow->tick_subscriptions, 0u, memory_order_release);
+                assert(fx_resident_reclaim_eligible(res, &g_hooks) == 1);
+                assert(fx_resident_reclaim(res, &g_hooks) == FX_OK);
+                assert(atomic_load(&g_res_live_allocs) == live_before);
+            }
         }
-
-        if (want_ext && prov_tok) assert(fx_provider_remove(g_exts, &ow, prov_tok) == FX_OK);
-        if (want_hook && hk_ck) assert(fx_hook_resource(NULL, FX_RESOURCE_DETACH, NULL, &ow, 1u, &hk_ck, NULL, NULL) == FX_OK);
-        assert(fx_platform_stop(&ow, 0u) == FX_OK);
-        fx_platform_destroy(&ow);
     }
 
     assert(allowed_count == 1u && refused_count == 7u);
@@ -1094,6 +1209,7 @@ int main(void) {
 # ============================================================================
 _WLM_PARITY_SOURCES = [
     ROOT / 'src/module.c',
+    ROOT / 'src/services.c',
     ROOT / 'src/sha256.c',
     ROOT / 'src/memory.c',
 ]
@@ -1122,8 +1238,57 @@ static uint8_t *read_all(const char *path, uint32_t *out_len) {
     return buf;
 }
 
+typedef struct {
+    const uint8_t *alpha_pkg;
+    uint32_t alpha_len;
+    uint32_t idx;
+    uint32_t alpha_reads;
+    uint32_t dormant_reads;
+    uint32_t other_reads;
+} OffSkipDir;
+
+static const char *const kOffSkipNames[] = {
+    "alpha.wlm",
+    "beta.wlm.off",
+    "gamma.wlm.disabled",
+    "dup.wlm",
+    "dup.wlm.off",
+    "dup2.wlm.off",
+    "dup2.wlm",
+};
+
+static FxResult off_open(void *c) { ((OffSkipDir *)c)->idx = 0u; return FX_OK; }
+static FxResult off_close(void *c) { (void)c; return FX_OK; }
+static FxResult off_next(void *c, FxModuleDirectoryEntry *out) {
+    OffSkipDir *d = (OffSkipDir *)c;
+    uint32_t n = (uint32_t)(sizeof(kOffSkipNames) / sizeof(kOffSkipNames[0]));
+    if (d->idx >= n) return FX_EMPTY;
+    memset(out, 0, sizeof(*out));
+    strncpy(out->name, kOffSkipNames[d->idx], sizeof(out->name) - 1u);
+    out->bytes = d->alpha_len;
+    ++d->idx;
+    return FX_OK;
+}
+static FxResult off_read(void *c, const char *name, uint8_t *buf, uint32_t cap, uint32_t *got) {
+    OffSkipDir *d = (OffSkipDir *)c;
+    size_t nl = strlen(name);
+    if ((nl > 4u && strcmp(name + nl - 4u, ".off") == 0) ||
+        (nl > 9u && strcmp(name + nl - 9u, ".disabled") == 0)) {
+        ++d->dormant_reads;
+        return FX_IO;
+    }
+    if (strcmp(name, "alpha.wlm") == 0) ++d->alpha_reads;
+    else ++d->other_reads;
+    uint32_t cp = d->alpha_len < cap ? d->alpha_len : cap;
+    memcpy(buf, d->alpha_pkg, cp);
+    *got = cp;
+    return FX_OK;
+}
+static void *p_alloc(void *c, uint32_t b) { (void)c; return calloc(1u, b ? b : 1u); }
+static void p_free(void *c, void *p) { (void)c; free(p); }
+
 int main(int argc, char **argv) {
-    assert(argc == 5);
+    assert(argc == 9);
     uint8_t fw[32];
     for (uint32_t i = 0u; i < 32u; ++i) fw[i] = (uint8_t)(0x10u + i);
 
@@ -1140,6 +1305,22 @@ int main(int argc, char **argv) {
     assert(fx_module_header_lifecycle(v2, len_v2, &trig) == FX_MODULE_TIER_RESIDENT && trig == 0u);
     FxModule m2_full; memset(&m2_full, 0, sizeof(m2_full));
     assert(fx_module_inspect(v2, len_v2, fw, FX_SDK_CAPS, m2.bytes, &m2_full) == FX_OK);
+
+    /* 1b. Slice 6.3a-0 (8fcace4): .off & .disabled dormant 0-read skip + conflict isolation! */
+    {
+        OffSkipDir sd = {.alpha_pkg = v2, .alpha_len = len_v2};
+        FxModuleDirectory dio = {&sd, off_open, off_next, off_close, off_read};
+        uint8_t scratch[4096];
+        FxModuleInventory inv = {0};
+        FxIndexMemory mem = {NULL, p_alloc, p_free};
+        assert(fx_modules_discover_accounted_ex(&dio, fw, FX_SDK_CAPS, scratch, sizeof(scratch),
+                                                &inv, mem, (FxAllocationObserver){0},
+                                                (FxAllocationObserver){0}, FX_DISCOVER_PREFLIGHT) == FX_OK);
+        assert(sd.dormant_reads == 0u); /* 0 bytes read for .off and .disabled! */
+        assert(sd.alpha_reads == 1u);
+        assert(inv.count == 1u && strcmp(inv.entries[0].id, "alpha") == 0);
+        fx_modules_destroy(&inv);
+    }
     free(v2);
 
     /* 2. v3 compact explicit-stack (16 KiB native) + schedule package */
@@ -1191,13 +1372,64 @@ int main(int argc, char **argv) {
     FxModule mb; memset(&mb, 0, sizeof(mb));
     FxResult br = fx_module_preflight_metadata(bad, len_bad < FX_MODULE_HEADER_MAX ? len_bad : FX_MODULE_HEADER_MAX,
                                                len_bad, fw, FX_SDK_CAPS, &mb, NULL);
-    assert(br != FX_OK);
+    assert(br == FX_CAPABILITY);
     free(bad);
 
-    printf("WLM_PARITY_OK v2=%u v3=%u v4=%u bad_rc=%d\n", len_v2, len_v3, len_v4, (int)br);
+    /* 5. Slice 6.3a-1 (ea54ba8) ext_flags_ok: valid lifecycle package + truncated/bad-tier/reserved fail-closed! */
+    uint32_t len_lc_ok = 0u;
+    uint8_t *lc_ok = read_all(argv[5], &len_lc_ok);
+    FxModule mlc; memset(&mlc, 0, sizeof(mlc));
+    assert(fx_module_preflight_metadata(lc_ok, len_lc_ok < FX_MODULE_HEADER_MAX ? len_lc_ok : FX_MODULE_HEADER_MAX,
+                                        len_lc_ok, fw, FX_SDK_CAPS, &mlc, NULL) == FX_OK);
+    assert(fx_module_inspect(lc_ok, len_lc_ok, fw, FX_SDK_CAPS, mlc.bytes, &mlc) == FX_OK);
+    uint32_t lc_tm = 0u;
+    assert(fx_module_header_lifecycle(lc_ok, len_lc_ok, &lc_tm) == FX_MODULE_TIER_ON_DEMAND);
+    assert(lc_tm == (FX_TRIGGER_MENU_OPEN | FX_TRIGGER_VIDEO_MODE));
+    free(lc_ok);
+
+    for (int k = 6; k <= 8; ++k) {
+        uint32_t lb = 0u;
+        uint8_t *pb = read_all(argv[k], &lb);
+        FxModule tmp; memset(&tmp, 0, sizeof(tmp));
+        assert(fx_module_preflight_metadata(pb, lb < FX_MODULE_HEADER_MAX ? lb : FX_MODULE_HEADER_MAX,
+                                            lb, fw, FX_SDK_CAPS, &tmp, NULL) == FX_BOUNDS);
+        assert(fx_module_inspect(pb, lb, fw, FX_SDK_CAPS, 65536u, &tmp) == FX_BOUNDS);
+        free(pb);
+    }
+
+    printf("WLM_PARITY_OK v2=%u v3=%u v4=%u bad_rc=%d off_skip=1 ext_lc_ok=1\n", len_v2, len_v3, len_v4, (int)br);
     return 0;
 }
 '''
+
+
+def _with_lifecycle_header(
+    pkg: bytes,
+    tier: int,
+    triggers: int = 0,
+    header_bytes: int = 168,
+    flags: int = (1 << 18),
+    reserved_140: int = 0,
+) -> bytes:
+    """Extend a v2/v3/v4 .wlm package with Wave-6 lifecycle header fields and recompute SHA-256."""
+    old_hb = struct.unpack_from('<I', pkg, 12)[0]
+    seg_cnt = struct.unpack_from('<I', pkg, 100)[0]
+    delta = header_bytes - old_hb
+    assert delta >= 0 and header_bytes >= 144 and (header_bytes % 8) == 0
+    out = bytearray(pkg[:old_hb]) + bytearray(delta) + bytearray(pkg[old_hb:])
+    struct.pack_into('<I', out, 12, header_bytes)
+    struct.pack_into('<I', out, 88, len(out))
+    old_flags = struct.unpack_from('<I', out, 136)[0] if old_hb >= 144 else 0
+    struct.pack_into('<I', out, 136, old_flags | flags)
+    struct.pack_into('<I', out, 140, reserved_140)
+    if header_bytes >= 168:
+        struct.pack_into('<II', out, 160, tier, triggers)
+    for i in range(seg_cnt):
+        off = header_bytes + i * 24 + 4
+        foff = struct.unpack_from('<I', out, off)[0]
+        struct.pack_into('<I', out, off, foff + delta)
+    out[56:88] = hashlib.sha256(out[128:]).digest()
+    return bytes(out)
 
 
 def _build_minimal_aarch64_et_dyn() -> bytes:
@@ -1316,6 +1548,14 @@ class PerfMemoryLifecycleBudgetTests(unittest.TestCase):
         f3.write_bytes(p_v3)
         f4.write_bytes(p_v4)
         fb.write_bytes(p_bad)
+        flc_ok = td / 'm_lc_ok.wlm'
+        flc_trunc = td / 'm_lc_trunc.wlm'
+        flc_badt = td / 'm_lc_badtier.wlm'
+        flc_rsv = td / 'm_lc_rsv140.wlm'
+        flc_ok.write_bytes(_with_lifecycle_header(p_v2, tier=2, triggers=(1 << 0) | (1 << 2)))
+        flc_trunc.write_bytes(_with_lifecycle_header(p_v2, tier=1, header_bytes=160))
+        flc_badt.write_bytes(_with_lifecycle_header(p_v2, tier=4, header_bytes=168))
+        flc_rsv.write_bytes(_with_lifecycle_header(p_v2, tier=1, header_bytes=168, reserved_140=1))
 
         c_file = td / 'wlm_parity.c'
         exe_file = td / 'wlm_parity.elf'
@@ -1333,11 +1573,13 @@ class PerfMemoryLifecycleBudgetTests(unittest.TestCase):
         self.assertEqual(comp.returncode, 0, f'compile failed:\n{comp.stdout}\n{comp.stderr}')
         res = run_cmd(
             [*asan_exec_prefix(), to_runner_path(exe_file),
-             to_runner_path(f2), to_runner_path(f3), to_runner_path(f4), to_runner_path(fb)],
+             to_runner_path(f2), to_runner_path(f3), to_runner_path(f4), to_runner_path(fb),
+             to_runner_path(flc_ok), to_runner_path(flc_trunc), to_runner_path(flc_badt), to_runner_path(flc_rsv)],
             capture_output=True, text=True, timeout=60,
         )
         self.assertEqual(res.returncode, 0, f'wlm_parity failed:\n{res.stdout}\n{res.stderr}')
         self.assertIn('WLM_PARITY_OK', res.stdout)
+        self.assertIn('off_skip=1 ext_lc_ok=1', res.stdout)
 
     def test_06_aarch64_unicorn_at_probe_scaling_probe(self) -> None:
         """Executes REAL port_module_session.c in AArch64 Unicorn EL1 proving <=64 KiB/mod tables & O(1) boot-once AT cache."""
@@ -1746,7 +1988,13 @@ uint64_t run_session_loads(uint32_t count, uint32_t mode) {{
 
         fw = bytes(range(0x10, 0x30))
         wlm_bytes = pack_module.pack(_build_minimal_aarch64_et_dyn(), fw, 0x10000, entry_abi=1)
+        dormant_bytes = _with_lifecycle_header(wlm_bytes, tier=3)
+        oneshot_nat_bytes = _with_lifecycle_header(
+            pack_module.pack(_build_minimal_aarch64_et_dyn(), fw, 0x10000, entry_abi=2), tier=1
+        )
         wlm_c_init = ', '.join(str(b) for b in wlm_bytes)
+        dormant_c_init = ', '.join(str(b) for b in dormant_bytes)
+        oneshot_nat_c_init = ', '.join(str(b) for b in oneshot_nat_bytes)
         fw_c_init = ', '.join(str(b) for b in fw)
 
         ld_script = (
@@ -1770,6 +2018,10 @@ uint64_t run_session_loads(uint32_t count, uint32_t mode) {{
 #include "fenestra_worker_wait.h"
 
 static const uint8_t g_wlm_pkg[{len(wlm_bytes)}] = {{ {wlm_c_init} }};
+static const uint8_t g_dormant_pkg[{len(dormant_bytes)}] = {{ {dormant_c_init} }};
+static const uint8_t g_oneshot_nat_pkg[{len(oneshot_nat_bytes)}] = {{ {oneshot_nat_c_init} }};
+static const uint8_t *g_active_pkg = g_wlm_pkg;
+static uint32_t g_active_pkg_len = (uint32_t)sizeof(g_wlm_pkg);
 static uintptr_t g_bump = UINT64_C({heap_base:#x});
 
 /* Counters & fault injectors */
@@ -1785,6 +2037,10 @@ static uint32_t g_preloaded_starts = 0u, g_fallback_starts = 0u;
 static uint32_t g_cur_inflight = 0u, g_max_inflight = 0u, g_total_finished = 0u;
 static int g_boot_aborted = 0, g_card_mounted = 1;
 static int g_settle_on_event_wait = 0;
+static int g_mock_res_eligible = 1;
+static uint32_t g_mock_res_starts = 0u, g_mock_res_stops = 0u, g_mock_res_reclaims = 0u;
+static FxPlatformOwner g_mock_res_owner;
+static uint32_t g_mock_res_obj = 1u;
 
 /* Open FD tracking */
 typedef struct {{ int used; uint32_t mod_idx; uint32_t pos; }} FdRec;
@@ -1850,7 +2106,7 @@ static uint32_t stub_dir_next(int32_t fd, void *data) {{
     name[1] = (char)('0' + (idx / 10u));
     name[2] = (char)('0' + (idx % 10u));
     for (uint32_t i = 0u; name[i]; ++i) d[14u + 2u * i] = (uint8_t)name[i];
-    uint32_t sz = (uint32_t)sizeof(g_wlm_pkg);
+    uint32_t sz = g_active_pkg_len;
     d[0x218] = (uint8_t)(sz & 0xffu);
     d[0x219] = (uint8_t)((sz >> 8u) & 0xffu);
     d[0x21a] = (uint8_t)((sz >> 16u) & 0xffu);
@@ -1870,13 +2126,13 @@ static int32_t stub_card_open(const char *path, uint32_t fl, uint32_t at) {{
 }}
 static uint32_t stub_card_read(int32_t fd, void *buf, uint32_t len, uint32_t *got) {{
     if (fd <= 0 || fd >= 16 || !g_fds[fd].used) return 1u;
-    uint32_t total = (uint32_t)sizeof(g_wlm_pkg);
+    uint32_t total = g_active_pkg_len;
     if (g_fds[fd].mod_idx == g_oversize_mod_idx) total += 1u;
     uint32_t rem = g_fds[fd].pos < total ? total - g_fds[fd].pos : 0u;
     uint32_t n = len < rem ? len : rem;
     for (uint32_t i = 0u; i < n; ++i) {{
         uint32_t p = g_fds[fd].pos + i;
-        ((uint8_t *)buf)[i] = p < sizeof(g_wlm_pkg) ? g_wlm_pkg[p] : 0xEEu;
+        ((uint8_t *)buf)[i] = p < g_active_pkg_len ? g_active_pkg[p] : 0xEEu;
     }}
     g_fds[fd].pos += n;
     *got = n;
@@ -2057,11 +2313,19 @@ int fx_rtos_quiesced(void) {{ return 1; }}
 int fx_linux_quiesced(void) {{ return 1; }}
 void fx_native_module_fault(FxPlatformOwner *o, FxResult e) {{ (void)o; (void)e; }}
 FxResidentHost fx_native_resident_host(const FxPlatform *p) {{ (void)p; FxResidentHost h; memset(&h, 0, sizeof(h)); return h; }}
-FxResult fx_resident_start(FxResident **r, const FxPlatform *p, const FxDiscoveredModule *d, uint32_t o, uint32_t g, const FxModuleDirectory *io, FxResidentHost h) {{ (void)r;(void)p;(void)d;(void)o;(void)g;(void)io;(void)h; return FX_CAPABILITY; }}
+FxResult fx_resident_start(FxResident **r, const FxPlatform *p, const FxDiscoveredModule *d, uint32_t o, uint32_t g, const FxModuleDirectory *io, FxResidentHost h) {{
+    (void)p;(void)d;(void)o;(void)g;(void)io;(void)h;
+    ++g_mock_res_starts;
+    memset(&g_mock_res_owner, 0, sizeof(g_mock_res_owner));
+    *r = (FxResident *)&g_mock_res_obj;
+    return FX_OK;
+}}
 uint32_t fx_resident_phase(const FxResident *r) {{ (void)r; return 0u; }}
-FxPlatformOwner *fx_resident_owner(FxResident *r) {{ (void)r; return 0; }}
-void fx_resident_request_stop(FxResident *r, uint32_t f) {{ (void)r; (void)f; }}
+FxPlatformOwner *fx_resident_owner(FxResident *r) {{ return r ? &g_mock_res_owner : 0; }}
+void fx_resident_request_stop(FxResident *r, uint32_t f) {{ (void)r; (void)f; ++g_mock_res_stops; }}
 FxResult fx_resident_poll(FxResident *r) {{ (void)r; return FX_OK; }}
+int fx_resident_reclaim_eligible(const FxResident *r, const FxHookRegistry *h) {{ (void)h; return r && g_mock_res_eligible; }}
+FxResult fx_resident_reclaim(FxResident *r, const FxHookRegistry *h) {{ (void)r; (void)h; ++g_mock_res_reclaims; return FX_OK; }}
 int fx_resident_step(FxResident *r, uint64_t a, uint32_t b, int c, void (*d)(FxPlatformOwner *, uint64_t), void (*e)(FxPlatformOwner *), void (*f)(FxPlatformOwner *, FxResult)) {{ (void)r;(void)a;(void)b;(void)c;(void)d;(void)e;(void)f; return 0; }}
 void fx_native_scene_poll(FxPlatformOwner *o) {{ (void)o; }}
 int fx_native_scene_needs_poll(FxPlatformOwner *o) {{ (void)o; return 0; }}
@@ -2079,6 +2343,10 @@ void fx_linux_account(FxLinuxBridge *b, FxAllocationObserver o) {{ (void)b; (voi
 void fx_linux_account_packets(FxLinuxBridge *b, FxIndexMemory m, FxAllocationObserver o1, FxAllocationObserver o2) {{ (void)b; (void)m; (void)o1; (void)o2; }}
 
 static void reset_env(uint32_t n_mods) {{
+    g_active_pkg = g_wlm_pkg;
+    g_active_pkg_len = (uint32_t)sizeof(g_wlm_pkg);
+    g_mock_res_eligible = 1;
+    g_mock_res_starts = g_mock_res_stops = g_mock_res_reclaims = 0u;
     g_bump = UINT64_C({heap_base:#x});
     g_mod_count = n_mods;
     g_dir_open_calls = g_dir_cursor = g_open_calls = g_close_calls = 0u;
@@ -2181,6 +2449,37 @@ uint64_t run_fast_loader_suite(void) {{
     atomic_store(&g_state.boot_settled, 1u);
     g_boot_aborted = 1;
     if (fx_port_card_port_attach() != FX_INTERRUPTED) return 141u;
+
+    /* 7. Slice 6.3a-1 (ea54ba8): FX_MODULE_TIER_DORMANT skips launch cleanly (0 workers, 0 accepted) */
+    reset_env(3u);
+    g_active_pkg = g_dormant_pkg;
+    g_active_pkg_len = (uint32_t)sizeof(g_dormant_pkg);
+    atomic_store(&g_state.phase, 1u);
+    fx_port_load_once(&g_state);
+    if (atomic_load(&g_state.phase) != 2u) return 151u;
+    if (g_lt.modules_accepted != 0u || g_preloaded_starts != 0u) return 152u;
+    if (g_open_calls != 3u || g_close_calls != 3u) return 153u;
+
+    /* 8. Slice 6.3a-1 (ea54ba8): EL1 ONESHOT reclaims when eligible, retains when ineligible! */
+    reset_env(1u);
+    g_active_pkg = g_oneshot_nat_pkg;
+    g_active_pkg_len = (uint32_t)sizeof(g_oneshot_nat_pkg);
+    g_mock_res_eligible = 1;
+    atomic_store(&g_state.phase, 1u);
+    fx_port_load_once(&g_state);
+    if (atomic_load(&g_state.phase) != 2u) return 161u;
+    if (g_mock_res_starts != 1u || g_mock_res_stops != 1u || g_mock_res_reclaims != 1u) return 162u;
+    if (g_state.residents[0] != 0 || g_state.owners[0] != 0) return 163u;
+    if (!g_state.finished || atomic_load(&g_state.finished[0].ready) != 1u) return 164u;
+
+    reset_env(1u);
+    g_active_pkg = g_oneshot_nat_pkg;
+    g_active_pkg_len = (uint32_t)sizeof(g_oneshot_nat_pkg);
+    g_mock_res_eligible = 0;
+    atomic_store(&g_state.phase, 1u);
+    fx_port_load_once(&g_state);
+    if (g_mock_res_starts != 1u || g_mock_res_stops != 1u || g_mock_res_reclaims != 0u) return 165u;
+    if (g_state.residents[0] == 0 || g_state.owners[0] == 0) return 166u;
 
     return 0u;
 }}
@@ -2584,6 +2883,31 @@ int main(void) {
     join_all_threads();
     fx_port_pool_destroy(pool);
     assert(atomic_load(&g_pool_allocs) == 0u && atomic_load(&g_mod_allocs) == 0u);
+
+    /* 5. Full-capacity 8-slot pool (FX_PORT_POOL_SLOTS == 8): submit-full + shutdown
+     *    proves zero OOB past slots[FX_PORT_POOL_SLOTS] (kills port_worker_pool.c L164/L216 < -> <= under ASan)! */
+    {
+        atomic_store(&g_task_creates, 0u);
+        FxPortWorkerPool *p8 = fx_port_pool_create(FX_PORT_POOL_SLOTS, pmem, NULL);
+        assert(p8 != NULL);
+        atomic_store(&g_hold_worker, 1);
+        for (uint32_t k = 0u; k < FX_PORT_POOL_SLOTS; ++k) {
+            FxPortPoolJob j = make_job(4000u + k, pmem, mmem, 1u, 0u, NULL);
+            assert(fx_port_pool_submit(p8, &j) == FX_OK);
+        }
+        FxPortServices *svc_ov = NULL;
+        FxPortPoolJob j_ov = make_job(4999u, pmem, mmem, 1u, 0u, &svc_ov);
+        assert(fx_port_pool_submit(p8, &j_ov) == FX_BUSY);
+        (void)fx_account_destroy(&svc_ov->accounting.state);
+        mod_free(NULL, j_ov.worker); mod_free(NULL, j_ov.session_alloc); mod_free(NULL, svc_ov);
+        atomic_store(&g_hold_worker, 0);
+        while (fx_port_pool_busy_count(p8) != 0u) sched_yield();
+        fx_port_pool_shutdown(p8);
+        join_all_threads();
+        fx_port_pool_destroy(p8);
+        assert(atomic_load(&g_pool_allocs) == 0u && atomic_load(&g_mod_allocs) == 0u);
+    }
+
     printf("POOL_1024_OK tasks=%u completed=%u reclaimed=%u\n", st.tasks_created, st.jobs_completed, st.jobs_reclaimed);
     return 0;
 }
