@@ -173,7 +173,7 @@ static void port_on_pool_reclaim(void *ctx, uint32_t slot_id, const char *id, ui
     FxPortState *s = ctx; (void)final_err;
     if (!s || slot_id >= s->capacity) return;
     if (final_phase == FX_PORT_WORKER_FINISHED && s->finished && id && id[0]) {
-        memcpy(s->finished[slot_id].id, id, FX_MODULE_ID_BYTES);
+        fx_port_copy_id(s->finished[slot_id].id, id);
         atomic_store_explicit(&s->finished[slot_id].ready, 1u, memory_order_release);
     }
     if (s->workers) __atomic_store_n(&s->workers[slot_id], (FxPortModuleWorker *)0, __ATOMIC_SEQ_CST);

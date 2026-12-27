@@ -1066,10 +1066,15 @@ void fx_platform_destroy(FxPlatformOwner *o) { (void)o; }
 FxResult fx_port_session_layout_stacks(uint32_t pb, uint32_t ib, FxModuleStacks st, FxExecLayout *lay) {
     (void)pb; (void)ib; (void)st; memset(lay, 0, sizeof(*lay)); lay->bytes = 16384u; lay->image = 4096u; return FX_OK;
 }
+static _Atomic uint32_t g_el1_reclaims = 0u;
+static _Atomic uint32_t g_fast_finish = 0u;
+static _Atomic uint32_t g_hammer_stop = 0u;
 void fx_resident_request_stop(FxResident *r, uint32_t p) { (void)r;(void)p; }
 FxResult fx_resident_poll(FxResident *r) { (void)r; return FX_OK; }
-int fx_resident_reclaim_eligible(const FxResident *r, const FxHookRegistry *h) { (void)r;(void)h; return 0; }
-FxResult fx_resident_reclaim(FxResident *r, const FxHookRegistry *h) { (void)r;(void)h; return FX_BUSY; }
+int fx_resident_reclaim_eligible(const FxResident *r, const FxHookRegistry *h) { (void)h; return r != NULL ? 1 : 0; }
+FxResult fx_resident_reclaim(FxResident *r, const FxHookRegistry *h) {
+    (void)r; (void)h; atomic_fetch_add(&g_el1_reclaims, 1u); return FX_OK;
+}
 
 int32_t fx_port_raw_card_open(const char *path, uint32_t flags, uint32_t attr) {
     (void)attr;
@@ -1135,8 +1140,16 @@ FxResult fx_port_worker_init_pooled(void *wa, uint32_t wb, void *sa, uint32_t sb
 void fx_port_worker_run_inline(FxPortModuleWorker *w, uint32_t auto_reclaim) {
     assert(auto_reclaim == 1u);
     atomic_store(&w->phase, FX_PORT_WORKER_ACTIVE);
-    while (!atomic_load(&w->shutdown)) fx_port_task_delay_ticks(1u);
+    if (!atomic_load(&g_fast_finish)) {
+        while (!atomic_load(&w->shutdown)) fx_port_task_delay_ticks(1u);
+    }
     atomic_store(&w->phase, FX_PORT_WORKER_QUIESCED);
+}
+static void *leave_hammer_fn(void *arg) {
+    FxPortState *st = arg;
+    while (!atomic_load_explicit(&g_hammer_stop, memory_order_acquire))
+        (void)fx_port_lifecycle_leave(st, FX_TRIGGER_USB_CONNECTED);
+    return NULL;
 }
 FxPortWorkerPool *fx_port_ensure_worker_pool(FxPortState *s) {
     FxPortWorkerPool *p = atomic_load_explicit(&s->worker_pool, memory_order_acquire);
@@ -1214,10 +1227,52 @@ int main(void) {
     assert(pst.tasks_created == 1u && pst.jobs_completed == 20u && pst.jobs_reclaimed == 20u);
     assert(atomic_load(&g_task_creates) == 1u);
 
-    fx_port_lifecycle_shutdown(&st);
+    /* 3. #320 Bug 1 regression: short (< 32 B) C-string literal "ok" in EL1 reclaim (0 OOB under ASan) */
+    FxResident *res_arr[1] = { (FxResident *)(uintptr_t)0x1000u };
+    FxPlatformOwner *own_arr[1] = { NULL };
+    FxPortFinishedSlot fin_arr[1]; memset(fin_arr, 0, sizeof(fin_arr));
+    st.residents = res_arr; st.owners = own_arr; st.finished = fin_arr; st.capacity = 1u;
+    fx_port_lifecycle_try_reclaim_el1(&st, 0u, "ok");
+    assert(atomic_load(&g_el1_reclaims) == 1u);
+    assert(res_arr[0] == NULL && atomic_load(&fin_arr[0].ready) == 1u);
+    assert(strcmp(fin_arr[0].id, "ok") == 0 && fin_arr[0].id[2] == '\0' && fin_arr[0].id[31] == '\0');
+
+    /* 4. #320 Bug 2 regression: fast-finish worker must never wedge slot in ACTIVE */
+    atomic_store(&g_fast_finish, 1u);
+    for (uint32_t fc = 0u; fc < 10u; ++fc) {
+        uint32_t got = 0u;
+        for (uint32_t wait_i = 0u; wait_i < 200u && !got; ++wait_i) {
+            got = fx_port_lifecycle_trigger(&st, FX_TRIGGER_USB_CONNECTED);
+            if (!got) fx_port_task_delay_ticks(1u);
+        }
+        assert(got == 1u);
+        while (fx_port_pool_busy_count(pool) != 0u) fx_port_task_delay_ticks(1u);
+    }
+    atomic_store(&g_fast_finish, 0u);
+    /* Wait until fast-finish reclaim finishes resetting slot to INACTIVE */
+    for (uint32_t wait_i = 0u; wait_i < 200u; ++wait_i) {
+        if (fx_port_lifecycle_trigger(&st, FX_TRIGGER_USB_CONNECTED) == 1u) {
+            assert(fx_port_lifecycle_leave(&st, FX_TRIGGER_USB_CONNECTED) == 1u);
+            while (fx_port_pool_busy_count(pool) != 0u) fx_port_task_delay_ticks(1u);
+            break;
+        }
+        fx_port_task_delay_ticks(1u);
+    }
+    fx_port_task_delay_ticks(5u);
+
+    /* 5. #320 Bug 3 regression: submit-fail concurrent with fx_port_lifecycle_leave() (Dekker drain, 0 UAF/leak) */
     fx_port_pool_shutdown(pool);
     for (uint32_t i = 0u; i < atomic_load(&g_tc); ++i)
         assert(pthread_join(g_threads[i], NULL) == 0);
+    pthread_t hammer;
+    atomic_store(&g_hammer_stop, 0u);
+    assert(pthread_create(&hammer, NULL, leave_hammer_fn, &st) == 0);
+    for (uint32_t tries = 0u; tries < 20u; ++tries)
+        assert(fx_port_lifecycle_trigger(&st, FX_TRIGGER_USB_CONNECTED) == 0u);
+    atomic_store_explicit(&g_hammer_stop, 1u, memory_order_release);
+    assert(pthread_join(hammer, NULL) == 0);
+
+    fx_port_lifecycle_shutdown(&st);
     fx_port_pool_destroy(pool);
     fx_port_release(atomic_load(&st.lifecycle_ctrl));
     assert(atomic_load(&g_live_allocs) == 0u);

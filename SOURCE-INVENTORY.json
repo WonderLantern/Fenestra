@@ -1873,13 +1873,13 @@
     },
     {
       "path": "src/platform/common/port_lifecycle_tier.c",
-      "bytes": 16225,
-      "sha256": "d2da78a53154e83847f1a45a3b446023a66d0e43ac21f7dfc4a2e137d5296f80"
+      "bytes": 16510,
+      "sha256": "045cbe641a64b68e0b8e6bd06709caca3c370360be70260f14f33c1f3330b56b"
     },
     {
       "path": "src/platform/common/port_loader.c",
-      "bytes": 30516,
-      "sha256": "635ccd09c64bf9c5a6303883767b71a7184f5744464c9024a3d5c26a314b2ebe"
+      "bytes": 30505,
+      "sha256": "6baa0d1cb5a5574a8e7af0cfb854523665281c84613c3db4f14153247f542a97"
     },
     {
       "path": "src/platform/common/port_menu_ui.c",
@@ -1943,8 +1943,8 @@
     },
     {
       "path": "src/platform/common/port_state.h",
-      "bytes": 15808,
-      "sha256": "83b4bf8e5bfefad6daab8726fac68a3589feecd23e2515f06d2963ad528eb69b"
+      "bytes": 16051,
+      "sha256": "54ef69f135fa5c59f5e1c7a789d7871b04ec2d646c85aca4069b4de35be5d246"
     },
     {
       "path": "src/platform/common/port_task.c",
@@ -4393,8 +4393,8 @@
     },
     {
       "path": "tests/test_wave6_core_perf_lifecycle.py",
-      "bytes": 69336,
-      "sha256": "100a0835180b3d666efd444bc19412dc3eaac39c405dafc74864bb68aef436e1"
+      "bytes": 71997,
+      "sha256": "3dcb93984f8a4bc7162c3340bb4f134ef1dd18d8bd184b04bbf7f2565b4136fc"
     },
     {
       "path": "tests/test_wsl_sanitizers.py",

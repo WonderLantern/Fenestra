@@ -104,6 +104,12 @@ static inline FxPlatformOwner *fx_port_slot_owner(const FxPortState *s, uint32_t
 static inline FxResident *fx_port_slot_resident(const FxPortState *s, uint32_t i) {
     return (s && s->residents) ? __atomic_load_n(&s->residents[i], __ATOMIC_ACQUIRE) : 0;
 }
+static inline void fx_port_copy_id(char dst[FX_MODULE_ID_BYTES], const char *src) {
+    memset(dst, 0, FX_MODULE_ID_BYTES);
+    if (!src) return;
+    for (uint32_t k = 0u; k + 1u < FX_MODULE_ID_BYTES && src[k]; ++k)
+        dst[k] = src[k];
+}
 
 /* --- Dynamic text-ID layout helpers (port_state.c) --- */
 uint32_t fx_port_ui_text_base(void);

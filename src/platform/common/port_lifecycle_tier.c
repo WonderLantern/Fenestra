@@ -136,15 +136,19 @@ static int launch_ondemand_slot(FxPortState *s, FxPortLifecycleCtrl *c, uint32_t
             be, fx_port_core_loader_wait(s), 0, 0u, (FxIndexMemory){0}, &pw);
     }
     if (r == FX_OK) {
+        /* Publish ACTIVE before submit so a fast worker completing ondemand_on_reclaim()
+         * cannot have its INACTIVE reset overwritten after submit returns. */
+        atomic_store_explicit(&sl->state, FX_ONDEMAND_ACTIVE, memory_order_release);
         atomic_store_explicit(&sl->active_worker, pw, memory_order_seq_cst);
         FxPortPoolJob job = {pw, sess, sbytes, svc, 1u, 0u, idx, mem, ondemand_on_reclaim, c};
         r = fx_port_pool_submit(pool, &job);
         if (r == FX_OK) {
-            atomic_store_explicit(&sl->state, FX_ONDEMAND_ACTIVE, memory_order_release);
             atomic_fetch_add_explicit(&c->loads, 1u, memory_order_relaxed);
             return 1;
         }
         atomic_store_explicit(&sl->active_worker, 0, memory_order_seq_cst);
+        while (atomic_load_explicit(&c->slot_readers, memory_order_seq_cst) != 0u)
+            (void)fx_port_task_delay_ticks(1u);
         fx_port_worker_clear_magic(pw);
         (void)fx_account_release(&svc->accounting.allocation, (uint64_t)wbytes + sbytes + sizeof(*svc), 3u, 1u);
     }
@@ -320,7 +324,7 @@ void fx_port_lifecycle_try_reclaim_el1(FxPortState *s, uint32_t i, const char *i
         (void)fx_port_task_delay_ticks(1u);
     if (!fx_resident_reclaim_eligible(res, fx_port_core_hooks(s))) return;
     if (s->finished && id && id[0]) {
-        memcpy(s->finished[i].id, id, FX_MODULE_ID_BYTES);
+        fx_port_copy_id(s->finished[i].id, id);
         atomic_store_explicit(&s->finished[i].ready, 1u, memory_order_release);
     }
     __atomic_store_n(&s->residents[i], (FxResident *)0, __ATOMIC_SEQ_CST);
