@@ -1234,6 +1234,294 @@ int main(void) {
             self.assertEqual(ran.returncode, 0, f'TSan run failed:\n{ran.stdout}\n{ran.stderr}')
             self.assertIn('ISSUE_294_RTOS_OP5_AND_LINUX_TSAN_PASS', ran.stdout)
 
+    def test_07_about_easter_egg_concurrent_tsan(self) -> None:
+        """#298: fx_about_set_fenestra_easter_egg vs about_page_opened & fx_port_about_ensure TSan/ABA."""
+        from _native_runner import default_tmp_root, ensure_tsan_ready, run_cmd, to_runner_path, tsan_exec_prefix
+        ensure_tsan_ready(self)
+        harness = r"""
+#define _POSIX_C_SOURCE 200809L
+#include "port_state.h"
+#include "fenestra_memory.h"
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static FxPortState g_state;
+static FxNativeMenu g_core_menu;
+static FxNativeFont g_font;
+static FxTextRegions g_regions;
+static FxTextRegion g_slots[4];
+static FxNativeEvent g_nav[5] = {
+    {0x298u, 0u, 0u, 0u}, {0x29du, 0u, 0u, 0u},
+    {0x2b1u, 0u, 0u, 0u}, {0x2c0u, 0u, 0u, 0u},
+    {0x3cau, 0u, 0u, 0u}
+};
+static uint8_t g_hdr[340];
+static FxNativeRow g_dlg_rows[2];
+static FxNativeDescriptor g_dlg_desc;
+static FxNativeDialogStyle g_dlg_style;
+static FxNativeUiReaderProfile g_rdr_prof = {.width = 720u, .height = 480u};
+static FxNativeFontProfile g_font_prof = {0};
+static FxPortHal g_hal;
+static FxPortBoardProfile g_board;
+static FxPortServicesV4 g_svc;
+
+static pthread_mutex_t g_alloc_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t g_live_allocs = 0u;
+static _Atomic int g_stop = 0;
+static _Atomic int g_go = 0;
+
+static const FxAboutEasterEgg g_egg1 = {.title = "Egg1", .body = "Alpha"};
+static const FxAboutEasterEgg g_egg2 = {.title = "Egg2", .body = "Beta"};
+
+const FxPortServicesV4 *fx_core_services(void) { return &g_svc; }
+const FxPortHal *fx_port_hal(void) { return &g_hal; }
+const FxPortBoardProfile *fx_port_board(void) { return &g_board; }
+FxPortState *fx_port_state(void) { return &g_state; }
+FxNativeMenu *fx_port_core_menu(FxPortState *s) { (void)s; return &g_core_menu; }
+FxNativeFont *fx_port_core_font(FxPortState *s) { (void)s; return &g_font; }
+FxTextRegions *fx_port_core_text_regions(FxPortState *s) { (void)s; return &g_regions; }
+FxTextRegion *fx_port_core_text_region(FxPortState *s, uint32_t slot) {
+    (void)s; return slot < 4u ? &g_slots[slot] : 0;
+}
+uint32_t fx_port_about_text_base(void) { return FX_PORT_TEXT_BASE + 26u + FX_NATIVE_UI_TEXTS; }
+void *fx_port_allocate(uint32_t bytes) {
+    void *p = calloc(1u, bytes ? bytes : 1u);
+    assert(p != 0);
+    pthread_mutex_lock(&g_alloc_mu);
+    ++g_live_allocs;
+    pthread_mutex_unlock(&g_alloc_mu);
+    return p;
+}
+void fx_port_release(void *memory) {
+    if (!memory) return;
+    pthread_mutex_lock(&g_alloc_mu);
+    assert(g_live_allocs > 0u);
+    --g_live_allocs;
+    pthread_mutex_unlock(&g_alloc_mu);
+    free(memory);
+}
+uint32_t fx_port_noop(void *p) { (void)p; return 1u; }
+uint32_t fx_port_page_opened(void *ctx) { (void)ctx; return 1u; }
+FxNativeMenuProfile fx_port_make_menu_profile(const FxPortState *s, const FxNativePage *parent,
+                                              const FxNativeRow *row, uint64_t back) {
+    (void)s;
+    return (FxNativeMenuProfile){
+        .page = parent, .row = row, .navigation = g_nav,
+        .terminal = 0x3cau, .back_event = 0x297u,
+        .select_events = {0x298u, 0x29du, 0x2b1u, 0x2c0u},
+        .stay = 0x749u, .back = back,
+    };
+}
+FxResult fx_native_display_attach(FxNativeDisplay *d, void *p, const FxDemoScene *sc) { (void)d;(void)p;(void)sc; return FX_OK; }
+void fx_native_display_detach(FxNativeDisplay *d) { (void)d; }
+FxResult fx_native_backdrop_open(FxNativePage *p) { (void)p; return FX_OK; }
+void fx_native_backdrop_close(FxNativePage *p) { (void)p; }
+FxResult fx_native_backdrop_restore(const FxNativePage *p) { (void)p; return FX_OK; }
+FxResult fx_native_title_object(const FxNativeTitleProfile *t, FxNativePage *p, void **out) { (void)t;(void)p;(void)out; return FX_CAPABILITY; }
+FxResult fx_native_title_prepare(const FxNativeTitleProfile *t, FxNativePage *p) { (void)t;(void)p; return FX_OK; }
+FxResult fx_native_text_prepare(const FxNativeTextProfile *t, FxNativePage *p, uint32_t r,
+                                uint32_t l, uint32_t v, int e, FxNativeUi *u) {
+    (void)t;(void)p;(void)r;(void)l;(void)v;(void)e;(void)u; return FX_OK;
+}
+void fx_native_font_enter(FxNativeFont *f, const FxNativeFontProfile *p, const FxTextRegions *r, const void *req) {
+    (void)f;(void)p;(void)r;(void)req;
+}
+uint32_t fx_native_font_line_metrics(FxNativeFont *f, const FxNativeFontProfile *p, uintptr_t e, uintptr_t l, int32_t d[2]) {
+    (void)f;(void)p;(void)e;(void)l;(void)d; return 1u;
+}
+void fx_native_font_leave(FxNativeFont *f, const FxNativeFontProfile *p) { (void)f;(void)p; }
+
+static void assert_fenestra_row_converged(FxAboutState *ab) {
+    const FxAboutEasterEgg *truth = fx_about_get_fenestra_easter_egg();
+    const FxAboutEasterEgg *cached = __atomic_load_n(&ab->fenestra_egg, __ATOMIC_ACQUIRE);
+    assert(cached == truth);
+    uint64_t expected = fx_about_easter_egg_active(truth) ? (uint64_t)FX_NATIVE_ABOUT_READER_PAGE : 0x749u;
+    uint32_t matched = 0u;
+    for (uint32_t j = 0u; j < FX_NATIVE_EVENTS; ++j) {
+        uint32_t ev = (uint32_t)(ab->menu.handlers[1][j].event & 65535u);
+        if (ev == 0x3cau) break;
+        if (ev == 0x298u || ev == 0x29du || ev == 0x2b1u || ev == 0x2c0u) {
+            uint64_t nxt = __atomic_load_n(&ab->menu.handlers[1][j].next, __ATOMIC_ACQUIRE);
+            assert(nxt == expected);
+            ++matched;
+        }
+    }
+    assert(matched == 4u);
+}
+
+static void *setter_thread(void *arg) {
+    const FxAboutEasterEgg *end_val = (const FxAboutEasterEgg *)arg;
+    for (int i = 0; i < 600; ++i) {
+        fx_about_set_fenestra_easter_egg(&g_egg1);
+        fx_about_set_fenestra_easter_egg(&g_egg2);
+        fx_about_set_fenestra_easter_egg(0);
+    }
+    fx_about_set_fenestra_easter_egg(end_val);
+    atomic_store(&g_stop, 1);
+    return 0;
+}
+
+static void *setter2_thread(void *arg) {
+    (void)arg;
+    while (!atomic_load(&g_stop)) {
+        fx_about_set_fenestra_easter_egg(&g_egg2);
+        (void)fx_about_get_fenestra_easter_egg();
+        fx_about_set_fenestra_easter_egg(0);
+    }
+    return 0;
+}
+
+static void *gui_open_thread(void *arg) {
+    FxAboutState *ab = (FxAboutState *)arg;
+    uint32_t (*on_open)(void *) = (uint32_t (*)(void *))(uintptr_t)ab->menu.callbacks[0];
+    while (!atomic_load(&g_stop)) {
+        (void)on_open(&ab->menu.page);
+    }
+    (void)on_open(&ab->menu.page);
+    return 0;
+}
+
+static void *ensure_race_thread(void *arg) {
+    (void)arg;
+    while (!atomic_load(&g_go)) {}
+    FxAboutState *ab = fx_port_about_ensure(&g_state);
+    assert(ab != 0);
+    return 0;
+}
+
+static void *set_race_thread(void *arg) {
+    (void)arg;
+    while (!atomic_load(&g_go)) {}
+    fx_about_set_fenestra_easter_egg(&g_egg1);
+    return 0;
+}
+
+int main(void) {
+    memset(&g_state, 0, sizeof(g_state));
+    memset(&g_core_menu, 0, sizeof(g_core_menu));
+    memset(&g_regions, 0, sizeof(g_regions));
+    memset(g_slots, 0, sizeof(g_slots));
+    memset(&g_hal, 0, sizeof(g_hal));
+    memset(&g_board, 0, sizeof(g_board));
+
+    uint32_t bg_id = 30u, txt_id = 31u;
+    memcpy(g_hdr + 4u, &bg_id, 4u);
+    memcpy(g_hdr + 72u, &txt_id, 4u);
+    g_dlg_desc.flags = UINT32_C(0x80000008);
+    g_dlg_desc.header = (uintptr_t)g_hdr;
+    g_dlg_desc.rows = (uintptr_t)g_dlg_rows;
+    g_dlg_desc.count = 2u;
+    g_dlg_style = (FxNativeDialogStyle){&g_dlg_desc, g_dlg_rows, 340u, 2u};
+    g_hal.menu.nav_terminal = 0x3cau;
+    g_hal.menu.nav_back_event = 0x297u;
+    g_hal.menu.nav_select_events[0] = 0x298u;
+    g_hal.menu.nav_select_events[1] = 0x29du;
+    g_hal.menu.nav_select_events[2] = 0x2b1u;
+    g_hal.menu.nav_select_events[3] = 0x2c0u;
+    g_hal.ui.dialog = &g_dlg_style;
+    g_hal.ui.reader = &g_rdr_prof;
+
+    g_board.model = "ZR";
+    g_board.version = "C 1.10";
+    g_board.record_identity = 110u;
+    g_board.setup_stock_row_count = 45u;
+    g_board.setup_template_row_index = 42u;
+    g_board.menu_stay_selector = 0x749u;
+    g_board.about.port_author = "Xizhe Wang";
+    g_board.about.port_version = "1.0.0";
+    g_board.about.port_copyright = "Copyright (c) 2026 Xizhe Wang";
+    g_board.about.port_tag = "ZR-C110";
+
+    g_svc.abi = FX_PORT_SERVICES_ABI;
+    g_svc.bytes = sizeof(g_svc);
+    g_svc.hal = &g_hal;
+    g_svc.board = &g_board;
+    g_svc.display_ui.font = &g_font_prof;
+
+    g_state.setup.header = (uintptr_t)g_hdr;
+    g_state.setup.rows = (uintptr_t)g_state.rows;
+    g_state.setup.count = 45u;
+    g_core_menu.page.identity = (FX_PORT_FENESTRA_ID << 16) | 2u;
+    g_core_menu.page.descriptor = (uintptr_t)&g_state.setup;
+
+    /* 1. Concurrent set(egg1/egg2/NULL) x2 vs GUI about_page_opened() under TSan. */
+    FxAboutState *ab = fx_port_about_ensure(&g_state);
+    assert(ab != 0);
+    for (int round = 0; round < 2; ++round) {
+        const FxAboutEasterEgg *end_val = (round == 0) ? &g_egg1 : 0;
+        atomic_store(&g_stop, 0);
+        pthread_t t_set1, t_set2, t_gui;
+        assert(pthread_create(&t_set1, 0, setter_thread, (void *)end_val) == 0);
+        assert(pthread_create(&t_set2, 0, setter2_thread, 0) == 0);
+        assert(pthread_create(&t_gui, 0, gui_open_thread, ab) == 0);
+        pthread_join(t_set1, 0);
+        pthread_join(t_set2, 0);
+        pthread_join(t_gui, 0);
+        assert_fenestra_row_converged(ab);
+        /* Deterministic post-settle flip check in both directions. */
+        fx_about_set_fenestra_easter_egg(end_val);
+        assert(fx_about_get_fenestra_easter_egg() == end_val);
+        assert_fenestra_row_converged(ab);
+    }
+    atomic_store(&g_state.about, 0);
+    fx_port_release(ab);
+    assert(g_live_allocs == 0u);
+
+    /* 2. Concurrent fx_port_about_ensure() vs fx_about_set_fenestra_easter_egg(&g_egg1) Dekker check. */
+    for (int iter = 0; iter < 120; ++iter) {
+        memset(&g_regions, 0, sizeof(g_regions));
+        memset(g_slots, 0, sizeof(g_slots));
+        atomic_store(&g_state.about, 0);
+        fx_about_set_fenestra_easter_egg(0);
+        atomic_store(&g_go, 0);
+        pthread_t t_ens, t_set;
+        assert(pthread_create(&t_ens, 0, ensure_race_thread, 0) == 0);
+        assert(pthread_create(&t_set, 0, set_race_thread, 0) == 0);
+        atomic_store(&g_go, 1);
+        pthread_join(t_ens, 0);
+        pthread_join(t_set, 0);
+        FxAboutState *pub = atomic_load(&g_state.about);
+        assert(pub != 0);
+        assert(fx_about_get_fenestra_easter_egg() == &g_egg1);
+        assert_fenestra_row_converged(pub);
+        atomic_store(&g_state.about, 0);
+        fx_port_release(pub);
+        assert(g_live_allocs == 0u);
+    }
+
+    puts("ISSUE_298_ABOUT_EGG_TSAN_PASS");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix='fx-298-tsan-', dir=str(default_tmp_root())) as tmp:
+            td = Path(tmp)
+            src = td / 't298.c'
+            src.write_text(harness, encoding='ascii', newline='\n')
+            for tag, extra in (('core', ['-DFX_UNIVERSAL_CORE=1']), ('xip', ['-DFX_FREESTANDING=1'])):
+                exe = td / f't298_{tag}.elf'
+                comp = run_cmd([
+                    'gcc', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-pthread',
+                    '-fsanitize=thread', '-fno-omit-frame-pointer', *extra,
+                    '-I', to_runner_path(ROOT / 'include'),
+                    '-I', to_runner_path(ROOT / 'src'),
+                    '-I', to_runner_path(ROOT / 'src/platform/common'),
+                    to_runner_path(src),
+                    to_runner_path(ROOT / 'src/platform/common/port_about_ui.c'),
+                    to_runner_path(ROOT / 'src/native_menu.c'),
+                    to_runner_path(ROOT / 'src/text_page.c'),
+                    to_runner_path(ROOT / 'src/text_regions.c'),
+                    to_runner_path(ROOT / 'src/memory.c'),
+                    '-o', to_runner_path(exe),
+                ], capture_output=True, text=True, timeout=90)
+                self.assertEqual(comp.returncode, 0, f'{tag} compile failed:\n{comp.stdout}\n{comp.stderr}')
+                ran = run_cmd([*tsan_exec_prefix(), to_runner_path(exe)], capture_output=True, text=True, timeout=90)
+                self.assertEqual(ran.returncode, 0, f'{tag} TSan run failed:\n{ran.stdout}\n{ran.stderr}')
+                self.assertIn('ISSUE_298_ABOUT_EGG_TSAN_PASS', ran.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()

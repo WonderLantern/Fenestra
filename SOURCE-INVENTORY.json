@@ -125,7 +125,7 @@
     {
       "path": "docs/validation.md",
       "bytes": 31768,
-      "sha256": "b62c2ee2d439ff75e616fe18b48846f63e5bf4fbaab1a1eb734b9eee64c10835"
+      "sha256": "8798ea0cf50d4eb7f67aeedc1e5b4d7439a9e35eaa31d2b4ceae0f7d10ff28f8"
     },
     {
       "path": "emulation/c110_menu.ld",
@@ -1809,8 +1809,8 @@
     },
     {
       "path": "src/platform/common/port_about_ui.c",
-      "bytes": 13636,
-      "sha256": "56d0e986ece3f16b66b27da05578a82ec5acefb1125f255080b403201e2e225b"
+      "bytes": 13877,
+      "sha256": "8587c794afe79c7ae10a8e3c728dc451e753f39c65f5abe33f3751729b868e5c"
     },
     {
       "path": "src/platform/common/port_address_space.c",
@@ -4134,8 +4134,8 @@
     },
     {
       "path": "tests/test_r544_critical_fixes.py",
-      "bytes": 54101,
-      "sha256": "b9a2501d70ceeead49e0cac256a9abcfb105119c622c2b3c54504ac1d36146a7"
+      "bytes": 66322,
+      "sha256": "dbe2a9238092bb70a6a40e0f1046863124217009432a33f634a57d4ddfa43fc1"
     },
     {
       "path": "tests/test_r544_independent_batch.py",
@@ -4367,7 +4367,5 @@
       "bytes": 1626,
       "sha256": "78a3b93b3817957eda2e9bc6ad01005f310a055e86dabcb294f7b1a0096f65e4"
     }
-  ],
-  "file_count": 873,
-  "total_bytes": 8350665
+  ]
 }

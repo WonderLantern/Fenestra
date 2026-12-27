@@ -9,12 +9,12 @@ static _Atomic(const FxAboutEasterEgg *) g_fenestra_easter_egg;
 #endif
 
 const FxAboutEasterEgg *fx_about_get_fenestra_easter_egg(void) {
-    FxPortState *s = fx_port_state();
-    const FxAboutEasterEgg *egg = s ? atomic_load_explicit(&s->fenestra_egg, memory_order_acquire) : 0;
 #if defined(FX_UNIVERSAL_CORE) || !defined(FX_FREESTANDING)
-    if (!egg) egg = atomic_load_explicit(&g_fenestra_easter_egg, memory_order_acquire);
+    return atomic_load_explicit(&g_fenestra_easter_egg, memory_order_seq_cst);
+#else
+    FxPortState *s = fx_port_state();
+    return s ? atomic_load_explicit(&s->fenestra_egg, memory_order_seq_cst) : 0;
 #endif
-    return egg;
 }
 
 static uint32_t about_open_fenestra(void *);
@@ -44,7 +44,7 @@ static void sync_easter_egg_row(FxAboutState *ab, uint32_t row_id, const FxAbout
             if (ev == hal->menu.nav_terminal) break;
             for (uint32_t k = 0u; k < 4u; ++k) {
                 if (ev == hal->menu.nav_select_events[k]) {
-                    ab->menu.handlers[i][j].next = target;
+                    __atomic_store_n(&ab->menu.handlers[i][j].next, target, __ATOMIC_SEQ_CST);
                     break;
                 }
             }
@@ -53,17 +53,25 @@ static void sync_easter_egg_row(FxAboutState *ab, uint32_t row_id, const FxAbout
     }
 }
 
-void fx_about_set_fenestra_easter_egg(const FxAboutEasterEgg *egg) {
-#if defined(FX_UNIVERSAL_CORE) || !defined(FX_FREESTANDING)
-    atomic_store_explicit(&g_fenestra_easter_egg, egg, memory_order_release);
-#endif
-    FxPortState *s = fx_port_state();
-    if (s) atomic_store_explicit(&s->fenestra_egg, egg, memory_order_release);
-    FxAboutState *ab = s ? atomic_load_explicit(&s->about, memory_order_acquire) : 0;
-    if (ab && atomic_load_explicit(&ab->initialized, memory_order_acquire)) {
-        ab->fenestra_egg = egg;
-        sync_easter_egg_row(ab, FX_ABOUT_ROW_FENESTRA_AUTHOR, egg);
+static void sync_fenestra_egg(FxAboutState *ab) {
+    if (!ab || !atomic_load_explicit(&ab->initialized, memory_order_acquire)) return;
+    for (;;) {
+        const FxAboutEasterEgg *cur = fx_about_get_fenestra_easter_egg();
+        __atomic_store_n(&ab->fenestra_egg, cur, __ATOMIC_SEQ_CST);
+        sync_easter_egg_row(ab, FX_ABOUT_ROW_FENESTRA_AUTHOR, cur);
+        if (fx_about_get_fenestra_easter_egg() == cur) break;
     }
+}
+
+void fx_about_set_fenestra_easter_egg(const FxAboutEasterEgg *egg) {
+    FxPortState *s = fx_port_state();
+#if defined(FX_UNIVERSAL_CORE) || !defined(FX_FREESTANDING)
+    atomic_store_explicit(&g_fenestra_easter_egg, egg, memory_order_seq_cst);
+#else
+    if (s) atomic_store_explicit(&s->fenestra_egg, egg, memory_order_seq_cst);
+#endif
+    FxAboutState *ab = s ? atomic_load_explicit(&s->about, memory_order_seq_cst) : 0;
+    sync_fenestra_egg(ab);
 }
 
 static FxAboutState *about_register(FxPortState *s, FxAboutState *ab) {
@@ -109,10 +117,11 @@ FxAboutState *fx_port_about_ensure(FxPortState *s) {
     }
     FxAboutState *zero = 0;
     if (!atomic_compare_exchange_strong_explicit(&s->about, &zero, ab,
-            memory_order_acq_rel, memory_order_acquire)) {
+            memory_order_seq_cst, memory_order_acquire)) {
         fx_port_release(ab);
-        return about_register(s, zero);
+        ab = zero;
     }
+    sync_fenestra_egg(ab);
     return about_register(s, ab);
 }
 
@@ -155,10 +164,10 @@ static uint32_t about_page_opened(void *context) {
     const FxPortBoardProfile *b = fx_port_board();
     FxAboutState *ab = s ? atomic_load_explicit(&s->about, memory_order_acquire) : 0;
     if (ab && atomic_load_explicit(&ab->initialized, memory_order_acquire)) {
-        ab->fenestra_egg = fx_about_get_fenestra_easter_egg();
-        ab->port_egg = b ? b->about.easter_egg : 0;
-        sync_easter_egg_row(ab, FX_ABOUT_ROW_FENESTRA_AUTHOR, ab->fenestra_egg);
-        sync_easter_egg_row(ab, FX_ABOUT_ROW_PORT_AUTHOR, ab->port_egg);
+        sync_fenestra_egg(ab);
+        const FxAboutEasterEgg *pegg = b ? b->about.easter_egg : 0;
+        __atomic_store_n(&ab->port_egg, pegg, __ATOMIC_RELEASE);
+        sync_easter_egg_row(ab, FX_ABOUT_ROW_PORT_AUTHOR, pegg);
     }
     (void)fx_port_page_opened(context);
     if (ab && atomic_load_explicit(&ab->initialized, memory_order_acquire))
