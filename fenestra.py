@@ -136,9 +136,6 @@ def main():
     port.add_argument('--output', type=Path, required=True)
     port.add_argument('--overwrite', action='store_true', help='replace an existing --output directory')
     port.add_argument('--timeout', type=int, default=180, help='per-tool compiler/linker timeout in seconds (default: 180)')
-    port.add_argument('--no-native-capture', action='store_true', help='ZR only: omit optional capture hooks')
-    port.add_argument('--sensor-trace', action='store_true', help='ZR only: include passive SPI sensor trace hooks')
-    port.add_argument('--event-trace', action='store_true', help='ZR only: include passive event trace hooks')
 
     args = p.parse_args()
     if getattr(args, 'timeout', 1) < 1:
@@ -273,9 +270,6 @@ def main():
         from build_card_fenestra import build_core, build_port
         report = (build_core(args.output, overwrite=args.overwrite, timeout=args.timeout) if args.command == 'card-core'
                   else build_port(args.target, args.firmware, args.core, args.output,
-                                  native_capture=not args.no_native_capture,
-                                  sensor_trace=args.sensor_trace,
-                                  event_trace=args.event_trace,
                                   overwrite=args.overwrite,
                                   timeout=args.timeout))
         print(json.dumps(report, indent=2))

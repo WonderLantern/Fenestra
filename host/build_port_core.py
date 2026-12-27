@@ -393,32 +393,20 @@ def build_c110_menu(
     overwrite: bool = False,
     timeout: int = 60,
     demo_frames: int = 450,
-    native_capture: bool = False,
-    sensor_trace: bool = False,
-    event_trace: bool = False,
     card_port_inputs: bool = False,
     qemu_test: bool = False,
-    capture_experiment: bool = False,
     native_file_test_backend: bool = False,
     fault_case: str | None = None,
     fault_module_dir: str = '',
     fault_on_shooting: bool = False,
 ) -> dict | None:
     """Build a ``c110-menu`` target (Nikon ZR C1.10 / C2.00 / future ZR)."""
-    from c110_menu_image import SENSOR_TRACE_HOOKS, SENSOR_TRACE_PREIMAGES, direct_branch
     from displaced import prepare as prepare_displaced
     from inspect_c110_display_abi import inspect as inspect_display
     from inspect_c110_file_abi import inspect as inspect_files
     from native_font_sites import sites as font_sites, verify_original as verify_font
     from native_ui_dispatch_sites import call as ui_call, sites as ui_sites, verify_original as verify_ui
 
-    if event_trace:
-        sensor_trace = True
-    if native_capture and (capture_experiment or qemu_test):
-        raise ValueError('native capture and isolated experiment builds are distinct')
-    capture = capture_experiment or native_capture
-    if capture_experiment and not qemu_test:
-        raise ValueError('unqualified capture binding requires --qemu-test')
     if (native_file_test_backend or fault_case) and not qemu_test:
         raise ValueError('test storage/fault injection requires --qemu-test')
     if fault_on_shooting and not fault_case:
@@ -434,10 +422,6 @@ def build_c110_menu(
     spec = builder_specs(ROOT)[target]
     if spec['mode'] != 'c110-menu':
         raise ValueError(f'{target!r} is not a c110-menu target')
-    if (capture and not desc['supports_native_capture']) or (
-        (sensor_trace or event_trace or fault_case or native_file_test_backend) and not desc['supports_trace_hooks']
-    ):
-        raise ValueError(f'capture/trace/fault/test-backend flags are not defined for {target}')
 
     profile, official = load(target, firmware_path)
     if profile.get('require_legacy_c110_pin'):
@@ -533,39 +517,6 @@ def build_c110_menu(
         'host/native_binding_inventory.py', spec['linker_script'],
         'emulation/native_ui_dispatch_sites.py', 'emulation/native_font_sites.py',
     ]
-    if sensor_trace:
-        sources += [f'{plat_dir}/sensor_trace.c', f'{plat_dir}/sensor_trace_native.c', f'{plat_dir}/sensor_trace_gate.S']
-        hooks.update(SENSOR_TRACE_HOOKS)
-        for address, before in SENSOR_TRACE_PREIMAGES.items():
-            if original[address - BASE:address - BASE + 4] != before:
-                raise ValueError('sensor trace preimage differs')
-    event_hooks: dict[int, str] = {}
-    event_link: list[str] = []
-    if event_trace:
-        from c110_event_sites import HOOKS as event_hooks, emit as emit_events, link_args as event_link_args
-        assembly, header = emit_events(official, pie=card_port_inputs)
-        event_link = event_link_args(assembly)
-        generated = out / 'event_gates.S'
-        generated.write_text(assembly)
-        config = out / 'c110_event_config.h'
-        config.write_text(header)
-        generated_headers.append(_canon(config, out))
-        sources += [f'{plat_dir}/event_trace.c', f'{plat_dir}/event_trace_native.c', f'{plat_dir}/frame_debug.c', _canon(generated, out)]
-        host_inputs.append('host/c110_event_sites.py')
-        hooks.update(event_hooks)
-    if capture:
-        from c110_capture_trampolines import HOOKS as CAPTURE_HOOKS, RUNTIME_HOOKS, emit as emit_capture
-        generated = out / 'capture_trampolines.S'
-        generated.write_text(emit_capture(official, runtime=True))
-        sources += [
-            f'{plat_dir}/capture_projection.c', f'{plat_dir}/capture_hooks.c',
-            f'{plat_dir}/capture_menu.c', f'{plat_dir}/capture_quick.c',
-            _canon(generated, out),
-        ]
-        hooks.update({address: 'fx_c110_capture_' + name for name, (address, _) in {**CAPTURE_HOOKS, **RUNTIME_HOOKS}.items()})
-        for address, expected in {**CAPTURE_HOOKS, **RUNTIME_HOOKS}.values():
-            if hashlib.sha256(original[address - BASE:address - BASE + 16]).hexdigest() != expected:
-                raise ValueError('capture entry differs in native analysis image')
     if native_file_test_backend:
         sources += ['emulation/pcie_nvme.c', 'emulation/c110_file_card.c', 'src/exfat.c']
 
@@ -589,10 +540,9 @@ def build_c110_menu(
             'module_sha256': digest.hex(), 'input_sha256': source_sha,
             'compiler': subprocess.check_output([clang, '--version'], text=True).strip(),
             'configuration': {
-                'capture': bool(capture), 'native_capture': native_capture,
                 'qemu_test': qemu_test, 'native_file_test_backend': native_file_test_backend,
                 'fault_case': fault_case, 'fault_on_shooting': fault_on_shooting,
-                'demo_frames': demo_frames, 'sensor_trace': sensor_trace, 'event_trace': event_trace,
+                'demo_frames': demo_frames,
             },
             'kind': 'source-and-build-configuration/v2',
         })
@@ -633,12 +583,6 @@ def build_c110_menu(
             flags += ['-DFX_NATIVE_FILE_TEST_BACKEND=1', '-I', 'emulation']
         if qemu_test:
             flags += ['-DFX_C110_QEMU_TEST=1']
-        if capture:
-            flags += ['-DFX_C110_CAPTURE_EXPERIMENT=1']
-        if sensor_trace:
-            flags += ['-DFX_C110_SENSOR_TRACE=1']
-        if event_trace:
-            flags += ['-DFX_C110_EVENT_TRACE=1']
         if fault_meta:
             flags += ['-DFX_C110_FAULT_TEST=1']
         if fault_on_shooting:
@@ -673,21 +617,7 @@ def build_c110_menu(
         '--undefined=fx_c110_ptp_lookup', '--undefined=fx_c110_ptp_session',
         '--undefined=fx_c110_ptp_metadata', '--undefined=fx_c110_observation_metadata',
         '--undefined=fx_native_scene_metadata',
-        *([
-            '--undefined=fx_c110_sensor_trace_metadata', '--undefined=fx_c110_sensor_trace_owner_metadata',
-            '--undefined=fx_c110_sensor_trace_pre', '--undefined=fx_c110_sensor_trace_post',
-            '--defsym=fx_c110_sensor_trace_native_spi=0x40eafab4',
-            '--defsym=fx_c110_sensor_trace_native_return=0x413522ac',
-            '--defsym=fx_c110_sensor_trace_native_after_cmp=0x413522b0',
-        ] if sensor_trace else []),
-        *event_link,
-        *([
-            '--undefined=fx_c110_event_trace_metadata', '--undefined=fx_c110_event_trace_owner_metadata',
-            '--undefined=fx_c110_frame_sample_metadata',
-            *['--undefined=' + n for n in event_hooks.values()],
-        ] if event_trace else []),
         *['--undefined=' + name for name in sorted(set(hooks.values()))],
-        *(['--undefined=fx_c110_capture_menu_metadata'] if capture else []),
         *(['--undefined=fx_c110_file_test_metadata'] if native_file_test_backend else []),
         *([f'--undefined={desc["card_port_attach"]}', *CARD_PORT_DEFSYMS] if card_port_inputs else []),
         '--undefined=fx_c110_menu_text', '--undefined=fx_c110_menu_metadata',
@@ -710,7 +640,7 @@ def build_c110_menu(
         from card_port_inputs import write as write_port_inputs
         return write_port_inputs(out, target, original, compilations, link, hooks, ui_hooks.keys() | font_hooks.keys())
 
-    reserved = 0x60000 if sensor_trace or len(extension) > 0x20000 else 0x20000
+    reserved = 0x60000 if len(extension) > 0x20000 else 0x20000
     if not extension or len(extension) > reserved:
         raise ValueError('bounded native menu experiment required')
     patched = bytearray(original)
@@ -723,12 +653,11 @@ def build_c110_menu(
     }]
     for address, name in hooks.items():
         offset = address - BASE
-        narrow = address in SENSOR_TRACE_HOOKS or address in event_hooks or address in ui_hooks or address in font_hooks
+        narrow = address in ui_hooks or address in font_hooks
         width = 4 if narrow else 16
         before = bytes(patched[offset:offset + width])
         after = (
-            ui_call(address, symbols[name]) if address in ui_hooks or address in font_hooks
-            else direct_branch(address, symbols[name]) if narrow
+            ui_call(address, symbols[name]) if narrow
             else struct.pack('<IIQ', 0x58000050, 0xD61F0200, symbols[name])
         )
         patched[offset:offset + width] = after
@@ -767,13 +696,10 @@ def build_c110_menu(
         'module_selection': 'native directory .wlm / .wlm.disabled; entry ABI from header; no catalog file',
         'module_entry_abi': 0 if fault_meta else 1, 'core_module_pin': bool(fault_meta),
         'observation_service_version': 1, 'debug_build_identity': debug_identity.hex(),
-        'sensor_trace_hook_version': 1 if sensor_trace else 0,
-        'event_trace_hook_version': 1 if event_trace else 0,
         'ui_dispatch_hook_version': 1, 'font_scope_hook_version': 2,
         'debug_build_identity_kind': 'source-and-build-configuration/v2',
         'debug_identity_scheme': 2, 'debug_identity_configuration': debug_configuration,
         'debug_identity_header': identity_header, 'debug_identity_rebuilt': identity_rebuilt,
-        'capture_hook_version': 3 if capture else 0,
         'card_module_file': 'faulty.wlm' if fault_meta else None,
         'card_module_source': (
             package_path.resolve().relative_to(ROOT).as_posix()
@@ -797,12 +723,6 @@ def build_c110_menu(
     manifest['native_ui_topology_layout'] = list(struct.unpack_from('<10I', extension, symbols['fx_native_ui_topology_metadata'] - CODE))
     manifest['ui_controls_layout'] = list(struct.unpack_from('<15I', extension, symbols['fx_ui_controls_metadata'] - CODE))
     manifest['native_ui_pager_layout'] = list(struct.unpack_from('<19I', extension, symbols['fx_native_ui_pager_metadata'] - CODE))
-    if capture:
-        manifest['capture_menu_metadata'] = list(struct.unpack_from('<11I', extension, symbols['fx_c110_capture_menu_metadata'] - CODE))
-        manifest['capture_qualification'] = {
-            'native_menu_selection': False, 'live_recording': False,
-            'physical_camera': False, 'release_allowed': False,
-        }
     manifest['ptp_metadata'] = list(struct.unpack_from('<7I', extension, symbols['fx_c110_ptp_metadata'] - CODE))
     manifest['ptp_capabilities'] = {
         'transport': 'original C1.10 vendor PTP',
@@ -827,20 +747,7 @@ def build_c110_menu(
         'exchange': 'read-only services; copied and validated scenes', 'preemption_verified': False,
     }
     manifest['qemu_test_only'] = qemu_test
-    manifest['capture_runtime_build'] = 'native-c110-v1' if native_capture else 'experiment' if capture else None
     manifest['observation_metadata'] = list(struct.unpack_from('<17I', extension, symbols['fx_c110_observation_metadata'] - CODE))
-    if sensor_trace:
-        manifest['sensor_trace_metadata'] = list(struct.unpack_from('<11I', extension, symbols['fx_c110_sensor_trace_metadata'] - CODE))
-        manifest['sensor_trace_owner_metadata'] = list(struct.unpack_from('<4I', extension, symbols['fx_c110_sensor_trace_owner_metadata'] - CODE))
-    if event_trace:
-        manifest['event_trace_metadata'] = list(struct.unpack_from('<11I', extension, symbols['fx_c110_event_trace_metadata'] - CODE))
-        manifest['event_trace_owner_metadata'] = list(struct.unpack_from('<4I', extension, symbols['fx_c110_event_trace_owner_metadata'] - CODE))
-        manifest['frame_sample_metadata'] = list(struct.unpack_from('<16I', extension, symbols['fx_c110_frame_sample_metadata'] - CODE))
-        manifest['native_frame_lease_version'] = 0
-        manifest['native_frame_first_fault_version'] = 0
-        manifest['native_consumer_handoff_version'] = 0
-        manifest['native_lifecycle_journal_version'] = 0
-        manifest['unchecked_debug_version'] = 1
     manifest['physical_activation_blocked'] = False
     manifest['activation_policy'] = 'local Activate or card-configured auto activation after native readiness; verified flag before activation; no Deactivate'
     manifest['internal_flash_write_policy'] = 'core has no automatic Flash writer; EL0 MMIO unmapped; explicit privileged debug writes/calls are unrestricted'
@@ -866,7 +773,7 @@ def build_c110_menu(
     }
     manifest['module_services'] = {
         'abi': 1, 'catalog': None, 'discovery': 'FENESTRA/*.wlm',
-        'additional_modules': 4, 'video_capture_transaction': bool(native_capture),
+        'additional_modules': 4, 'video_capture_transaction': False,
     }
     manifest['menu_organization'] = {
         'revision': 3, 'setup_entries': ['Fenestra', 'WonderLantern'],
@@ -916,9 +823,6 @@ def build(
     overwrite: bool = False,
     timeout: int = 60,
     demo_frames: int = 450,
-    native_capture: bool = False,
-    sensor_trace: bool = False,
-    event_trace: bool = False,
     card_port_inputs: bool = False,
 ) -> dict | None:
     """Unified dispatch by declarative target ``builder_spec.mode``."""
@@ -928,12 +832,9 @@ def build(
         return build_c110_menu(
             firmware, output_dir, target=resolved_target, allowed_targets=allowed_targets,
             overwrite=overwrite, timeout=timeout, demo_frames=demo_frames,
-            native_capture=native_capture, sensor_trace=sensor_trace, event_trace=event_trace,
             card_port_inputs=card_port_inputs,
         )
     if mode == 'standard-core':
-        if native_capture or sensor_trace or event_trace:
-            raise ValueError(f'capture/trace flags are not supported for standard-core target {resolved_target!r}')
         return build_standard_core(
             firmware, output_dir, target=resolved_target, allowed_targets=allowed_targets,
             card_port_inputs=card_port_inputs, overwrite=overwrite, timeout=timeout,
@@ -949,9 +850,6 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument('--overwrite', action='store_true', help='replace an existing --output-dir')
     parser.add_argument('--timeout', type=int, default=60, help='per-invocation compiler/linker timeout in seconds (default: 60)')
     parser.add_argument('--demo-frames', type=int, default=450, help='ZR only: bounded test duration (1..450)')
-    parser.add_argument('--native-capture', action='store_true', help='ZR C1.10 only: link native capture bindings')
-    parser.add_argument('--sensor-trace', action='store_true', help='ZR C1.10 only: link passive sensor tracing')
-    parser.add_argument('--event-trace', action='store_true', help='ZR C1.10 only: link passive event tracing')
     parser.add_argument('--card-port-inputs', action='store_true', help='compile native inputs for a card Port')
     args = parser.parse_args(argv)
     if args.timeout < 1:
@@ -959,8 +857,7 @@ def main(argv: list[str] | None = None) -> None:
     result = build(
         args.firmware, args.output_dir, target=args.target, overwrite=args.overwrite,
         timeout=args.timeout, demo_frames=args.demo_frames,
-        native_capture=args.native_capture, sensor_trace=args.sensor_trace,
-        event_trace=args.event_trace, card_port_inputs=args.card_port_inputs,
+        card_port_inputs=args.card_port_inputs,
     )
     if not args.card_port_inputs and result is not None:
         if 'candidate_sha256' in result:

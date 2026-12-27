@@ -30,8 +30,6 @@ def build_embedded(
     firmware: Path | str,
     output: Path | str,
     *,
-    sensor_trace: bool = False,
-    event_trace: bool = False,
     overwrite: bool = False,
     timeout: int = 120,
 ) -> dict:
@@ -42,13 +40,6 @@ def build_embedded(
     desc = target_build_descriptor(target)
     fw_arg = str(Path(firmware).resolve(strict=True))
     command = [desc['builder'], '--firmware', fw_arg, '--output-dir', str(out), '--timeout', str(timeout)]
-    if desc['supports_native_capture']:
-        command.append('--native-capture')
-    if desc['supports_trace_hooks']:
-        if sensor_trace:
-            command.append('--sensor-trace')
-        if event_trace:
-            command.append('--event-trace')
     candidate_path = out / desc['candidate_file']
 
     try:
@@ -93,8 +84,6 @@ def build_dist(
     output: Path | str,
     *,
     include_embedded: bool = True,
-    sensor_trace: bool = False,
-    event_trace: bool = False,
     overwrite: bool = False,
     timeout: int | None = None,
 ) -> dict:
@@ -148,14 +137,10 @@ def build_dist(
             loader_zp_dst = plugins_dir / loader_report['zplugin_file']
             atomic_new(loader_zp_dst, loader_zp_src.read_bytes())
 
-            desc = target_build_descriptor(target)
             # 2. Per-firmware Port (FENESTRA/PORTS/P_<TAG6>.BIN) linked against the single shared Core.
             port_dir = work / f'port-{target}'
             port_report = build_card_port(
                 target, fw_resolved, core_dir, port_dir,
-                native_capture=bool(desc['supports_native_capture']),
-                sensor_trace=bool(sensor_trace and desc['supports_trace_hooks']),
-                event_trace=bool(event_trace and desc['supports_trace_hooks']),
                 **timeout_kw,
             )
             if port_report['boot_file'] != shared_boot_rel or port_report['boot_sha256'] != shared_boot_sha:
@@ -214,7 +199,6 @@ def build_dist(
                 emb_dir = work / f'embedded-{target}'
                 emb_report = build_embedded(
                     target, fw_resolved, emb_dir,
-                    sensor_trace=sensor_trace, event_trace=event_trace,
                     **timeout_kw,
                 )
                 emb_zp_src = emb_dir / emb_report['zplugin_file']

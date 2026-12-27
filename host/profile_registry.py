@@ -182,7 +182,6 @@ def platform_profiles(root: Path | None = None) -> dict[str, dict[str, Any]]:
             'loop': parse_int(cc['loop']),
             'error': parse_int(cc['error']),
         }
-        prof['capture_provider'] = dict(doc['capture_provider']) if doc.get('capture_provider') is not None else None
         prof['build'] = _decode_build_descriptor(doc['build'])
         prof['abi_evidence'] = list(doc['abi_evidence'])
         out[target] = prof
@@ -426,7 +425,6 @@ def c110_menu_image_flags(root: Path | None = None) -> dict[str, dict[str, bool]
         if raw is not None:
             out[target] = {
                 'supports_analysis_capture': bool(raw.get('supports_analysis_capture', False)),
-                'supports_capture_and_trace': bool(raw.get('supports_capture_and_trace', False)),
             }
     return out
 

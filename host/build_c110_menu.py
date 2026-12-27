@@ -29,11 +29,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument('--overwrite', action='store_true', help='replace an existing --output-dir')
     parser.add_argument('--timeout', type=int, default=60, help='per-invocation compiler/linker timeout in seconds (default: 60)')
     parser.add_argument('--demo-frames', type=int, default=450, help='bounded test duration; full demo acceptance requires 450')
-    parser.add_argument('--native-capture', action='store_true', help='link native C1.10 capture bindings; release still requires exact-image evidence')
-    parser.add_argument('--sensor-trace', action='store_true', help='link bounded passive native sensor submit/return tracing; no active sensor commands')
-    parser.add_argument('--event-trace', action='store_true', help='fixed consumed-input/native event templates; implies --sensor-trace')
     parser.add_argument('--card-port-inputs', action='store_true', help='compile native inputs for a card Port')
-    parser.set_defaults(qemu_test=False, capture_experiment=False, native_file_test_backend=False, fault_case=None, fault_module_dir='', fault_on_shooting=False)
+    parser.set_defaults(qemu_test=False, native_file_test_backend=False, fault_case=None, fault_module_dir='', fault_on_shooting=False)
     args = parser.parse_args(argv)
     if args.timeout < 1:
         parser.error('--timeout must be a positive integer')
@@ -42,9 +39,8 @@ def main(argv: list[str] | None = None) -> None:
     manifest = build_c110_menu(
         args.firmware, args.output_dir, target=args.target, allowed_targets=tuple(ZR_TARGET_HOOKS),
         overwrite=args.overwrite, timeout=args.timeout, demo_frames=args.demo_frames,
-        native_capture=args.native_capture, sensor_trace=args.sensor_trace, event_trace=args.event_trace,
         card_port_inputs=args.card_port_inputs, qemu_test=args.qemu_test,
-        capture_experiment=args.capture_experiment, native_file_test_backend=args.native_file_test_backend,
+        native_file_test_backend=args.native_file_test_backend,
         fault_case=args.fault_case, fault_module_dir=args.fault_module_dir,
         fault_on_shooting=args.fault_on_shooting,
     )

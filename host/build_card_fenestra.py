@@ -365,18 +365,10 @@ def read_core(out):
     return core, payload
 
 
-def native_link(target, firmware, out, *, native_capture=True, sensor_trace=False, event_trace=False, timeout=180):
+def native_link(target, firmware, out, *, timeout=180):
     desc = target_build_descriptor(target)
-    features = []
-    if desc['supports_native_capture'] and native_capture:
-        features.append('--native-capture')
-    if desc['supports_trace_hooks']:
-        if sensor_trace:
-            features.append('--sensor-trace')
-        if event_trace:
-            features.append('--event-trace')
     run(sys.executable, '-B', ROOT / 'host' / desc['builder'], '--firmware', firmware, '--output-dir', out,
-        '--card-port-inputs', '--timeout', str(timeout), *features, timeout=max(180, timeout * 4))
+        '--card-port-inputs', '--timeout', str(timeout), timeout=max(180, timeout * 4))
     return json.loads((out / 'port-inputs.json').read_bytes())
 
 
@@ -447,12 +439,7 @@ def _inspect_port_tables(plan, original):
     nor_layout = decode_layout(original, TARGETS[target]['nor_layout_offset'], BASE)
     [code_end] = [row['mapped_end'] for row in nor_layout if row['name'] == 'SOLID']
     nor_end = nor_layout[-1]['mapped_end']
-    desc = target_build_descriptor(target)
     displaced_16 = set(DISPLACED_SITES[target].values())
-    if desc['capture_trampolines_module']:
-        import importlib
-        cap_mod = importlib.import_module(desc['capture_trampolines_module'])
-        displaced_16.update(addr for addr, _ in (*cap_mod.HOOKS.values(), *cap_mod.RUNTIME_HOOKS.values()))
     extra_routes = [
         dict(site=resource['site'], symbol='fx_card_nor_pointer_gate', link=False, before=resource['before']),
         dict(site=resource['site2'], symbol='fx_card_nor_pointer_gate', link=False, before=resource['before2']),
@@ -642,7 +629,7 @@ def build_port_iat_source(out, core_exports: dict, port_objects):
     return iat_src, needed
 
 
-def build_port(target, firmware, core_dir, destination, *, native_capture=True, sensor_trace=False, event_trace=False, overwrite=False, timeout=180):
+def build_port(target, firmware, core_dir, destination, *, overwrite=False, timeout=180):
     firmware = firmware.resolve(strict=True)
     profile, original = load(target, firmware)
     core, payload = read_core(core_dir.resolve(strict=True))
@@ -650,8 +637,7 @@ def build_port(target, firmware, core_dir, destination, *, native_capture=True, 
     # Use the loader's exact original dispatch preimage and verified native ABI.
     site, _ = native_inputs(target, profile, original, out)
     native = out / 'native'
-    plan = native_link(target, firmware, native, native_capture=native_capture,
-                       sensor_trace=sensor_trace, event_trace=event_trace, timeout=timeout)
+    plan = native_link(target, firmware, native, timeout=timeout)
     if (plan['target'] != target or plan['application_sha256'] != profile['sha256']
         or not 0 < len(plan['routes']) <= 256):
         raise ValueError('native link receipt differs from the requested target')

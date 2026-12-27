@@ -58,18 +58,12 @@ def native_optimization(source):
         'src/platform/z9_c532/hal_profile.c','src/platform/z63_c201/hal_profile.c',
         'src/platform/zr_c110/hal_profile.c','src/platform/zr_c110/zr_features.c',
         'src/startup.c','src/startup_files.c','src/startup_service.c',
-        'src/platform/zr_c110/capture_menu.c',
-        'src/platform/zr_c110/capture_hooks.c','src/platform/zr_c110/capture_quick.c',
-        'src/platform/zr_c110/event_trace.c','src/platform/zr_c110/event_trace_native.c',
-        'src/platform/zr_c110/sensor_trace.c','src/platform/zr_c110/sensor_trace_native.c',
-        'src/platform/zr_c110/frame_debug.c',
         'src/platform/zr_c110/observation.c',
         'src/debug.c','src/observation.c','src/settings.c',
-        'src/platform/zr_c110/rtos_shell.c','src/platform/zr_c110/rtos_debug.c',
         'src/native_nor_redirect.c','src/native_nor.c','src/native_nor_cpu.c',
         'src/native_rtos.c','src/native_linux.c','src/native_rtos_monitor.c',
         'src/hook_vm.c','src/hooks.c','src/module.c','src/services.c','src/module_bus.c',
-        'src/ui_document.c','src/video_configuration.c','src/capture_profile.c',
+        'src/ui_document.c',
         'src/overlay.c','src/overlay_bulk.c','src/overlay_file.c',
         'src/native_scene.c','src/native_display.c','src/native_display_restore.c','src/native_display_vg.c','src/native_font.c',
         'src/native_menu.c','src/native_ui_reader.c','src/native_editor.c',
@@ -84,8 +78,7 @@ PROFILES = _load_platform_profiles(ROOT)
 
 REQUIRED_BUILD_DESCRIPTOR_KEYS=(
  'builder','candidate_file','candidate_sha_key','elf_file','bin_file',
- 'debug_identity_header','debug_identity_symbol','supports_native_capture',
- 'supports_trace_hooks','capture_trampolines_module','card_port_attach',
+ 'debug_identity_header','debug_identity_symbol','card_port_attach',
  'verify_mode','native_namespace')
 
 def target_build_descriptor(target:str)->dict:
@@ -336,17 +329,6 @@ def generate(target,firmware,output,overwrite=False):
     lines.append('{"core.capacity",FX_BIND_DEVICE,FX_CALL_DEVICE,1,FX_BIND_PROVIDER,FX_SDK_QUERY,0,(uintptr_t)fx_capacity_resource,{0}},')
     records.append(dict(name='core.capacity',kind='device',abi='device',version=1,native_provider=True,
                         origin='src/capacity.c:fx_capacity_resource'))
-    cap_prov=p.get('capture_provider')
-    if cap_prov:
-        # The generic registry routes model providers by the checked profile's
-        # callback pointer, not a camera-specific branch in common services.
-        cond=cap_prov['conditional'];sym=cap_prov['symbol']
-        lines+=[f'#ifdef {cond}',
-                f'{{{json.dumps(cap_prov["name"])},FX_BIND_DEVICE,FX_CALL_DEVICE,{cap_prov["version"]},FX_BIND_PROVIDER,FX_SDK_BINDING,0,(uintptr_t){sym},{{0}}}},',
-                '#endif']
-        lines.insert(1,f'#ifdef {cond}\nextern FxResult {sym}(void *,uint32_t,const FxNamedBinding *,FxPlatformOwner *,uint64_t,uint64_t *,const FxServiceRequest *,FxServiceReply *);\n#endif')
-        records.append(dict(name=cap_prov['name'],kind='device',abi='device',version=cap_prov['version'],
-                            native_provider=True,conditional=cond))
     lines+=['#ifdef FX_NATIVE_SCENE',
             '{"camera.display.scene",FX_BIND_DEVICE,FX_CALL_DEVICE,1,FX_BIND_PROVIDER,FX_SDK_MENU,0,(uintptr_t)fx_native_scene_resource,{0}},',
             '#endif']
