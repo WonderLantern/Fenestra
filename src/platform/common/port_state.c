@@ -287,8 +287,9 @@ void fx_port_module_fault(FxPlatformOwner *owner, FxResult error) {
         if (fx_port_slot_owner(s, i) == owner) {
             found = 1;
             FxPortModuleWorker *w = fx_port_slot_worker(s, i);
-            if (s->residents && s->residents[i])
-                stop_edge = fx_resident_request_stop_edge(s->residents[i], 1u);
+            FxResident *res = fx_port_slot_resident(s, i);
+            if (res)
+                stop_edge = fx_resident_request_stop_edge(res, 1u);
             else if (w)
                 fx_port_worker_shutdown(w);
             break;
@@ -333,8 +334,9 @@ uint32_t fx_port_module_loaded(const char *id) {
     uint32_t loaded = 0u;
     fx_port_slot_read_enter(s);
     for (uint32_t i = 0u; i < count && !loaded; ++i) {
-        if (s->residents && s->residents[i] && id_equal(fx_resident_identity(s->residents[i]), id)) {
-            loaded = fx_resident_phase(s->residents[i]) == FX_RESIDENT_RUNNING ? 1u : 0u;
+        FxResident *res = fx_port_slot_resident(s, i);
+        if (res && id_equal(fx_resident_identity(res), id)) {
+            loaded = fx_resident_phase(res) == FX_RESIDENT_RUNNING ? 1u : 0u;
             break;
         }
         FxPortModuleWorker *w = fx_port_slot_worker(s, i);

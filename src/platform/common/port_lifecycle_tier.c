@@ -312,8 +312,9 @@ void fx_port_lifecycle_record_scan(FxIndexCacheEntry *scan_out, uint32_t *scan_c
 }
 
 void fx_port_lifecycle_try_reclaim_el1(FxPortState *s, uint32_t i, const char *id) {
-    if (!s || !s->residents || i >= s->capacity || !s->residents[i]) return;
-    FxResident *res = s->residents[i];
+    if (!s || i >= s->capacity) return;
+    FxResident *res = fx_port_slot_resident(s, i);
+    if (!res) return;
     fx_resident_request_stop(res, 0u);
     for (uint32_t tries = 0u; tries < 200u && fx_resident_poll(res) == FX_BUSY; ++tries)
         (void)fx_port_task_delay_ticks(1u);

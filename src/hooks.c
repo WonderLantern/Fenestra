@@ -359,6 +359,9 @@ uint32_t fx_hooks_owner_count(const FxHookRegistry *r,const FxPlatformOwner *own
     for(FxHookPage *p=atomic_load_explicit(&r->pages,memory_order_acquire);p;p=p->next) {
         if(!p->ready)continue;
         for(uint32_t i=0u;i<FX_HOOK_GATES_PER_PAGE;++i) {
+            /* Only installed/retained cells (state >= 3) are permanently pinned;
+             * unpublished Hook allocations (state == 2) may be freed concurrently. */
+            if(atomic_load_explicit(&p->cells[i].state,memory_order_acquire)<3u)continue;
             uintptr_t raw=atomic_load_explicit(&p->cells[i].slot,memory_order_acquire);
             if(raw>1u && ((const Hook *)raw)->owner==owner)++count;
         }

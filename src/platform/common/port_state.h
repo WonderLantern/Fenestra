@@ -101,6 +101,9 @@ static inline FxPortServices *fx_port_slot_service(const FxPortState *s, uint32_
 static inline FxPlatformOwner *fx_port_slot_owner(const FxPortState *s, uint32_t i) {
     return (s && s->owners) ? __atomic_load_n(&s->owners[i], __ATOMIC_ACQUIRE) : 0;
 }
+static inline FxResident *fx_port_slot_resident(const FxPortState *s, uint32_t i) {
+    return (s && s->residents) ? __atomic_load_n(&s->residents[i], __ATOMIC_ACQUIRE) : 0;
+}
 
 /* --- Dynamic text-ID layout helpers (port_state.c) --- */
 uint32_t fx_port_ui_text_base(void);

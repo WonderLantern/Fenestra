@@ -239,9 +239,10 @@ static int port_debug_region(FxPortState *s, uint32_t id, const uint8_t **start,
     if (w) {
         return fx_port_worker_image_region(w, start, size, 0, 0);
     }
-    if (s->residents && s->residents[slot]) {
-        if (fx_resident_phase(s->residents[slot]) != FX_RESIDENT_RUNNING) return 0;
-        FxPlatformOwner *owner = fx_resident_owner(s->residents[slot]);
+    FxResident *res = fx_port_slot_resident(s, slot);
+    if (res) {
+        if (fx_resident_phase(res) != FX_RESIDENT_RUNNING) return 0;
+        FxPlatformOwner *owner = fx_resident_owner(res);
         if (!owner || !owner->module_image || !owner->module_bytes ||
             owner->module_bytes > 128u * 1024u * 1024u)
             return 0;
@@ -291,13 +292,16 @@ static uint32_t ptp_diagnostics(FxPortState *s, const FxPortHal *hal, uint32_t b
                 pkg_bytes = sat_add_u32(pkg_bytes, pbytes);
                 if (!entry_captured) { entry_offset = eoff; entry_captured = 1; }
             }
-        } else if (s->residents && s->residents[i]) {
-            uint32_t rph = fx_resident_phase(s->residents[i]);
-            if (rph == FX_RESIDENT_RUNNING || rph == FX_RESIDENT_LOADING) ++outstanding;
-            if (rph == FX_RESIDENT_FAULT) faults = sat_add_u32(faults, 1u);
-            FxPlatformOwner *owner = fx_resident_owner(s->residents[i]);
-            if (owner && owner->module_bytes)
-                mod_bytes = sat_add_u32(mod_bytes, owner->module_bytes);
+        } else {
+            FxResident *res = fx_port_slot_resident(s, i);
+            if (res) {
+                uint32_t rph = fx_resident_phase(res);
+                if (rph == FX_RESIDENT_RUNNING || rph == FX_RESIDENT_LOADING) ++outstanding;
+                if (rph == FX_RESIDENT_FAULT) faults = sat_add_u32(faults, 1u);
+                FxPlatformOwner *owner = fx_resident_owner(res);
+                if (owner && owner->module_bytes)
+                    mod_bytes = sat_add_u32(mod_bytes, owner->module_bytes);
+            }
         }
     }
     fx_port_slot_read_leave(s);

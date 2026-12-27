@@ -141,7 +141,8 @@ FxNativeUi *fx_port_module_ui(uint32_t index, int create) {
         uint32_t mcnt = atomic_load_explicit(&s->modules, memory_order_acquire);
         fx_port_slot_read_enter(s);
         for (uint32_t i = 0u; i < mcnt; ++i) {
-            if (s->residents && s->residents[i] && fx_resident_phase(s->residents[i]) == FX_RESIDENT_LOADING) ready = 0;
+            FxResident *res = fx_port_slot_resident(s, i);
+            if (res && fx_resident_phase(res) == FX_RESIDENT_LOADING) ready = 0;
             FxPortModuleWorker *w = fx_port_slot_worker(s, i);
             if (w && fx_port_worker_phase(w) == FX_PORT_WORKER_LOADING) ready = 0;
         }
@@ -243,9 +244,8 @@ static FxNativeUi *instance_ui(FxPortState *s, uint32_t index, const FxNativePag
         return 0;
     }
     FxPortModuleWorker *iw = fx_port_slot_worker(s, index);
-    const char *ident = (s->residents && s->residents[index])
-        ? fx_resident_identity(s->residents[index])
-        : (iw ? fx_port_worker_identity(iw) : 0);
+    FxResident *ir = fx_port_slot_resident(s, index);
+    const char *ident = ir ? fx_resident_identity(ir) : (iw ? fx_port_worker_identity(iw) : 0);
     fx_native_ui_identity(u, ident);
     s->ui[slot] = u;
     s->ui_count = slot + 1u;

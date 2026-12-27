@@ -340,15 +340,15 @@ static int load_one_entry(FxPortState *s, Directory *dir, const FxPlatform *plat
         host.context = s; host.prepare_owner = resident_owner_ready;
         FxModuleDirectory single_io = {&sc, dir_open, dir_next, dir_close, single_open_read};
         uint64_t t_res = fx_load_ticks_now();
-        FxResult mod_r = fx_resident_start(&s->residents[i], platform, entry, i + 1u, 1u, &single_io, host);
+        FxResident *res = 0; FxResult mod_r = fx_resident_start(&res, platform, entry, i + 1u, 1u, &single_io, host);
         lt->start_ticks += fx_load_ticks_now() - t_res;
         FxResult cr = single_open_close(&sc);
         if (mod_r == FX_OK && cr == FX_OK) ++lt->single_open_hits;
-        if (s->residents[i]) s->owners[i] = fx_resident_owner(s->residents[i]);
+        FxPlatformOwner *ro = res ? fx_resident_owner(res) : 0;
+        if (res) { __atomic_store_n(&s->residents[i], res, __ATOMIC_RELEASE); __atomic_store_n(&s->owners[i], ro, __ATOMIC_RELEASE); }
         atomic_store_explicit(&s->modules, i + 1u, memory_order_release);
-        if (s->residents[i] && (mod_r != FX_OK || cr != FX_OK ||
-            atomic_load_explicit(&s->owners[i]->phase, memory_order_acquire) == FX_OWNER_FAULT)) {
-            fx_resident_request_stop(s->residents[i], 1u);
+        if (res && (mod_r != FX_OK || cr != FX_OK || atomic_load_explicit(&ro->phase, memory_order_acquire) == FX_OWNER_FAULT)) {
+            fx_resident_request_stop(res, 1u);
             FxWorkerWait *lw = fx_port_core_loader_wait(s);
             if (lw->initialized) fx_worker_wait_signal(lw);
         }
@@ -448,7 +448,8 @@ FxResult fx_port_startup_health(void *context) {
     if (mphase > 2u) { uint32_t err = atomic_load_explicit(&s->error, memory_order_acquire); return err ? (FxResult)err : FX_IO; }
     int pending = 0; fx_port_slot_read_enter(s);
     for (uint32_t i = 0u; i < atomic_load(&s->modules); ++i) {
-        if (s->residents[i]) { if (fx_resident_phase(s->residents[i]) == FX_RESIDENT_LOADING) pending = 1; continue; }
+        FxResident *res = fx_port_slot_resident(s, i);
+        if (res) { if (fx_resident_phase(res) == FX_RESIDENT_LOADING) pending = 1; continue; }
         FxPortModuleWorker *w = fx_port_slot_worker(s, i);
         if (w && fx_port_worker_phase(w) == FX_PORT_WORKER_LOADING) pending = 1;
     }
@@ -471,8 +472,8 @@ FxResult fx_port_startup_stop(void *context, uint32_t ep) {
     }
     fx_port_slot_read_enter(s);
     for (uint32_t i = 0u; i < atomic_load(&s->modules); ++i) {
-        if (s->residents[i]) {
-            FxResident *res = s->residents[i]; fx_resident_request_stop(res, 0u);
+        FxResident *res = fx_port_slot_resident(s, i);
+        if (res) { fx_resident_request_stop(res, 0u);
             FxResult pr = fx_resident_poll(res); FxPlatformOwner *ro = fx_resident_owner(res);
             fx_native_scene_poll(ro); uint32_t rph = fx_resident_phase(res);
             if (pr == FX_BUSY || fx_native_scene_needs_poll(ro) || (rph != FX_RESIDENT_STOPPED && rph != FX_RESIDENT_FAULT)) pending = 1;

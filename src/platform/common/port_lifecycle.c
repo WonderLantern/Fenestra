@@ -72,13 +72,13 @@ static int loader_step_modules(FxPortState *s, FxStartupService *startup) {
     FxWorkerWait *lw = fx_port_core_loader_wait(s);
     uint32_t res_period = lw->period_ms ? lw->period_ms : 10u;
     int loop_yield = 0;
-    for (uint32_t i = 0u; i < count; ++i)
-        if (s->residents[i]) {
-            if (fx_resident_step(s->residents[i], now_ms, res_period, shutting_now,
-                                 hz_cnt ? fx_platform_pulse : 0, fx_native_scene_poll, fx_native_module_fault))
-                loop_yield = 1;
-        }
     fx_port_slot_read_enter(s);
+    for (uint32_t i = 0u; i < count; ++i) {
+        FxResident *res = fx_port_slot_resident(s, i);
+        if (res && fx_resident_step(res, now_ms, res_period, shutting_now,
+                                    hz_cnt ? fx_platform_pulse : 0, fx_native_scene_poll, fx_native_module_fault))
+            loop_yield = 1;
+    }
     for (uint32_t i = 0u; i < count; ++i) {
         FxPortModuleWorker *w = fx_port_slot_worker(s, i);
         if (w) {

@@ -941,6 +941,13 @@ int main(void) {
     assert(res != NULL && g_live_allocs == 2u); /* FxResident + image alloc */
 
     FxHookRegistry hooks; memset(&hooks, 0, sizeof(hooks));
+    /* Unpublished Hook (state == 2) with dangling/unmapped slot MUST NOT be dereferenced! */
+    FxHookPage unpub_page; memset(&unpub_page, 0, sizeof(unpub_page));
+    unpub_page.ready = 1u;
+    atomic_store(&unpub_page.cells[0].state, 2u);
+    atomic_store(&unpub_page.cells[0].slot, (uintptr_t)0x100u);
+    atomic_store(&hooks.pages, &unpub_page);
+    assert(fx_hooks_owner_count(&hooks, fx_resident_owner(res)) == 0u);
     /* RUNNING -> NOT eligible */
     assert(fx_resident_reclaim_eligible(res, &hooks) == 0);
     assert(fx_resident_reclaim(res, &hooks) == FX_BUSY);
