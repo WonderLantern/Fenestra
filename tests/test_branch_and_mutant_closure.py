@@ -136,7 +136,7 @@ const FxCoreExport fx_core_exports[9] = {
     {UINT64_C(0x90), (const void *)((uintptr_t)dummy_exp_fn + 8u)},
 };
 const uint32_t fx_core_export_count = 9u;
-extern const uint32_t fx_core_abi_descriptor[14];
+extern const uint32_t fx_core_abi_descriptor[25];
 
 static uint32_t ref_ieee_crc32(const uint8_t *data, size_t len, uint32_t init_inv) {
     uint32_t c = init_inv;
@@ -151,7 +151,7 @@ static uint32_t ref_ieee_crc32(const uint8_t *data, size_t len, uint32_t init_in
 static size_t g_rt_live = 0u;
 static void *g_last_alloc = NULL;
 static FxCoreRuntime *g_race_winner_rt = NULL;
-static const FxPortServicesV3 *g_race_winner_svc = NULL;
+static const FxPortServicesV4 *g_race_winner_svc = NULL;
 static void *rt_cb_alloc(uint32_t bytes, uint32_t flags) {
     (void)flags;
     void *p = NULL;
@@ -256,7 +256,7 @@ static void build_valid_port_image(uint8_t **out_buf, uint32_t *out_len,
         memcpy(img + 256u, &import_hash0, 8u);
     }
 
-    FxPortServicesV3 svc;
+    FxPortServicesV4 svc;
     memset(&svc, 0, sizeof(svc));
     svc.abi = FX_PORT_SERVICES_ABI;
     svc.bytes = sizeof(svc);
@@ -276,17 +276,17 @@ static void build_valid_port_image(uint8_t **out_buf, uint32_t *out_len,
 }
 
 int main(void) {
-    /* 1. Exact 70-byte ("FXPORT-ABI-v3:" + 14 LE u32 words) ABI digest verification */
-    uint8_t got_abi[32], want_abi[32], raw70[70];
-    memcpy(raw70, "FXPORT-ABI-v3:", 14u);
-    for (uint32_t i = 0u; i < 14u; ++i) {
+    /* 1. Exact 114-byte ("FXPORT-ABI-v4:" + 25 LE u32 words) ABI digest verification */
+    uint8_t got_abi[32], want_abi[32], raw114[114];
+    memcpy(raw114, "FXPORT-ABI-v4:", 14u);
+    for (uint32_t i = 0u; i < 25u; ++i) {
         uint32_t v = fx_core_abi_descriptor[i];
-        raw70[14u + i * 4u + 0u] = (uint8_t)(v & 0xFFu);
-        raw70[14u + i * 4u + 1u] = (uint8_t)((v >> 8u) & 0xFFu);
-        raw70[14u + i * 4u + 2u] = (uint8_t)((v >> 16u) & 0xFFu);
-        raw70[14u + i * 4u + 3u] = (uint8_t)((v >> 24u) & 0xFFu);
+        raw114[14u + i * 4u + 0u] = (uint8_t)(v & 0xFFu);
+        raw114[14u + i * 4u + 1u] = (uint8_t)((v >> 8u) & 0xFFu);
+        raw114[14u + i * 4u + 2u] = (uint8_t)((v >> 16u) & 0xFFu);
+        raw114[14u + i * 4u + 3u] = (uint8_t)((v >> 24u) & 0xFFu);
     }
-    fx_sha256(raw70, 70u, want_abi);
+    fx_sha256(raw114, 114u, want_abi);
     fx_core_port_abi_digest(got_abi);
     assert(memcmp(got_abi, want_abi, 32u) == 0);
 
@@ -401,7 +401,7 @@ int main(void) {
     assert(st_stage == FX_BOOT_STAGE_PORT_READ && st_err != FX_OK);
 
     /* 6. src/core_runtime.c: 16B zero-slack alignment, CAS race release, bus teardown, text slot bounds */
-    FxPortServicesV3 rtsvc;
+    FxPortServicesV4 rtsvc;
     memset(&rtsvc, 0, sizeof(rtsvc));
     rtsvc.abi = FX_PORT_SERVICES_ABI;
     rtsvc.bytes = sizeof(rtsvc);
@@ -1720,7 +1720,7 @@ int main(void) {
     FxAllocationObserver zobs = {0};
     fx_linux_account_packets(NULL, lmem, zobs, zobs);
 
-    /* Bind minimal FxPortServicesV3 so fx_native_linux_profile and fx_native_ram_contains resolve */
+    /* Bind minimal FxPortServicesV4 so fx_native_linux_profile and fx_native_ram_contains resolve */
     memset(&g_lbridge, 0, sizeof(g_lbridge));
     g_lpool_addr = (uintptr_t)g_lpool;
     g_lcb = (uintptr_t)l_orig_rx;
@@ -1741,7 +1741,7 @@ int main(void) {
         .try_lock = l_trylock, .unlock = l_unlock, .enqueue = l_enq, .notify = l_not,
         .bootstrap_token = "TOK123", .release_opcode = 4u, .release_zero_offset = 0u,
     };
-    FxPortServicesV3 lsvc;
+    FxPortServicesV4 lsvc;
     memset(&lsvc, 0, sizeof(lsvc));
     lsvc.abi = FX_PORT_SERVICES_ABI;
     lsvc.bytes = sizeof(lsvc);
@@ -1918,44 +1918,25 @@ int main(void) {
 
         with tempfile.TemporaryDirectory(dir=TMP_ROOT, prefix='fx_clos_cpi_') as td_s:
             td = Path(td_s)
-            # Synthetic card_boot_profile.h with FX_BOOT_CTX_PROTECT at non-zero intra-page offset 0xABC!
-            (td / 'card_boot_profile.h').write_text(
-                '#ifndef FX_TEST_CARD_BOOT_PROFILE_H\n'
-                '#define FX_TEST_CARD_BOOT_PROFILE_H\n'
-                '#define FX_BOOT_CONTROL_ADDRESS 0x54000000ULL\n'
-                '#define FX_BOOT_ALIAS_ADDRESS   0x54010000ULL\n'
-                '#define FX_BOOT_MMU_CONTEXT     0x54002000ULL\n'
-                '#define FX_BOOT_DDR_MIN         0x52000000ULL\n'
-                '#define FX_BOOT_DDR_MAX         0x53000000ULL\n'
-                '#define FX_BOOT_UNMAP           0x50110010ULL\n'
-                '#define FX_BOOT_MAP             0x50111020ULL\n'
-                '#define FX_BOOT_INVALIDATE_ALL  0x50112030ULL\n'
-                '#define FX_BOOT_CTX_MAP         0x50113040ULL\n'
-                '#define FX_BOOT_CTX_UNMAP       0x50114050ULL\n'
-                '#define FX_BOOT_CTX_PROTECT     0x50100ABCULL\n'
-                '#endif\n',
-                encoding='ascii',
-                newline='\n',
-            )
-            # Mutable routes array (2 routes) so driver can test exact +(1<<27) delta, non-primitive XIP, BBM swap & rollback!
-            (td / 'card_port_routes.h').write_text(
-                'extern FxPortRoute fx_card_port_routes[2];\n',
-                encoding='ascii',
-                newline='\n',
-            )
             drv_c = td / 'cpi_driver.c'
             drv_c.write_text(r'''
-#include "card_boot_profile.h"
-#include "card_boot_native.h"
+#include "fenestra_boot_control.h"
+#include "fenestra_core_runtime.h"
+#include "fenestra_port_services.h"
+#include "fenestra_mmu_context.h"
 #include "fenestra_native_mmu.h"
 #include "fenestra_memory.h"
 #include <stdatomic.h>
 #include <stdint.h>
 
-typedef struct {
-    uint64_t gate;
-    uint32_t site, before, link, reserved;
-} FxPortRoute;
+#define TEST_CONTROL_ADDRESS    0x52F00000ULL
+#define TEST_ALIAS_ADDRESS      0x52F10000ULL
+#define FX_BOOT_MMU_CONTEXT     0x54002000ULL
+#define FX_BOOT_DDR_MIN         0x52000000ULL
+#define FX_BOOT_DDR_MAX         0x53000000ULL
+#define FX_BOOT_UNMAP           0x50110010ULL
+#define FX_BOOT_MAP             0x50111020ULL
+#define FX_BOOT_CTX_PROTECT     0x50100ABCULL
 
 FxPortRoute fx_card_port_routes[2];
 _Atomic uint32_t fx_card_port_phase = 0u;
@@ -1964,76 +1945,24 @@ extern void fx_card_port_notify_shutdown(void);
 extern void fx_card_port_cancel_shutdown(void);
 extern int fx_card_port_boot_aborted(void);
 extern int fx_card_port_card_mounted(void);
+FxResult fx_port_card_port_attach(void) { return FX_OK; }
 
-/* MMU 3-level identity table pool (28 x 4KiB tables) */
-_Alignas(4096) static uint64_t g_mmu_pool[28][512];
+/* MMU 3-level table pool (48 x 4KiB tables) */
+_Alignas(4096) static uint64_t g_mmu_pool[48][512];
+static uint32_t g_next_tbl = 4u;
 static uintptr_t g_heap_cur = FX_BOOT_DDR_MIN;
 static uint32_t g_live_boot_allocs = 0u;
 static uint32_t g_total_boot_allocs = 0u;
-static uint32_t g_clean_4b_calls = 0u;
-static uint32_t g_abort_on_sync_after_write = 0u;
-static uint32_t g_sync_calls = 0u;
-static uint64_t *g_corrupt_pte_on_4k_clean = NULL;
-static FxCardMountState g_mount_st = FX_CARD_MOUNT_READY;
-static FxResult g_ensure_ddr_copy_prim_rc = FX_CAPABILITY;
-static FxResult g_ensure_ddr_copy_nonprim_rc = FX_OK;
+static uint32_t g_fail_nonprim_attr = 0u;
+static uint32_t g_mount_status = 0u;
 
-void *fx_card_boot_allocate(void *c, uint32_t bytes) {
-    (void)c;
-    uintptr_t p = (g_heap_cur + 63u) & ~(uintptr_t)63u;
-    g_heap_cur = p + (bytes ? bytes : 64u);
-    ++g_live_boot_allocs;
-    ++g_total_boot_allocs;
-    return (void *)p;
-}
-void fx_card_boot_release(void *c, void *p) {
-    (void)c;
-    if (p && g_live_boot_allocs > 0u) --g_live_boot_allocs;
-}
-FxCardMountState fx_card_boot_mount_state(void *c) { (void)c; return g_mount_st; }
-uint64_t fx_card_boot_clock_ms(void *c) { (void)c; return 100u; }
-FxResult fx_card_boot_wait_ms(void *c, uint32_t ms) { (void)c; (void)ms; return FX_OK; }
-uintptr_t fx_card_boot_active_alias(void) { return (uintptr_t)FX_BOOT_ALIAS_ADDRESS; }
-int fx_card_boot_alias_live(uintptr_t addr, uintptr_t alias) {
-    return addr == FX_BOOT_CONTROL_ADDRESS && alias == FX_BOOT_ALIAS_ADDRESS;
-}
-FxResult fx_card_boot_ensure_alias(uintptr_t addr, uintptr_t alias) {
-    (void)addr; (void)alias;
-    return FX_OK;
-}
-FxResult fx_card_boot_ensure_ddr_copy(uintptr_t page, uint32_t bytes, uint32_t exec) {
-    (void)bytes; (void)exec;
-    if (page == 0x50100000ULL || page == 0x50110000ULL || page == 0x50111000ULL)
-        return g_ensure_ddr_copy_prim_rc;
-    return g_ensure_ddr_copy_nonprim_rc;
-}
-FxResult fx_card_boot_map_alias_raw(uintptr_t va, uintptr_t al) { (void)va; (void)al; return FX_OK; }
-FxResult fx_card_boot_map_alias(uintptr_t va, uintptr_t al) { (void)va; (void)al; return FX_OK; }
-FxResult fx_card_boot_unmap_alias_raw(uintptr_t al) { (void)al; return FX_OK; }
-FxResult fx_card_boot_unmap_alias(uintptr_t al) { (void)al; return FX_OK; }
-void fx_card_boot_invalidate_tlb(void) {}
-void fx_card_boot_clean(uintptr_t alias, uint32_t bytes) {
-    (void)alias;
-    if (bytes == 4u) ++g_clean_4b_calls;
-    if (bytes == 4096u && g_corrupt_pte_on_4k_clean) {
-        *g_corrupt_pte_on_4k_clean &= ~(1ULL << 7);
-    }
-}
-void fx_card_boot_sync_instructions(void) {
-    ++g_sync_calls;
-    if (g_abort_on_sync_after_write && g_sync_calls == g_abort_on_sync_after_write) {
-        /* Set FX_BOOT_GATE_ABORT right after route write before post-write check! */
-        _Atomic uint32_t *gw = (_Atomic uint32_t *)(uintptr_t)(FX_BOOT_CONTROL_ADDRESS + 4u);
-        atomic_fetch_or_explicit(gw, FX_BOOT_GATE_ABORT, memory_order_acq_rel);
-    }
-}
-static FxResult dummy_copy(uint32_t off, const void *d, uint32_t b) {
-    (void)off; (void)d; (void)b;
-    return FX_OK;
-}
+/* Exposed globals observed/driven by Unicorn hooks (clean/ic/daif/alias mirror) */
+volatile uint32_t drv_abort_on_ic_seq = 0u;
+volatile uint32_t drv_ic_count = 0u;
+volatile uint32_t drv_dc_install_count = 0u;
+volatile uintptr_t drv_corrupt_pte_ptr = 0u;
+volatile uintptr_t drv_alias_targets[16];
 
-/* Map one 4KiB VA -> PA leaf or 2MiB L2 block in a 3-level root using pool slots */
-static uint32_t g_next_tbl = 4u;
 static uint64_t *map_2m(uint64_t *l1, uint64_t va, uint64_t pa, uint64_t attrs) {
     uint32_t i1 = (uint32_t)((va >> 30u) & 511u);
     uint32_t i2 = (uint32_t)((va >> 21u) & 511u);
@@ -2065,6 +1994,89 @@ static uint64_t *map_4k(uint64_t *l1, uint64_t va, uint64_t pa, uint64_t attrs) 
     l3[i3] = (pa & FX_MMU_PA_MASK) | attrs | 3u;
     return &l3[i3];
 }
+static void unmap_4k(uint64_t *l1, uint64_t va) {
+    uint32_t i1 = (uint32_t)((va >> 30u) & 511u);
+    if ((l1[i1] & 3u) != 3u) return;
+    uint64_t *l2 = (uint64_t *)(uintptr_t)(l1[i1] & FX_MMU_PA_MASK);
+    uint32_t i2 = (uint32_t)((va >> 21u) & 511u);
+    if ((l2[i2] & 3u) != 3u) return;
+    uint64_t *l3 = (uint64_t *)(uintptr_t)(l2[i2] & FX_MMU_PA_MASK);
+    uint32_t i3 = (uint32_t)((va >> 12u) & 511u);
+    l3[i3] = 0u;
+}
+static uintptr_t find_mapped_va_for_pa(uint64_t pa) {
+    static const uintptr_t cands[] = {
+        0x50100000ULL, 0x50102000ULL, 0x50110000ULL, 0x50111000ULL, TEST_CONTROL_ADDRESS
+    };
+    uint64_t *r0 = g_mmu_pool[0];
+    for (uint32_t k = 0u; k < (uint32_t)(sizeof(cands) / sizeof(cands[0])); ++k) {
+        uint64_t va = cands[k];
+        uint32_t i1 = (uint32_t)((va >> 30u) & 511u);
+        if ((r0[i1] & 3u) != 3u) continue;
+        uint64_t *l2 = (uint64_t *)(uintptr_t)(r0[i1] & FX_MMU_PA_MASK);
+        uint32_t i2 = (uint32_t)((va >> 21u) & 511u);
+        if ((l2[i2] & 3u) != 3u) continue;
+        uint64_t *l3 = (uint64_t *)(uintptr_t)(l2[i2] & FX_MMU_PA_MASK);
+        uint32_t i3 = (uint32_t)((va >> 12u) & 511u);
+        if ((l3[i3] & 3u) == 3u && (l3[i3] & FX_MMU_PA_MASK) == pa) return (uintptr_t)va;
+    }
+    return 0u;
+}
+
+static void *mock_heap_alloc(uint32_t bytes, uint32_t flags) {
+    (void)flags;
+    uintptr_t p = (g_heap_cur + 63u) & ~(uintptr_t)63u;
+    g_heap_cur = p + (bytes ? bytes : 64u);
+    ++g_live_boot_allocs;
+    ++g_total_boot_allocs;
+    return (void *)p;
+}
+static void mock_heap_free(void *p) {
+    if (p && g_live_boot_allocs > 0u) --g_live_boot_allocs;
+}
+static int32_t mock_task_delay(uint32_t ticks) { (void)ticks; return 0; }
+static void mock_invalidate_all(void) {}
+static uint32_t mock_drive_index(const char *d) { (void)d; return 0u; }
+static uint32_t mock_drive_status(uint32_t idx) { (void)idx; return g_mount_status; }
+
+static int32_t mock_ctx_attr(void *view, uint64_t va, uint32_t *out, int32_t flag) {
+    (void)view; (void)flag;
+    if (g_fail_nonprim_attr && va == 0x50102000ULL) return -1;
+    *out = (va >= FX_BOOT_DDR_MIN && va < TEST_CONTROL_ADDRESS) ? 0u : 3u;
+    return 0;
+}
+static int32_t mock_ctx_map(void *view_v, uint64_t va, uint64_t len, uint64_t pa,
+                            uint32_t mode, uint32_t z, int32_t flag) {
+    (void)len; (void)z; (void)flag;
+    FxNativeMmuContext *v = (FxNativeMmuContext *)view_v;
+    uint64_t *root = (uint64_t *)(uintptr_t)v->root;
+    uint64_t attrs = (1ULL << 10) | 0x300ULL | ((mode & 3u) ? (1ULL << 7) : 0ULL);
+    map_4k(root, va, pa, attrs);
+    if (root == g_mmu_pool[0] && va >= (TEST_ALIAS_ADDRESS + 0x10000ULL) &&
+        va < (TEST_ALIAS_ADDRESS + 0x20000ULL)) {
+        uint32_t idx = (uint32_t)((va - (TEST_ALIAS_ADDRESS + 0x10000ULL)) >> 12u);
+        uintptr_t src_va = find_mapped_va_for_pa(pa);
+        if (idx < 16u) {
+            drv_alias_targets[idx] = src_va;
+            if (src_va) memcpy((void *)(uintptr_t)va, (const void *)src_va, 4096u);
+        }
+    }
+    return 0;
+}
+static int32_t mock_ctx_unmap(void *view_v, uint64_t va, uint64_t len, uint32_t z, int32_t flag) {
+    (void)len; (void)z; (void)flag;
+    FxNativeMmuContext *v = (FxNativeMmuContext *)view_v;
+    unmap_4k((uint64_t *)(uintptr_t)v->root, va);
+    return 0;
+}
+static FxResult dummy_copy(uint32_t off, const void *d, uint32_t b) {
+    (void)off; (void)d; (void)b;
+    return FX_OK;
+}
+
+static FxPortInstallSpec g_install_spec;
+static FxPortServicesV4 g_svc;
+const FxPortServicesV4 *fx_core_services(void) { return &g_svc; }
 
 __attribute__((noinline)) static void poison_call_stack(void) {
     volatile uint8_t trash[768];
@@ -2079,7 +2091,37 @@ uint32_t drv_run_cpi_suite(uint32_t *out_swapped_ok) {
     memset(g_mmu_pool, 0, sizeof(g_mmu_pool));
     g_next_tbl = 4u;
 
-    /* Two distinct roots initially (root0 = g_mmu_pool[0], priv[0..2] = g_mmu_pool[1]) */
+    g_install_spec = (FxPortInstallSpec){
+        .routes = fx_card_port_routes,
+        .route_count = 2u,
+        .max_drive_index = 7u,
+        .phase_word = &fx_card_port_phase,
+        .ddr_min = FX_BOOT_DDR_MIN,
+        .ddr_max = FX_BOOT_DDR_MAX,
+        .control_address = TEST_CONTROL_ADDRESS,
+        .alias_address = TEST_ALIAS_ADDRESS,
+        .mmu_context = FX_BOOT_MMU_CONTEXT,
+        .ctx_map = (uintptr_t)mock_ctx_map,
+        .ctx_unmap = (uintptr_t)mock_ctx_unmap,
+        .ctx_protect = FX_BOOT_CTX_PROTECT,
+        .ctx_attributes = (uintptr_t)mock_ctx_attr,
+        .boot_map = FX_BOOT_MAP,
+        .boot_unmap = FX_BOOT_UNMAP,
+        .boot_attributes = (uintptr_t)mock_ctx_attr,
+        .invalidate_all = (uintptr_t)mock_invalidate_all,
+        .drive_index = (uintptr_t)mock_drive_index,
+        .drive_status = (uintptr_t)mock_drive_status,
+        .heap_allocate = (uintptr_t)mock_heap_alloc,
+        .heap_release = (uintptr_t)mock_heap_free,
+        .task_delay = (uintptr_t)mock_task_delay,
+        .boot_drive = (uint32_t)'A',
+    };
+    g_svc = (FxPortServicesV4){
+        .abi = FX_PORT_SERVICES_ABI, .bytes = sizeof(g_svc),
+        .install = &g_install_spec,
+    };
+
+    /* Four roots in g_mmu_pool[0..3] */
     uint64_t *r0 = g_mmu_pool[0];
     uint64_t *r1 = g_mmu_pool[1];
     uint64_t *r2 = g_mmu_pool[2];
@@ -2088,18 +2130,25 @@ uint32_t drv_run_cpi_suite(uint32_t *out_swapped_ok) {
     mmu->physical_root = (uint64_t)(uintptr_t)r0;
     mmu->pool = (uintptr_t)g_mmu_pool;
     mmu->physical_pool = (uint64_t)(uintptr_t)g_mmu_pool;
-    mmu->pages = 28u;
+    mmu->pages = 48u;
     mmu->private_roots = 1u;
     mmu->roots[0] = (uintptr_t)r1;
     mmu->roots[1] = (uintptr_t)r1;
     mmu->roots[2] = (uintptr_t)r0;
 
-    /* Map primitive XIP page 0x50100000 (RO=1<<7, AF=1<<10) in BOTH r0 and r1 */
+    /* Map control page (RO) and control alias (RW) to same DDR PA TEST_CONTROL_ADDRESS in r0 */
+    (void)map_4k(r0, TEST_CONTROL_ADDRESS, TEST_CONTROL_ADDRESS, (1ULL << 10) | (1ULL << 7) | 0x300ULL);
+    (void)map_4k(r0, TEST_ALIAS_ADDRESS, TEST_CONTROL_ADDRESS, (1ULL << 10) | 0x300ULL);
+
+    /* Map primitive XIP page 0x50100000 and non-primitive XIP page 0x50102000 (RO=1<<7, AF=1<<10) in BOTH r0 and r1 */
     uint64_t *pte_r0 = map_4k(r0, 0x50100000ULL, 0x50100000ULL, (1ULL << 10) | (1ULL << 7));
     uint64_t *pte_r1 = map_4k(r1, 0x50100000ULL, 0x50100000ULL, (1ULL << 10) | (1ULL << 7));
-    /* Map DDR heap pages starting at exact FX_BOOT_DDR_MIN (0x52000000..0x52040000) as RW (AP[2]=0) */
-    uint64_t *ddr_ptes[64];
-    for (uint32_t p = 0u; p < 64u; ++p) {
+    (void)map_4k(r0, 0x50102000ULL, 0x50102000ULL, (1ULL << 10) | (1ULL << 7));
+    (void)map_4k(r1, 0x50102000ULL, 0x50102000ULL, (1ULL << 10) | (1ULL << 7));
+
+    /* Map DDR heap pages starting at exact FX_BOOT_DDR_MIN (0x52000000..0x52080000) as RW (AP[2]=0) */
+    uint64_t *ddr_ptes[128];
+    for (uint32_t p = 0u; p < 128u; ++p) {
         uint64_t va = FX_BOOT_DDR_MIN + (uint64_t)p * 4096ULL;
         ddr_ptes[p] = map_4k(r0, va, va, (1ULL << 10) | 0x300ULL);
     }
@@ -2107,9 +2156,6 @@ uint32_t drv_run_cpi_suite(uint32_t *out_swapped_ok) {
     /* Seed route preimages at 0x50100010 (primitive page) and 0x50102020 (non-primitive page) */
     *(volatile uint32_t *)(uintptr_t)0x50100010ULL = 0xD503201Fu;
     *(volatile uint32_t *)(uintptr_t)0x50102020ULL = 0xAA0003E0u;
-    /* Control alias mirrors control page in our identity setup: map alias addresses to same values */
-    *(volatile uint32_t *)(uintptr_t)(FX_BOOT_ALIAS_ADDRESS + 0x10000ULL + 0x10u) = 0xD503201Fu;
-    *(volatile uint32_t *)(uintptr_t)(FX_BOOT_ALIAS_ADDRESS + 0x11000ULL + 0x20u) = 0xAA0003E0u;
 
     FxCardPayloadBoot boot;
     memset(&boot, 0, sizeof(boot));
@@ -2118,12 +2164,13 @@ uint32_t drv_run_cpi_suite(uint32_t *out_swapped_ok) {
     boot.copy = dummy_copy;
     boot.capacity = 4096u;
     boot.arena_address = 0x50200000ULL;
-    boot.control_address = FX_BOOT_CONTROL_ADDRESS;
-    boot.alias_address = FX_BOOT_ALIAS_ADDRESS;
+    boot.control_address = TEST_CONTROL_ADDRESS;
+    boot.alias_address = TEST_ALIAS_ADDRESS;
 
-    /* 1. Shutdown notify / cancel / boot_aborted (kills AM015 L411 RET:1->0) */
-    memset((void *)(uintptr_t)FX_BOOT_CONTROL_ADDRESS, 0, 64u);
-    g_mount_st = FX_CARD_MOUNT_READY;
+    /* 1. Shutdown notify / cancel / boot_aborted */
+    memset((void *)(uintptr_t)TEST_CONTROL_ADDRESS, 0, 64u);
+    *(volatile uint32_t *)(uintptr_t)TEST_CONTROL_ADDRESS = 1u; /* phase != 0 so gate abort latches */
+    g_mount_status = 0u;
     if (fx_card_port_boot_aborted() != 0) return 10u;
     fx_card_port_notify_shutdown();
     if (fx_card_port_boot_aborted() != 1) return 11u;
@@ -2131,84 +2178,74 @@ uint32_t drv_run_cpi_suite(uint32_t *out_swapped_ok) {
     if (fx_card_port_boot_aborted() != 0) return 12u;
     if (fx_card_port_card_mounted() != 1) return 13u;
 
-    /* 2. Exact delta == +(1 << 27) out-of-range B/BL rejection (kills AM011 L202 REL:>=->>) */
+    /* 2. Exact delta == +(1 << 27) out-of-range B/BL rejection */
     fx_card_port_routes[0] = (FxPortRoute){0x50000100ULL, 0x50100010u, 0xD503201Fu, 1u, 0u};
     fx_card_port_routes[1] = (FxPortRoute){0x50000100ULL, 0x50102020u, 0xAA0003E0u, 0u, 0u};
-    /* dest for route 0 is arena_address + 0 = site + (1 << 27) = 0x58100010! */
     boot.arena_address = 0x50100010ULL + (UINT64_C(1) << 27);
     if (fx_card_port_install(&boot) != FX_INTEGRITY) return 20u;
     boot.arena_address = 0x50200000ULL;
 
-    /* 3. Non-primitive XIP page returning FX_CAPABILITY from ensure_ddr_copy MUST NOT enter xip_swap_mmu_page!
-     *    Put BOTH routes on non-primitive page 0x50102000 first so xip_swap_mmu_page is NOT invoked here (tlbi_count stays 0)! */
+    /* 3. Non-primitive XIP page returning FX_CAPABILITY from op_ensure_ddr_copy MUST NOT enter xip_swap_mmu_page! */
     *(volatile uint32_t *)(uintptr_t)0x50102010ULL = 0xD503201Fu;
     fx_card_port_routes[0] = (FxPortRoute){0x50000100ULL, 0x50102010u, 0xD503201Fu, 1u, 0u};
-    g_ensure_ddr_copy_nonprim_rc = FX_CAPABILITY;
+    g_fail_nonprim_attr = 1u;
     if (fx_card_port_install(&boot) != FX_CAPABILITY) return 30u;
-    g_ensure_ddr_copy_nonprim_rc = FX_OK;
+    g_fail_nonprim_attr = 0u;
     fx_card_port_routes[0] = (FxPortRoute){0x50000100ULL, 0x50100010u, 0xD503201Fu, 1u, 0u};
 
-    /* 3b. Writable XIP source PTE (!xip_source_pte_ok) MUST fail xip_precheck_roots BEFORE fx_card_boot_allocate! */
+    /* 3b. Writable XIP source PTE (!xip_source_pte_ok) MUST fail xip_precheck_roots BEFORE xip_alloc! */
     *pte_r0 &= ~(1ULL << 7);
     uint32_t tot_before_pre = g_total_boot_allocs;
     if (fx_card_port_install(&boot) != FX_CAPABILITY) return 35u;
-    if (g_total_boot_allocs != tot_before_pre) return 36u;
+    /* Only FxInstallScratch (1 alloc) is allowed; xip_alloc MUST NOT run! */
+    if (g_total_boot_allocs != tot_before_pre + 1u) return 36u;
     *pte_r0 |= (1ULL << 7);
 
-    /* 4. xip_swap_mmu_page failure when allocated DDR leaf is Read-Only -> MUST call fx_card_boot_release! */
-    for (uint32_t p = 0u; p < 64u; ++p) *ddr_ptes[p] |= (1ULL << 7); /* set AP[2] RO */
+    /* 4. xip_swap_mmu_page failure when allocated DDR leaf is Read-Only -> MUST call heap_release! */
+    for (uint32_t p = 0u; p < 128u; ++p) *ddr_ptes[p] |= (1ULL << 7); /* set AP[2] RO */
     uint32_t live_before = g_live_boot_allocs;
     if (fx_card_port_install(&boot) != FX_CAPABILITY) return 40u;
     if (g_live_boot_allocs != live_before) return 41u;
-    for (uint32_t p = 0u; p < 64u; ++p) *ddr_ptes[p] &= ~(1ULL << 7); /* restore RW */
-    /* Rewind bump pointer to exact FX_BOOT_DDR_MIN so step 5 swaps to ddr_pa == FX_BOOT_DDR_MIN! */
+    for (uint32_t p = 0u; p < 128u; ++p) *ddr_ptes[p] &= ~(1ULL << 7); /* restore RW */
+    /* Rewind bump pointer to exact FX_BOOT_DDR_MIN so step 5 swaps scratch + 0x50100000 cleanly in DDR! */
     g_heap_cur = FX_BOOT_DDR_MIN;
 
-    /* 5. Post-write ABORT rollback -> MUST call fx_card_boot_clean(dst, 4u) during BOTH write AND rollback,
+    /* 5. Post-write ABORT rollback -> MUST call op_clean(dst, 4u) during BOTH write AND rollback,
      *    AND xip_swap_mmu_page MUST swap BOTH pte_r0 and pte_r1 with poisoned stack (2 BBM tlbi executions)! */
-    g_clean_4b_calls = 0u;
-    g_sync_calls = 0u;
-    /* sync #1 is inside xip_swap_mmu_page; sync #2 is right after route branch writes! */
-    g_abort_on_sync_after_write = 2u;
+    drv_dc_install_count = 0u;
+    drv_ic_count = 0u;
+    /* ic #1: inside op_ensure_ddr_copy(0x50102000), ic #2: right after route branch writes in inst_commit_phase! */
+    drv_abort_on_ic_seq = 2u;
     poison_call_stack();
     FxResult r_ab = fx_card_port_install(&boot);
+    drv_abort_on_ic_seq = 0u;
     if (r_ab != FX_INTERRUPTED) return 50u;
-    if (g_clean_4b_calls != 4u) return 51u; /* 2 routes written + 2 routes rolled back = 4! */
-    if ((*pte_r0 & FX_MMU_PA_MASK) != FX_BOOT_DDR_MIN) return 52u;
+    if (drv_dc_install_count != 4u) return 51u; /* 2 routes written + 2 routes rolled back = 4! */
+    if ((*pte_r0 & FX_MMU_PA_MASK) < FX_BOOT_DDR_MIN || (*pte_r0 & FX_MMU_PA_MASK) >= FX_BOOT_DDR_MAX) return 52u;
     if ((*pte_r1 & FX_MMU_PA_MASK) != (*pte_r0 & FX_MMU_PA_MASK)) return 53u;
+    if (*(volatile uint32_t *)(uintptr_t)0x50100010ULL != 0xD503201Fu) return 54u;
+    if (*(volatile uint32_t *)(uintptr_t)0x50102020ULL != 0xAA0003E0u) return 55u;
 
-    /* 6. Clean install after clearing ABORT (also exercises idempotent DDR re-entry in xip_swap_mmu_page!) */
-    g_abort_on_sync_after_write = 0;
-    *(volatile uint32_t *)(uintptr_t)(FX_BOOT_CONTROL_ADDRESS + 4u) = 0u;
-    *(volatile uint32_t *)(uintptr_t)(FX_BOOT_ALIAS_ADDRESS + 4u) = 0u;
-    g_ensure_ddr_copy_prim_rc = FX_OK; /* already swapped to DDR */
+    /* 6. Clean install after clearing ABORT */
+    *(volatile uint32_t *)(uintptr_t)(TEST_CONTROL_ADDRESS + 4u) = 0u;
+    *(volatile uint32_t *)(uintptr_t)(TEST_ALIAS_ADDRESS + 4u) = 0u;
     if (fx_card_port_install(&boot) != FX_OK) return 60u;
     if (atomic_load(&fx_card_port_phase) != 1u) return 61u;
 
-    /* 7. 2 MiB L2 block split + multi-entry L3 pool rollback (xip_return_l3_pa MUST match BOTH pa AND in_use!):
-     *    (7a) Split r1's 2 MiB L2 block on primitive page 0x50110000 -> claims pool entry[0] permanently!
-     *    (7b) Split r2's 2 MiB L2 block on primitive page 0x50111000 -> claims entry[1], then r3 fails in-tx ->
-     *         xip_return_l3_pa(entry[1].pa) MUST NOT free entry[0] (r1's live L3 table)!
-     *    (7c) Retry after restoring r3 -> if entry[0] was falsely freed, r2's split overwrites r1's 0x50110000 DDR PTE! */
+    /* 7. 2 MiB L2 block split + multi-entry L3 pool rollback (xip_return_l3_pa MUST match BOTH pa AND in_use!) */
     atomic_store(&fx_card_port_phase, 0u);
-    g_ensure_ddr_copy_prim_rc = FX_CAPABILITY;
     *(volatile uint32_t *)(uintptr_t)0x50110010ULL = 0xD503201Fu;
     *(volatile uint32_t *)(uintptr_t)0x50111020ULL = 0xD503201Fu;
-    *(volatile uint32_t *)(uintptr_t)(FX_BOOT_ALIAS_ADDRESS + 0x10000ULL + 0x10u) = 0xD503201Fu;
-    *(volatile uint32_t *)(uintptr_t)(FX_BOOT_ALIAS_ADDRESS + 0x10000ULL + 0x20u) = 0xD503201Fu;
-    *(volatile uint32_t *)(uintptr_t)(FX_BOOT_ALIAS_ADDRESS + 0x11000ULL + 0x20u) = 0xAA0003E0u;
+    *(volatile uint32_t *)(uintptr_t)0x50102020ULL = 0xAA0003E0u;
     (void)map_4k(r0, 0x50110000ULL, 0x50110000ULL, (1ULL << 10) | (1ULL << 7));
     uint64_t *r1_l2_slot = map_2m(r1, 0x50000000ULL, 0x50000000ULL, (1ULL << 10) | (1ULL << 7));
     fx_card_port_routes[0] = (FxPortRoute){0x50000100ULL, 0x50110010u, 0xD503201Fu, 1u, 0u};
     fx_card_port_routes[1] = (FxPortRoute){0x50000100ULL, 0x50102020u, 0xAA0003E0u, 0u, 0u};
-    *(volatile uint32_t *)(uintptr_t)0x50102020ULL = 0xAA0003E0u;
     if (fx_card_port_install(&boot) != FX_OK) return 70u;
     uint64_t *r1_split_l3 = (uint64_t *)(uintptr_t)((*r1_l2_slot) & FX_MMU_PA_MASK);
     if ((r1_split_l3[0x110] & FX_MMU_PA_MASK) < FX_BOOT_DDR_MIN) return 71u;
 
     atomic_store(&fx_card_port_phase, 0u);
-    *(volatile uint32_t *)(uintptr_t)(FX_BOOT_ALIAS_ADDRESS + 0x10000ULL + 0x20u) = 0xD503201Fu;
-    *(volatile uint32_t *)(uintptr_t)(FX_BOOT_ALIAS_ADDRESS + 0x11000ULL + 0x20u) = 0xAA0003E0u;
     (void)map_4k(r0, 0x50111000ULL, 0x50111000ULL, (1ULL << 10) | (1ULL << 7));
     (void)map_2m(r2, 0x50000000ULL, 0x50000000ULL, (1ULL << 10) | (1ULL << 7));
     uint64_t *pte_r3 = map_4k(r3, 0x50111000ULL, 0x50111000ULL, (1ULL << 10) | (1ULL << 7));
@@ -2217,9 +2254,9 @@ uint32_t drv_run_cpi_suite(uint32_t *out_swapped_ok) {
     mmu->roots[2] = (uintptr_t)r3;
     fx_card_port_routes[0] = (FxPortRoute){0x50000100ULL, 0x50111020u, 0xD503201Fu, 1u, 0u};
     *(volatile uint32_t *)(uintptr_t)0x50102020ULL = 0xAA0003E0u;
-    g_corrupt_pte_on_4k_clean = pte_r3;
+    drv_corrupt_pte_ptr = (uintptr_t)pte_r3;
     if (fx_card_port_install(&boot) != FX_CAPABILITY) return 72u;
-    g_corrupt_pte_on_4k_clean = NULL;
+    drv_corrupt_pte_ptr = 0u;
     *pte_r3 |= (1ULL << 7);
     if (fx_card_port_install(&boot) != FX_OK) return 73u;
     if ((r1_split_l3[0x110] & FX_MMU_PA_MASK) < FX_BOOT_DDR_MIN) return 74u;
@@ -2232,6 +2269,7 @@ uint32_t drv_run_cpi_suite(uint32_t *out_swapped_ok) {
             srcs = [
                 drv_c,
                 ROOT / 'src' / 'card_port_install.c',
+                ROOT / 'src' / 'card_port_xip.c',
                 ROOT / 'src' / 'native_mmu_engine.c',
                 ROOT / 'src' / 'mmu_geometry.c',
                 ROOT / 'src' / 'memory.c',
@@ -2255,20 +2293,12 @@ uint32_t drv_run_cpi_suite(uint32_t *out_swapped_ok) {
                     self.fail(f'card_port_install AArch64 compile failed ({s.name}):\n{r.stderr}')
                 objs.append(str(obj))
 
-            # Place prims[] (6 * 8 = 48 bytes) right before an unmapped 4 KiB guard page!
             ld_script = td / 'cpi.ld'
             ld_script.write_text(
                 'SECTIONS {\n'
                 '  . = 0x50000000;\n'
                 '  .text : { *(.text .text.*) }\n'
                 '  . = ALIGN(4096);\n'
-                '  .rodata_prims : {\n'
-                '    . = . + 4096 - 48;\n'
-                '    *(.rodata*prims*)\n'
-                '  }\n'
-                '  . = ALIGN(4096);\n'
-                '  __prims_guard_page = .;\n'
-                '  . = . + 4096;\n'
                 '  .rodata : { *(.rodata .rodata.*) }\n'
                 '  . = ALIGN(4096);\n'
                 '  .data : { *(.data .data.*) }\n'
@@ -2282,16 +2312,24 @@ uint32_t drv_run_cpi_suite(uint32_t *out_swapped_ok) {
             bin_p = td / 'cpi.bin'
             lr = subprocess.run(
                 [lld, '-m', 'aarch64elf', '-T', str(ld_script), '--gc-sections',
-                 '--undefined=drv_run_cpi_suite', *objs, '-o', str(elf)],
+                 '--undefined=drv_run_cpi_suite',
+                 '--undefined=drv_abort_on_ic_seq', '--undefined=drv_ic_count',
+                 '--undefined=drv_dc_install_count', '--undefined=drv_corrupt_pte_ptr',
+                 '--undefined=drv_alias_targets',
+                 *objs, '-o', str(elf)],
                 capture_output=True, text=True, timeout=60,
             )
             if lr.returncode != 0:
                 self.fail(f'card_port_install link failed:\n{lr.stderr}')
             subprocess.run([objcopy, '-O', 'binary', str(elf), str(bin_p)], check=True, timeout=30)
             syms: dict[str, int] = {}
-            for line in subprocess.check_output([nm, '--defined-only', str(elf)], text=True).splitlines():
+            sym_sizes: dict[str, int] = {}
+            for line in subprocess.check_output([nm, '--defined-only', '-S', str(elf)], text=True).splitlines():
                 parts = line.split()
-                if len(parts) >= 3:
+                if len(parts) >= 4:
+                    syms[parts[3]] = int(parts[0], 16)
+                    sym_sizes[parts[3]] = int(parts[1], 16)
+                elif len(parts) == 3:
                     syms[parts[2]] = int(parts[0], 16)
 
             img = bin_p.read_bytes()
@@ -2299,26 +2337,103 @@ uint32_t drv_run_cpi_suite(uint32_t *out_swapped_ok) {
             code_map_sz = ((len(img) + 0x10000 + 0xFFF) & ~0xFFF)
             uc.mem_map(0x50000000, max(code_map_sz, 0x00400000))
             uc.mem_map(0x51000000, 0x00080000)  # stack
-            uc.mem_map(0x52000000, 0x01000000)  # DDR heap
-            uc.mem_map(0x54000000, 0x00040000)  # control + alias + MMU ctx
+            uc.mem_map(0x52000000, 0x01000000)  # DDR heap + control/alias pages
+            uc.mem_map(0x54000000, 0x00040000)  # MMU ctx + scratch
             uc.mem_write(0x50000000, img)
-            # Unmap __prims_guard_page so g <= 6 out-of-bounds read traps immediately!
-            guard_va = syms['__prims_guard_page']
-            uc.mem_unmap(guard_va, 4096)
 
             halt_va = 0x503FF000
             uc.mem_write(halt_va, struct.pack('<I', 0xD421FFE0))
 
-            # Hook `tlbi vmalle1is` (0xD508831F) inside xip_bbm_tlbi to verify BOTH BBM flushes execute!
+            # Walk real 3-level page table in r0 for `at s1e1r` / `at s1e1w` (fx_translation_probe)!
+            r0_base = syms['g_mmu_pool']
+            def _walk_r0(u, va: int, is_write: bool) -> int:
+                i1 = (va >> 30) & 511
+                e1 = struct.unpack('<Q', u.mem_read(r0_base + i1 * 8, 8))[0]
+                if (e1 & 3) != 3:
+                    return 1
+                l2 = e1 & 0x0000FFFFFFFFF000
+                i2 = (va >> 21) & 511
+                e2 = struct.unpack('<Q', u.mem_read(l2 + i2 * 8, 8))[0]
+                if (e2 & 3) == 1:
+                    if is_write and (e2 & (1 << 7)):
+                        return 1
+                    return ((e2 & 0x0000FFFFFFE00000) | (va & 0x1FF000))
+                if (e2 & 3) != 3:
+                    return 1
+                l3 = e2 & 0x0000FFFFFFFFF000
+                i3 = (va >> 12) & 511
+                e3 = struct.unpack('<Q', u.mem_read(l3 + i3 * 8, 8))[0]
+                if (e3 & 3) != 3:
+                    return 1
+                if is_write and (e3 & (1 << 7)):
+                    return 1
+                return e3 & 0x0000FFFFFFFFF000
+
+            # Mirror alias page writes to underlying target VA just like hardware VA aliasing!
+            alias_targets_va = syms['drv_alias_targets']
+            def _on_alias_write(u, access, addr, size, value, ud):
+                val_bytes = int(value & ((1 << (size * 8)) - 1)).to_bytes(size, 'little')
+                if 0x52F10000 <= addr < 0x52F11000:
+                    u.mem_write(0x52F00000 + (addr - 0x52F10000), val_bytes)
+                elif 0x52F20000 <= addr < 0x52F30000:
+                    idx = (addr - 0x52F20000) >> 12
+                    off = addr & 0xFFF
+                    tgt = struct.unpack('<Q', u.mem_read(alias_targets_va + idx * 8, 8))[0]
+                    if tgt:
+                        u.mem_write(tgt + off, val_bytes)
+            uc.hook_add(uc_mod.UC_HOOK_MEM_WRITE, _on_alias_write, begin=0x52F10000, end=0x52F2FFFF)
+
+            # Hook `at s1e1r`/`at s1e1w`, `tlbi vmalle1is`, `ic ialluis`, `dc cvau`, and `msr daifset, #3`
             tlbi_count = [0]
-            cpi_tlbi_pcs: list[int] = []
-            # Restrict to xip_swap_mmu_page / xip_bbm_tlbi instructions by scanning image for 0xD508831F
+            xip_lo = syms['fxi_card_port_xip_swap_mmu_page_spec']
+            xip_hi = xip_lo + max(sym_sizes.get('fxi_card_port_xip_swap_mmu_page_spec', 0x400), 0x100)
+            abort_seq_va = syms['drv_abort_on_ic_seq']
+            ic_cnt_va = syms['drv_ic_count']
+            dc_cnt_va = syms['drv_dc_install_count']
+            corrupt_pte_va = syms['drv_corrupt_pte_ptr']
+            xregs = [getattr(a64, f'UC_ARM64_REG_X{i}') for i in range(31)]
+
             for off in range(0, len(img) - 4, 4):
                 insn = struct.unpack_from('<I', img, off)[0]
-                if insn == 0xD508831F:
-                    pc = 0x50000000 + off
-                    cpi_tlbi_pcs.append(pc)
+                pc = 0x50000000 + off
+                if insn == 0xD508831F:  # tlbi vmalle1is
                     uc.hook_add(uc_mod.UC_HOOK_CODE, lambda u, a, s, d: tlbi_count.__setitem__(0, tlbi_count[0] + 1), begin=pc, end=pc)
+                elif (insn & 0xFFFFFFE0) in (0xD5087800, 0xD5087820):  # at s1e1r / at s1e1w
+                    is_wr = ((insn & 0xFFFFFFE0) == 0xD5087820)
+                    rt = insn & 31
+                    latched = [0]
+                    def _pre_at(u, a, s, d, _rt=rt, _lat=latched):
+                        _lat[0] = u.reg_read(xregs[_rt]) if _rt < 31 else 0
+                    def _post_at(u, a, s, d, _wr=is_wr, _lat=latched):
+                        u.reg_write(a64.UC_ARM64_REG_PAR_EL1, _walk_r0(u, _lat[0], _wr))
+                    uc.hook_add(uc_mod.UC_HOOK_CODE, _pre_at, begin=pc, end=pc)
+                    uc.hook_add(uc_mod.UC_HOOK_CODE, _post_at, begin=pc + 4, end=pc + 4)
+                elif insn == 0xD508711F and not (xip_lo <= pc < xip_hi):  # ic ialluis in card_port_install.c
+                    def _on_ic(u, a, s, d):
+                        cnt = struct.unpack('<I', u.mem_read(ic_cnt_va, 4))[0] + 1
+                        u.mem_write(ic_cnt_va, struct.pack('<I', cnt))
+                        arm = struct.unpack('<I', u.mem_read(abort_seq_va, 4))[0]
+                        if arm and cnt == arm:
+                            cur = struct.unpack('<I', u.mem_read(0x52F00004, 4))[0]
+                            u.mem_write(0x52F00004, struct.pack('<I', cur | 4))  # FX_BOOT_GATE_ABORT
+                            u.mem_write(0x52F10004, struct.pack('<I', cur | 4))
+                    uc.hook_add(uc_mod.UC_HOOK_CODE, _on_ic, begin=pc, end=pc)
+                elif (insn & 0xFFFFFFE0) == 0xD50B7B20 and not (xip_lo <= pc < xip_hi):  # dc cvau in card_port_install.c
+                    rt = insn & 31
+                    def _on_dc(u, a, s, d, _rt=rt):
+                        va = u.reg_read(xregs[_rt]) if _rt < 31 else 0
+                        if 0x52F20000 <= va < 0x52F30000:
+                            cnt = struct.unpack('<I', u.mem_read(dc_cnt_va, 4))[0] + 1
+                            u.mem_write(dc_cnt_va, struct.pack('<I', cnt))
+                    uc.hook_add(uc_mod.UC_HOOK_CODE, _on_dc, begin=pc, end=pc)
+                elif insn == 0xD50343DF and (xip_lo <= pc < xip_hi):  # msr daifset, #3 in xip_swap
+                    def _on_daif(u, a, s, d):
+                        pptr = struct.unpack('<Q', u.mem_read(corrupt_pte_va, 8))[0]
+                        if pptr:
+                            pte_v = struct.unpack('<Q', u.mem_read(pptr, 8))[0]
+                            u.mem_write(pptr, struct.pack('<Q', pte_v & ~(1 << 7)))
+                            u.mem_write(corrupt_pte_va, struct.pack('<Q', 0))
+                    uc.hook_add(uc_mod.UC_HOOK_CODE, _on_daif, begin=pc, end=pc)
 
             def _on_intr(u, intno, ud):
                 if u.reg_read(a64.UC_ARM64_REG_PC) == halt_va:
@@ -2376,6 +2491,7 @@ uint32_t drv_run_cpi_suite(uint32_t *out_swapped_ok) {
 
             extra_c = td / 'pc_closure.c'
             extra_c.write_text(r'''
+#include "platform_port_profile.h"
 #include "port_state.h"
 #include "port_worker.h"
 #include "fenestra_memory.h"
@@ -2815,6 +2931,14 @@ uint32_t drv_test_menu_ui_edges(uint32_t mode) {
             vm.step_all_bg_tasks()
             vm._stubs[vm.port['CARD_OPEN']] = ('CARD_OPEN', orig_copen)
             self.assertEqual(vm.call_fn('drv_test_lifecycle_edges', 3, 5) & 0xFFFFFFFF, 0)
+            # Stub ZR PTP_LEN_FN (prof->capacity()) from targets/<target>.json for fx_port_ptp_ensure_buffers()!
+            import json as _json
+            tgt_json = _json.loads((ROOT / 'targets' / f'{target}.json').read_text(encoding='utf-8'))
+            zr_am = tgt_json.get('builder_spec', {}).get('addr_map', {})
+            ptp_len_fn = zr_am.get('PTP_LEN_FN')
+            if ptp_len_fn:
+                vm._register_stub(int(ptp_len_fn, 16) if isinstance(ptp_len_fn, str) else int(ptp_len_fn),
+                                  'PTP_LEN_FN', lambda u: 0x40000)
             # Make fx_port_menu_ptp_active() return 1 by setting USB_PTP_STATE_PTR to 1!
             if vm.port.get('USB_PTP_STATE_PTR'):
                 vm._map_range(vm.port['USB_PTP_STATE_PTR'], 64)
@@ -2899,6 +3023,7 @@ uint32_t drv_test_menu_ui_edges(uint32_t mode) {
             sym_mod._write_profile_headers(td, ROOT, 'zr-c110')
             ldr_drv = td / 'ldr_drv.c'
             ldr_drv.write_text(r'''
+#include "platform_port_profile.h"
 #include "port_state.h"
 #include "port_worker.h"
 #include "fenestra_memory.h"
@@ -3202,7 +3327,58 @@ static const FxPortHal g_hal = {
     },
     .comm = {.system_original = stub_sys_orig, .navigate_original = stub_nav_orig},
 };
+static const FxPortBoardProfile g_board = {
+    .boot_drive = (uint32_t)(uint8_t)FX_TARGET_BOOT_DRIVE,
+    .record_identity = FX_TARGET_RECORD_IDENTITY,
+    .setup_page_id = FX_PORT_SETUP_PAGE_ID,
+    .setup_stock_row_count = FX_PORT_SETUP_STOCK_ROW_COUNT,
+    .setup_template_row_index = FX_PORT_SETUP_TEMPLATE_ROW_INDEX,
+    .setup_first_text_id = FX_PORT_SETUP_FIRST_TEXT_ID,
+    .setup_template_text_id = FX_PORT_SETUP_TEMPLATE_TEXT_ID,
+    .stock_text_count = FX_PORT_STOCK_TEXT_COUNT,
+    .stock_language_count = FX_PORT_STOCK_LANGUAGE_COUNT,
+    .menu_stay_selector = FX_PORT_MENU_STAY_SELECTOR,
+    .menu_back_selector = FX_PORT_MENU_BACK_SELECTOR,
+    .setup_descriptor = FX_PORT_SETUP_DESCRIPTOR,
+    .setup_header = FX_PORT_SETUP_HEADER,
+    .setup_rows = FX_PORT_SETUP_ROWS,
+    .setup_events = FX_PORT_SETUP_EVENTS,
+    .page_roots = FX_PORT_PAGE_ROOTS,
+    .text_count_addr = FX_PORT_TEXT_COUNT_ADDR,
+    .locale_index_addr = FX_PORT_LOCALE_INDEX_ADDR,
+    .text_pool_root = FX_PORT_TEXT_POOL_ROOT,
+    .font_map_root = FX_PORT_FONT_MAP_ROOT,
+    .text_offsets_root = FX_PORT_TEXT_OFFSETS_ROOT,
+    .text_attr_root = FX_PORT_TEXT_ATTR_ROOT,
+    .menu_nav_table = FX_PORT_MENU_NAV_TABLE,
+    .menu_navigate_group = FX_PORT_MENU_NAVIGATE_GROUP,
+    .gui_mutex = FX_PORT_GUI_MUTEX,
+    .gui_lock_fn = FX_PORT_GUI_LOCK_FN,
+    .gui_unlock_fn = FX_PORT_GUI_UNLOCK_FN,
+    .gui_current_page = FX_PORT_GUI_CURRENT_PAGE,
+    .gui_find_row = FX_PORT_GUI_FIND_ROW,
+    .gui_row_child = FX_PORT_GUI_ROW_CHILD,
+    .gui_mark_dirty = FX_PORT_GUI_MARK_DIRTY,
+    .gui_compositor_submit = FX_PORT_GUI_COMPOSITOR_SUBMIT,
+    .gui_compositor_ctx = FX_PORT_GUI_COMPOSITOR_CTX,
+    .card_open = (uintptr_t)stub_card_open,
+    .card_read = (uintptr_t)stub_card_read,
+    .card_close = (uintptr_t)stub_card_close,
+    .card_dir_open = (uintptr_t)stub_dir_open,
+    .card_dir_next = (uintptr_t)stub_dir_next,
+    .card_dir_close = (uintptr_t)stub_dir_close,
+};
+static const FxPortNvmSpec g_nvm_spec = {0};
+static const FxPortServicesV4 g_svc = {.abi = FX_PORT_SERVICES_ABI, .bytes = sizeof(g_svc), .hal = &g_hal, .board = &g_board, .nvm = &g_nvm_spec};
 const FxPortHal *fx_port_hal(void) { return &g_hal; }
+const FxPortBoardProfile *fx_port_board(void) { return &g_board; }
+const FxPortServicesV4 *fx_core_services(void) { return &g_svc; }
+const FxAboutEasterEgg *fx_core_fenestra_easter_egg = 0;
+int32_t fx_port_raw_card_open(const char *p, uint32_t f, uint32_t a) { return stub_card_open(p, f, a); }
+uint32_t fx_port_raw_card_dir_open(const char *p, int32_t *fd) { return stub_dir_open(p, fd); }
+uint32_t fx_port_raw_card_dir_next(int32_t fd, void *buf) { return stub_dir_next(fd, buf); }
+uint32_t fx_port_raw_card_unlink(const char *p) { (void)p; return 0u; }
+uint32_t fx_port_raw_card_rename(const char *a, const char *b) { (void)a; (void)b; return 0u; }
 
 /* 64-byte non-NUL buffer placed in its own section right before an unmapped 4 KiB guard page! */
 const char __same_name_buf_a[64] __attribute__((section(".rodata_name64"))) = {

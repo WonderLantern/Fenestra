@@ -169,7 +169,7 @@ static uint32_t emit_host_jmp(uint8_t *rx, uint32_t off, const void *target) {
 #endif
 
 static FxResult run_runtime_constructors_once(void) {
-    FxPortServicesV3 svc = {
+    FxPortServicesV4 svc = {
         .abi = FX_PORT_SERVICES_ABI,
         .bytes = sizeof(svc),
         .callbacks = {
@@ -220,9 +220,9 @@ static FxResult run_runtime_constructors_once(void) {
 }
 
 int main(void) {
-    /* A0. M02 ABI handshake rejection (src/core_runtime.c:96): wrong non-zero FxPortServicesV3 ABI -> FX_ARGUMENT */
+    /* A0. M02 ABI handshake rejection (src/core_runtime.c:40): wrong non-zero FxPortServicesV4 ABI -> FX_ARGUMENT */
     {
-        FxPortServicesV3 bad_svc = {
+        FxPortServicesV4 bad_svc = {
             .abi = FX_PORT_SERVICES_ABI ^ 1u, .bytes = sizeof(bad_svc),
             .callbacks = {
                 .allocate = cb_alloc, .release = cb_free,
@@ -292,7 +292,7 @@ int main(void) {
         hdr->core_iat_offset = 4096u;
         uint64_t *ih = (uint64_t *)(void *)(img + 384u);
         ih[0] = UINT64_C(0x1111111111111111);
-        FxPortServicesV3 *ps = (FxPortServicesV3 *)(void *)(img + 512u);
+        FxPortServicesV4 *ps = (FxPortServicesV4 *)(void *)(img + 512u);
         ps->abi = FX_PORT_SERVICES_ABI;
         ps->bytes = sizeof(*ps);
         uint32_t fdata = hdr->rx_bytes + hdr->rw_file_bytes;
@@ -317,7 +317,7 @@ int main(void) {
     {
         uint8_t app[32] = {0x55}, cabi[32];
         fx_core_port_abi_digest(cabi);
-        uint8_t prt[8192];
+        uint8_t prt[12288];
         memset(prt, 0, sizeof(prt));
         FxCorePort *hdr = (FxCorePort *)(void *)prt;
         hdr->magic = FX_CORE_PORT_MAGIC;
@@ -325,7 +325,7 @@ int main(void) {
         hdr->header_bytes = sizeof(FxCorePort);
         memcpy(hdr->application, app, 32u);
         memcpy(hdr->core_abi, cabi, 32u);
-        hdr->rx_bytes = 4096u;
+        hdr->rx_bytes = 8192u;
         hdr->rw_file_bytes = 64u;
         hdr->rw_mem_bytes = 64u;
 
@@ -345,12 +345,12 @@ int main(void) {
         hdr->dispatch = o_disp;
         hdr->core_import_count = 1u;
         hdr->core_import_hashes_offset = 512u;
-        hdr->core_iat_offset = 4096u;
+        hdr->core_iat_offset = 8192u;
         ((uint64_t *)(void *)(prt + 512u))[0] = UINT64_C(0x1111111111111111);
 
         uint32_t o_svc = 640u;
         hdr->services = o_svc;
-        FxPortServicesV3 *ps = (FxPortServicesV3 *)(void *)(prt + o_svc);
+        FxPortServicesV4 *ps = (FxPortServicesV4 *)(void *)(prt + o_svc);
         ps->abi = FX_PORT_SERVICES_ABI;
         ps->bytes = sizeof(*ps);
         ps->callbacks.allocate = (void *(*)(uint32_t, uint32_t))(uintptr_t)o_alloc;
@@ -360,9 +360,12 @@ int main(void) {
         ps->callbacks.apps_flush_native = (FxResult (*)(void))(uintptr_t)o_aflu;
         ps->callbacks.ui_flush_owner = (FxResult (*)(FxPlatformOwner *))(uintptr_t)o_uflu;
 
-        /* Place immutable sub-profiles inside RX [1536..3800) */
+        /* Place immutable sub-profiles inside RX [1536..7000) */
         uint32_t o_disp_p = 1536u, o_uid_p = 1792u, o_font_p = 2048u;
         uint32_t o_ptp_p = 2304u, o_lin_p = 2560u, o_rtos_p = 2816u, o_stf_p = 3072u;
+        uint32_t o_hal_p = 3584u, o_board_p = 4096u;
+        ps->hal = (const FxPortHal *)(uintptr_t)o_hal_p;
+        ps->board = (const FxPortBoardProfile *)(uintptr_t)o_board_p;
         ps->display_ui.display = (const FxNativeDisplayProfile *)(uintptr_t)o_disp_p;
         ps->display_ui.ui_dispatch = (const FxNativeUiDispatchProfile *)(uintptr_t)o_uid_p;
         ps->display_ui.font = (const FxNativeFontProfile *)(uintptr_t)o_font_p;
@@ -379,19 +382,21 @@ int main(void) {
         rel[rc++] = (uint32_t)offsetof(FxCorePort, attach);
         rel[rc++] = (uint32_t)offsetof(FxCorePort, dispatch);
         rel[rc++] = (uint32_t)offsetof(FxCorePort, services);
-        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV3, callbacks.allocate);
-        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV3, callbacks.release);
-        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV3, callbacks.module_fault);
-        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV3, callbacks.module_loaded);
-        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV3, callbacks.apps_flush_native);
-        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV3, callbacks.ui_flush_owner);
-        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV3, display_ui.display);
-        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV3, display_ui.ui_dispatch);
-        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV3, display_ui.font);
-        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV3, comm.ptp);
-        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV3, comm.linux_ipc);
-        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV3, comm.rtos);
-        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV3, comm.startup_files);
+        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV4, callbacks.allocate);
+        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV4, callbacks.release);
+        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV4, callbacks.module_fault);
+        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV4, callbacks.module_loaded);
+        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV4, callbacks.apps_flush_native);
+        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV4, callbacks.ui_flush_owner);
+        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV4, hal);
+        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV4, board);
+        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV4, display_ui.display);
+        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV4, display_ui.ui_dispatch);
+        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV4, display_ui.font);
+        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV4, comm.ptp);
+        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV4, comm.linux_ipc);
+        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV4, comm.rtos);
+        rel[rc++] = o_svc + (uint32_t)offsetof(FxPortServicesV4, comm.startup_files);
         hdr->reloc_count = rc;
         uint32_t prt_bytes = fdata + rc * 4u;
         hdr->crc32 = fx_core_port_crc32(prt, prt_bytes);
@@ -1804,6 +1809,12 @@ static int32_t rtos_mmu_prot(uint64_t va, uint64_t sz, uint32_t attr) {
     return 0;
 }
 static void rtos_mmu_inv(void) {}
+int32_t fx_native_mmu_query_attr_locked(const void *c, uintptr_t a, uint64_t va, uint32_t *out) {
+    (void)c; (void)a; (void)va; (void)out; return -1;
+}
+int32_t fx_native_mmu_protect_all_roots(const void *c, uintptr_t p, uintptr_t a, uint64_t va, uint64_t sz, uint32_t attr) {
+    (void)c; (void)p; (void)a; (void)va; (void)sz; (void)attr; return -1;
+}
 
 const FxNativeRtosProfile fx_native_rtos_profile = {
     .state = rtos_state, .ptp = rtos_ptp, .command = rtos_cmd, .format = rtos_fmt,
@@ -2234,7 +2245,7 @@ static FxResult run_ui_doc_resource_cycle(const FxPlatform *plat) {
 }
 
 int main(void) {
-    FxPortServicesV3 svc = {
+    FxPortServicesV4 svc = {
         .abi = FX_PORT_SERVICES_ABI, .bytes = sizeof(svc),
         .callbacks = {
             .allocate = cb_alloc, .release = cb_free,
@@ -2516,6 +2527,8 @@ uint32_t sfi_sf_setattr(const char *p, uint32_t a);
 #endif
 '''
         harness_8b = r'''
+#include "platform_port_profile.h"
+#include "card_port_generated_data.h"
 #include "port_state.h"
 #include "fenestra_safe_format.h"
 #include "fx_fault_fuzzer.h"
@@ -2634,9 +2647,49 @@ static FxNativeRow g_dlg_rows[2];
 static FxNativeDescriptor g_dlg_desc;
 static FxNativeDialogStyle g_dlg_style;
 static FxNativeUiReaderProfile g_rdr_prof = {.width = 720u, .height = 480u};
+static FxNativeFontProfile g_font_prof = {0};
+static const char *const g_sf_media_dirs[] = FX_PORT_SF_MEDIA_DIRS;
+static FxPortSafeFormatSpec g_sf_spec = {
+    .allocate = FX_PORT_SF_ALLOC, .release = FX_PORT_SF_RELEASE,
+    .dir_open = FX_PORT_SF_DIR_OPEN, .dir_next = FX_PORT_SF_DIR_NEXT, .dir_close = FX_PORT_SF_DIR_CLOSE,
+    .unlink = FX_PORT_SF_UNLINK, .rmdir = FX_PORT_SF_RMDIR, .mkdir = FX_PORT_SF_MKDIR,
+    .setattr = FX_PORT_SF_SETATTR,
+    .media_dirs = g_sf_media_dirs,
+    .media_dir_count = (uint32_t)(sizeof(g_sf_media_dirs) / sizeof(g_sf_media_dirs[0])),
+    .boot_drive = (uint32_t)(uint8_t)FX_PORT_SF_BOOT_DRIVE,
+};
+static FxPortBoardProfile g_board = {
+    .model = FX_TARGET_MODEL, .version = FX_TARGET_VERSION, .tag = FX_TARGET_TAG,
+    .record_identity = FX_TARGET_RECORD_IDENTITY,
+    .boot_drive = (uint32_t)(uint8_t)FX_TARGET_BOOT_DRIVE,
+    .setup_page_id = FX_PORT_SETUP_PAGE_ID,
+    .setup_stock_row_count = FX_PORT_SETUP_STOCK_ROW_COUNT,
+    .setup_template_row_index = FX_PORT_SETUP_TEMPLATE_ROW_INDEX,
+    .stock_text_count = FX_PORT_STOCK_TEXT_COUNT,
+    .stock_language_count = FX_PORT_STOCK_LANGUAGE_COUNT,
+    .card_read = (uintptr_t)sfi_port_card_read,
+    .card_close = (uintptr_t)sfi_port_card_close,
+    .task_resume = (uintptr_t)sfi_port_task_resume,
+    .task_delay = (uintptr_t)sfi_port_task_delay,
+    .gui_mutex = (uintptr_t)&g_sfi_gui_mutex,
+    .gui_lock_fn = (uintptr_t)sfi_abt_lock,
+    .gui_unlock_fn = (uintptr_t)sfi_abt_unlock,
+    .gui_find_row = (uintptr_t)sfi_abt_find_row,
+    .gui_mark_dirty = (uintptr_t)sfi_abt_mark_dirty,
+    .gui_compositor_submit = (uintptr_t)sfi_abt_comp_submit,
+    .gui_compositor_ctx = (uintptr_t)&g_sfi_comp_ctx,
+};
 static FxPortHal g_hal;
+static FxPortServicesV4 g_svc = {
+    .abi = FX_PORT_SERVICES_ABI, .bytes = sizeof(g_svc),
+    .hal = &g_hal, .board = &g_board, .safe_format = &g_sf_spec,
+    .display_ui = {.font = &g_font_prof},
+};
 
+const FxPortServicesV4 *fx_core_services(void) { return &g_svc; }
 const FxPortHal *fx_port_hal(void) { return &g_hal; }
+const FxPortBoardProfile *fx_port_board(void) { return &g_board; }
+int32_t fx_port_raw_card_open(const char *p, uint32_t f, uint32_t a) { return sfi_port_card_open_raw(p, f, a); }
 FxPortState *fx_port_state(void) { return &g_state; }
 FxNativeMenu *fx_port_core_menu(FxPortState *s) { (void)s; return &g_core_menu; }
 FxNativeFont *fx_port_core_font(FxPortState *s) { (void)s; return &g_font_scope; }
@@ -2775,6 +2828,7 @@ int main(void) {
     fx_fault_assert_no_handle_leaks(&g_io, "port_card_k0");
 
     /* 3. port_task.c create/resume/delay error & success paths */
+    g_board.task_create = g_sfi_task_create_addr;
     _Alignas(16) uint8_t tstack[8192];
     FxPortTaskScope tscope = {0};
     g_task_create_fail = 1;
@@ -2939,7 +2993,11 @@ int main(void) {
             (td / 'card_port_generated_data.h').write_text(card_gen_hdr, encoding='utf-8', newline='\n')
             out_b = _build_and_run(
                 td, 'sfi_08b_port_common', srcs_8b, harness_8b,
-                extra_cflags=['-I', to_runner_path(td), '-I', to_runner_path(ROOT / 'src/platform/common')],
+                extra_cflags=[
+                    '-DFX_PORT_BOOT_DRIVE=66',
+                    '-I', to_runner_path(td),
+                    '-I', to_runner_path(ROOT / 'src/platform/common'),
+                ],
             )
             self.assertIn('TEST08B_PORT_COMMON_M06_PASS', out_b)
 

@@ -331,7 +331,7 @@ static FxResult b_close(FxPlatformOwner *o, uint32_t *seq, uint64_t tok) {
 }
 
 int main(void) {
-    FxPortServicesV3 svc = {
+    FxPortServicesV4 svc = {
         .abi = FX_PORT_SERVICES_ABI, .bytes = sizeof(svc),
         .callbacks = {.allocate = rt_alloc, .release = rt_free},
     };
@@ -819,7 +819,7 @@ int main(void) {
     assert(fx_core_has_patch_ddr() == 0);
     assert(fx_core_patch_ddr(0x1000u, 1u, 2u) == FX_CAPABILITY);
 
-    FxPortServicesV3 svc = {
+    FxPortServicesV4 svc = {
         .abi = FX_PORT_SERVICES_ABI, .bytes = sizeof(svc),
         .callbacks = {.allocate = rt_alloc, .release = rt_free, .patch_ddr = patch_cb},
     };
@@ -1193,7 +1193,7 @@ int main(void) {
         .vgGetPixels = (uintptr_t)vg_getpx, .vgSetPixels = (uintptr_t)vg_setpx,
         .draw_utf8_text = 0u,
     };
-    FxPortServicesV3 svc = {
+    FxPortServicesV4 svc = {
         .abi = FX_PORT_SERVICES_ABI, .bytes = sizeof(svc),
         .display_ui = {.display = &g_disp_prof},
         .callbacks = {.allocate = hk_alloc, .release = hk_free, .module_fault = hk_mod_fault},
@@ -2062,7 +2062,7 @@ int main(void) {
         .offset = lin_off, .try_lock = lin_zero_lock, .unlock = lin_zero_lock,
         .enqueue = lin_enq, .notify = lin_ntf, .release_opcode = 4u, .release_zero_offset = 1u,
     };
-    FxPortServicesV3 svc = {
+    FxPortServicesV4 svc = {
         .abi = FX_PORT_SERVICES_ABI, .bytes = sizeof(svc),
         .display_ui = {.display = &g_disp_bounds},
         .comm = {.linux_ipc = &g_linux_prof, .rtos = &g_rtos_prof},
@@ -2418,7 +2418,7 @@ static uint32_t nor_copy_orig(uint32_t ch, uint64_t d, uint64_t s, uint32_t b, v
 }
 
 int main(void) {
-    FxPortServicesV3 svc = {
+    FxPortServicesV4 svc = {
         .abi = FX_PORT_SERVICES_ABI, .bytes = sizeof(svc),
         .display_ui = {.ui_dispatch = &g_uid_prof},
         .callbacks = {.allocate = heap_alloc, .release = heap_free, .ui_flush_owner = test_flush_fn},
@@ -2828,7 +2828,7 @@ static FxResult dplat_call(void *c, const FxNamedBinding *b, const uint64_t args
 }
 
 int main(void) {
-    FxPortServicesV3 svc = {
+    FxPortServicesV4 svc = {
         .abi = FX_PORT_SERVICES_ABI, .bytes = sizeof(svc),
         .display_ui = {.display = &g_disp_bounds, .ui_dispatch = &g_uid_prof},
         .comm = {.rtos = &g_rtos_prof},
