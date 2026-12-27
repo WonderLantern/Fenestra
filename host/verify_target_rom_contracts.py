@@ -1032,6 +1032,36 @@ def verify_single_target_rom(target: str, rom: bytes, *, root: Path = ROOT) -> d
     if not (any('#-0x19' in a for a in task_create_asms) and any('#-0x11' in a for a in task_create_asms)):
         raise ValueError(f'{target}: rtos.task.create {fns["rtos.task.create"]:#x} pre-allocation check differs')
 
+    # 7i. Stock USB PTP data-phase buffer contract (PTP_LEN_FN / PTP_BUF_FN / PTP_RECV_FN / init)
+    if target.startswith('zr-'):
+        am = spec['addr_map']
+        ptp_buf_va, ptp_len_va, ptp_recv_va = am['PTP_BUF_FN'], am['PTP_LEN_FN'], am['PTP_RECV_FN']
+    elif target.startswith('z9-'):
+        ptp_buf_va, ptp_len_va, ptp_recv_va = 0x407E337C, 0x407E33B8, 0x407E375C
+    else:
+        ptp_buf_va, ptp_len_va, ptp_recv_va = 0x40831300, 0x4083133C, 0x408316C0
+
+    ptp_len_asms = [f'{i.mnemonic} {i.op_str}'.strip() for i in _disasm_slice(cs, rom, ptp_len_va, 2)]
+    if ptp_len_asms != ['mov w0, #0x1ffff8', 'ret']:
+        raise ValueError(f'{target}: PTP_LEN_FN {ptp_len_va:#x} unexpected disassembly: {ptp_len_asms}')
+    ptp_buf_insns = _disasm_slice(cs, rom, ptp_buf_va, 7)
+    ptp_buf_asms = [f'{i.mnemonic} {i.op_str}'.strip() for i in ptp_buf_insns]
+    if ptp_buf_asms[-3:] != ['ldr x8, [x8]', 'add x0, x8, #0xc', 'ret']:
+        raise ValueError(f'{target}: PTP_BUF_FN {ptp_buf_va:#x} unexpected disassembly: {ptp_buf_asms}')
+    ptp_init_va = ptp_buf_va - 0x110
+    ptp_init_insns = _disasm_slice(cs, rom, ptp_init_va, 48)
+    ptp_init_asms = [f'{i.mnemonic} {i.op_str}'.strip() for i in ptp_init_insns]
+    init_calls_usb_alloc = any(a == f'bl #{usb_alloc_va:#x}' for a in ptp_init_asms)
+    init_has_2mib_alloc = any('#0x100' in a and a.startswith('mov ') for a in ptp_init_asms) and any(
+        '#0x20, lsl #16' in a and a.startswith('movk ') for a in ptp_init_asms
+    )
+    init_has_0x34_offset = any(a.endswith(', #0x34') and a.startswith('add ') for a in ptp_init_asms)
+    if not (init_calls_usb_alloc and init_has_2mib_alloc and init_has_0x34_offset):
+        raise ValueError(f'{target}: PTP buffer init {ptp_init_va:#x} failed USB_ALLOC_FN/0x200100/+0x34 contract')
+    ptp_recv_asms = [f'{i.mnemonic} {i.op_str}'.strip() for i in _disasm_slice(cs, rom, ptp_recv_va, 18)]
+    if not (any(a == 'add x8, x22, #0xc' for a in ptp_recv_asms) and any(a == 'cmp x8, x1' for a in ptp_recv_asms)):
+        raise ValueError(f'{target}: PTP_RECV_FN {ptp_recv_va:#x} missing stock payload pointer equality check')
+
     return {
         'target': target,
         'model': prof['model'],
@@ -1110,6 +1140,18 @@ def verify_single_target_rom(target: str, rom: bytes, *, root: Path = ROOT) -> d
             'rtos_task_create': {
                 'va': hex(fns['rtos.task.create']),
                 'le_zero_return_side_effect_free': True,
+            },
+            'ptp_data_buffer': {
+                'init_va': hex(ptp_init_va),
+                'buf_fn_va': hex(ptp_buf_va),
+                'len_fn_va': hex(ptp_len_va),
+                'recv_fn_va': hex(ptp_recv_va),
+                'capacity_bytes': 0x1FFFF8,
+                'pure_immediate_pre_usb_safe': True,
+                'payload_header_prefix_bytes': 12,
+                'payload_64b_aligned': True,
+                'backed_by_usb_alloc_fn': hex(usb_alloc_va),
+                'send_enforces_stock_buf_ptr': True,
             },
         },
     }
@@ -1265,9 +1307,9 @@ def build_cat_b_ledger(verified_targets: dict[str, dict]) -> list[dict]:
         },
         {
             'id': 'R35-01',
-            'subsystem': 'ZR Observation `TASK_CREATE <= 0` Retryability',
+            'subsystem': 'Core Observation `TASK_CREATE <= 0` Retryability',
             'rom_contract': 'Stock `rtos.task.create` returns `< 0` (`-0x19`, `-0xb`, `-0x11`, `-0x12`, `-0x22` `E_NOID`) strictly BEFORE linking any TCB or touching `task->stack`.',
-            'repo_status': 'CLOSED_IN_CODE_AND_ROM_PROVEN (`src/platform/zr_c110/observation.c` resets `s->created = 0` when `task.create <= 0` + stock RTOS has zero side effects on `< 0`).',
+            'repo_status': 'CLOSED_IN_CODE_AND_ROM_PROVEN (`src/platform/common/port_observation.c:153` resets `os->created = 0` when `scope.id <= 0` across all 5 targets + stock RTOS has zero side effects on `< 0`).',
             'evidence_scope': scope,
         },
         {
@@ -1349,19 +1391,21 @@ def render_markdown_report(report: dict) -> str:
         '',
         '## 2. Stock-Assembly Proofs Per Firmware Target',
         '',
-        '| Target | PrFILE2 `DirClose` | PrFILE2 `Close` | `GUI_MUTEX` (`GUI_LOCK_FN`) | Whole-ROM `GUI_MUTEX` Sites | Font `set_layout` | OSCOM `USB_ALLOC_FN` (64B) | OSCOM `notify` |',
-        '|---|---|---|---|---|---|---|---|',
+        '| Target | PrFILE2 `DirClose` | PrFILE2 `Close` | `GUI_MUTEX` (`GUI_LOCK_FN`) | Whole-ROM `GUI_MUTEX` Sites | Font `set_layout` | OSCOM `USB_ALLOC_FN` (64B) | OSCOM `notify` | PTP `LEN_FN` / `BUF_FN` |',
+        '|---|---|---|---|---|---|---|---|---|',
     ])
     for t, r in report['rom_targets'].items():
         cb = r['cat_b_proofs']
         sites = ', '.join(f'`{s}`' for s in cb['gui_mutex']['whole_rom_ref_sites'])
+        ptp_b = cb['ptp_data_buffer']
         lines.append(
             f'| `{t}` | `{cb["prfile2_dir_close"]["inner_va"]}` (`strb wzr,[x19]`) | '
             f'`{cb["prfile2_file_close"]["inner_va"]}` (RO free / dirty retain) | '
             f'`{cb["gui_mutex"]["mutex_va"]}` (`{cb["gui_mutex"]["lock_fn"]}` benaphore) | '
             f'{sites} | `{cb["native_font_set_layout"]["va"]}` (9-insn pure) | '
             f'`{cb["oscom_linux_pool"]["alloc_va"]}` (`& ~0x3f`) | '
-            f'`{cb["oscom_linux_pool"]["notify_va"]}` (`-0x11` guard) |'
+            f'`{cb["oscom_linux_pool"]["notify_va"]}` (`-0x11` guard) | '
+            f'`{ptp_b["len_fn_va"]}` (`0x1ffff8` pure) / `{ptp_b["buf_fn_va"]}` (`+0xc`, 64B) |'
         )
 
     lines.extend([

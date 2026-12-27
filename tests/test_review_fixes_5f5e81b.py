@@ -25,7 +25,7 @@ def _run_c(tc: unittest.TestCase, sources: list[str], code: str, extra_flags: li
         if os.environ.get('FENESTRA_STRICT_TESTS') == '1' or os.environ.get('FENESTRA_REQUIRE_CLANG') == '1':
             tc.fail('clang unavailable')
         tc.skipTest('clang unavailable')
-    with tempfile.TemporaryDirectory(prefix='fx-rfix-') as tmp:
+    with tempfile.TemporaryDirectory(prefix='fx-rfix-', ignore_cleanup_errors=True) as tmp:
         td = Path(tmp)
         src = td / 't.c'
         exe = td / ('t.exe' if os.name == 'nt' else 't')

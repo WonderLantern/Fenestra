@@ -125,7 +125,7 @@
     {
       "path": "docs/validation.md",
       "bytes": 31768,
-      "sha256": "81b51863c85c72f414bc6ba1ae41cc865a3833efbb5814a07c0e7baaf092fe98"
+      "sha256": "ffc97a739d2c3f9f37b0ad84ab5eddb0f5b091c572add91c93459dd2a68b2c82"
     },
     {
       "path": "emulation/c110_menu.ld",
@@ -359,13 +359,13 @@
     },
     {
       "path": "host/platform_profiles.py",
-      "bytes": 31483,
-      "sha256": "b35d00606efa90e51742ceaf491d89c70bcc8153d2cabed6ed7ac8b495a39ba4"
+      "bytes": 31973,
+      "sha256": "7e817c2e041e5bc497dbba7e9be025bae7ca00f3b92d4978491faa866cc5bcce"
     },
     {
       "path": "host/profile_registry.py",
-      "bytes": 20505,
-      "sha256": "e84ed30a3a352e07f30327e3eab649c4c336adddcaf587b3e2de1b2010408eb7"
+      "bytes": 20861,
+      "sha256": "5ec2e46575798748ce01ca2f28fa2332830149d26217653374dfd5c0eb432815"
     },
     {
       "path": "host/ptp_client.py",
@@ -444,8 +444,8 @@
     },
     {
       "path": "host/run_binary_e2e.py",
-      "bytes": 157214,
-      "sha256": "6bb9cd75c80f8d0822ee49612bd1eb69d7a1d61846712c685c02e230b39e6ef5"
+      "bytes": 161537,
+      "sha256": "a8789ab5affd994a9c402faa0e7fafc9a68758e4da97b566a59234f04dd73dee"
     },
     {
       "path": "host/run_coverage_ledger.py",
@@ -519,8 +519,8 @@
     },
     {
       "path": "host/verify_target_rom_contracts.py",
-      "bytes": 75101,
-      "sha256": "777c5fbc7a393d608aa90aabb240c3d72f7a6d7cfecc96f7debd15541317d105"
+      "bytes": 77971,
+      "sha256": "f826842b0e0c15bd5779b14afd8c5032904bed1c849e18fc9459b7e9f6fea9ff"
     },
     {
       "path": "host/verify_test_quality.py",
@@ -999,8 +999,8 @@
     },
     {
       "path": "include/fenestra_observation.h",
-      "bytes": 2351,
-      "sha256": "d95b785303cfa2b26e9469e18198780b90d7e65ba1b5f5f71ce7e6ec1abca383"
+      "bytes": 2399,
+      "sha256": "aae4afedb29d187dc32d99668670abd8794f7bde0abdb73d2189c9b67f860b88"
     },
     {
       "path": "include/fenestra_overlay.h",
@@ -1774,8 +1774,8 @@
     },
     {
       "path": "src/observation.c",
-      "bytes": 16490,
-      "sha256": "c19d916676d897a49f3716b30a7290100b2a75786cec1e6cf6ccfb643d86df85"
+      "bytes": 17118,
+      "sha256": "511abb11cf066282d953ff82f74d27e42e0f0b653812fb91ce18715c3dc036fc"
     },
     {
       "path": "src/overlay.c",
@@ -1839,8 +1839,8 @@
     },
     {
       "path": "src/platform/common/port_hal.h",
-      "bytes": 11278,
-      "sha256": "85c3da1b3ffe6a16d94fb6f3096b184b0479bea165bb5d9abf4177ae216e8434"
+      "bytes": 11650,
+      "sha256": "74e2816a4b15e4dc6c3e34e5831cbb54b5bc3e9adbe26f18140b12d63f975057"
     },
     {
       "path": "src/platform/common/port_lifecycle.c",
@@ -1884,13 +1884,13 @@
     },
     {
       "path": "src/platform/common/port_observation.c",
-      "bytes": 9673,
-      "sha256": "f736fcb78263c4670a12cf67b456d8acbe050e9330023502046977f2223ef139"
+      "bytes": 9567,
+      "sha256": "be880255cc46ce2014900a7018498dda14876d7ce9a69a821e89e0531e5d4fef"
     },
     {
       "path": "src/platform/common/port_ptp_shell.c",
-      "bytes": 17033,
-      "sha256": "b003aff200b8de65040dcea9650753e7eef5a1bc133841eb205f09192263f515"
+      "bytes": 20258,
+      "sha256": "ddd1c6632d955633491759bb3ab9c92ca3ab066035b41d77b18b06459d9e112c"
     },
     {
       "path": "src/platform/common/port_rtos.h",
@@ -1914,8 +1914,8 @@
     },
     {
       "path": "src/platform/common/port_state.h",
-      "bytes": 12921,
-      "sha256": "bfd76785c1e09841f40afce72fc52cd5194829077afd01fdbb6ff69820303455"
+      "bytes": 12974,
+      "sha256": "354796e830f9ab790abe03d2185114ac24c12ff6b67ca014688c482a8f0ba643"
     },
     {
       "path": "src/platform/common/port_task.c",
@@ -1949,8 +1949,8 @@
     },
     {
       "path": "src/platform/z63_c201/hal_profile.c",
-      "bytes": 4989,
-      "sha256": "b1ac28f4c8228b1f32752b3c1d4c3bc7cf54e8281a7b650862c4a67757f99aec"
+      "bytes": 4979,
+      "sha256": "d307aaa04ec4707e2f15f7b0cea585b5dbf83309398ac144749d042a19acc540"
     },
     {
       "path": "src/platform/z63_c201/ptp_trampoline.S",
@@ -1984,8 +1984,8 @@
     },
     {
       "path": "src/platform/z9_c532/hal_profile.c",
-      "bytes": 4928,
-      "sha256": "0344d3d09b9de5bf93634df6de21a2e8a157af506e4328a07ae833e75c401bea"
+      "bytes": 4918,
+      "sha256": "61f0a3ec8878405e4ad102e4b5a93fbc4c0320fa69f1d89a26af1fbc46991d4d"
     },
     {
       "path": "src/platform/z9_c532/ptp_trampoline.S",
@@ -2019,8 +2019,8 @@
     },
     {
       "path": "src/platform/zr_c110/hal_profile.c",
-      "bytes": 7683,
-      "sha256": "ecd18ac441eaec76767b5c1d162634e1eb59766d13461a6eb0988e7aac3034eb"
+      "bytes": 7673,
+      "sha256": "5ddfac2c8335f2280c3b11999ca77a3036f293bb04dc7a04a88ca49b2f8d4fad"
     },
     {
       "path": "src/platform/zr_c110/ptp_trampoline.S",
@@ -2079,8 +2079,8 @@
     },
     {
       "path": "src/ptp.c",
-      "bytes": 16981,
-      "sha256": "295faa18070a4eb7afe373be55c7fd01c821338c31f813266e27194f896cb06c"
+      "bytes": 17112,
+      "sha256": "0eeab980986b38154f79683e1f1113ae595423dac1374b25d7a9cd018e95e172"
     },
     {
       "path": "src/ptp_device_info.c",
@@ -4134,8 +4134,8 @@
     },
     {
       "path": "tests/test_r544_critical_fixes.py",
-      "bytes": 24873,
-      "sha256": "5618cfafb4f54155ca76389ba4b048bee71012f82cdb3e8f5234e3b9a008277d"
+      "bytes": 42276,
+      "sha256": "39ade77e91b5a33c5377059274c8fa7c5cda8bb2fbdb3a2138df054540cb41b1"
     },
     {
       "path": "tests/test_r544_independent_batch.py",
@@ -4194,8 +4194,8 @@
     },
     {
       "path": "tests/test_review_fixes_5f5e81b.py",
-      "bytes": 20230,
-      "sha256": "f6268d40878044d38631221cc64e67eaf1dfb1fc5b2d1304604f91f6f699e7af"
+      "bytes": 20258,
+      "sha256": "d8c138a8c130c1b170c1a3811cb97434045d0a4a9d8a7a1a98cd5463fc676626"
     },
     {
       "path": "tests/test_review_fixes_7f7f183.py",
@@ -4214,8 +4214,8 @@
     },
     {
       "path": "tests/test_rom_contracts_and_hw01.py",
-      "bytes": 11419,
-      "sha256": "73efa632f193e27101b31b99a5eb34ccb0fa564f38afed3867404b9f2b605bc1"
+      "bytes": 11774,
+      "sha256": "9391dbde996900fb33a73c2f834acaed36cc30b20391e0353469efdafde6228a"
     },
     {
       "path": "tests/test_sdk_cpp17_and_abi.py",
@@ -4369,5 +4369,5 @@
     }
   ],
   "file_count": 873,
-  "total_bytes": 8304843
+  "total_bytes": 8334989
 }

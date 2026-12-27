@@ -272,6 +272,11 @@ class TestRomContractsAndHw01(unittest.TestCase):
             self.assertEqual(pool_proof['in_band_header_bytes'], 0, target)
             self.assertTrue(pool_proof['all_64b_aligned'], target)
             self.assertTrue(pool_proof['coalesced_matches_slot1'], target)
+            ptp_buf = row['cat_b_proofs']['ptp_data_buffer']
+            self.assertEqual(ptp_buf['capacity_bytes'], 0x1FFFF8, target)
+            self.assertTrue(ptp_buf['pure_immediate_pre_usb_safe'], target)
+            self.assertTrue(ptp_buf['payload_64b_aligned'], target)
+            self.assertTrue(ptp_buf['send_enforces_stock_buf_ptr'], target)
 
 
 if __name__ == '__main__':
