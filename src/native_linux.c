@@ -11,6 +11,26 @@
 #define POOL (fx_native_linux_profile.pool)
 #define POOL_BYTES (fx_native_linux_profile.pool_bytes)
 #define SHARED FX_LINUX_SHARED_BYTES
+#ifdef FX_UNIVERSAL_CORE
+extern FxLinuxBridge *fx_port_menu_linux(void) __attribute__((weak));
+extern FxPtp *fx_port_menu_ptp(void) __attribute__((weak));
+#endif
+static FxLinuxBridge *linux_state(void) {
+    if (fx_native_linux_profile.state) return fx_native_linux_profile.state();
+#ifdef FX_UNIVERSAL_CORE
+    return fx_port_menu_linux ? fx_port_menu_linux() : 0;
+#else
+    return 0;
+#endif
+}
+static FxPtp *linux_ptp(void) {
+    if (fx_native_linux_profile.ptp) return fx_native_linux_profile.ptp();
+#ifdef FX_UNIVERSAL_CORE
+    return fx_port_menu_ptp ? fx_port_menu_ptp() : 0;
+#else
+    return 0;
+#endif
+}
 static uint32_t stage_crc32(const uint8_t *p,uint32_t bytes) {
     uint32_t c=UINT32_C(0xffffffff);
     for(uint32_t i=0u;i<bytes;++i) {
@@ -181,7 +201,7 @@ static uint32_t copy_rx_text(const uint8_t *text,uint8_t rx_buf[96]) {
     return done;
 }
 static uint32_t receive(uint32_t opcode,const uint8_t *payload) {
-    FxLinuxBridge *s=fx_native_linux_profile.state();
+    FxLinuxBridge *s=linux_state();
     FxTransferClaim released={0};
     /* Original dispatch masks the low 16 bits. Op2 completes a command; op4
      * frees its packet. Claim before forwarding so an immediate allocator
@@ -239,7 +259,7 @@ static int send_command(const uint8_t *command,uint32_t bytes) {
     uint32_t raw_len=bytes+4u,alloc_len=(raw_len+63u)&~63u;
     uint8_t *input=fx_native_linux_profile.allocate(alloc_len);
     if(!input)return 0;
-    FxLinuxBridge *s=fx_native_linux_profile.state();
+    FxLinuxBridge *s=linux_state();
     FxTransferClaim owned=fx_transfers_begin(s?&s->transfers:0,(uintptr_t)input,alloc_len);
     memcpy(input,"sh ",3u);memcpy(input+3u,command,bytes);input[bytes+3u]=0;
     if(alloc_len>raw_len)memset(input+raw_len,0,alloc_len-raw_len);
@@ -271,7 +291,7 @@ static uint32_t dispatch_command(FxLinuxBridge *s,const uint8_t *in,uint32_t byt
 }
 static void reclaim_stage_if_quiesced(FxLinuxBridge *s);
 void fx_linux_tick(uint64_t session,uint32_t generation,int enabled) {
-    FxLinuxBridge *s=fx_native_linux_profile.state();if(!s)return;
+    FxLinuxBridge *s=linux_state();if(!s)return;
     if(s->shared && (!enabled || s->generation!=generation || s->session!=session)) {
         atomic_store_explicit((_Atomic uint32_t *)(s->shared+72),1u,memory_order_release);
         clean(s->shared+64,64u);
@@ -307,7 +327,7 @@ static void reclaim_stage_if_quiesced(FxLinuxBridge *s) {
 }
 void fx_linux_revoke(void) {
     fx_rtos_revoke();
-    FxLinuxBridge *s=fx_native_linux_profile.state();if(!s)return;
+    FxLinuxBridge *s=linux_state();if(!s)return;
     if(s->shared) {
         atomic_store_explicit((_Atomic uint32_t *)(s->shared+72),1u,memory_order_seq_cst);
         clean(s->shared+64,64u);
@@ -315,17 +335,17 @@ void fx_linux_revoke(void) {
     reclaim_stage_if_quiesced(s);
 }
 uint32_t fx_linux_ready(void) {
-    FxLinuxBridge *s=fx_native_linux_profile.state();if(!s || !s->shared)return 0;
+    FxLinuxBridge *s=linux_state();if(!s || !s->shared)return 0;
     invalidate(s->shared+FX_LINUX_STATUS_OFF,64u);
     return atomic_load_explicit((_Atomic uint32_t *)(s->shared+FX_LINUX_STATUS_OFF+32u),memory_order_acquire)==1u &&
         atomic_load_explicit((_Atomic uint32_t *)(s->shared+72),memory_order_acquire)==0u;
 }
 uint32_t fx_linux_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t *n) {
-    FxLinuxBridge *s=fx_native_linux_profile.state();if(!s || bytes<4u)return FX_PTP_ARGUMENT;
+    FxLinuxBridge *s=linux_state();if(!s || bytes<4u)return FX_PTP_ARGUMENT;
     /* Note: *n is out-only (callers reuse it across commands; fx_ptp_poll provides >=1024 B). */
     *n=0u;
     uint32_t op=fx_ptp_get32(in);in+=4u;bytes-=4u;
-    FxPtp *ptp_cur=fx_native_linux_profile.ptp?fx_native_linux_profile.ptp():0;
+    FxPtp *ptp_cur=linux_ptp();
     uint32_t max_payload=ptp_cur?fx_ptp_payload_limit(ptp_cur):FX_PTP_PAYLOAD;
     if(op==0u) {
         if(bytes)return FX_PTP_ARGUMENT;
@@ -358,7 +378,7 @@ uint32_t fx_linux_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t
             if(base<POOL || base>POOL+POOL_BYTES-SHARED)return FX_PTP_INTEGRITY;
             s->shared=(uint8_t *)base;
         }
-        FxPtp *p=fx_native_linux_profile.ptp();
+        FxPtp *p=linux_ptp();
         if(!p)return FX_PTP_CLOSED;
         memset(s->shared,0,SHARED);memcpy(s->shared,"FXL3",4u);fx_ptp_put32(s->shared+4,SHARED);
         fx_ptp_put64(s->shared+8,nonce);
@@ -521,7 +541,7 @@ uint32_t fx_linux_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t
 }
 
 int fx_linux_quiesced(void) {
-    FxLinuxBridge *s=fx_native_linux_profile.state();if(!s)return 1;
+    FxLinuxBridge *s=linux_state();if(!s)return 1;
     if(atomic_load_explicit(&s->command_running,memory_order_seq_cst))return 0;
     uint8_t *raw=__atomic_load_n(&s->stage_raw,__ATOMIC_SEQ_CST);
     if(!s->shared)return raw==0;

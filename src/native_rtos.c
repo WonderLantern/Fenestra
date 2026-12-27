@@ -3,8 +3,56 @@
  * never on the USB/core worker. Explicitly cancelled tasks are retained while
  * native code may still hold locks. This is not a native-fault recovery sandbox. */
 #include "fenestra_native_rtos.h"
+#include "fenestra_nor_cpu_native.h"
 #include "fenestra_ptp.h"
 #include "fenestra_memory.h"
+#ifdef FX_UNIVERSAL_CORE
+extern FxRtos *fx_port_menu_rtos(void) __attribute__((weak));
+extern FxPtp *fx_port_menu_ptp(void) __attribute__((weak));
+#endif
+static FxRtos *rtos_state(void) {
+    if (fx_native_rtos_profile.state) return fx_native_rtos_profile.state();
+#ifdef FX_UNIVERSAL_CORE
+    return fx_port_menu_rtos ? fx_port_menu_rtos() : 0;
+#else
+    return 0;
+#endif
+}
+static FxPtp *rtos_ptp(void) {
+    if (fx_native_rtos_profile.ptp) return fx_native_rtos_profile.ptp();
+#ifdef FX_UNIVERSAL_CORE
+    return fx_port_menu_ptp ? fx_port_menu_ptp() : 0;
+#else
+    return 0;
+#endif
+}
+static int rtos_has_mmu_ops(void) {
+    int has_attr = fx_native_rtos_profile.mmu_attributes != 0 ||
+        (fx_native_rtos_profile.mmu_ctx && fx_native_rtos_profile.spin_try &&
+         fx_native_rtos_profile.spin_unlock && fx_native_rtos_profile.ctx_attributes);
+    int has_prot = fx_native_rtos_profile.mmu_protect != 0 ||
+        (fx_native_rtos_profile.mmu_ctx && fx_native_rtos_profile.spin_try &&
+         fx_native_rtos_profile.spin_unlock && fx_native_rtos_profile.ctx_protect);
+    return has_attr && has_prot && fx_native_rtos_profile.mmu_invalidate != 0;
+}
+static int32_t rtos_mmu_attributes(uint64_t va, uint32_t *attr) {
+    if (fx_native_rtos_profile.mmu_attributes) return fx_native_rtos_profile.mmu_attributes(va, attr);
+    return fx_native_mmu_query_attr_locked(
+        (FxNativeMmuContext *)fx_native_rtos_profile.mmu_ctx,
+        (int32_t (*)(void *))fx_native_rtos_profile.spin_try,
+        (int32_t (*)(void *))fx_native_rtos_profile.spin_unlock,
+        (int32_t (*)(void *, uint64_t, uint32_t *, int32_t))fx_native_rtos_profile.ctx_attributes,
+        va, attr);
+}
+static int32_t rtos_mmu_protect(uint64_t va, uint64_t bytes, uint32_t attr) {
+    if (fx_native_rtos_profile.mmu_protect) return fx_native_rtos_profile.mmu_protect(va, bytes, attr);
+    return fx_native_mmu_protect_all_roots(
+        (FxNativeMmuContext *)fx_native_rtos_profile.mmu_ctx,
+        (int32_t (*)(void *))fx_native_rtos_profile.spin_try,
+        (int32_t (*)(void *))fx_native_rtos_profile.spin_unlock,
+        (int32_t (*)(void *, uint64_t, uint64_t, uint32_t, uint32_t, int32_t))fx_native_rtos_profile.ctx_protect,
+        va, bytes, attr);
+}
 /* Transient lock-free transition tags packed into s->phase bits [8..9].
  * External op=4 status always masks to FX_RTOS_* (bits [0..7]); op=10,
  * op=5/7/9/11, and fx_rtos_revoke() refuse or skip while any tag is set so
@@ -19,7 +67,7 @@
 #define RTOS_PHASE_RECOVERING (FX_RTOS_IDLE | UINT32_C(0x100))
 void fx_rtos_worker_step(FxRtos *s) {
     uint32_t expected=FX_RTOS_QUEUED;
-    FxPtp *p=fx_native_rtos_profile.ptp?fx_native_rtos_profile.ptp():0;
+    FxPtp *p=rtos_ptp();
     if(atomic_load_explicit(&s->closed,memory_order_acquire) ||
        (p && !atomic_load_explicit(&p->enabled,memory_order_acquire))) {
         /* Only a job that never set worker_busy=1 (and was not already closed)
@@ -123,7 +171,7 @@ static void worker(void *argument) {
     for(;;) {fx_rtos_worker_step(argument);(void)fx_native_rtos_profile.delay(10u);}
 }
 void fx_rtos_revoke(void) {
-    FxRtos *s=fx_native_rtos_profile.state();if(!s)return;
+    FxRtos *s=rtos_state();if(!s)return;
     uint32_t phase=atomic_load_explicit(&s->phase,memory_order_acquire);
     while(phase==FX_RTOS_QUEUED || phase==FX_RTOS_RUNNING || phase==RTOS_PHASE_STARTING) {
         int pre_native=(phase==FX_RTOS_QUEUED || phase==RTOS_PHASE_STARTING);
@@ -150,7 +198,7 @@ void fx_rtos_revoke(void) {
     }
 }
 int fx_rtos_quiesced(void) {
-    FxRtos *s=fx_native_rtos_profile.state();if(!s)return 1;
+    FxRtos *s=rtos_state();if(!s)return 1;
     uint32_t phase=atomic_load_explicit(&s->phase,memory_order_acquire);
     if((phase&RTOS_TAG_MASK) || atomic_load_explicit(&s->closed,memory_order_acquire))return 0;
     if(phase==FX_RTOS_IDLE || phase==FX_RTOS_DONE)return 1;
@@ -159,7 +207,7 @@ int fx_rtos_quiesced(void) {
            !atomic_load_explicit(&s->worker_busy,memory_order_acquire);
 }
 uint32_t fx_rtos_vprintf(const char *format,const void *ap,uintptr_t caller_sp) {
-    FxRtos *s=fx_native_rtos_profile.state();if(!s || __atomic_load_n(&s->task,__ATOMIC_ACQUIRE)<=0)return 0;
+    FxRtos *s=rtos_state();if(!s || __atomic_load_n(&s->task,__ATOMIC_ACQUIRE)<=0)return 0;
     /* Stack ownership avoids capturing other native tasks or changing their
      * output selection. IRQ-stack output is not attributed to this command. */
     if(caller_sp<(uintptr_t)s->stack || caller_sp>=(uintptr_t)(s->stack+sizeof(s->stack)))return 0;
@@ -203,9 +251,7 @@ static void bin_sync_icache(uint64_t address,uint32_t span) {
 #endif
 }
 static uint32_t bin_request(FxRtos *s,uint32_t phase,const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t *n) {
-    if(!fx_native_rtos_profile.allocate || !fx_native_rtos_profile.release ||
-       !fx_native_rtos_profile.mmu_attributes || !fx_native_rtos_profile.mmu_protect ||
-       !fx_native_rtos_profile.mmu_invalidate)
+    if(!fx_native_rtos_profile.allocate || !fx_native_rtos_profile.release || !rtos_has_mmu_ops())
         return FX_PTP_UNSUPPORTED;
     if(bytes<4u)return FX_PTP_ARGUMENT;
     uint32_t sub=fx_ptp_get32(in);in+=4u;bytes-=4u;
@@ -245,12 +291,12 @@ static uint32_t bin_request(FxRtos *s,uint32_t phase,const uint8_t *in,uint32_t 
         }
         uintptr_t aligned=((uintptr_t)raw+4095u)&~(uintptr_t)4095u;
         uint32_t orig_attr=0u;
-        if(fx_native_rtos_profile.mmu_attributes((uint64_t)aligned,&orig_attr)!=0 || (orig_attr&1u)) {
+        if(rtos_mmu_attributes((uint64_t)aligned,&orig_attr)!=0 || (orig_attr&1u)) {
             fx_native_rtos_profile.release(raw);rc=FX_PTP_UNSUPPORTED;goto bin_done;
         }
         for(uint32_t off=4096u;off<span;off+=4096u) {
             uint32_t page_attr=0u;
-            if(fx_native_rtos_profile.mmu_attributes((uint64_t)aligned+off,&page_attr)!=0 ||
+            if(rtos_mmu_attributes((uint64_t)aligned+off,&page_attr)!=0 ||
                (page_attr&UINT32_C(0x9fffffff))!=(orig_attr&UINT32_C(0x9fffffff))) {
                 fx_native_rtos_profile.release(raw);rc=FX_PTP_UNSUPPORTED;goto bin_done;
             }
@@ -285,7 +331,7 @@ static uint32_t bin_request(FxRtos *s,uint32_t phase,const uint8_t *in,uint32_t 
         /* Clean D-cache to PoU and invalidate I-cache BEFORE dropping write
          * permission to RX so dc cvau never traps on restricted/XO mappings. */
         bin_sync_icache(b->address,b->span);
-        if(fx_native_rtos_profile.mmu_protect(b->address,b->span,attr)!=0) {
+        if(rtos_mmu_protect(b->address,b->span,attr)!=0) {
             /* Mark dirty so callers do not execute a half-protected slot and
              * FREE must restore orig_attr across all roots before release(). */
             b->state=FX_RTOS_BIN_DIRTY;
@@ -316,7 +362,7 @@ static uint32_t bin_request(FxRtos *s,uint32_t phase,const uint8_t *in,uint32_t 
         if(b->state==FX_RTOS_BIN_EMPTY){rc=FX_PTP_ARGUMENT;goto free_done;}
         if(b->state==FX_RTOS_BIN_RX || b->state==FX_RTOS_BIN_DIRTY) {
             uint32_t restore=(b->orig_attr&UINT32_C(0x9fffffff))|UINT32_C(0x20000000);
-            if(fx_native_rtos_profile.mmu_protect(b->address,b->span,restore)!=0) {
+            if(rtos_mmu_protect(b->address,b->span,restore)!=0) {
                 b->state=FX_RTOS_BIN_DIRTY;
                 fx_native_rtos_profile.mmu_invalidate();
                 rc=FX_PTP_UNSUPPORTED; /* Retain slot rather than returning RX pages to heap. */
@@ -353,7 +399,7 @@ static uint32_t ensure_worker_task(FxRtos *s) {
     return FX_PTP_OK;
 }
 uint32_t fx_rtos_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t *n) {
-    FxRtos *s=fx_native_rtos_profile.state();if(!s || bytes<4u)return FX_PTP_ARGUMENT;
+    FxRtos *s=rtos_state();if(!s || bytes<4u)return FX_PTP_ARGUMENT;
     uint32_t op=fx_ptp_get32(in);in+=4u;bytes-=4u;
     uint32_t phase=atomic_load_explicit(&s->phase,memory_order_acquire);
     if(op==4u) {
@@ -373,7 +419,7 @@ uint32_t fx_rtos_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t 
         if(bytes!=12u || fx_ptp_get32(in)!=s->job || !s->job)return FX_PTP_ARGUMENT;
         uint32_t at=fx_ptp_get32(in+4),count=fx_ptp_get32(in+8);
         uint32_t used=atomic_load_explicit(&s->output_bytes,memory_order_acquire);
-        FxPtp *ptp_cur=fx_native_rtos_profile.ptp?fx_native_rtos_profile.ptp():0;
+        FxPtp *ptp_cur=rtos_ptp();
         uint32_t max_out=ptp_cur?fx_ptp_payload_limit(ptp_cur):FX_PTP_PAYLOAD;
         if(!count || count>max_out || at>used || count>used-at)return FX_PTP_ARGUMENT;
         memcpy(out,s->output+at,count);*n=count;return FX_PTP_OK;
@@ -428,7 +474,7 @@ uint32_t fx_rtos_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t 
             return FX_PTP_ARGUMENT;
         memset(frame.result,0,sizeof(frame.result));
         memset(frame.vector_result,0,sizeof(frame.vector_result));
-        FxPtp *p=fx_native_rtos_profile.ptp();
+        FxPtp *p=rtos_ptp();
         if(!p || !atomic_load_explicit(&p->enabled,memory_order_acquire))return FX_PTP_CLOSED;
         uint32_t task_rc=ensure_worker_task(s);
         if(task_rc!=FX_PTP_OK)return task_rc;

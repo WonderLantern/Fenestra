@@ -1,6 +1,33 @@
 #include "core_port_profiles.h"
 /* Shared original-dispatcher adapter. No backend runs on USB callbacks. */
 #include "fenestra_native_ptp.h"
+#ifdef FX_UNIVERSAL_CORE
+extern FxPtp *fx_port_menu_ptp(void) __attribute__((weak));
+extern int fx_port_menu_ptp_active(void) __attribute__((weak));
+extern void fx_port_ptp_disconnect(void) __attribute__((weak));
+#endif
+static FxPtp *ptp_state(void) {
+    if (fx_native_ptp_profile.state) return fx_native_ptp_profile.state();
+#ifdef FX_UNIVERSAL_CORE
+    return fx_port_menu_ptp ? fx_port_menu_ptp() : 0;
+#else
+    return 0;
+#endif
+}
+static int ptp_active(void) {
+    if (fx_native_ptp_profile.active) return fx_native_ptp_profile.active();
+#ifdef FX_UNIVERSAL_CORE
+    return fx_port_menu_ptp_active ? fx_port_menu_ptp_active() : 0;
+#else
+    return 0;
+#endif
+}
+static void ptp_disconnect_cb(void) {
+    if (fx_native_ptp_profile.disconnect) fx_native_ptp_profile.disconnect();
+#ifdef FX_UNIVERSAL_CORE
+    else if (fx_port_ptp_disconnect) fx_port_ptp_disconnect();
+#endif
+}
 static uint16_t u16(const uint8_t *p) { return (uint16_t)((uint16_t)p[0]|(uint16_t)((uint16_t)p[1]<<8)); }
 static uint32_t response(const uint8_t *request,uint32_t code,uint32_t mode) {
     fx_native_ptp_profile.response
@@ -13,7 +40,7 @@ static uint32_t error_code(uint32_t r) {
 }
 static uint32_t buffer(const FxNativePtpDescriptor *d,const uint8_t *q,uint8_t **out,uint32_t *bytes) {
     (void)d;(void)q;
-    FxPtp *p=fx_native_ptp_profile.state();
+    FxPtp *p=ptp_state();
     uint32_t frame=FX_PTP_HEADER+(p?fx_ptp_payload_limit(p):FX_PTP_PAYLOAD);
     *out=fx_native_ptp_profile.payload();
     uint32_t capacity=fx_native_ptp_profile.capacity();
@@ -29,7 +56,7 @@ static uint32_t preflight(const FxNativePtpDescriptor *d,const uint8_t *q) {
 }
 static uint32_t execute(const FxNativePtpDescriptor *d,const uint8_t *q) {
     if(!preflight(d,q)) return 0u;
-    FxPtp *p=fx_native_ptp_profile.state();
+    FxPtp *p=ptp_state();
     /* No menu owner exists before installation. Report a closed endpoint,
      * not transport contention; do not touch the native payload in that case. */
     if(!p)return response(q,0x2005u,d->direction==1u?2u:0u);
@@ -79,14 +106,14 @@ const FxNativePtpDescriptor *fx_native_ptp_lookup(uint32_t opcode) {
 }
 void fx_native_ptp_session(uint32_t session) {
     if(*fx_native_ptp_profile.session!=session) {
-        if(fx_native_ptp_profile.disconnect)fx_native_ptp_profile.disconnect();
-        fx_ptp_disconnect(fx_native_ptp_profile.state());
+        ptp_disconnect_cb();
+        fx_ptp_disconnect(ptp_state());
     }
     fx_native_ptp_profile.original_session(session);
 }
 uint32_t fx_native_ptp_operations(uint8_t *out,uint32_t capacity,const uint8_t *operations) {
-    if(operations==fx_native_ptp_profile.operations && fx_native_ptp_profile.active()) {
-        FxPtp *ptp=fx_native_ptp_profile.state();
+    if(operations==fx_native_ptp_profile.operations && ptp_active()) {
+        FxPtp *ptp=ptp_state();
         if(ptp && atomic_load_explicit(&ptp->enabled,memory_order_acquire)) {
             uint32_t bytes=fx_ptp_extend_operations(out,capacity,operations,
                 fx_native_ptp_profile.operations_capacity);
