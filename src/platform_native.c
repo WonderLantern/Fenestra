@@ -173,11 +173,83 @@ static void *plat_alloc(const FxPortServicesV4 *svc, uint32_t bytes) {
     return 0;
 }
 
+static void plat_init_nor_ports(FxCoreRuntime *rt, const FxPortServicesV4 *svc) {
+    const FxPortNorBoardSpec *nb = svc->nor_board;
+    if (!nb) return;
+    rt->nor_native = (FxNorNative){
+        .window = {
+            {nb->nor_origin, nb->nor_origin, 0u, nb->nor_length},
+            {(void *)&rt->nor_native.guard, fx_nor_guarded_words}
+        },
+        .guard = {
+            (const volatile int32_t *)nb->request_mutex,
+            (int32_t (*)(int32_t))nb->try_lock,
+            (int32_t (*)(int32_t))nb->unlock,
+            {NULL, fx_native_nor_read_words}
+        }
+    };
+    if (svc->nor.nor_cpu) {
+        rt->nor_redirect_port = (FxNorRedirectPort){
+            &rt->nor_native.window,
+            (uint32_t (*)(uint32_t, FxNorResourceInfo *))nb->describe,
+            nb->max_resource, fx_native_nor_cpu_make_port, svc->nor.nor_cpu,
+            nb->code_begin, nb->code_end, nb->latched_slots, nb->latched_count,
+            fx_native_nor_bulk_read, &rt->nor_native
+        };
+    }
+}
+
+static uint32_t plat_populate_builtins(FxCoreRuntime *rt, FxNamedBinding *dst, int has_nor, int has_redir) {
+    uint32_t pos = 0u;
+    if (has_nor) {
+        dst[pos++] = (FxNamedBinding){"camera.nor", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, FX_BIND_PROVIDER, FX_SDK_BINDING, 0u, (uintptr_t)fx_core_nor_resource, {0}};
+        dst[pos++] = (FxNamedBinding){"camera.nor.window", FX_BIND_TABLE, FX_CALL_BYTES, 1u, FX_BIND_READ | FX_BIND_ESCAPE, FX_SDK_BINDING | FX_SDK_NATIVE, sizeof(FxNorWindow), (uintptr_t)&rt->nor_native.window, {0}};
+        dst[pos++] = (FxNamedBinding){"camera.nor.api", FX_BIND_TABLE, FX_CALL_BYTES, 1u, FX_BIND_READ | FX_BIND_ESCAPE, FX_SDK_BINDING | FX_SDK_NATIVE, sizeof(FxNorApi), (uintptr_t)&fx_core_nor_api, {0}};
+        if (has_redir)
+            dst[pos++] = (FxNamedBinding){"camera.nor.redirect", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, FX_BIND_PROVIDER, FX_SDK_BINDING | FX_SDK_NATIVE, 0u, (uintptr_t)fx_core_nor_redirect_resource, {0}};
+    }
+    return pos;
+}
+
+static const FxNamedBinding fx_core_tail_bindings[] = {
+    {"camera.ui.editor.page.build", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, FX_BIND_ESCAPE, FX_SDK_NATIVE, 0u, (uintptr_t)fx_native_editor_build, {0}},
+    {"rtos.irq.mailbox", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, FX_BIND_ESCAPE, FX_SDK_NATIVE, 0u, (uintptr_t)fx_native_irq_mailbox, {0}},
+    {"rtos.event.signal", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, FX_BIND_ESCAPE, FX_SDK_NATIVE, 0u, (uintptr_t)fx_native_event_signal, {0}},
+    {"core.context", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, FX_BIND_ESCAPE, FX_SDK_NATIVE, 0u, (uintptr_t)fx_native_context, {0}},
+    {"core.translation", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, FX_BIND_ESCAPE, FX_SDK_NATIVE, 0u, (uintptr_t)fx_native_translation, {0}},
+    {"core.providers", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, FX_BIND_PROVIDER, FX_SDK_BINDING, 0u, (uintptr_t)fx_extensions_resource, {0}},
+    {"core.streams", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, FX_BIND_PROVIDER, FX_SDK_BINDING, 0u, (uintptr_t)fx_extensions_resource, {0}},
+    {"core.logs", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, FX_BIND_PROVIDER, FX_SDK_BINDING, 0u, (uintptr_t)fx_extensions_resource, {0}},
+    {"core.time", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, FX_BIND_PROVIDER, FX_SDK_BINDING, 0u, (uintptr_t)fx_extensions_resource, {0}},
+    {"core.self", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, FX_BIND_PROVIDER, FX_SDK_BINDING, 0u, (uintptr_t)fx_extensions_resource, {0}},
+    {"core.schedule", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, 0u, FX_SDK_QUERY, 0u, 1u, {0}},
+    {"core.critical", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, 0u, FX_SDK_NATIVE, 0u, 1u, {0}},
+    {"rtos.mappings", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, 0u, FX_SDK_NATIVE, 0u, 1u, {0}},
+    {"rtos.events", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, 0u, FX_SDK_NATIVE, 0u, 1u, {0}},
+    {"core.machine", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, 0u, FX_SDK_NATIVE, 0u, 1u, {0}},
+    {"core.memory", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, 0u, FX_SDK_MEMORY, 0u, 1u, {0}},
+    {"card.files", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, 0u, FX_SDK_FILES, 0u, 1u, {0}},
+    {"core.hooks", FX_BIND_HOOK, FX_CALL_EVENTS, 1u, 0u, FX_SDK_NATIVE, 0u, 1u, {0}},
+    {"core.tick", FX_BIND_HOOK, FX_CALL_EVENTS, 1u, 0u, FX_SDK_QUERY, 0u, 1u, {0}},
+    {"core.services", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, 0u, FX_SDK_BINDING, 0u, 1u, {0}},
+    {"core.resources", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, FX_BIND_PROVIDER, FX_SDK_QUERY, 0u, (uintptr_t)fx_account_resource, {0}},
+    {"core.capacity", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, FX_BIND_PROVIDER, FX_SDK_QUERY, 0u, (uintptr_t)fx_capacity_resource, {0}},
+#ifdef FX_NATIVE_SCENE
+    {"camera.display.scene", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, FX_BIND_PROVIDER, FX_SDK_MENU, 0u, (uintptr_t)fx_native_scene_resource, {0}},
+#endif
+#ifdef FX_NATIVE_UI_INPUT
+    {"camera.ui.input.text", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, FX_BIND_ESCAPE, FX_SDK_NATIVE, 0u, (uintptr_t)fx_native_ui_text_input, {0}},
+    {"core.ui.document", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, FX_BIND_PROVIDER, FX_SDK_MENU, 0u, (uintptr_t)fx_ui_document_resource, {0}},
+#endif
+#ifdef FX_NATIVE_TASKS
+    {"core.tasks", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, FX_BIND_PROVIDER, FX_SDK_NATIVE, 0u, (uintptr_t)fx_native_tasks_resource, {0}},
+#endif
+};
+
 const FxPlatform *fx_platform_target(void) {
     FxCoreRuntime *rt = fx_core_runtime();
     if (!rt) return 0;
-    uint32_t st = atomic_load_explicit(&rt->target_platform_state, memory_order_acquire);
-    if (st == 2u) return &rt->target_platform;
+    if (atomic_load_explicit(&rt->target_platform_state, memory_order_acquire) == 2u) return &rt->target_platform;
     for (;;) {
         uint32_t zero = 0u;
         if (atomic_compare_exchange_strong_explicit(&rt->target_platform_state, &zero, 1u,
@@ -190,103 +262,21 @@ const FxPlatform *fx_platform_target(void) {
     }
     const FxPortServicesV4 *svc = rt->services ? rt->services : fx_core_services();
     const FxPortBoardProfile *b = svc ? svc->board : 0;
-    if (!svc || !b) {
-        atomic_store_explicit(&rt->target_platform_state, 0u, memory_order_release);
-        return 0;
-    }
-    const FxPortNorBoardSpec *nb = svc->nor_board;
-    if (nb) {
-        rt->nor_native = (FxNorNative){
-            .window = {
-                {nb->nor_origin, nb->nor_origin, 0u, nb->nor_length},
-                {(void *)&rt->nor_native.guard, fx_nor_guarded_words}
-            },
-            .guard = {
-                (const volatile int32_t *)nb->request_mutex,
-                (int32_t (*)(int32_t))nb->try_lock,
-                (int32_t (*)(int32_t))nb->unlock,
-                {NULL, fx_native_nor_read_words}
-            }
-        };
-        if (svc->nor.nor_cpu) {
-            rt->nor_redirect_port = (FxNorRedirectPort){
-                &rt->nor_native.window,
-                (uint32_t (*)(uint32_t, FxNorResourceInfo *))nb->describe,
-                nb->max_resource,
-                fx_native_nor_cpu_make_port, svc->nor.nor_cpu,
-                nb->code_begin, nb->code_end,
-                nb->latched_slots, nb->latched_count,
-                fx_native_nor_bulk_read, &rt->nor_native
-            };
-        }
-    }
-    const FxNamedBinding builtins[] = {
-        {"camera.nor", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, FX_BIND_PROVIDER, FX_SDK_BINDING, 0u, (uintptr_t)fx_core_nor_resource, {0}},
-        {"camera.nor.window", FX_BIND_TABLE, FX_CALL_BYTES, 1u, FX_BIND_READ | FX_BIND_ESCAPE, FX_SDK_BINDING | FX_SDK_NATIVE, sizeof(FxNorWindow), (uintptr_t)&rt->nor_native.window, {0}},
-        {"camera.nor.api", FX_BIND_TABLE, FX_CALL_BYTES, 1u, FX_BIND_READ | FX_BIND_ESCAPE, FX_SDK_BINDING | FX_SDK_NATIVE, sizeof(FxNorApi), (uintptr_t)&fx_core_nor_api, {0}},
-        {"camera.ui.editor.page.build", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, FX_BIND_ESCAPE, FX_SDK_NATIVE, 0u, (uintptr_t)fx_native_editor_build, {0}},
-        {"rtos.irq.mailbox", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, FX_BIND_ESCAPE, FX_SDK_NATIVE, 0u, (uintptr_t)fx_native_irq_mailbox, {0}},
-        {"rtos.event.signal", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, FX_BIND_ESCAPE, FX_SDK_NATIVE, 0u, (uintptr_t)fx_native_event_signal, {0}},
-        {"core.context", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, FX_BIND_ESCAPE, FX_SDK_NATIVE, 0u, (uintptr_t)fx_native_context, {0}},
-        {"core.translation", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, FX_BIND_ESCAPE, FX_SDK_NATIVE, 0u, (uintptr_t)fx_native_translation, {0}},
-        {"core.providers", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, FX_BIND_PROVIDER, FX_SDK_BINDING, 0u, (uintptr_t)fx_extensions_resource, {0}},
-        {"core.streams", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, FX_BIND_PROVIDER, FX_SDK_BINDING, 0u, (uintptr_t)fx_extensions_resource, {0}},
-        {"core.logs", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, FX_BIND_PROVIDER, FX_SDK_BINDING, 0u, (uintptr_t)fx_extensions_resource, {0}},
-        {"core.time", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, FX_BIND_PROVIDER, FX_SDK_BINDING, 0u, (uintptr_t)fx_extensions_resource, {0}},
-        {"core.self", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, FX_BIND_PROVIDER, FX_SDK_BINDING, 0u, (uintptr_t)fx_extensions_resource, {0}},
-        {"core.schedule", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, 0u, FX_SDK_QUERY, 0u, 1u, {0}},
-        {"core.critical", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, 0u, FX_SDK_NATIVE, 0u, 1u, {0}},
-        {"rtos.mappings", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, 0u, FX_SDK_NATIVE, 0u, 1u, {0}},
-        {"rtos.events", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, 0u, FX_SDK_NATIVE, 0u, 1u, {0}},
-        {"core.machine", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, 0u, FX_SDK_NATIVE, 0u, 1u, {0}},
-        {"core.memory", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, 0u, FX_SDK_MEMORY, 0u, 1u, {0}},
-        {"card.files", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, 0u, FX_SDK_FILES, 0u, 1u, {0}},
-        {"core.hooks", FX_BIND_HOOK, FX_CALL_EVENTS, 1u, 0u, FX_SDK_NATIVE, 0u, 1u, {0}},
-        {"core.tick", FX_BIND_HOOK, FX_CALL_EVENTS, 1u, 0u, FX_SDK_QUERY, 0u, 1u, {0}},
-        {"core.services", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, 0u, FX_SDK_BINDING, 0u, 1u, {0}},
-        {"core.resources", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, FX_BIND_PROVIDER, FX_SDK_QUERY, 0u, (uintptr_t)fx_account_resource, {0}},
-        {"core.capacity", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, FX_BIND_PROVIDER, FX_SDK_QUERY, 0u, (uintptr_t)fx_capacity_resource, {0}},
-#ifdef FX_NATIVE_SCENE
-        {"camera.display.scene", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, FX_BIND_PROVIDER, FX_SDK_MENU, 0u, (uintptr_t)fx_native_scene_resource, {0}},
-#endif
-#ifdef FX_NATIVE_UI_INPUT
-        {"camera.ui.input.text", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, FX_BIND_ESCAPE, FX_SDK_NATIVE, 0u, (uintptr_t)fx_native_ui_text_input, {0}},
-        {"core.ui.document", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, FX_BIND_PROVIDER, FX_SDK_MENU, 0u, (uintptr_t)fx_ui_document_resource, {0}},
-#endif
-#ifdef FX_NATIVE_TASKS
-        {"core.tasks", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, FX_BIND_PROVIDER, FX_SDK_NATIVE, 0u, (uintptr_t)fx_native_tasks_resource, {0}},
-#endif
-    };
+    if (!svc || !b) { atomic_store_explicit(&rt->target_platform_state, 0u, memory_order_release); return 0; }
+    plat_init_nor_ports(rt, svc);
     uint32_t rom_n = svc->rom_bindings ? svc->rom_binding_count : 0u;
-    uint32_t base_n = (uint32_t)(sizeof(builtins) / sizeof(builtins[0]));
-    uint32_t extra_nor = (nb && svc->nor.nor_cpu) ? 1u : 0u;
-    uint32_t total = rom_n + base_n + extra_nor;
+    uint32_t tail_n = (uint32_t)(sizeof(fx_core_tail_bindings) / sizeof(fx_core_tail_bindings[0]));
+    int has_nor = svc->nor_board != 0, has_redir = has_nor && svc->nor.nor_cpu != 0;
+    uint32_t total = (has_nor ? 3u : 0u) + (has_redir ? 1u : 0u) + rom_n + tail_n;
     FxNamedBinding *combined = (FxNamedBinding *)plat_alloc(svc, total * (uint32_t)sizeof(FxNamedBinding));
-    if (!combined) {
-        atomic_store_explicit(&rt->target_platform_state, 0u, memory_order_release);
-        return 0;
-    }
-    uint32_t pos = 0u;
-    if (nb) {
-        memcpy(combined + pos, builtins, 3u * sizeof(FxNamedBinding));
-        pos += 3u;
-        if (extra_nor) {
-            combined[pos++] = (FxNamedBinding){
-                "camera.nor.redirect", FX_BIND_DEVICE, FX_CALL_DEVICE, 1u, FX_BIND_PROVIDER,
-                FX_SDK_BINDING | FX_SDK_NATIVE, 0u, (uintptr_t)fx_core_nor_redirect_resource, {0}
-            };
-        }
-    }
-    if (rom_n) {
-        memcpy(combined + pos, svc->rom_bindings, rom_n * sizeof(FxNamedBinding));
-        pos += rom_n;
-    }
-    memcpy(combined + pos, builtins + 3u, (base_n - 3u) * sizeof(FxNamedBinding));
-    pos += (base_n - 3u);
+    if (!combined) { atomic_store_explicit(&rt->target_platform_state, 0u, memory_order_release); return 0; }
+    uint32_t pos = plat_populate_builtins(rt, combined, has_nor, has_redir);
+    if (rom_n) { memcpy(combined + pos, svc->rom_bindings, rom_n * sizeof(FxNamedBinding)); pos += rom_n; }
+    memcpy(combined + pos, fx_core_tail_bindings, tail_n * sizeof(FxNamedBinding));
+    pos += tail_n;
     rt->target_bindings = combined;
     rt->target_platform = (FxPlatform){
-        FX_PLATFORM_ABI, pos, b->model, b->version, {0}, combined,
-        fx_platform_native_io(), {0}
+        FX_PLATFORM_ABI, pos, b->model, b->version, {0}, combined, fx_platform_native_io(), {0}
     };
     memcpy(rt->target_platform.identity, b->application_sha256, 32u);
     memcpy(rt->target_platform.module_identity, b->module_identity, 32u);

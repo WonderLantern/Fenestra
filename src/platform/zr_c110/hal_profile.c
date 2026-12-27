@@ -7,10 +7,6 @@
 #include "c110_debug_identity.h"
 #ifdef FX_CARD_PORT_INPUTS
 #include "platform_bindings.h"
-extern const FxPortInstallSpec fx_card_port_install_spec;
-extern const FxPortSafeFormatSpec fx_card_port_safe_format_spec;
-extern const FxPortNvmSpec fx_card_port_nvm_spec;
-extern const FxNorCpuNativeProfile fx_card_nor_cpu_profile;
 #endif
 
 FX_PORT_DECLARE_TRAMPOLINES(c110);
@@ -159,43 +155,7 @@ static const FxPortHal zr_hal = {
 
 FX_PORT_DEFINE_BOARD_PROFILE(zr_board, FX_ABOUT_FENESTRA_AUTHOR, "Copyright (c) 2026 Xizhe Wang", 0);
 FX_PORT_DEFINE_FONT_PROFILE(zr_font);
-
-const FxPortServicesV4 fx_port_services = {
-    .abi = FX_PORT_SERVICES_ABI,
-    .bytes = (uint32_t)sizeof(FxPortServicesV4),
-    .callbacks = {0},
-    .hal = &zr_hal,
-    .board = &zr_board,
-#ifdef FX_CARD_PORT_INPUTS
-    .install = &fx_card_port_install_spec,
-    .safe_format = &fx_card_port_safe_format_spec,
-    .nvm = &fx_card_port_nvm_spec,
-    .nor_board = &fx_port_nor_board_spec,
-    .rom_bindings = fx_port_rom_bindings,
-    .rom_binding_count = FX_PORT_ROM_BINDING_COUNT,
-    .nor = {.nor_cpu = &fx_card_nor_cpu_profile},
-#else
-    .install = 0,
-    .safe_format = 0,
-    .nvm = 0,
-    .nor_board = 0,
-    .rom_bindings = 0,
-    .rom_binding_count = 0u,
-    .nor = {0},
-#endif
-    .observation = &zr_obs_profile,
-    .display_ui = {
-        .display = &fx_native_display_profile,
-        .ui_dispatch = &fx_native_ui_dispatch_profile,
-        .font = &zr_font,
-    },
-    .comm = {
-        .ptp = &fx_native_ptp_profile,
-        .linux_ipc = &fx_native_linux_profile,
-        .rtos = &fx_native_rtos_profile,
-        .startup_files = 0,
-    },
-};
+FX_PORT_DEFINE_SERVICES_V4(zr_hal, zr_board, zr_font, &zr_obs_profile);
 
 FX_PORT_DEFINE_TARGET_EXPORTS(c110)
 

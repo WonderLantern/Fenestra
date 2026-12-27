@@ -180,4 +180,32 @@ extern const FxPortBoardProfile *fx_port_board(void);
         (uintptr_t)FX_PORT_FONT_SET_LAYOUT_FN \
     }
 
+#ifdef FX_CARD_PORT_INPUTS
+#define FX_PORT_DEFINE_SERVICES_V4(hal_var, board_var, font_var, obs_ptr) \
+    extern const FxPortInstallSpec fx_card_port_install_spec; \
+    extern const FxPortSafeFormatSpec fx_card_port_safe_format_spec; \
+    extern const FxPortNvmSpec fx_card_port_nvm_spec; \
+    extern const FxNorCpuNativeProfile fx_card_nor_cpu_profile; \
+    const FxPortServicesV4 fx_port_services = { \
+        .abi = FX_PORT_SERVICES_ABI, .bytes = (uint32_t)sizeof(FxPortServicesV4), \
+        .callbacks = {0}, .hal = &(hal_var), .board = &(board_var), \
+        .install = &fx_card_port_install_spec, .safe_format = &fx_card_port_safe_format_spec, \
+        .nvm = &fx_card_port_nvm_spec, .nor_board = &fx_port_nor_board_spec, \
+        .observation = (obs_ptr), .rom_bindings = fx_port_rom_bindings, \
+        .rom_binding_count = FX_PORT_ROM_BINDING_COUNT, \
+        .display_ui = {&fx_native_display_profile, &fx_native_ui_dispatch_profile, &(font_var)}, \
+        .comm = {&fx_native_ptp_profile, &fx_native_linux_profile, &fx_native_rtos_profile, 0}, \
+        .nor = {&fx_card_nor_cpu_profile}, \
+    }
+#else
+#define FX_PORT_DEFINE_SERVICES_V4(hal_var, board_var, font_var, obs_ptr) \
+    const FxPortServicesV4 fx_port_services = { \
+        .abi = FX_PORT_SERVICES_ABI, .bytes = (uint32_t)sizeof(FxPortServicesV4), \
+        .callbacks = {0}, .hal = &(hal_var), .board = &(board_var), \
+        .observation = (obs_ptr), \
+        .display_ui = {&fx_native_display_profile, &fx_native_ui_dispatch_profile, &(font_var)}, \
+        .comm = {&fx_native_ptp_profile, &fx_native_linux_profile, &fx_native_rtos_profile, 0}, \
+    }
+#endif
+
 #endif

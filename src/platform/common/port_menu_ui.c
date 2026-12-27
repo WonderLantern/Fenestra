@@ -438,73 +438,60 @@ static void core_enable_label(FxPortState *s, const uint16_t **text, uint32_t *b
         atomic_load(&startup->desired), atomic_load(&startup->abnormal_flag),
         cmd == FX_START_AUTO_ON || cmd == FX_START_AUTO_OFF || cmd == FX_START_RESET,
         atomic_load(&startup->config_error), act && mphase < 2u, act && mphase == 2u, act && mphase >= 3u);
-    static const uint16_t s_stop[] = u"Stopping", s_chk[] = u"Checking card", s_cerr[] = u"Card error";
-    static const uint16_t s_sav[] = u"Saving", s_serr[] = u"Save error", s_err[] = u"Error";
-    static const uint16_t s_load[] = u"Loading", s_on[] = u"On", s_noff[] = u"Next Off";
-    static const uint16_t s_safe[] = u"Safe mode", s_non[] = u"Next On", s_off[] = u"Off";
-    switch (st) {
-    case FX_ENABLE_STOPPING: *text = s_stop; *bytes = sizeof(s_stop) - 2u; break;
-    case FX_ENABLE_CHECKING_CARD: *text = s_chk; *bytes = sizeof(s_chk) - 2u; break;
-    case FX_ENABLE_CARD_ERROR: *text = s_cerr; *bytes = sizeof(s_cerr) - 2u; break;
-    case FX_ENABLE_SAVING: *text = s_sav; *bytes = sizeof(s_sav) - 2u; break;
-    case FX_ENABLE_SAVE_ERROR: *text = s_serr; *bytes = sizeof(s_serr) - 2u; break;
-    case FX_ENABLE_ERROR: *text = s_err; *bytes = sizeof(s_err) - 2u; break;
-    case FX_ENABLE_LOADING: *text = s_load; *bytes = sizeof(s_load) - 2u; break;
-    case FX_ENABLE_ON: *text = s_on; *bytes = sizeof(s_on) - 2u; break;
-    case FX_ENABLE_NEXT_OFF: *text = s_noff; *bytes = sizeof(s_noff) - 2u; break;
-    case FX_ENABLE_SAFE_MODE: *text = s_safe; *bytes = sizeof(s_safe) - 2u; break;
-    case FX_ENABLE_NEXT_ON: *text = s_non; *bytes = sizeof(s_non) - 2u; break;
-    default: *text = s_off; *bytes = sizeof(s_off) - 2u; break;
-    }
+    static const uint16_t s_off[] = u"Off", s_non[] = u"Next On", s_on[] = u"On";
+    static const uint16_t s_noff[] = u"Next Off", s_load[] = u"Loading", s_stop[] = u"Stopping";
+    static const uint16_t s_chk[] = u"Checking card", s_sav[] = u"Saving", s_safe[] = u"Safe mode";
+    static const uint16_t s_cerr[] = u"Card error", s_serr[] = u"Save error", s_err[] = u"Error";
+    static const struct { const uint16_t *p; uint32_t n; } tab[] = {
+        [FX_ENABLE_OFF] = {s_off, sizeof(s_off) - 2u}, [FX_ENABLE_NEXT_ON] = {s_non, sizeof(s_non) - 2u},
+        [FX_ENABLE_ON] = {s_on, sizeof(s_on) - 2u}, [FX_ENABLE_NEXT_OFF] = {s_noff, sizeof(s_noff) - 2u},
+        [FX_ENABLE_LOADING] = {s_load, sizeof(s_load) - 2u}, [FX_ENABLE_STOPPING] = {s_stop, sizeof(s_stop) - 2u},
+        [FX_ENABLE_CHECKING_CARD] = {s_chk, sizeof(s_chk) - 2u}, [FX_ENABLE_SAVING] = {s_sav, sizeof(s_sav) - 2u},
+        [FX_ENABLE_SAFE_MODE] = {s_safe, sizeof(s_safe) - 2u}, [FX_ENABLE_CARD_ERROR] = {s_cerr, sizeof(s_cerr) - 2u},
+        [FX_ENABLE_SAVE_ERROR] = {s_serr, sizeof(s_serr) - 2u}, [FX_ENABLE_ERROR] = {s_err, sizeof(s_err) - 2u},
+    };
+    uint32_t idx = ((uint32_t)st < (uint32_t)(sizeof(tab) / sizeof(tab[0])) && tab[st].p) ? (uint32_t)st : (uint32_t)FX_ENABLE_OFF;
+    *text = tab[idx].p;
+    *bytes = tab[idx].n;
 }
 
 static void core_menu_label(FxPortState *s, uint32_t offset, const uint16_t **text, uint32_t *bytes) {
     if (offset == 10u) { core_enable_label(s, text, bytes); return; }
-    static const uint16_t t0[] = u"Fenestra", t1[] = u"WonderLantern", t2[] = u"Settings";
-    static const uint16_t t3[] = u"Volatile", t4[] = u"Back", t5[] = u"No loaded modules";
-    static const uint16_t t6[] = u"Virtual", t7[] = u"Clear virtual NVM", t8[] = u"Clearing";
-    static const uint16_t t9[] = u"Cleared", t23[] = u"Safe format";
-    static const uint16_t t11[] = u"Modules", t12[] = u"Enable", t13[] = u"Normal";
-    static const uint16_t t14[] = u"On", t15[] = u"Off", t16[] = u"Reset settings";
-    static const uint16_t t20[] = u"USB Debug", t21[] = u"Previous", t22[] = u"Next";
-    static const uint16_t t24[] = u"UI resources unavailable", t25[] = u"Retry", tdef[] = u"Module";
+    static const uint16_t t0[] = u"Fenestra", t1[] = u"WonderLantern", t2[] = u"Settings",
+        t3[] = u"Volatile", t4[] = u"Back", t5[] = u"No loaded modules", t6[] = u"Virtual",
+        t7[] = u"Clear virtual NVM", t8[] = u"Clearing", t9[] = u"Cleared", t11[] = u"Modules",
+        t12[] = u"Enable", t13[] = u"Normal", t14[] = u"On", t15[] = u"Off",
+        t16[] = u"Reset settings", t20[] = u"USB Debug", t21[] = u"Previous", t22[] = u"Next",
+        t23[] = u"Safe format", t24[] = u"UI resources unavailable", t25[] = u"Retry", tdef[] = u"Module";
     static const struct { const uint16_t *p; uint32_t n; } tab[26] = {
         [0] = {t0, sizeof(t0) - 2u}, [1] = {t1, sizeof(t1) - 2u}, [2] = {t2, sizeof(t2) - 2u},
         [3] = {t3, sizeof(t3) - 2u}, [4] = {t4, sizeof(t4) - 2u}, [5] = {t5, sizeof(t5) - 2u},
         [6] = {t6, sizeof(t6) - 2u}, [7] = {t7, sizeof(t7) - 2u}, [8] = {t8, sizeof(t8) - 2u},
-        [9] = {t9, sizeof(t9) - 2u},
-        [11] = {t11, sizeof(t11) - 2u}, [12] = {t12, sizeof(t12) - 2u}, [13] = {t13, sizeof(t13) - 2u},
-        [14] = {t14, sizeof(t14) - 2u}, [15] = {t15, sizeof(t15) - 2u}, [16] = {t16, sizeof(t16) - 2u},
-        [20] = {t20, sizeof(t20) - 2u}, [21] = {t21, sizeof(t21) - 2u}, [22] = {t22, sizeof(t22) - 2u},
-        [23] = {t23, sizeof(t23) - 2u},
-        [24] = {t24, sizeof(t24) - 2u}, [25] = {t25, sizeof(t25) - 2u},
+        [9] = {t9, sizeof(t9) - 2u}, [11] = {t11, sizeof(t11) - 2u}, [12] = {t12, sizeof(t12) - 2u},
+        [13] = {t13, sizeof(t13) - 2u}, [14] = {t14, sizeof(t14) - 2u}, [15] = {t15, sizeof(t15) - 2u},
+        [16] = {t16, sizeof(t16) - 2u}, [20] = {t20, sizeof(t20) - 2u}, [21] = {t21, sizeof(t21) - 2u},
+        [22] = {t22, sizeof(t22) - 2u}, [23] = {t23, sizeof(t23) - 2u}, [24] = {t24, sizeof(t24) - 2u},
+        [25] = {t25, sizeof(t25) - 2u},
     };
     if (offset < 26u && tab[offset].p) { *text = tab[offset].p; *bytes = tab[offset].n; return; }
-    *text = tdef;
-    *bytes = sizeof(tdef) - 2u;
+    *text = tdef; *bytes = sizeof(tdef) - 2u;
 }
 
 void fx_port_menu_text(int32_t language, int32_t id, const uint16_t **text, uint32_t *bytes) {
+    static const uint16_t empty[] = u"";
     const FxPortBoardProfile *b = fx_port_board();
-    if (!b) { static const uint16_t empty[] = u""; *text = empty; *bytes = 0u; return; }
+    if (!b) { *text = empty; *bytes = 0u; return; }
     FxPortState *s = fx_port_state();
     if (s && !atomic_load_explicit(&s->menu_attached, memory_order_acquire)) s = 0;
-    uint32_t ui_base = fx_port_ui_text_base();
-    uint32_t about_base = fx_port_about_text_base();
-    uint32_t mod_base = fx_port_module_text_base();
-    if (s && id >= (int32_t)mod_base && fx_port_module_text(s, (uint32_t)id, text, bytes))
-        return;
+    uint32_t ui_base = fx_port_ui_text_base(), about_base = fx_port_about_text_base(), mod_base = fx_port_module_text_base();
+    if (s && id >= (int32_t)mod_base && fx_port_module_text(s, (uint32_t)id, text, bytes)) return;
     if (s && id >= (int32_t)about_base && id < (int32_t)(about_base + FX_ABOUT_TEXT_COUNT)) {
-        FxAboutState *ab = atomic_load_explicit(&s->about, memory_order_acquire);
-        if (fx_about_menu_text(ab, (uint32_t)id - about_base, text, bytes)) return;
+        if (fx_about_menu_text(atomic_load_explicit(&s->about, memory_order_acquire), (uint32_t)id - about_base, text, bytes))
+            return;
     }
     if (s && id >= (int32_t)ui_base && id < (int32_t)(ui_base + FX_NATIVE_UI_TEXTS)) {
-        FxNativeUi *u = fx_port_module_ui(UINT32_MAX, 0);
-        if (fx_native_ui_text(u, (uint32_t)id, text, bytes)) return;
-        static const uint16_t empty[] = u"";
-        *text = empty;
-        *bytes = 0u;
-        return;
+        if (fx_native_ui_text(fx_port_module_ui(UINT32_MAX, 0), (uint32_t)id, text, bytes)) return;
+        *text = empty; *bytes = 0u; return;
     }
     if (s && id >= (int32_t)b->stock_text_count && id < (int32_t)(b->stock_text_count + 26u)) {
         core_menu_label(s, (uint32_t)id - b->stock_text_count, text, bytes);
@@ -515,7 +502,7 @@ void fx_port_menu_text(int32_t language, int32_t id, const uint16_t **text, uint
     uint32_t index = (count > 0 && (uint32_t)id < (uint32_t)count) ? (uint32_t)id : 0u;
     const uint32_t *offsets = ((const uint32_t *const *)(uintptr_t)(*(volatile uintptr_t *)b->text_offsets_root))[language];
     const uint8_t *pool = ((const uint8_t *const *)(uintptr_t)(*(volatile uintptr_t *)b->text_pool_root))[language];
-    if (!offsets || !pool) { static const uint16_t empty[] = u""; *text = empty; *bytes = 0u; return; }
+    if (!offsets || !pool) { *text = empty; *bytes = 0u; return; }
     *text = (const uint16_t *)(const void *)(pool + (int32_t)offsets[index]);
     *bytes = offsets[index + 1u] - offsets[index];
 }
