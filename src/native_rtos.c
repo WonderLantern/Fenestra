@@ -498,7 +498,7 @@ uint32_t fx_rtos_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t 
     } else {
         if(bytes!=72u)return FX_PTP_ARGUMENT;
     }
-    FxPtp *p=fx_native_rtos_profile.ptp();
+    FxPtp *p=rtos_ptp();
     if(!p || !atomic_load_explicit(&p->enabled,memory_order_acquire))return FX_PTP_CLOSED;
     uint32_t task_rc=ensure_worker_task(s);
     if(task_rc!=FX_PTP_OK)return task_rc;

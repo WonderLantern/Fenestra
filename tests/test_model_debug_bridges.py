@@ -412,7 +412,13 @@ class ModelDebugBridgesTests(unittest.TestCase):
             # Mutant 6 (H-02): F-08 TOCTOU simulation - bypass reclaim_stage_if_quiesced(s) on op=1 so
             # command_running==0 && shared+72==0 && stage_raw!=NULL; guard MUST return FX_PTP_BUSY,
             # and removing the stage_raw guard MUST fail by returning FX_PTP_OK!
-            old_reclaim = '            reclaim_stage_if_quiesced(s);\n            if(__atomic_load_n(&s->stage_raw,__ATOMIC_SEQ_CST) || !fx_linux_quiesced())return FX_PTP_BUSY;'
+            old_reclaim = (
+                '        release_stage_locked(s);\n'
+                '        if(__atomic_load_n(&s->stage_raw,__ATOMIC_SEQ_CST)) {\n'
+                '            atomic_store_explicit(&s->command_running,0u,memory_order_seq_cst);\n'
+                '            return FX_PTP_BUSY;\n'
+                '        }'
+            )
             self.assertIn(old_reclaim, lx_txt)
             f08_harness = M2_HARNESS.replace(
                 '    fx_ptp_put32(in, 1u); fx_ptp_put64(in + 4, UINT64_C(0x3333));\n'
@@ -431,7 +437,11 @@ class ModelDebugBridgesTests(unittest.TestCase):
             m_lx_f08_ok.write_text(
                 lx_txt.replace(
                     old_reclaim,
-                    '            (void)0;\n            if(__atomic_load_n(&s->stage_raw,__ATOMIC_SEQ_CST) || !fx_linux_quiesced())return FX_PTP_BUSY;',
+                    '        (void)0;\n'
+                    '        if(__atomic_load_n(&s->stage_raw,__ATOMIC_SEQ_CST)) {\n'
+                    '            atomic_store_explicit(&s->command_running,0u,memory_order_seq_cst);\n'
+                    '            return FX_PTP_BUSY;\n'
+                    '        }',
                     1,
                 ),
                 encoding='utf-8', newline='\n',
@@ -440,7 +450,7 @@ class ModelDebugBridgesTests(unittest.TestCase):
             m_lx_f08_mut.write_text(
                 lx_txt.replace(
                     old_reclaim,
-                    '            (void)0;\n            if(!fx_linux_quiesced())return FX_PTP_BUSY;',
+                    '        (void)0;',
                     1,
                 ),
                 encoding='utf-8', newline='\n',

@@ -1045,6 +1045,195 @@ int main(void) {
             self.assertEqual(ran.returncode, 0, f'TSan run failed:\n{ran.stdout}\n{ran.stderr}')
             self.assertIn('PTP_SLAB_TSAN_3THREAD_PASS', ran.stdout)
 
+    def test_06_v4_null_rtos_profile_op5_and_linux_op1_revoke_tsan(self) -> None:
+        """#294: native_rtos op=5 with v4 NULL .state/.ptp profile + native_linux op=1 vs fx_linux_revoke TSan."""
+        from _native_runner import default_tmp_root, ensure_tsan_ready, run_cmd, to_runner_path, tsan_exec_prefix
+        ensure_tsan_ready(self)
+        harness = r"""
+#define _POSIX_C_SOURCE 200809L
+#include "fenestra_native_rtos.h"
+#include "fenestra_native_linux.h"
+#include "fenestra_port_services.h"
+#include "fenestra_ptp.h"
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static FxRtos g_rtos;
+static FxLinuxBridge g_linux;
+static FxPtp g_ptp;
+static FxPortServicesV4 g_svc;
+
+static uint8_t g_pool[1024u * 1024u] __attribute__((aligned(4096)));
+static uint8_t g_lin_ready = 1u;
+static uint64_t g_pool_addr = 0u;
+static uint32_t g_pool_size = sizeof(g_pool);
+static _Atomic uintptr_t g_lin_cb = 0u;
+static uintptr_t g_lin_queue = 0u;
+static _Atomic int g_stop = 0;
+
+static uint32_t stub_rx(uint32_t op, const uint8_t *pl) { (void)op; (void)pl; return 0u; }
+static uint8_t *stub_pool_alloc(uint32_t bytes) {
+    static uint32_t off = 4096u;
+    uint32_t a = (off + 4095u) & ~4095u;
+    if (a + bytes > sizeof(g_pool)) return 0;
+    off = a + bytes;
+    return g_pool + a;
+}
+static void stub_pool_free(void *p) { (void)p; }
+static int32_t stub_pool_off(const void *p) { return (int32_t)((const uint8_t *)p - g_pool); }
+static int32_t stub_zero(void *p) { (void)p; return 0; }
+static int32_t stub_enq(uintptr_t q, const void *m, uint32_t w) { (void)q;(void)m;(void)w; return 0; }
+static int32_t stub_ntf(uintptr_t q) { (void)q; return 0; }
+
+static int32_t stub_task_create(const FxRtosNativeTask *t) { (void)t; return 9; }
+static int32_t stub_task_resume(int32_t id) { (void)id; return 0; }
+static int32_t stub_task_delay(uint32_t t) { (void)t; return 0; }
+static void stub_command(const char *cmd, char *args) { (void)cmd; (void)args; }
+
+/* Exact v4 thin-Port profiles: .state == NULL and .ptp == NULL (resolved via Core weak helpers). */
+static FxNativeRtosProfile g_rtos_prof = {
+    .state = 0, .ptp = 0,
+    .command = stub_command,
+    .create = stub_task_create, .resume = stub_task_resume, .delay = stub_task_delay,
+};
+static FxNativeLinuxProfile g_linux_prof;
+
+const FxPortServicesV4 *fx_core_services(void) { return &g_svc; }
+FxRtos *fx_port_menu_rtos(void) { return &g_rtos; }
+FxLinuxBridge *fx_port_menu_linux(void) { return &g_linux; }
+FxPtp *fx_port_menu_ptp(void) { return &g_ptp; }
+int fx_native_ram_contains(const void *p, uint32_t n, int w) { (void)p;(void)n;(void)w; return 1; }
+int32_t fx_native_mmu_query_attr_locked(FxNativeMmuContext *c, int32_t (*t)(void *), int32_t (*u)(void *),
+    int32_t (*qa)(void *, uint64_t, uint32_t *, int32_t), uint64_t va, uint32_t *a) {
+    (void)c;(void)t;(void)u;(void)qa;(void)va; if (a) *a = 0u; return 0;
+}
+int32_t fx_native_mmu_protect_all_roots(FxNativeMmuContext *c, int32_t (*t)(void *), int32_t (*u)(void *),
+    int32_t (*p)(void *, uint64_t, uint64_t, uint32_t, uint32_t, int32_t),
+    uint64_t va, uint64_t bytes, uint32_t attr) {
+    (void)c;(void)t;(void)u;(void)p;(void)va;(void)bytes;(void)attr; return 0;
+}
+
+static void *revoke_thread(void *arg) {
+    (void)arg;
+    while (!atomic_load(&g_stop)) {
+        fx_linux_revoke();
+    }
+    return 0;
+}
+
+static void *init_thread(void *arg) {
+    (void)arg;
+    uint8_t in[12], out[64];
+    for (uint64_t i = 1u; i <= 400u; ++i) {
+        fx_ptp_put32(in, 1u);
+        fx_ptp_put64(in + 4u, UINT64_C(0x5500000000000000) | i);
+        uint32_t n = sizeof(out);
+        uint32_t rc = fx_linux_request(in, 12u, out, &n);
+        assert(rc == FX_PTP_OK || rc == FX_PTP_BUSY || rc == FX_PTP_CLOSED);
+        uint8_t *sh = __atomic_load_n(&g_linux.shared, __ATOMIC_ACQUIRE);
+        if (sh) {
+            /* Published buffer MUST already carry intact FXL3 magic & size (never uninitialized!). */
+            assert(memcmp(sh, "FXL3", 4u) == 0);
+            assert(fx_ptp_get32(sh + 4u) == FX_LINUX_SHARED_BYTES);
+        }
+    }
+    atomic_store(&g_stop, 1);
+    return 0;
+}
+
+int main(void) {
+    memset(&g_rtos, 0, sizeof(g_rtos));
+    memset(&g_linux, 0, sizeof(g_linux));
+    fx_ptp_init(&g_ptp);
+    fx_ptp_enable(&g_ptp, 1);
+    g_pool_addr = (uint64_t)(uintptr_t)g_pool;
+    atomic_store(&g_lin_cb, (uintptr_t)stub_rx);
+    g_linux_prof = (FxNativeLinuxProfile){
+        .state = 0, .ptp = 0,
+        .ready = &g_lin_ready, .pool_address = &g_pool_addr, .pool_size = &g_pool_size,
+        .callback = &g_lin_cb, .queue = &g_lin_queue,
+        .pool = g_pool_addr, .queue_block_end = g_pool_addr + sizeof(g_pool),
+        .pool_bytes = sizeof(g_pool), .bootstrap_token = "v4",
+        .receive = stub_rx, .allocate = stub_pool_alloc, .release = stub_pool_free,
+        .offset = stub_pool_off, .try_lock = stub_zero, .unlock = stub_zero,
+        .enqueue = stub_enq, .notify = stub_ntf, .release_opcode = 4u, .release_zero_offset = 1u,
+    };
+    g_svc.abi = FX_PORT_SERVICES_ABI;
+    g_svc.bytes = sizeof(g_svc);
+    g_svc.comm.rtos = &g_rtos_prof;
+    g_svc.comm.linux_ipc = &g_linux_prof;
+
+    /* 1. #294 Critical: native_rtos op=5 kind=0 (cmd) AND kind=1 (call) with v4 NULL .ptp profile! */
+    uint8_t cmd_in[32], out[64];
+    memset(cmd_in, 0, sizeof(cmd_in));
+    fx_ptp_put32(cmd_in, 5u);
+    fx_ptp_put32(cmd_in + 4u, 0u); /* kind=0 cmd */
+    fx_ptp_put32(cmd_in + 8u, 1000u);
+    memcpy(cmd_in + 12u, "help", 4u);
+    uint32_t n = sizeof(out);
+    assert(fx_rtos_request(cmd_in, 16u, out, &n) == FX_PTP_OK && n == 4u && fx_ptp_get32(out) == 1u);
+    atomic_store(&g_rtos.phase, FX_RTOS_IDLE);
+
+    uint8_t call_in[84];
+    memset(call_in, 0, sizeof(call_in));
+    fx_ptp_put32(call_in, 5u);
+    fx_ptp_put32(call_in + 4u, 1u); /* kind=1 call */
+    fx_ptp_put32(call_in + 8u, 1000u);
+    fx_ptp_put64(call_in + 12u, UINT64_C(0x40100000));
+    n = sizeof(out);
+    assert(fx_rtos_request(call_in, sizeof(call_in), out, &n) == FX_PTP_OK && n == 4u && fx_ptp_get32(out) == 2u);
+    atomic_store(&g_rtos.phase, FX_RTOS_IDLE);
+
+    /* 2. #294 High: op=1 returns FX_PTP_CLOSED when p->enabled == 0. */
+    fx_ptp_enable(&g_ptp, 0);
+    uint8_t init_in[12];
+    fx_ptp_put32(init_in, 1u);
+    fx_ptp_put64(init_in + 4u, UINT64_C(0x1111222233334444));
+    n = sizeof(out);
+    assert(fx_linux_request(init_in, 12u, out, &n) == FX_PTP_CLOSED);
+    assert(__atomic_load_n(&g_linux.shared, __ATOMIC_ACQUIRE) == 0);
+
+    /* 3. #294 High: Concurrent op=1 (first init + 400 re-inits) vs fx_linux_revoke() under TSan! */
+    fx_ptp_enable(&g_ptp, 1);
+    atomic_store(&g_stop, 0);
+    pthread_t t_init, t_rev;
+    assert(pthread_create(&t_init, 0, init_thread, 0) == 0);
+    assert(pthread_create(&t_rev, 0, revoke_thread, 0) == 0);
+    pthread_join(t_init, 0);
+    pthread_join(t_rev, 0);
+
+    puts("ISSUE_294_RTOS_OP5_AND_LINUX_TSAN_PASS");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix='fx-294-tsan-', dir=str(default_tmp_root())) as tmp:
+            td = Path(tmp)
+            src = td / 't294.c'
+            exe = td / 't294.elf'
+            src.write_text(harness, encoding='ascii', newline='\n')
+            comp = run_cmd([
+                'gcc', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-pthread',
+                '-fsanitize=thread', '-fno-omit-frame-pointer', '-DFX_UNIVERSAL_CORE=1',
+                '-I', to_runner_path(ROOT / 'include'),
+                '-I', to_runner_path(ROOT / 'src'),
+                '-I', to_runner_path(ROOT / 'src/platform/common'),
+                to_runner_path(src),
+                to_runner_path(ROOT / 'src/native_rtos.c'),
+                to_runner_path(ROOT / 'src/native_linux.c'),
+                to_runner_path(ROOT / 'src/transfers.c'),
+                to_runner_path(ROOT / 'src/ptp.c'),
+                to_runner_path(ROOT / 'src/memory.c'),
+                '-o', to_runner_path(exe),
+            ], capture_output=True, text=True, timeout=90)
+            self.assertEqual(comp.returncode, 0, f'compile failed:\n{comp.stdout}\n{comp.stderr}')
+            ran = run_cmd([*tsan_exec_prefix(), to_runner_path(exe)], capture_output=True, text=True, timeout=90)
+            self.assertEqual(ran.returncode, 0, f'TSan run failed:\n{ran.stdout}\n{ran.stderr}')
+            self.assertIn('ISSUE_294_RTOS_OP5_AND_LINUX_TSAN_PASS', ran.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -31,6 +31,9 @@ static FxPtp *linux_ptp(void) {
     return 0;
 #endif
 }
+static uint8_t *shared_load(const FxLinuxBridge *s) {
+    return __atomic_load_n(&s->shared,__ATOMIC_ACQUIRE);
+}
 static uint32_t stage_crc32(const uint8_t *p,uint32_t bytes) {
     uint32_t c=UINT32_C(0xffffffff);
     for(uint32_t i=0u;i<bytes;++i) {
@@ -83,7 +86,7 @@ static uint32_t bootstrap(FxLinuxBridge *s,const uint8_t *in,uint32_t bytes,char
         p=append(p," && dd if=/dev/oscom_memhelper bs=4096 skip=");p=dec_u64(p,skip_pages);
         p=append(p," count=");p=dec_u64(p,page_count);
         p=append(p," 2>/dev/null | head -c ");p=dec_u64(p,s->stage_bytes);
-        p=append(p," | gzip -dc > agent && chmod 700 agent && ./agent ");p=hex(p,(uintptr_t)s->shared,16);
+        p=append(p," | gzip -dc > agent && chmod 700 agent && ./agent ");p=hex(p,(uintptr_t)shared_load(s),16);
         *p++=' ';p=hex(p,s->nonce,16);p=append(p," ");p=append(p,fx_native_linux_profile.bootstrap_token);
         p=append(p," </dev/null >/dev/null 2>&1 &");
     } else {
@@ -96,7 +99,7 @@ static uint32_t bootstrap(FxLinuxBridge *s,const uint8_t *in,uint32_t bytes,char
             memcpy(p,in,bytes);p+=bytes;p=append(p,"' >> agent.b64");
         } else if(stage==2u) p=append(p,"[ ! -L agent ] && (base64 -d agent.b64 | gzip -dc > agent)");
         else {
-            p=append(p,"chmod 700 agent && ./agent ");p=hex(p,(uintptr_t)s->shared,16);
+            p=append(p,"chmod 700 agent && ./agent ");p=hex(p,(uintptr_t)shared_load(s),16);
             *p++=' ';p=hex(p,s->nonce,16);p=append(p," ");p=append(p,fx_native_linux_profile.bootstrap_token);p=append(p," </dev/null >/dev/null 2>&1 &");
         }
     }
@@ -292,53 +295,156 @@ static uint32_t dispatch_command(FxLinuxBridge *s,const uint8_t *in,uint32_t byt
 static void reclaim_stage_if_quiesced(FxLinuxBridge *s);
 void fx_linux_tick(uint64_t session,uint32_t generation,int enabled) {
     FxLinuxBridge *s=linux_state();if(!s)return;
-    if(s->shared && (!enabled || s->generation!=generation || s->session!=session)) {
-        atomic_store_explicit((_Atomic uint32_t *)(s->shared+72),1u,memory_order_release);
-        clean(s->shared+64,64u);
+    uint8_t *sh=shared_load(s);
+    if(sh && (!enabled || s->generation!=generation || s->session!=session)) {
+        atomic_store_explicit((_Atomic uint32_t *)(sh+72),1u,memory_order_release);
+        clean(sh+64,64u);
     }
-    if(s->shared && atomic_load_explicit((_Atomic uint32_t *)(s->shared+72),memory_order_acquire))
+    if(sh && atomic_load_explicit((_Atomic uint32_t *)(sh+72),memory_order_acquire))
         reclaim_stage_if_quiesced(s);
     if(!enabled)return;
-    if(!s->shared){s->generation=generation;s->session=session;return;}
+    if(!sh){s->generation=generation;s->session=session;return;}
     if(s->generation!=generation || s->session!=session)return;
-    atomic_store_explicit((_Atomic uint64_t *)(s->shared+64),++s->heartbeat,memory_order_release);
-    clean(s->shared+64,64u);
+    atomic_store_explicit((_Atomic uint64_t *)(sh+64),++s->heartbeat,memory_order_release);
+    clean(sh+64,64u);
 }
 static int agent_quiesced(FxLinuxBridge *s) {
-    if(!s->shared)return 1;
-    invalidate(s->shared+FX_LINUX_STATUS_OFF,64u);
-    uint32_t agent=atomic_load_explicit((_Atomic uint32_t *)(s->shared+FX_LINUX_STATUS_OFF+32u),memory_order_acquire);
+    uint8_t *sh=shared_load(s);
+    if(!sh)return 1;
+    invalidate(sh+FX_LINUX_STATUS_OFF,64u);
+    uint32_t agent=atomic_load_explicit((_Atomic uint32_t *)(sh+FX_LINUX_STATUS_OFF+32u),memory_order_acquire);
     return agent==2u || (agent==0u && !atomic_load_explicit(&s->launch_possible,memory_order_seq_cst));
+}
+static void release_stage_locked(FxLinuxBridge *s) {
+    uint8_t *raw=__atomic_load_n(&s->stage_raw,__ATOMIC_ACQUIRE);
+    if(!raw)return;
+    uint32_t old_span=((s->stage_cap+4095u)&~4095u)+4096u;
+    fx_native_linux_profile.release(raw);
+    fx_allocation_observe(s->observer,old_span,FX_ALLOC_FREE_PUBLISHED);
+    __atomic_store_n(&s->stage_raw,0,__ATOMIC_SEQ_CST);
+    s->stage_buf=0;s->stage_cap=0u;s->stage_bytes=0u;
 }
 static void reclaim_stage_if_quiesced(FxLinuxBridge *s) {
     if(!__atomic_load_n(&s->stage_raw,__ATOMIC_SEQ_CST))return;
     uint32_t zero=0u;
     if(!atomic_compare_exchange_strong_explicit(&s->command_running,&zero,2u,
             memory_order_seq_cst,memory_order_seq_cst))return;
-    uint8_t *raw=__atomic_load_n(&s->stage_raw,__ATOMIC_ACQUIRE);
-    if(raw && agent_quiesced(s)) {
-        uint32_t old_span=((s->stage_cap+4095u)&~4095u)+4096u;
-        fx_native_linux_profile.release(raw);
-        fx_allocation_observe(s->observer,old_span,FX_ALLOC_FREE_PUBLISHED);
-        __atomic_store_n(&s->stage_raw,0,__ATOMIC_SEQ_CST);
-        s->stage_buf=0;s->stage_cap=0u;s->stage_bytes=0u;
-    }
+    if(agent_quiesced(s))release_stage_locked(s);
     atomic_store_explicit(&s->command_running,0u,memory_order_seq_cst);
 }
 void fx_linux_revoke(void) {
     fx_rtos_revoke();
     FxLinuxBridge *s=linux_state();if(!s)return;
-    if(s->shared) {
-        atomic_store_explicit((_Atomic uint32_t *)(s->shared+72),1u,memory_order_seq_cst);
-        clean(s->shared+64,64u);
+    uint8_t *sh=shared_load(s);
+    if(sh) {
+        atomic_store_explicit((_Atomic uint32_t *)(sh+72),1u,memory_order_seq_cst);
+        clean(sh+64,64u);
     }
     reclaim_stage_if_quiesced(s);
 }
 uint32_t fx_linux_ready(void) {
-    FxLinuxBridge *s=linux_state();if(!s || !s->shared)return 0;
-    invalidate(s->shared+FX_LINUX_STATUS_OFF,64u);
-    return atomic_load_explicit((_Atomic uint32_t *)(s->shared+FX_LINUX_STATUS_OFF+32u),memory_order_acquire)==1u &&
-        atomic_load_explicit((_Atomic uint32_t *)(s->shared+72),memory_order_acquire)==0u;
+    FxLinuxBridge *s=linux_state();if(!s)return 0;
+    uint8_t *sh=shared_load(s);if(!sh)return 0;
+    invalidate(sh+FX_LINUX_STATUS_OFF,64u);
+    return atomic_load_explicit((_Atomic uint32_t *)(sh+FX_LINUX_STATUS_OFF+32u),memory_order_acquire)==1u &&
+        atomic_load_explicit((_Atomic uint32_t *)(sh+72),memory_order_acquire)==0u;
+}
+static void write_shared_header(uint8_t *sh,uint64_t nonce,int is_reinit) {
+    if(is_reinit) {
+        memset(sh,0,72u);
+        memset(sh+76u,0,SHARED-76u);
+    } else {
+        memset(sh,0,SHARED);
+    }
+    memcpy(sh,"FXL3",4u);fx_ptp_put32(sh+4,SHARED);
+    fx_ptp_put64(sh+8,nonce);
+    fx_ptp_put32(sh+16,FX_LINUX_REQ_OFF);
+    fx_ptp_put32(sh+20,FX_LINUX_RES_OFF);
+    fx_ptp_put32(sh+24,FX_LINUX_STATUS_OFF);
+    fx_ptp_put32(sh+28,FX_LINUX_SLOT_CAP);
+    atomic_store_explicit((_Atomic uint64_t *)(sh+64),1u,memory_order_release);
+}
+static uint32_t linux_op_init(FxLinuxBridge *s,const uint8_t *in,uint32_t bytes,uint32_t *n) {
+    if(bytes!=8u || !fx_ptp_get64(in))return FX_PTP_ARGUMENT;
+    uint64_t nonce=fx_ptp_get64(in);
+    if(!install(s))return FX_PTP_UNSUPPORTED;
+    FxPtp *p=linux_ptp();
+    if(!p || !atomic_load_explicit(&p->enabled,memory_order_seq_cst))return FX_PTP_CLOSED;
+    uint32_t zero=0u;
+    if(!atomic_compare_exchange_strong_explicit(&s->command_running,&zero,2u,
+            memory_order_seq_cst,memory_order_seq_cst))return FX_PTP_BUSY;
+    if(!atomic_load_explicit(&p->enabled,memory_order_seq_cst)) {
+        atomic_store_explicit(&s->command_running,0u,memory_order_seq_cst);
+        return FX_PTP_CLOSED;
+    }
+    uint32_t gen=atomic_load_explicit(&p->generation,memory_order_acquire);
+    uint64_t sess=atomic_load_explicit(&p->backend_session,memory_order_acquire);
+    uint8_t *sh=shared_load(s);
+    if(sh) {
+        invalidate(sh+FX_LINUX_STATUS_OFF,64u);
+        if(s->nonce==nonce && !atomic_load_explicit((_Atomic uint32_t *)(sh+72),memory_order_acquire)) {
+            atomic_store_explicit(&s->command_running,0u,memory_order_seq_cst);
+            *n=0;return FX_PTP_OK;
+        }
+        /* Never recycle memory while a former Linux process may map it. */
+        if(!agent_quiesced(s)) {
+            atomic_store_explicit(&s->command_running,0u,memory_order_seq_cst);
+            return FX_PTP_BUSY;
+        }
+        release_stage_locked(s);
+        if(__atomic_load_n(&s->stage_raw,__ATOMIC_SEQ_CST)) {
+            atomic_store_explicit(&s->command_running,0u,memory_order_seq_cst);
+            return FX_PTP_BUSY;
+        }
+        write_shared_header(sh,nonce,1);
+        atomic_store_explicit(&s->launch_possible,0u,memory_order_seq_cst);
+        s->nonce=nonce;s->sequence=0;s->heartbeat=1;s->generation=gen;s->session=sess;
+        atomic_store_explicit((_Atomic uint32_t *)(sh+72),0u,memory_order_seq_cst);
+        if(!atomic_load_explicit(&p->enabled,memory_order_seq_cst) ||
+           atomic_load_explicit(&p->generation,memory_order_seq_cst)!=gen) {
+            atomic_store_explicit((_Atomic uint32_t *)(sh+72),1u,memory_order_seq_cst);
+            clean(sh+64,64u);
+            atomic_store_explicit(&s->command_running,0u,memory_order_seq_cst);
+            return FX_PTP_CLOSED;
+        }
+        clean(sh,SHARED);
+        atomic_store_explicit(&s->command_running,0u,memory_order_seq_cst);
+        *n=0;return FX_PTP_OK;
+    }
+    /* A failed native span remains owned, but never gets replaced by
+     * another allocation while its original ownership is uncertain. */
+    if(s->allocation) {
+        atomic_store_explicit(&s->command_running,0u,memory_order_seq_cst);
+        return FX_PTP_INTEGRITY;
+    }
+    s->allocation=fx_native_linux_profile.allocate(SHARED+4096u);
+    if(!s->allocation) {
+        atomic_store_explicit(&s->command_running,0u,memory_order_seq_cst);
+        return FX_PTP_BUSY;
+    }
+    fx_allocation_observe(s->observer,SHARED+4096u,FX_ALLOC_REQUESTED);
+    fx_allocation_observe(s->observer,SHARED+4096u,FX_ALLOC_PUBLISHED);
+    uintptr_t base=((uintptr_t)s->allocation+4095u)&~UINT64_C(4095);
+    if(base<POOL || base>POOL+POOL_BYTES-SHARED) {
+        atomic_store_explicit(&s->command_running,0u,memory_order_seq_cst);
+        return FX_PTP_INTEGRITY;
+    }
+    uint8_t *fresh=(uint8_t *)base;
+    write_shared_header(fresh,nonce,0);
+    atomic_store_explicit(&s->launch_possible,0u,memory_order_seq_cst);
+    s->nonce=nonce;s->sequence=0;s->heartbeat=1;s->generation=gen;s->session=sess;
+    clean(fresh,SHARED);
+    /* Publish s->shared ONLY after full initialization & D-cache clean. */
+    __atomic_store_n(&s->shared,fresh,__ATOMIC_RELEASE);
+    if(!atomic_load_explicit(&p->enabled,memory_order_seq_cst) ||
+       atomic_load_explicit(&p->generation,memory_order_seq_cst)!=gen) {
+        atomic_store_explicit((_Atomic uint32_t *)(fresh+72),1u,memory_order_seq_cst);
+        clean(fresh+64,64u);
+        atomic_store_explicit(&s->command_running,0u,memory_order_seq_cst);
+        return FX_PTP_CLOSED;
+    }
+    atomic_store_explicit(&s->command_running,0u,memory_order_seq_cst);
+    *n=0;return FX_PTP_OK;
 }
 uint32_t fx_linux_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t *n) {
     FxLinuxBridge *s=linux_state();if(!s || bytes<4u)return FX_PTP_ARGUMENT;
@@ -351,49 +457,15 @@ uint32_t fx_linux_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t
         if(bytes)return FX_PTP_ARGUMENT;
         memset(out,0,48u);
         memcpy(out,"FXB1",4u);fx_ptp_put32(out+4,3u);fx_ptp_put32(out+8,s->hooked);
-        fx_ptp_put32(out+12,fx_linux_ready());fx_ptp_put64(out+16,(uintptr_t)s->shared);
+        fx_ptp_put32(out+12,fx_linux_ready());fx_ptp_put64(out+16,(uintptr_t)shared_load(s));
         fx_ptp_put64(out+24,s->nonce);fx_ptp_put32(out+32,atomic_load(&s->command_running));
         fx_ptp_put32(out+36,atomic_load(&s->command_completions));fx_ptp_put32(out+40,atomic_load(&s->dropped));
         fx_ptp_put32(out+44,s->sequence);*n=48u;return FX_PTP_OK;
     }
-    if(op==1u) {
-        if(bytes!=8u || !fx_ptp_get64(in))return FX_PTP_ARGUMENT;
-        uint64_t nonce=fx_ptp_get64(in);
-        if(!install(s))return FX_PTP_UNSUPPORTED;
-        if(s->shared) {
-            invalidate(s->shared+FX_LINUX_STATUS_OFF,64u);
-            if(s->nonce==nonce && !atomic_load((_Atomic uint32_t *)(s->shared+72))){*n=0;return FX_PTP_OK;}
-            /* Never recycle memory while a former Linux process may map it. */
-            reclaim_stage_if_quiesced(s);
-            if(__atomic_load_n(&s->stage_raw,__ATOMIC_SEQ_CST) || !fx_linux_quiesced())return FX_PTP_BUSY;
-        } else {
-            /* A failed native span remains owned, but never gets replaced by
-             * another allocation while its original ownership is uncertain. */
-            if(s->allocation)return FX_PTP_INTEGRITY;
-            s->allocation=fx_native_linux_profile.allocate(SHARED+4096u);
-            if(!s->allocation)return FX_PTP_BUSY;
-            fx_allocation_observe(s->observer,SHARED+4096u,FX_ALLOC_REQUESTED);
-            fx_allocation_observe(s->observer,SHARED+4096u,FX_ALLOC_PUBLISHED);
-            uintptr_t base=((uintptr_t)s->allocation+4095u)&~UINT64_C(4095);
-            if(base<POOL || base>POOL+POOL_BYTES-SHARED)return FX_PTP_INTEGRITY;
-            s->shared=(uint8_t *)base;
-        }
-        FxPtp *p=linux_ptp();
-        if(!p)return FX_PTP_CLOSED;
-        memset(s->shared,0,SHARED);memcpy(s->shared,"FXL3",4u);fx_ptp_put32(s->shared+4,SHARED);
-        fx_ptp_put64(s->shared+8,nonce);
-        fx_ptp_put32(s->shared+16,FX_LINUX_REQ_OFF);
-        fx_ptp_put32(s->shared+20,FX_LINUX_RES_OFF);
-        fx_ptp_put32(s->shared+24,FX_LINUX_STATUS_OFF);
-        fx_ptp_put32(s->shared+28,FX_LINUX_SLOT_CAP);
-        atomic_store(&s->launch_possible,0u);
-        s->nonce=nonce;s->sequence=0;s->heartbeat=1;
-        s->generation=atomic_load_explicit(&p->generation,memory_order_acquire);
-        s->session=atomic_load_explicit(&p->backend_session,memory_order_acquire);
-        fx_ptp_put64(s->shared+64,s->heartbeat);clean(s->shared,SHARED);*n=0;return FX_PTP_OK;
-    }
+    if(op==1u) return linux_op_init(s,in,bytes,n);
+    uint8_t *sh=shared_load(s);
     if(op==8u) { /* Fast binary shared-memory staging for Linux agent ELF (SL-35). */
-        if(!s->hooked || !s->shared)return FX_PTP_CLOSED;
+        if(!s->hooked || !sh)return FX_PTP_CLOSED;
         if(bytes<4u)return FX_PTP_ARGUMENT;
         uint32_t sub=fx_ptp_get32(in);in+=4u;bytes-=4u;
         if(sub>2u)return FX_PTP_UNSUPPORTED;
@@ -402,7 +474,7 @@ uint32_t fx_linux_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t
         uint32_t zero=0u;
         if(!atomic_compare_exchange_strong_explicit(&s->command_running,&zero,2u,
                 memory_order_seq_cst,memory_order_seq_cst))return FX_PTP_BUSY;
-        if(atomic_load_explicit((_Atomic uint32_t *)(s->shared+72),memory_order_seq_cst)) {
+        if(atomic_load_explicit((_Atomic uint32_t *)(sh+72),memory_order_seq_cst)) {
             atomic_store_explicit(&s->command_running,0u,memory_order_seq_cst);
             return FX_PTP_CLOSED;
         }
@@ -458,11 +530,11 @@ uint32_t fx_linux_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t
         return rc;
     }
     if(op==2u || op==7u) { /* Original sh queue, raw or typed bootstrap. */
-        if(!s->hooked || !s->shared)return FX_PTP_CLOSED;
+        if(!s->hooked || !sh)return FX_PTP_CLOSED;
         uint32_t zero=0u;
         if(!atomic_compare_exchange_strong_explicit(&s->command_running,&zero,1u,
                 memory_order_seq_cst,memory_order_seq_cst))return FX_PTP_BUSY;
-        if(atomic_load_explicit((_Atomic uint32_t *)(s->shared+72),memory_order_seq_cst)) {
+        if(atomic_load_explicit((_Atomic uint32_t *)(sh+72),memory_order_seq_cst)) {
             atomic_store_explicit(&s->command_running,0u,memory_order_seq_cst);return FX_PTP_CLOSED;
         }
         char command[1024];
@@ -507,32 +579,32 @@ uint32_t fx_linux_request(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t
         uint32_t req_cap=max_payload>4u?max_payload-4u:1020u;
         if(req_cap>FX_LINUX_SLOT_CAP)req_cap=FX_LINUX_SLOT_CAP;
         if(bytes<4u || bytes>req_cap || !fx_linux_ready())return FX_PTP_CLOSED;
-        invalidate(s->shared+FX_LINUX_RES_OFF,64u);
-        if(atomic_load((_Atomic uint32_t *)(s->shared+FX_LINUX_RES_OFF))!=s->sequence)return FX_PTP_BUSY;
+        invalidate(sh+FX_LINUX_RES_OFF,64u);
+        if(atomic_load((_Atomic uint32_t *)(sh+FX_LINUX_RES_OFF))!=s->sequence)return FX_PTP_BUSY;
         if(s->sequence==UINT32_MAX)return FX_PTP_CLOSED;
-        memcpy(s->shared+FX_LINUX_REQ_OFF+8u,in,bytes);
-        fx_ptp_put32(s->shared+FX_LINUX_REQ_OFF+4u,bytes);
-        clean(s->shared+FX_LINUX_REQ_OFF,8u+bytes);
-        atomic_store_explicit((_Atomic uint32_t *)(s->shared+FX_LINUX_REQ_OFF),++s->sequence,memory_order_release);
-        clean(s->shared+FX_LINUX_REQ_OFF,64u);fx_ptp_put32(out,s->sequence);*n=4u;return FX_PTP_OK;
+        memcpy(sh+FX_LINUX_REQ_OFF+8u,in,bytes);
+        fx_ptp_put32(sh+FX_LINUX_REQ_OFF+4u,bytes);
+        clean(sh+FX_LINUX_REQ_OFF,8u+bytes);
+        atomic_store_explicit((_Atomic uint32_t *)(sh+FX_LINUX_REQ_OFF),++s->sequence,memory_order_release);
+        clean(sh+FX_LINUX_REQ_OFF,64u);fx_ptp_put32(out,s->sequence);*n=4u;return FX_PTP_OK;
     }
     if(op==5u) {
-        if(bytes!=4u || !s->shared || fx_ptp_get32(in)!=s->sequence || !s->sequence)return FX_PTP_STALE;
+        if(bytes!=4u || !sh || fx_ptp_get32(in)!=s->sequence || !s->sequence)return FX_PTP_STALE;
         /* Invalidate only the 64B header line first; invalidate the remaining
          * payload lines ONLY after observing matching sequence so speculative
          * pre-publication cache fills cannot leak stale payload bytes. */
-        invalidate(s->shared+FX_LINUX_RES_OFF,64u);
-        if(atomic_load_explicit((_Atomic uint32_t *)(s->shared+FX_LINUX_RES_OFF),memory_order_acquire)!=s->sequence)return FX_PTP_BUSY;
+        invalidate(sh+FX_LINUX_RES_OFF,64u);
+        if(atomic_load_explicit((_Atomic uint32_t *)(sh+FX_LINUX_RES_OFF),memory_order_acquire)!=s->sequence)return FX_PTP_BUSY;
         uint32_t res_cap=max_payload<FX_LINUX_SLOT_CAP?max_payload:FX_LINUX_SLOT_CAP;
-        uint32_t length=fx_ptp_get32(s->shared+FX_LINUX_RES_OFF+4u);if(length<8u || length>res_cap)return FX_PTP_INTEGRITY;
-        if(length>56u)invalidate(s->shared+FX_LINUX_RES_OFF+64u,length-56u);
-        memcpy(out,s->shared+FX_LINUX_RES_OFF+8u,length);*n=length;return FX_PTP_OK;
+        uint32_t length=fx_ptp_get32(sh+FX_LINUX_RES_OFF+4u);if(length<8u || length>res_cap)return FX_PTP_INTEGRITY;
+        if(length>56u)invalidate(sh+FX_LINUX_RES_OFF+64u,length-56u);
+        memcpy(out,sh+FX_LINUX_RES_OFF+8u,length);*n=length;return FX_PTP_OK;
     }
     if(op==6u) {
         if(bytes)return FX_PTP_ARGUMENT;
-        if(s->shared){
-            atomic_store_explicit((_Atomic uint32_t *)(s->shared+72),1u,memory_order_seq_cst);
-            clean(s->shared+64,64u);
+        if(sh){
+            atomic_store_explicit((_Atomic uint32_t *)(sh+72),1u,memory_order_seq_cst);
+            clean(sh+64,64u);
             reclaim_stage_if_quiesced(s);
         }
         *n=0;return FX_PTP_OK;
@@ -544,7 +616,8 @@ int fx_linux_quiesced(void) {
     FxLinuxBridge *s=linux_state();if(!s)return 1;
     if(atomic_load_explicit(&s->command_running,memory_order_seq_cst))return 0;
     uint8_t *raw=__atomic_load_n(&s->stage_raw,__ATOMIC_SEQ_CST);
-    if(!s->shared)return raw==0;
-    if(atomic_load_explicit((_Atomic uint32_t *)(s->shared+72),memory_order_seq_cst) && raw)return 0;
+    uint8_t *sh=shared_load(s);
+    if(!sh)return raw==0;
+    if(atomic_load_explicit((_Atomic uint32_t *)(sh+72),memory_order_seq_cst) && raw)return 0;
     return agent_quiesced(s);
 }

@@ -169,8 +169,8 @@
       "max_fn_cc": 75
     },
     "src/native_linux.c": {
-      "max_fn_lines": 199,
-      "max_fn_cc": 101
+      "max_fn_lines": 165,
+      "max_fn_cc": 88
     },
     "src/native_rtos.c": {
       "max_fn_lines": 129,

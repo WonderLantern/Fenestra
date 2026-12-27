@@ -125,7 +125,7 @@
     {
       "path": "docs/validation.md",
       "bytes": 31768,
-      "sha256": "ffc97a739d2c3f9f37b0ad84ab5eddb0f5b091c572add91c93459dd2a68b2c82"
+      "sha256": "b62c2ee2d439ff75e616fe18b48846f63e5bf4fbaab1a1eb734b9eee64c10835"
     },
     {
       "path": "emulation/c110_menu.ld",
@@ -179,8 +179,8 @@
     },
     {
       "path": "host/architecture_baseline.json",
-      "bytes": 7996,
-      "sha256": "3bb19b1d25966f5e75f45aeb8c7725ef56f7e95cb5205c6ab6b1e3e36c06611a"
+      "bytes": 7995,
+      "sha256": "2bf695471c77773ecf326f3b95d1549a5ba349637ab45a9258951f13c62633e9"
     },
     {
       "path": "host/build_c110_menu.py",
@@ -1569,8 +1569,8 @@
     },
     {
       "path": "src/native_linux.c",
-      "bytes": 28677,
-      "sha256": "e625d5b097880235ceb2dceb22017798bc8fbe140778183605857d84bc2715a2"
+      "bytes": 31459,
+      "sha256": "69ea1419eb7ea0ac20bf9c7472dd59f3ed43998faf7405c3ed2378b6de07f8c9"
     },
     {
       "path": "src/native_menu.c",
@@ -1629,8 +1629,8 @@
     },
     {
       "path": "src/native_rtos.c",
-      "bytes": 28315,
-      "sha256": "32e79640f978af0fd18ccb2a99808d66817bb2922757c279a01a7f74415283dc"
+      "bytes": 28297,
+      "sha256": "ad808a654926d55a15496c68f9e84a23a566cd2cc43836df48aa83334c39e191"
     },
     {
       "path": "src/native_rtos_monitor.c",
@@ -3999,8 +3999,8 @@
     },
     {
       "path": "tests/test_model_debug_bridges.py",
-      "bytes": 23691,
-      "sha256": "57c19c41e483998a95dddab2b1ffc20e22433d8d0aa90ccf3a0b63758ee1c954"
+      "bytes": 23977,
+      "sha256": "94dc4ce6d999df0372b528297e3a22a20a17cafc3cab668f397578bf16a7adb3"
     },
     {
       "path": "tests/test_model_resident_wake.py",
@@ -4134,8 +4134,8 @@
     },
     {
       "path": "tests/test_r544_critical_fixes.py",
-      "bytes": 45686,
-      "sha256": "f105fa67dbe17b3faa3bfd0b6b59fff3e8636f3c729c6bb70f8cf5c000cd4314"
+      "bytes": 54101,
+      "sha256": "b9a2501d70ceeead49e0cac256a9abcfb105119c622c2b3c54504ac1d36146a7"
     },
     {
       "path": "tests/test_r544_independent_batch.py",
@@ -4369,5 +4369,5 @@
     }
   ],
   "file_count": 873,
-  "total_bytes": 8339201
+  "total_bytes": 8350665
 }
