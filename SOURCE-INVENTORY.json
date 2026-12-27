@@ -189,7 +189,7 @@
     {
       "path": "host/architecture_baseline.json",
       "bytes": 7995,
-      "sha256": "2bf695471c77773ecf326f3b95d1549a5ba349637ab45a9258951f13c62633e9"
+      "sha256": "101f9bd40dfbf212e622cfd935c4996986b3196795f03b3d9c9c7815a6d77b34"
     },
     {
       "path": "host/build_c110_menu.py",
@@ -723,8 +723,8 @@
     },
     {
       "path": "include/fenestra_hooks.h",
-      "bytes": 4637,
-      "sha256": "0b07a0f84675a1338d7ac7e674d48a5e3f78d30cb217ca677c76dba923de717c"
+      "bytes": 4731,
+      "sha256": "ca4b37b19c07c3aa0509592ed055c087c4cb7a2329f6d43a6f7891e047a8b4c8"
     },
     {
       "path": "include/fenestra_hud.h",
@@ -808,8 +808,8 @@
     },
     {
       "path": "include/fenestra_module_lifecycle.h",
-      "bytes": 2861,
-      "sha256": "eb56f6157956f02cb15e7846359b776a6117594a32a7a7214f801e29852ca856"
+      "bytes": 3291,
+      "sha256": "003791a49237a55eafa2e7ca6ef5bb621fe22ef7ceb458c19092e01cff96e658"
     },
     {
       "path": "include/fenestra_module_load_buffer.h",
@@ -1433,8 +1433,8 @@
     },
     {
       "path": "src/hooks.c",
-      "bytes": 21123,
-      "sha256": "61501c8ceca6072beeda393eb0dece836d667929ae934241175d66ec0a411984"
+      "bytes": 21634,
+      "sha256": "d99422f458a09ee27b6175e94e8a3f5a84fb8cc07c3518f27537e6840cd62ad8"
     },
     {
       "path": "src/hud.c",
@@ -1518,8 +1518,8 @@
     },
     {
       "path": "src/module.c",
-      "bytes": 23285,
-      "sha256": "1ed2a50473895a1ad6d89d465f8f459c71681a3d2e35dffc72fe867c0a8cfc52"
+      "bytes": 23669,
+      "sha256": "31dc7219d708b737a7450e1a8694ca8d6c7a13115cf11750823391550c9ae4c5"
     },
     {
       "path": "src/module_bus.c",
@@ -1863,8 +1863,8 @@
     },
     {
       "path": "src/platform/common/port_loader.c",
-      "bytes": 28756,
-      "sha256": "095f1698afc3ecdbc920c846d33c22edbfd4f0986f6a978fc8f8f910202740a9"
+      "bytes": 29979,
+      "sha256": "f6fee0b879bf9c2e0c73fda1d04176e2b9f7973134e1f0dacc8b55a940f253ad"
     },
     {
       "path": "src/platform/common/port_menu_ui.c",
@@ -1948,8 +1948,8 @@
     },
     {
       "path": "src/platform/common/port_worker_pool.c",
-      "bytes": 10637,
-      "sha256": "c62db7365280531370d7ae58f7ab4551300fcaf814db6269e80f4500925d1e04"
+      "bytes": 10781,
+      "sha256": "608ac93a423efd2a25770b28bfb2aeceafdde3e80a7522af359e008b1246b093"
     },
     {
       "path": "src/platform/common/private_call.S",
@@ -2113,8 +2113,8 @@
     },
     {
       "path": "src/resident.c",
-      "bytes": 29174,
-      "sha256": "c491acb006c80b23c2dd959db579a043b51f9b5d6a566164651f004824e48d37"
+      "bytes": 30522,
+      "sha256": "07b979f9eb81a3d93a9a4ff9e4c93569b25a27c1520226e11be42ebffebe4a3b"
     },
     {
       "path": "src/resident_native.c",
@@ -2133,8 +2133,8 @@
     },
     {
       "path": "src/services.c",
-      "bytes": 37435,
-      "sha256": "2396a1d09aed5e88719bd86c8430bc66fdd420d82d2ac9bceb9090dbd632ec84"
+      "bytes": 37537,
+      "sha256": "041ef22fc47c47ca5ff853fa878656de99754921cde975e6e91543dd3e84dba7"
     },
     {
       "path": "src/settings.c",
@@ -3948,8 +3948,8 @@
     },
     {
       "path": "tests/test_branch_and_mutant_closure.py",
-      "bytes": 180871,
-      "sha256": "8383fa8a7601afdf2362e9c429f7b5f38c5e74e04f008a88f3d2c44eded6ab4c"
+      "bytes": 181157,
+      "sha256": "59d0a078c4a40a54a8ad93f3676b6232edd16ec2f3aafc7fd00d7d318a5c53e6"
     },
     {
       "path": "tests/test_camera_ports_and_profiles_exhaustive.py",
@@ -4378,8 +4378,8 @@
     },
     {
       "path": "tests/test_wave6_core_perf_lifecycle.py",
-      "bytes": 35334,
-      "sha256": "a5944b63afa846ae2981cbc12fc10a382de76be3f8d7b1b7bcfb25d8e76d0f0f"
+      "bytes": 47878,
+      "sha256": "af5899b5a03281bb9638032858818275c648c37469f08efa9a1b9b4d793c3a09"
     },
     {
       "path": "tests/test_wsl_sanitizers.py",

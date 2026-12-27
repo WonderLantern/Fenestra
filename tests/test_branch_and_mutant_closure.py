@@ -3199,6 +3199,9 @@ FxResult fx_resident_start(FxResident **out, const FxPlatform *plat, const FxDis
 FxPlatformOwner *fx_resident_owner(FxResident *r) { (void)r; return NULL; }
 void fx_resident_request_stop(FxResident *r, uint32_t p) { (void)r; (void)p; }
 uint32_t fx_resident_phase(const FxResident *r) { (void)r; return 0u; }
+FxResult fx_resident_poll(FxResident *r) { (void)r; return FX_OK; }
+int fx_resident_reclaim_eligible(const FxResident *r, const FxHookRegistry *h) { (void)r; (void)h; return 0; }
+FxResult fx_resident_reclaim(FxResident *r, const FxHookRegistry *h) { (void)r; (void)h; return FX_BUSY; }
 FxResidentHost fx_native_resident_host(const FxPlatform *p) { (void)p; FxResidentHost h; memset(&h, 0, sizeof(h)); return h; }
 
 /* Worker & services spies for start_worker_module + load_poll */

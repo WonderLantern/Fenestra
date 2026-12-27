@@ -1,5 +1,7 @@
 #include "fenestra_memory.h"
 #include "fenestra_resident.h"
+#include "fenestra_hooks.h"
+#include "fenestra_module_lifecycle.h"
 
 /* Single atomic 64-bit control word: ALL lifecycle transitions execute as one CAS on `ctrl`.
  *
@@ -299,27 +301,11 @@ static FxResult fail_start(FxResident *r, FxResult error, uint64_t detail) {
     return out;
 }
 
-static FxResult publish(void *context, const FxProviderDeclaration *p, uint64_t *token) {
-    FxResident *r = context;
-    return fx_provider_publish(fx_native_extensions(&r->owner), &r->owner, p, token);
-}
-static FxResult unpublish(void *context, uint64_t token) {
-    FxResident *r = context;
-    return fx_provider_remove(fx_native_extensions(&r->owner), &r->owner, token);
-}
-static FxResult find_provider(void *context, const FxProviderLookup *p, FxProviderInfo *out) {
-    FxResident *r = context;
-    return fx_provider_lookup(fx_native_extensions(&r->owner), p, out);
-}
-static FxResult stream_lookup(void *context, uint64_t token, FxStreamInfo *out) {
-    FxResident *r = context;
-    return fx_extensions_stream(fx_native_extensions(&r->owner), token, out);
-}
-static int enter(void *context, uintptr_t address, const FxNativeBootstrap *bootstrap,
-                 FxNativeExports *exports) {
-    (void)context;
-    return ((FxNativeModuleEntry)address)(bootstrap, exports);
-}
+static FxResult publish(void *c, const FxProviderDeclaration *p, uint64_t *t) { FxResident *r = c; return fx_provider_publish(fx_native_extensions(&r->owner), &r->owner, p, t); }
+static FxResult unpublish(void *c, uint64_t t) { FxResident *r = c; return fx_provider_remove(fx_native_extensions(&r->owner), &r->owner, t); }
+static FxResult find_provider(void *c, const FxProviderLookup *p, FxProviderInfo *o) { FxResident *r = c; return fx_provider_lookup(fx_native_extensions(&r->owner), p, o); }
+static FxResult stream_lookup(void *c, uint64_t t, FxStreamInfo *o) { FxResident *r = c; return fx_extensions_stream(fx_native_extensions(&r->owner), t, o); }
+static int enter(void *c, uintptr_t a, const FxNativeBootstrap *b, FxNativeExports *e) { (void)c; return ((FxNativeModuleEntry)a)(b, e); }
 FxResult fx_resident_start(FxResident **out, const FxPlatform *platform, const FxDiscoveredModule *entry,
                            uint32_t owner, uint32_t generation, const FxModuleDirectory *io,
                            FxResidentHost host) {
@@ -627,9 +613,30 @@ int fx_resident_step(FxResident *r, uint64_t now_ms, uint32_t period_ms, int shu
     FxResult status = fx_resident_poll(r);
     if (poll_scene)
         poll_scene(&r->owner);
-    if (status == FX_BUSY)
-        yield_tick = 1;
-    else if (status != FX_OK)
-        emit_on_fault(r, status, on_fault);
+    if (status == FX_BUSY) yield_tick = 1;
+    else if (status != FX_OK) emit_on_fault(r, status, on_fault);
     return yield_tick;
+}
+int fx_resident_reclaim_eligible(const FxResident *r, const FxHookRegistry *hooks) {
+    if (!r || !hooks || fx_resident_phase(r) != FX_RESIDENT_STOPPED) return 0;
+    if (fx_hooks_owner_count(hooks, &r->owner) != 0u) return 0;
+    if (atomic_load_explicit(&r->owner.extensions, memory_order_acquire) != 0u) return 0;
+    if (atomic_load_explicit(&r->owner.native_ui, memory_order_acquire) != 0u) return 0;
+    if (atomic_load_explicit(&r->owner.tick_subscriptions, memory_order_acquire) != 0u) return 0;
+    if (r->owner.capacity_watches || r->owner.native_resources || atomic_load_explicit(&r->owner.provider_contexts, memory_order_acquire) != NULL) return 0;
+    return (r->owner.bindings.active == 0u && atomic_load_explicit(&r->owner.bindings.declarations, memory_order_acquire) == 0u) ? 1 : 0;
+}
+FxResult fx_resident_reclaim(FxResident *r, const FxHookRegistry *hooks) {
+    if (!r) return FX_ARGUMENT;
+    if (!fx_resident_reclaim_eligible(r, hooks)) return FX_BUSY;
+    uint32_t image_bytes = (r->entry.image_bytes + 4095u) & ~4095u;
+    if (r->image && image_bytes && r->host.protect) {
+        FxResult pr = r->host.protect(r->host.context, &r->owner, r->image, image_bytes, FX_READ | FX_WRITE);
+        if (pr != FX_OK) return pr;
+    }
+    FxIndexMemory mem = r->host.memory; void *alloc = r->allocation;
+    fx_platform_destroy(&r->owner);
+    if (alloc && mem.release) mem.release(mem.context, alloc);
+    if (mem.release) mem.release(mem.context, r);
+    return FX_OK;
 }

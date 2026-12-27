@@ -765,6 +765,246 @@ int main(void) {
             self.assertEqual(ran.returncode, 0, f'TSan run failed:\n{ran.stdout}\n{ran.stderr}')
             self.assertIn('SLICE_62B2B_POOL_TSAN_PASS', ran.stdout)
 
+    def test_06_slice63a1_el1_fail_closed_reclaim_and_off_dormant(self) -> None:
+        """Slice 6.3a-1: .off dormant 0-read skip, lifecycle header validation, and EL1 fail-closed reclaim gate."""
+        from _native_runner import asan_exec_prefix, default_tmp_root, ensure_gcc_ready, run_cmd, to_runner_path
+
+        ensure_gcc_ready(self)
+        harness = r"""
+#include "fenestra_module_lifecycle.h"
+#include "fenestra_resident.h"
+#include "fenestra_hooks.h"
+#include "fenestra_sha256.h"
+#include "fenestra_memory.h"
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static uint32_t g_live_allocs = 0u;
+static uint32_t g_protect_rw_calls = 0u;
+static uint32_t g_dir_idx = 0u;
+static uint32_t g_dir_reads = 0u;
+
+static void *t_alloc(void *c, uint32_t n) { (void)c; ++g_live_allocs; return calloc(1u, n ? n : 1u); }
+static void t_free(void *c, void *p) { (void)c; if (p) { --g_live_allocs; free(p); } }
+static FxResult t_protect(void *c, FxPlatformOwner *o, uint8_t *p, uint32_t n, uint32_t perms) {
+    (void)c; (void)o; (void)p; (void)n;
+    if (perms == (FX_READ | FX_WRITE)) ++g_protect_rw_calls;
+    return FX_OK;
+}
+static int t_enter(void *c, uintptr_t a, const FxNativeBootstrap *b, FxNativeExports *e) {
+    (void)c; (void)a; (void)b;
+    e->abi = FX_RESIDENT_ABI; e->bytes = FX_NATIVE_EXPORTS_V1_BYTES;
+    e->purpose = FX_MODULE_EXTENSION; e->flags = 0u; e->context = NULL; e->notify = NULL;
+    return 0;
+}
+FxHookRegistry *fx_native_hooks(void) { return NULL; }
+void fx_native_module_fault(FxPlatformOwner *o, FxResult e) { (void)o; (void)e; }
+FxResult fx_native_hook_page(FxPlatformOwner *o, uint8_t *p, FxHookCell *c, uint32_t *r) {
+    (void)o; (void)p; (void)c; (void)r; return FX_CAPABILITY;
+}
+void fx_platform_destroy(FxPlatformOwner *o) { (void)o; }
+FxResult fx_platform_init(FxPlatformOwner *o, const FxPlatform *p, uint32_t id, uint32_t g, uint32_t caps) {
+    memset(o, 0, sizeof(*o)); o->platform = p; o->owner = id; o->generation = g; o->capabilities = caps;
+    atomic_store(&o->phase, FX_OWNER_RUNNING);
+    return FX_OK;
+}
+FxResult fx_platform_bind_module(FxPlatformOwner *o, const FxModule *m, void *img, uint32_t bytes) {
+    (void)m; o->module_image = img; o->module_bytes = bytes; return FX_OK;
+}
+FxResult fx_platform_dispatch(FxPlatformOwner *o, const FxServiceRequest *q, FxServiceReply *a) {
+    (void)o; (void)q; (void)a; return FX_CAPABILITY;
+}
+FxResult fx_platform_stop(FxPlatformOwner *o, uint32_t panic) {
+    (void)panic; atomic_store(&o->phase, FX_OWNER_QUIESCED); return FX_OK;
+}
+const FxNamedBinding *fx_platform_find(const FxPlatformOwner *o, const char *n) { (void)o; (void)n; return NULL; }
+FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) { (void)o; return NULL; }
+FxResult fx_provider_publish(FxExtensionDomain *d, FxPlatformOwner *o, const FxProviderDeclaration *p, uint64_t *t) {
+    (void)d; (void)o; (void)p; (void)t; return FX_CAPABILITY;
+}
+FxResult fx_provider_remove(FxExtensionDomain *d, FxPlatformOwner *o, uint64_t t) {
+    (void)d; (void)o; (void)t; return FX_CAPABILITY;
+}
+FxResult fx_provider_lookup(FxExtensionDomain *d, const FxProviderLookup *p, FxProviderInfo *o) {
+    (void)d; (void)p; (void)o; return FX_CAPABILITY;
+}
+FxResult fx_extensions_stream(FxExtensionDomain *d, uint64_t t, FxStreamInfo *o) {
+    (void)d; (void)t; (void)o; return FX_CAPABILITY;
+}
+FxResult fx_hook_program_check(const FxHookProgram *p) { (void)p; return FX_OK; }
+FxResult fxi_hook_vm_execute(const FxPlatformIO *io, const FxHookInstruction *i, const uint64_t *t, uint32_t c, uint64_t r[16]) {
+    (void)io; (void)i; (void)t; (void)c; (void)r; return FX_OK;
+}
+FxResult fx_binding_store_declare(FxBindingStore *s, const FxNamedBinding *b, uint32_t *i) { (void)s; (void)b; (void)i; return FX_OK; }
+const FxNamedBinding *fx_binding_store_find(const FxBindingStore *s, const char *n, uint32_t *i, uint32_t *st) { (void)s;(void)n;(void)i;(void)st; return NULL; }
+FxBindingLease *fx_binding_store_lease(const FxBindingStore *s, uint64_t t) { (void)s;(void)t; return NULL; }
+FxBindingLease *fx_binding_store_lease_at(const FxBindingStore *s, uint32_t i) { (void)s;(void)i; return NULL; }
+const FxNamedBinding *fx_platform_binding(const FxPlatformOwner *o, uint32_t i) { (void)o;(void)i; return NULL; }
+FxResult fx_platform_read_native(const FxPlatformOwner *o, uint64_t a, void *d, uint32_t n) { (void)o;(void)a;(void)d;(void)n; return FX_CAPABILITY; }
+FxResult fx_platform_write_native(const FxPlatformOwner *o, uint64_t a, const void *d, uint32_t n) { (void)o;(void)a;(void)d;(void)n; return FX_CAPABILITY; }
+
+static uint8_t g_wlm[512];
+static uint32_t g_wlm_len = 0u;
+static uint32_t build_el1_wlm(const uint8_t fw[32], uint32_t tier, uint32_t mask) {
+    memset(g_wlm, 0, sizeof(g_wlm));
+    uint32_t ver = 4u, hbytes = FX_MODULE_HEADER_EXT_LIFECYCLE, abi = FX_ABI, isa = FX_ISA_AARCH64;
+    uint32_t data_off = hbytes + 24u, cbytes = 16u, total = data_off + cbytes;
+    uint32_t img = 4096u, segs = 1u, eabi = FX_MODULE_ENTRY_NATIVE;
+    uint64_t req = FX_SDK_QUERY;
+    uint32_t hflags = FX_MODULE_HEADER_FLAG_LIFECYCLE;
+    memcpy(g_wlm, "FENESTRA", 8u);
+    memcpy(g_wlm + 8u, &ver, 4u); memcpy(g_wlm + 12u, &hbytes, 4u);
+    memcpy(g_wlm + 16u, &abi, 4u); memcpy(g_wlm + 20u, &isa, 4u);
+    memcpy(g_wlm + 24u, fw, 32u);
+    memcpy(g_wlm + 88u, &total, 4u); memcpy(g_wlm + 92u, &img, 4u);
+    memcpy(g_wlm + 100u, &segs, 4u); memcpy(g_wlm + 108u, &req, 8u);
+    memcpy(g_wlm + 116u, &eabi, 4u);
+    memcpy(g_wlm + 136u, &hflags, 4u);
+    memcpy(g_wlm + 160u, &tier, 4u); memcpy(g_wlm + 164u, &mask, 4u);
+    uint32_t s0[6] = {0u, data_off, cbytes, cbytes, FX_READ | FX_EXECUTE, 16u};
+    memcpy(g_wlm + hbytes, s0, 24u);
+    uint32_t code[4] = {0x52800000u, 0xd65f03c0u, 0xd503201fu, 0xd503201fu};
+    memcpy(g_wlm + data_off, code, sizeof(code));
+    uint8_t bsha[32];
+    fx_sha256(g_wlm + 128u, total - 128u, bsha);
+    memcpy(g_wlm + 56u, bsha, 32u);
+    return total;
+}
+
+static const char *g_dir_names[3] = { "dorm.wlm.off", "conflict.wlm", "conflict.wlm.off" };
+static FxResult d_open(void *c) { (void)c; g_dir_idx = 0u; return FX_OK; }
+static FxResult d_next(void *c, FxModuleDirectoryEntry *out) {
+    (void)c;
+    if (g_dir_idx >= 3u) return FX_EMPTY;
+    memset(out, 0, sizeof(*out));
+    strncpy(out->name, g_dir_names[g_dir_idx++], sizeof(out->name) - 1u);
+    out->bytes = 256u;
+    return FX_OK;
+}
+static FxResult d_close(void *c) { (void)c; return FX_OK; }
+static FxResult d_read_disc(void *c, const char *f, uint8_t *out, uint32_t cap, uint32_t *got) {
+    (void)c; (void)f; (void)out; (void)cap; *got = 0u; ++g_dir_reads; return FX_IO;
+}
+static FxResult d_read_el1(void *c, const char *f, uint8_t *out, uint32_t cap, uint32_t *got) {
+    (void)c; (void)f;
+    assert(cap >= g_wlm_len);
+    memcpy(out, g_wlm, g_wlm_len);
+    *got = g_wlm_len;
+    return FX_OK;
+}
+
+/* Fake Hook prefix matching hooks.c's Hook struct layout for mechanical gate test?
+ * Better: allocate a real FxHookPage cell pointing to a dummy Hook with owner set, OR test
+ * via fx_hooks_owner_count on a real FxHookRegistry! Since Hook is private to hooks.c,
+ * let's exercise BOTH hooks==NULL fail-closed AND extensions/native_ui/bindings/tick fail-closed! */
+int main(void) {
+    uint8_t fw[32]; memset(fw, 0x33, sizeof(fw));
+
+    /* 1. .off dormant files trigger 0 reads and isolate duplicate .wlm + .wlm.off conflicts! */
+    FxModuleDirectory disc_io = { NULL, d_open, d_next, d_close, d_read_disc };
+    FxIndexMemory mem = { NULL, t_alloc, t_free };
+    uint8_t scratch[512];
+    FxModuleInventory inv; memset(&inv, 0, sizeof(inv));
+    assert(fx_modules_discover_accounted_ex(&disc_io, fw, FX_SDK_CAPS, scratch, sizeof(scratch),
+        &inv, mem, (FxAllocationObserver){0}, (FxAllocationObserver){0}, FX_DISCOVER_ENUMERATE_ONLY) == FX_OK);
+    assert(inv.count == 0u);
+    assert(g_dir_reads == 0u);
+    fx_modules_destroy(&inv);
+    assert(g_live_allocs == 0u);
+
+    /* 2. .wlm lifecycle header parsing & invalid tier rejection */
+    g_wlm_len = build_el1_wlm(fw, FX_MODULE_TIER_ON_DEMAND, FX_TRIGGER_MENU_OPEN | FX_TRIGGER_USB_CONNECTED);
+    FxModule meta;
+    assert(fx_module_preflight_metadata(g_wlm, g_wlm_len, g_wlm_len, fw, FX_SDK_CAPS, &meta, NULL) == FX_OK);
+    uint32_t tmask = 0u;
+    assert(fx_module_header_lifecycle(g_wlm, g_wlm_len, &tmask) == FX_MODULE_TIER_ON_DEMAND);
+    assert(tmask == (FX_TRIGGER_MENU_OPEN | FX_TRIGGER_USB_CONNECTED));
+    /* Invalid tier == 99 must fail closed with FX_BOUNDS! */
+    uint32_t bad_len = build_el1_wlm(fw, 99u, 0u);
+    assert(fx_module_preflight_metadata(g_wlm, bad_len, bad_len, fw, FX_SDK_CAPS, &meta, NULL) == FX_BOUNDS);
+
+    /* 3. Mechanical EL1 fail-closed reclaim gate */
+    g_wlm_len = build_el1_wlm(fw, FX_MODULE_TIER_ONESHOT, 0u);
+    FxPlatform plat; memset(&plat, 0, sizeof(plat));
+    memcpy(plat.module_identity, fw, 32u);
+    FxDiscoveredModule dm; memset(&dm, 0, sizeof(dm));
+    strcpy(dm.id, "el1one"); strcpy(dm.file, "el1one.wlm");
+    dm.enabled = 1u; dm.entry_abi = FX_MODULE_ENTRY_NATIVE;
+    dm.bytes = g_wlm_len; dm.image_bytes = 4096u; dm.preflight_only = 1u;
+    FxModuleDirectory el1_io = { NULL, d_open, d_next, d_close, d_read_el1 };
+    FxResidentHost host = { .memory = mem, .source_memory = mem, .protect = t_protect, .enter = t_enter };
+    FxResident *res = NULL;
+    assert(fx_resident_start(&res, &plat, &dm, 1u, 1u, &el1_io, host) == FX_OK);
+    assert(res != NULL && g_live_allocs == 2u); /* FxResident + image alloc */
+
+    FxHookRegistry hooks; memset(&hooks, 0, sizeof(hooks));
+    /* RUNNING -> NOT eligible */
+    assert(fx_resident_reclaim_eligible(res, &hooks) == 0);
+    assert(fx_resident_reclaim(res, &hooks) == FX_BUSY);
+
+    /* Stop cleanly -> STOPPED */
+    fx_resident_request_stop(res, 0u);
+    assert(fx_resident_poll(res) == FX_OK);
+    assert(fx_resident_phase(res) == FX_RESIDENT_STOPPED);
+
+    /* NULL hooks -> FAIL-CLOSED (0) */
+    assert(fx_resident_reclaim_eligible(res, NULL) == 0);
+
+    FxPlatformOwner *ow = fx_resident_owner(res);
+    /* Active extension -> FAIL-CLOSED (0) */
+    atomic_store(&ow->extensions, (uintptr_t)0x1000u);
+    assert(fx_resident_reclaim_eligible(res, &hooks) == 0);
+    atomic_store(&ow->extensions, 0u);
+
+    /* Active UI callback -> FAIL-CLOSED (0) */
+    atomic_store(&ow->native_ui, (uintptr_t)0x2000u);
+    assert(fx_resident_reclaim_eligible(res, &hooks) == 0);
+    atomic_store(&ow->native_ui, 0u);
+
+    /* Active binding lease -> FAIL-CLOSED (0) */
+    ow->bindings.active = 1u;
+    assert(fx_resident_reclaim_eligible(res, &hooks) == 0);
+    ow->bindings.active = 0u;
+
+    /* Clean (STOPPED && hooks==0 && callbacks==0 && extensions==0) -> ELIGIBLE & 100% RECLAIMED! */
+    assert(fx_resident_reclaim_eligible(res, &hooks) == 1);
+    uint32_t rw_before = g_protect_rw_calls;
+    assert(fx_resident_reclaim(res, &hooks) == FX_OK);
+    assert(g_protect_rw_calls == rw_before + 1u); /* Restored DDR RW before free! */
+    assert(g_live_allocs == 0u);
+
+    puts("SLICE_63A1_EL1_GATE_AND_OFF_PASS");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix='fx-s63a1-', dir=str(default_tmp_root())) as tmp:
+            td = Path(tmp)
+            src = td / 's63a1.c'
+            exe = td / 's63a1.elf'
+            src.write_text(harness, encoding='ascii', newline='\n')
+            comp = run_cmd([
+                'gcc', '-std=c11', '-O2', '-g', '-Wall', '-Wextra', '-Werror',
+                '-ffunction-sections', '-Wl,--gc-sections',
+                '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                '-I', to_runner_path(ROOT / 'include'),
+                '-I', to_runner_path(ROOT / 'src'),
+                to_runner_path(src),
+                to_runner_path(ROOT / 'src/resident.c'),
+                to_runner_path(ROOT / 'src/hooks.c'),
+                to_runner_path(ROOT / 'src/services.c'),
+                to_runner_path(ROOT / 'src/module.c'),
+                to_runner_path(ROOT / 'src/sha256.c'),
+                to_runner_path(ROOT / 'src/memory.c'),
+                '-o', to_runner_path(exe),
+            ], capture_output=True, text=True, timeout=60)
+            self.assertEqual(comp.returncode, 0, f'compile failed:\n{comp.stdout}\n{comp.stderr}')
+            ran = run_cmd([*asan_exec_prefix(), to_runner_path(exe)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(ran.returncode, 0, f'run failed:\n{ran.stdout}\n{ran.stderr}')
+            self.assertIn('SLICE_63A1_EL1_GATE_AND_OFF_PASS', ran.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()

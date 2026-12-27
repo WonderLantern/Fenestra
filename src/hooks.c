@@ -353,3 +353,15 @@ FxResult fx_hook_resource(void *context,uint32_t op,const FxNamedBinding *bindin
         return hook_query_call(registry,s,q,a);
     return hook_mutate_call(s,q,a);
 }
+uint32_t fx_hooks_owner_count(const FxHookRegistry *r,const FxPlatformOwner *owner) {
+    if(!r || !owner)return 0u;
+    uint32_t count=0u;
+    for(FxHookPage *p=atomic_load_explicit(&r->pages,memory_order_acquire);p;p=p->next) {
+        if(!p->ready)continue;
+        for(uint32_t i=0u;i<FX_HOOK_GATES_PER_PAGE;++i) {
+            uintptr_t raw=atomic_load_explicit(&p->cells[i].slot,memory_order_acquire);
+            if(raw>1u && ((const Hook *)raw)->owner==owner)++count;
+        }
+    }
+    return count;
+}

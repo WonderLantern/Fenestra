@@ -56,7 +56,7 @@ typedef struct { _Atomic uintptr_t slot;_Atomic uint32_t state,storage;
 typedef struct FxHookPage FxHookPage;
 struct FxHookPage {FxHookPage *next;uint8_t *code;uint32_t ready,reserved;
     FxHookCell cells[FX_HOOK_GATES_PER_PAGE];};
-typedef struct { _Atomic(FxHookPage *) pages;_Atomic uint32_t growing,used,peak;
+typedef struct FxHookRegistry { _Atomic(FxHookPage *) pages;_Atomic uint32_t growing,used,peak;
     FxAllocationObserver page_observer;FxAllocationObserver (*owner_account)(FxPlatformOwner *);
 } FxHookRegistry;
 /* Native backend seals an owned full page, preserving memory attributes.
@@ -70,4 +70,5 @@ uint64_t fx_hook_invoke(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,ui
 FxHookRegistry *fx_native_hooks(void);
 FxResult fx_hook_program_check(const FxHookProgram *);
 FxResult fx_hook_resource(void *,uint32_t,const FxNamedBinding *,FxPlatformOwner *,uint64_t,uint64_t *,const FxServiceRequest *,FxServiceReply *);
+uint32_t fx_hooks_owner_count(const FxHookRegistry *,const FxPlatformOwner *);
 #endif

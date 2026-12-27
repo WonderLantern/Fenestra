@@ -58,4 +58,12 @@ static inline uint32_t fx_module_header_lifecycle(const uint8_t *hdr, uint32_t h
     return tier;
 }
 
+/* Wave-6 mechanical fail-closed EL1 reclamation gate: returns 1 ONLY when
+ * phase == FX_RESIDENT_STOPPED AND active_hooks == 0 && active_callbacks == 0
+ * && extensions == 0 (never trusts module tier alone). */
+struct FxResident;
+struct FxHookRegistry;
+int fx_resident_reclaim_eligible(const struct FxResident *, const struct FxHookRegistry *);
+FxResult fx_resident_reclaim(struct FxResident *, const struct FxHookRegistry *);
+
 #endif

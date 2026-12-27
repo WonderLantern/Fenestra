@@ -44,6 +44,13 @@ static int header_bytes_valid(uint32_t version, uint32_t header_bytes, uint32_t 
     return header_bytes >= FX_MODULE_HEADER_EXT_MIN && header_bytes <= FX_MODULE_HEADER_MAX &&
            (header_bytes & 7u) == 0u && header_bytes <= size;
 }
+static int ext_flags_ok(const uint8_t *hdr, uint32_t header_bytes, uint32_t flags) {
+    if (u32(hdr + 140u) != 0u) return 0;
+    if ((flags & FX_MODULE_HEADER_FLAG_LIFECYCLE) &&
+        (header_bytes < FX_MODULE_HEADER_EXT_LIFECYCLE || u32(hdr + 160u) > FX_MODULE_TIER_DORMANT))
+        return 0;
+    return 1;
+}
 
 FxResult fx_module_preflight_header(const uint8_t header[FX_MODULE_HEADER], uint64_t package_size,
                                     const uint8_t firmware[32], uint64_t caps,
@@ -96,7 +103,7 @@ FxResult fx_module_preflight_metadata(const uint8_t *header, uint32_t header_ava
     if (header_bytes > FX_MODULE_HEADER) {
         candidate.optional_capabilities = u64(header + 128u);
         candidate.header_flags = u32(header + 136u);
-        if (u32(header + 140u) != 0u) return FX_BOUNDS;
+        if (!ext_flags_ok(header, header_bytes, candidate.header_flags)) return FX_BOUNDS;
         if ((candidate.header_flags & (FX_MODULE_HEADER_FLAG_MANDATORY_MASK & ~FX_MODULE_HEADER_FLAG_KNOWN_MANDATORY)) != 0u)
             return FX_CAPABILITY;
         if (candidate.header_flags & FX_MODULE_HEADER_FLAG_SCHEDULE) {
@@ -193,7 +200,7 @@ static FxResult inspect_core(const uint8_t *package, uint32_t size, const uint8_
     if (header_bytes > FX_MODULE_HEADER) {
         candidate.optional_capabilities = u64(package + 128u);
         candidate.header_flags = u32(package + 136u);
-        if (u32(package + 140u) != 0u) return FX_BOUNDS;
+        if (!ext_flags_ok(package, header_bytes, candidate.header_flags)) return FX_BOUNDS;
         if ((candidate.header_flags & (FX_MODULE_HEADER_FLAG_MANDATORY_MASK & ~FX_MODULE_HEADER_FLAG_KNOWN_MANDATORY)) != 0u)
             return FX_CAPABILITY;
         if (candidate.header_flags & FX_MODULE_HEADER_FLAG_SCHEDULE) {
