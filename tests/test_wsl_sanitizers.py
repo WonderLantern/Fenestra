@@ -761,6 +761,7 @@ NVM_HARNESS = r"""
 #define _POSIX_C_SOURCE 200809L
 #include "fenestra_nvm_virtual.h"
 #include "fenestra_nvm_guard.h"
+#include "fenestra_port_services.h"
 #include <assert.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -815,10 +816,16 @@ static uint32_t n_unlink(const char *p) {
 }
 static uint32_t n_mkdir(const char *p) { (void)p; return 0u; }
 
-/* Real fx_port_nvm_guard_latch() extracted verbatim from all 3 ports! */
+/* Real fx_port_nvm_guard_latch() extracted verbatim from src/platform/common/port_state.c! */
 #define FX_TEST_CARD_INPUTS 1
+#define FX_PORT_FN(addr, type) ((type)(uintptr_t)(addr))
 typedef struct { _Atomic uint32_t nvm_guard_latched; } State;
 static State g_state;
+static FxPortNvmSpec g_nvm_spec;
+static FxPortBoardProfile g_board_prof;
+static FxPortServicesV4 g_port_svc = {.board = &g_board_prof, .nvm = &g_nvm_spec};
+static const FxPortBoardProfile *fx_port_board(void) { return &g_board_prof; }
+static const FxPortServicesV4 *port_services(void) { return &g_port_svc; }
 static int g_on_latch_rc;
 static int g_on_latch(void) { return g_on_latch_rc; }
 /*__REAL_PORT_LATCHES__*/

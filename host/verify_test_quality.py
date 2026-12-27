@@ -34,7 +34,7 @@ PROD_PATH_HINT_RE = re.compile(
 GENERATED_OR_NON_PROD_RE = re.compile(
     r"(?:SDK-INVENTORY\.json|SOURCE-INVENTORY\.json|manifest\.json|module\.json|"
     r"core\.json|build\.json|zr_gen_addrs\.h|card_boot_profile\.h|keep\.txt|"
-    r"\.wlm['\"]|\.nor['\"]|LICENSE|EXCEPTIONS\.md|NOTICE|docs/|examples/|host/|ms_obj)"
+    r"\.wlm['\"]|\.nor['\"]|LICENSE|EXCEPTIONS\.md|NOTICE|docs/|examples/|host/|ms_obj|obj_map)"
 )
 EXEC_CALL_NAMES = frozenset({
     "run",

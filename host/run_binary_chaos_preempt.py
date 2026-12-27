@@ -65,8 +65,8 @@ ARENA_ADDRESS = e2e.ARENA_ADDRESS
 HALT_ADDR = e2e.HALT_ADDR
 CNTFRQ_HZ = e2e.CNTFRQ_HZ
 
-# Dedicated 2 MiB DDR chaos arena [0xA07600000, 0xA07800000) disjoint from WORK_RAM & HEAP
-CHAOS_RAM_BASE = 0xA07600000
+# Dedicated 2 MiB DDR chaos arena [0xA07800000, 0xA07A00000) disjoint from WORK_RAM, PTP_BUF & HEAP
+CHAOS_RAM_BASE = 0xA07800000
 CHAOS_RAM_SIZE = 0x00200000
 CLREX_TRAMP_ADDR = CHAOS_RAM_BASE + 0x000000
 EXT_DRAW_TRAMP_ADDR = CHAOS_RAM_BASE + 0x000100
@@ -86,7 +86,7 @@ CHAOS_RES_C_SOURCE = r'''
 #include "fenestra_memory.h"
 #include <stdatomic.h>
 
-#define CHAOS_SHM_VA UINT64_C(0xA07601000)
+#define CHAOS_SHM_VA UINT64_C(0xA07801000)
 #define CHAOS_SHM_MAGIC UINT32_C(0x46584348)
 
 typedef struct {
@@ -2017,12 +2017,24 @@ def run_chaos_seed(artifacts: dict, bundle: dict, seed: int) -> dict:
     if vm._r32(CHAOS_SHM_VA + 0) != CHAOS_SHM_MAGIC:
         raise AssertionError(f'{target} seed={seed}: chaos_res.wlm failed to publish mailbox!')
 
-    # Locate relocated Port exports & route sites
+    # Locate relocated Port & Core exports and route sites (v4 Thin Port places shared runtime in BOOT.BIN)
     gate0_target = vm._r64(ARENA_ADDRESS + 16)
     port_table = artifacts['port_table']
+    core_table = artifacts['core_table']
     relocated_port_base = gate0_target - port_table['fx_card_port_gate_0'][0]
-    fn_flush_owner = relocated_port_base + port_table['fx_native_ui_flush_owner'][0]
-    fn_page_opened = relocated_port_base + port_table['fx_port_page_opened'][0]
+    port_hdr = e2e.bcf.HEADER.unpack_from(artifacts['port_bin'])
+    hashes_off, iat_off = port_hdr[12], port_hdr[13]
+    first_hash = struct.unpack_from('<Q', artifacts['port_bin'], hashes_off)[0]
+    first_sym = next(nm for nm, hx in artifacts['core_report']['exports'].items() if int(hx, 16) == first_hash)
+    relocated_core_base = vm._r64(relocated_port_base + iat_off) - core_table[first_sym][0]
+
+    def _resolve_fn(sym: str) -> int:
+        if sym in core_table:
+            return relocated_core_base + core_table[sym][0]
+        return relocated_port_base + port_table[sym][0]
+
+    fn_flush_owner = _resolve_fn('fx_native_ui_flush_owner')
+    fn_page_opened = _resolve_fn('fx_port_page_opened')
 
     menu_page_site = vm.prof['functions']['camera.menu.page.get']
     menu_text_site = vm.prof['functions']['camera.menu.text.get']
@@ -2184,6 +2196,7 @@ def run_chaos_seed(artifacts: dict, bundle: dict, seed: int) -> dict:
 
         session_id = 0
         req_id = 0
+        consec_hello_busy = 0
         while not chaos_stop_drivers[0]:
             if session_id == 0:
                 vm.ptp_tx_payloads.clear()
@@ -2191,9 +2204,13 @@ def run_chaos_seed(artifacts: dict, bundle: dict, seed: int) -> dict:
                 yield (exec_hello, (desc_hello, ptp_req_q_va), 1)
                 if vm.ptp_last_resp_code == 0x2001 and vm.ptp_tx_payloads and len(vm.ptp_tx_payloads[-1]) == 64:
                     session_id = struct.unpack_from('<Q', vm.ptp_tx_payloads[-1], 8)[0]
+                    consec_hello_busy = 0
                 elif usb_cb:
-                    # Re-enable USB Debug if a mid-stop SHUTDOWN disabled ptp->enabled
-                    yield (usb_cb, (0,), 2)
+                    consec_hello_busy += 1
+                    # Retry transient p->locked contention before toggling usb_cb (which turns OFF if already ON!)
+                    if consec_hello_busy >= 6:
+                        consec_hello_busy = 0
+                        yield (usb_cb, (0,), 2)
                     continue
                 else:
                     continue
@@ -2360,8 +2377,8 @@ def run_chaos_seed(artifacts: dict, bundle: dict, seed: int) -> dict:
         raise AssertionError(f'{target} seed={seed}: Module Manager 0x704a zombie/unresumed after SHUTDOWN_CANCEL!')
 
     # Verify SHUTDOWN_CANCEL did not poison startup->journal.error with FX_TIMEOUT (7)
-    if 'fx_port_core_startup' in port_table:
-        fn_core_startup = relocated_port_base + port_table['fx_port_core_startup'][0]
+    if 'fx_port_core_startup' in core_table or 'fx_port_core_startup' in port_table:
+        fn_core_startup = _resolve_fn('fx_port_core_startup')
         vm.reset_thread_call(chk_t, fn_core_startup, port_state_va)
         vm.run_preemptive_scheduler(stop_predicate=lambda: chk_t['done'], max_quanta=5_000, el0_irq_prob=0.0)
         startup_va = chk_t['regs'][vm._a64.UC_ARM64_REG_X0]
@@ -2428,7 +2445,7 @@ def run_chaos_seed(artifacts: dict, bundle: dict, seed: int) -> dict:
 
     # 4 & 5. Query live fx_card_port_nvm_status(0): either clean Virtual NVM flush (VIRTUAL=2)
     # or fail-closed VOLATILE=1 when an injected Card I/O fault hit Virtual NVM / startup journal!
-    fn_nvm_status = relocated_port_base + port_table['fx_card_port_nvm_status'][0]
+    fn_nvm_status = _resolve_fn('fx_card_port_nvm_status')
     vm.reset_thread_call(chk_t, fn_nvm_status, 0)
     vm.run_preemptive_scheduler(stop_predicate=lambda: chk_t['done'], max_quanta=5_000, el0_irq_prob=0.0)
     nvm_status = chk_t['regs'][vm._a64.UC_ARM64_REG_X0] & 0xFFFFFFFF
@@ -2474,7 +2491,7 @@ def run_chaos_seed(artifacts: dict, bundle: dict, seed: int) -> dict:
         )
 
     # 8. Confirm EL0 gate executed real ERET/TTBR0 walks ANDchaos_el0 did not fault with -77 canary error!
-    fn_mod_loaded = relocated_port_base + port_table['fx_native_module_loaded'][0]
+    fn_mod_loaded = _resolve_fn('fx_native_module_loaded')
     str_va = CHAOS_SCRATCH_VA + 0x0700
     vm.uc.mem_write(str_va, b'el0_bad\x00')
     vm.reset_thread_call(chk_t, fn_mod_loaded, str_va)
