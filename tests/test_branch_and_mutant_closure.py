@@ -3054,6 +3054,7 @@ void fx_port_release_unanchored_state(FxPortState *s, int c) { (void)s; (void)c;
 FxStartupService *fx_port_core_startup(FxPortState *s) { (void)s; return &g_startup; }
 FxWorkerWait *fx_port_core_loader_wait(FxPortState *s) { (void)s; return &g_lw; }
 FxWorkerWait *fx_port_core_boot_wait(FxPortState *s) { (void)s; return 0; }
+void fx_port_lifecycle_poll(FxPortState *s) { (void)s; }
 FxSharedAccounts *fx_port_core_accounts(FxPortState *s) { (void)s; return &g_acc; }
 FxCapacityRegistry *fx_port_core_capacity(FxPortState *s) { (void)s; return &g_cap; }
 FxNativeCapacityDomains *fx_port_core_capacity_domains(FxPortState *s) { (void)s; return &g_cap_dom; }
@@ -3249,6 +3250,14 @@ FxResult fx_port_pool_submit(FxPortWorkerPool *p, const FxPortPoolJob *j) { (voi
 void fx_port_pool_stats(const FxPortWorkerPool *p, FxPortPoolStats *o) { (void)p; if (o) memset(o, 0, sizeof(*o)); }
 void fx_port_pool_shutdown(FxPortWorkerPool *p) { (void)p; }
 void fx_port_pool_destroy(FxPortWorkerPool *p) { (void)p; }
+FxResult fx_port_lifecycle_register_ondemand(FxPortState *s, const FxDiscoveredModule *e, uint32_t m) { (void)s;(void)e;(void)m; return FX_OK; }
+void fx_port_lifecycle_shutdown(FxPortState *s) { (void)s; }
+FxResult fx_port_lifecycle_cache_load(FxPortState *s, const FxDiscoveredModule *i, uint32_t c, const uint8_t t[32], FxIndexCacheEntry **oe, uint32_t *oc) { (void)s;(void)i;(void)c;(void)t; if(oe)*oe=0; if(oc)*oc=0; return FX_EMPTY; }
+void fx_port_lifecycle_cache_save(FxPortState *s, const FxIndexCacheEntry *e, uint32_t c, const uint8_t t[32], uint64_t f) { (void)s;(void)e;(void)c;(void)t;(void)f; }
+int fx_port_lifecycle_try_cached(FxPortState *s, const FxIndexCacheEntry *c, uint32_t n, uint32_t i, FxDiscoveredModule *e) { (void)s;(void)c;(void)n;(void)i;(void)e; return 0; }
+void fx_port_lifecycle_record_scan(FxIndexCacheEntry *o, uint32_t *n, const FxDiscoveredModule *e, uint32_t t, uint32_t m) { (void)o;(void)n;(void)e;(void)t;(void)m; }
+void fx_port_lifecycle_try_reclaim_el1(FxPortState *s, uint32_t i, const char *id) { (void)s;(void)i;(void)id; }
+uint64_t fx_index_cache_fingerprint(const FxDiscoveredModule *e, uint32_t c) { (void)e;(void)c; return 0u; }
 uint32_t fx_port_worker_phase(const FxPortModuleWorker *w) { (void)w; return g_worker_phase_val; }
 uint32_t fx_port_worker_error(const FxPortModuleWorker *w) { (void)w; return FX_INTEGRITY; }
 void fx_native_module_fault(FxPlatformOwner *o, FxResult e) { (void)o; (void)e; ++g_module_fault_calls; }

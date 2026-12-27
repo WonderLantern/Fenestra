@@ -157,7 +157,7 @@ static int drain_inflight(FxPortState *s, LoaderBatch *batch, uint32_t target_ma
     lt->wait_ticks += fx_load_ticks_now() - t_wt;
     return r == FX_INTERRUPTED && fx_startup_service_shutting_down(fx_port_core_startup(s));
 }
-static FxPortWorkerPool *port_ensure_worker_pool(FxPortState *s) {
+FxPortWorkerPool *fx_port_ensure_worker_pool(FxPortState *s) {
     FxPortWorkerPool *p = atomic_load_explicit(&s->worker_pool, memory_order_acquire);
     if (p) return p;
     FxIndexMemory mem = {0, fx_port_map_allocate, fx_port_map_release};
@@ -180,8 +180,7 @@ static void port_on_pool_reclaim(void *ctx, uint32_t slot_id, const char *id, ui
     if (s->owners) __atomic_store_n(&s->owners[slot_id], (FxPlatformOwner *)0, __ATOMIC_SEQ_CST);
     if (s->services) __atomic_store_n(&s->services[slot_id], (FxPortServices *)0, __ATOMIC_SEQ_CST);
     while (atomic_load_explicit(&s->slot_readers, memory_order_seq_cst) != 0u) (void)fx_port_task_delay_ticks(1u);
-    FxWorkerWait *lw = fx_port_core_loader_wait(s);
-    if (lw && lw->initialized) fx_worker_wait_signal(lw);
+    FxWorkerWait *lw = fx_port_core_loader_wait(s); if (lw && lw->initialized) fx_worker_wait_signal(lw);
 }
 
 static void resident_wake(void *context) { fx_worker_wait_signal(context); }
@@ -279,7 +278,7 @@ static int start_worker_module(FxPortState *s, uint32_t i, FxDiscoveredModule *e
     FxServiceBackend backend = {services, fx_port_service_call, fx_port_service_stop};
     int pooled = 0;
     if (!(caps & FX_SDK_MENU)) {
-        FxPortWorkerPool *pool = port_ensure_worker_pool(s);
+        FxPortWorkerPool *pool = fx_port_ensure_worker_pool(s);
         if (pool) {
             FxPortModuleWorker *pw = 0;
             mod_r = fx_port_worker_init_pooled(w, bytes, session, session_bytes, entry, i + 1u, 1u, caps,
@@ -317,7 +316,8 @@ static void loader_fail(FxPortState *s, FxResult err) {
     atomic_store(&s->phase, 3u);
 }
 static int load_one_entry(FxPortState *s, Directory *dir, const FxPlatform *platform,
-                          uint32_t i, FxDiscoveredModule *entry, LoaderBatch *batch) {
+                          uint32_t i, FxDiscoveredModule *entry, LoaderBatch *batch,
+                          FxIndexCacheEntry *scan_out, uint32_t *scan_cnt) {
     FxLoadTiming *lt = fx_port_core_load_timing(s);
     if (!entry->enabled) { atomic_store_explicit(&s->modules, i + 1u, memory_order_release); return 0; }
     SingleOpenCtx sc; uint64_t t_pre = fx_load_ticks_now();
@@ -325,9 +325,11 @@ static int load_one_entry(FxPortState *s, Directory *dir, const FxPlatform *plat
     lt->preflight_ticks += fx_load_ticks_now() - t_pre;
     if (pre_r == FX_CLOSE) { loader_fail(s, FX_CLOSE); return 1; }
     if (pre_r != FX_OK) { atomic_store_explicit(&s->modules, i + 1u, memory_order_release); return 0; }
-    if (sc.tier == FX_MODULE_TIER_DORMANT) {
+    fx_port_lifecycle_record_scan(scan_out, scan_cnt, entry, sc.tier, sc.trigger_mask);
+    if (sc.tier == FX_MODULE_TIER_DORMANT || sc.tier == FX_MODULE_TIER_ON_DEMAND) {
         FxResult cr = single_open_close(&sc);
         if (cr != FX_OK) { loader_fail(s, cr); return 1; }
+        if (sc.tier == FX_MODULE_TIER_ON_DEMAND) (void)fx_port_lifecycle_register_ondemand(s, entry, sc.trigger_mask);
         atomic_store_explicit(&s->modules, i + 1u, memory_order_release); return 0;
     }
     int nvm_rc = fx_port_nvm_guard_latch();
@@ -351,17 +353,8 @@ static int load_one_entry(FxPortState *s, Directory *dir, const FxPlatform *plat
             if (lw->initialized) fx_worker_wait_signal(lw);
         }
         if (cr == FX_CLOSE || mod_r == FX_CLOSE) { loader_fail(s, FX_CLOSE); return 1; }
-        if (sc.tier == FX_MODULE_TIER_ONESHOT && s->residents[i] && mod_r == FX_OK && cr == FX_OK) {
-            FxResident *res = s->residents[i]; fx_resident_request_stop(res, 0u);
-            for (uint32_t tries = 0u; tries < 200u && fx_resident_poll(res) == FX_BUSY; ++tries) (void)fx_port_task_delay_ticks(1u);
-            if (fx_resident_reclaim_eligible(res, fx_port_core_hooks(s))) {
-                if (s->finished && i < s->capacity) { memcpy(s->finished[i].id, entry->id, FX_MODULE_ID_BYTES); atomic_store_explicit(&s->finished[i].ready, 1u, memory_order_release); }
-                __atomic_store_n(&s->residents[i], (FxResident *)0, __ATOMIC_SEQ_CST);
-                __atomic_store_n(&s->owners[i], (FxPlatformOwner *)0, __ATOMIC_SEQ_CST);
-                while (atomic_load_explicit(&s->slot_readers, memory_order_seq_cst) != 0u) (void)fx_port_task_delay_ticks(1u);
-                (void)fx_resident_reclaim(res, fx_port_core_hooks(s));
-            }
-        }
+        if (sc.tier == FX_MODULE_TIER_ONESHOT && mod_r == FX_OK && cr == FX_OK)
+            fx_port_lifecycle_try_reclaim_el1(s, i, entry->id);
         return 0;
     }
     if (batch && batch->count >= FX_LOADER_MAX_INFLIGHT && drain_inflight(s, batch, FX_LOADER_MAX_INFLIGHT - 1u)) {
@@ -421,9 +414,19 @@ void fx_port_load_once(FxPortState *s) {
     if (r != FX_OK && r != FX_EMPTY) { loader_fail(s, r); }
     else {
         FxStartupService *startup = fx_port_core_startup(s); LoaderBatch batch = {0};
-        for (uint32_t i = 0u; i < inventory.count && !fx_startup_service_shutting_down(startup); ++i)
-            if (load_one_entry(s, &directory, platform, i, &inventory.entries[i], &batch)) break;
+        FxIndexCacheEntry *cached = 0, *scanned = 0; uint32_t cached_cnt = 0u, scanned_cnt = 0u;
+        int hit = (inventory.count > 0u && fx_port_lifecycle_cache_load(s, inventory.entries, inventory.count, platform->module_identity, &cached, &cached_cnt) == FX_OK);
+        if (!hit && inventory.count > 0u && inventory.count <= FX_INDEX_CACHE_MAX) scanned = fx_port_allocate(inventory.count * (uint32_t)sizeof(*scanned));
+        for (uint32_t i = 0u; i < inventory.count && !fx_startup_service_shutting_down(startup); ++i) {
+            if (hit && fx_port_lifecycle_try_cached(s, cached, cached_cnt, i, &inventory.entries[i])) continue;
+            if (load_one_entry(s, &directory, platform, i, &inventory.entries[i], &batch, scanned, &scanned_cnt)) break;
+        }
         (void)drain_inflight(s, &batch, 0u);
+        if (cached) fx_port_release(cached);
+        if (scanned) {
+            if (!fx_startup_service_shutting_down(startup) && scanned_cnt) fx_port_lifecycle_cache_save(s, scanned, scanned_cnt, platform->module_identity, fx_index_cache_fingerprint(inventory.entries, inventory.count));
+            fx_port_release(scanned);
+        }
         uint32_t loading = 1u; (void)atomic_compare_exchange_strong(&s->phase, &loading, 2u);
     }
     fx_modules_destroy(&inventory);
@@ -458,6 +461,7 @@ FxResult fx_port_startup_stop(void *context, uint32_t ep) {
     FxNativeModules *m = atomic_load_explicit(&s->management, memory_order_acquire);
     if (m) fx_module_manager_shutdown(&m->manager);
     fx_port_ptp_set_enabled(s, 0);
+    fx_port_lifecycle_shutdown(s);
     int pending = !fx_rtos_quiesced() || !fx_linux_quiesced() || !fx_port_observation_quiesced(s);
     FxPortWorkerPool *pool = atomic_load_explicit(&s->worker_pool, memory_order_acquire);
     if (pool) {

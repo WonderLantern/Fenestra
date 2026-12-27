@@ -33,6 +33,7 @@
 
 typedef struct FxPortObservationState FxPortObservationState;
 typedef struct FxPortWorkerPool FxPortWorkerPool;
+typedef struct FxPortLifecycleCtrl FxPortLifecycleCtrl;
 typedef struct {
     _Atomic uint32_t ready;
     char id[FX_MODULE_ID_BYTES];
@@ -80,6 +81,8 @@ struct FxPortState {
     _Atomic uint32_t slot_readers;
     _Atomic(FxPortWorkerPool *) worker_pool;
     FxPortFinishedSlot *finished;
+    _Atomic(FxPortLifecycleCtrl *) lifecycle_ctrl;
+    _Atomic uint32_t pending_triggers;
 };
 _Static_assert(offsetof(FxPortState, setup) == 0, "Setup descriptor prefix at offset 0");
 
@@ -184,12 +187,28 @@ uint32_t fx_port_observation_request(FxPortState *s, const uint8_t *in, uint32_t
 void fx_port_observation_cancel(FxPortState *s, uint32_t reason);
 int fx_port_observation_quiesced(FxPortState *s);
 
-/* --- Module loader & startup backend (port_loader.c) --- */
+/* --- Module loader & startup backend (port_loader.c / port_lifecycle_tier.c) --- */
+FxPortWorkerPool *fx_port_ensure_worker_pool(FxPortState *s);
 void fx_port_load_once(FxPortState *s);
 FxResult fx_port_start_modules(void *context);
 FxResult fx_port_startup_health(void *context);
 FxResult fx_port_startup_stop(void *context, uint32_t ep);
 uint64_t fx_port_startup_token(void *context);
+#include "fenestra_module_lifecycle.h"
+FxResult fx_port_lifecycle_register_ondemand(FxPortState *s, const FxDiscoveredModule *entry, uint32_t trigger_mask);
+uint32_t fx_port_lifecycle_trigger(FxPortState *s, uint32_t trigger_mask);
+uint32_t fx_port_lifecycle_leave(FxPortState *s, uint32_t trigger_mask);
+void fx_port_lifecycle_poll(FxPortState *s);
+void fx_port_lifecycle_shutdown(FxPortState *s);
+FxResult fx_port_lifecycle_cache_load(FxPortState *s, const FxDiscoveredModule *inv, uint32_t inv_count,
+                                      const uint8_t target_sha[32], FxIndexCacheEntry **out_entries, uint32_t *out_count);
+void fx_port_lifecycle_cache_save(FxPortState *s, const FxIndexCacheEntry *entries, uint32_t count,
+                                  const uint8_t target_sha[32], uint64_t dir_fp);
+int fx_port_lifecycle_try_cached(FxPortState *s, const FxIndexCacheEntry *cache, uint32_t cache_cnt,
+                                 uint32_t i, FxDiscoveredModule *entry);
+void fx_port_lifecycle_record_scan(FxIndexCacheEntry *scan_out, uint32_t *scan_cnt,
+                                   const FxDiscoveredModule *entry, uint32_t tier, uint32_t mask);
+void fx_port_lifecycle_try_reclaim_el1(FxPortState *s, uint32_t i, const char *id);
 
 /* --- Lifecycle, attach, system dispatch (port_lifecycle.c) --- */
 void fx_port_ensure_loader_started(FxPortState *s);

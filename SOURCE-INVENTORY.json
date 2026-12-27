@@ -258,8 +258,8 @@
     },
     {
       "path": "host/core_sources.py",
-      "bytes": 4821,
-      "sha256": "6737794a48b62265d871d82f3e9aeef24376491b77121f49e52af882dee8758a"
+      "bytes": 4891,
+      "sha256": "2b22f08b4eb5d8320229fd8e99cd25ac1588785e7c4b0137d202893ee5c9154b"
     },
     {
       "path": "host/debug_terminal.py",
@@ -808,8 +808,8 @@
     },
     {
       "path": "include/fenestra_module_lifecycle.h",
-      "bytes": 3291,
-      "sha256": "003791a49237a55eafa2e7ca6ef5bb621fe22ef7ceb458c19092e01cff96e658"
+      "bytes": 4904,
+      "sha256": "632300031607a6de85fe3559a8c8e40461982389cd46cbd312b807425f997e03"
     },
     {
       "path": "include/fenestra_module_load_buffer.h",
@@ -1527,6 +1527,11 @@
       "sha256": "ba44d2151ef80dde996ecedd211a29af1599bb1f0fee29e20d9d171806804929"
     },
     {
+      "path": "src/module_index_cache.c",
+      "bytes": 6758,
+      "sha256": "162a21673e773ed7ee42c23ad6ce20669e2f7fe9cc332248ff746c3c92baa02b"
+    },
+    {
       "path": "src/module_load_buffer.c",
       "bytes": 1761,
       "sha256": "0967979bd5ba2e2f19af28a124ea525b176357fa6441c616bf694da8ae8f89d7"
@@ -1858,18 +1863,23 @@
     },
     {
       "path": "src/platform/common/port_lifecycle.c",
-      "bytes": 13556,
-      "sha256": "4332f926ddf1e2d9488358c69a95aa564f4fa48c063f79ae1b6c492a3da4276e"
+      "bytes": 13606,
+      "sha256": "dfb89f47b1cbee947c22e4535e62ed81020ba4562964101fccb9fd84b90c4ce6"
+    },
+    {
+      "path": "src/platform/common/port_lifecycle_tier.c",
+      "bytes": 16228,
+      "sha256": "159b3736ad249c69d0bfd08f4c196c55baf3bedd599296640ded97aa0e2c3aea"
     },
     {
       "path": "src/platform/common/port_loader.c",
-      "bytes": 29979,
-      "sha256": "f6fee0b879bf9c2e0c73fda1d04176e2b9f7973134e1f0dacc8b55a940f253ad"
+      "bytes": 30407,
+      "sha256": "c60cdb4ba0ae2fb993e0098afa85015217a5848c83bf94387d40621141a59c59"
     },
     {
       "path": "src/platform/common/port_menu_ui.c",
-      "bytes": 27862,
-      "sha256": "7b30c5b559e892c2cce13e87dbeb58bc4e46f300c3cca19288bbc218d8c61c1c"
+      "bytes": 27958,
+      "sha256": "ad0cd34ebd7905213f9536d82323123be79abe22d67539657446465fcbd18a0e"
     },
     {
       "path": "src/platform/common/port_module_session.c",
@@ -1928,8 +1938,8 @@
     },
     {
       "path": "src/platform/common/port_state.h",
-      "bytes": 14150,
-      "sha256": "006d35275aa1e0aca66f428f482618aafe1eb3015d6d577a288b3d600df4bc9e"
+      "bytes": 15632,
+      "sha256": "920e88dc0b60ee33bded2bad820849394cf0da6d52975f8f047b7c625bfd36e3"
     },
     {
       "path": "src/platform/common/port_task.c",
@@ -3948,8 +3958,8 @@
     },
     {
       "path": "tests/test_branch_and_mutant_closure.py",
-      "bytes": 181157,
-      "sha256": "59d0a078c4a40a54a8ad93f3676b6232edd16ec2f3aafc7fd00d7d318a5c53e6"
+      "bytes": 182391,
+      "sha256": "69183888362ebfee9f56466367fa2b3b67a8fdb5b81d1fefcfc974df670a2ac5"
     },
     {
       "path": "tests/test_camera_ports_and_profiles_exhaustive.py",
@@ -4018,8 +4028,8 @@
     },
     {
       "path": "tests/test_loader_lifecycle.py",
-      "bytes": 59334,
-      "sha256": "553f29a01b820ae9cb718b273b62f43d5233870a51eb690d5dc62ef39a875fe7"
+      "bytes": 59411,
+      "sha256": "30d0e633a09b31152f1dea666afdfacae04a9d19be21120581464948882ac70e"
     },
     {
       "path": "tests/test_locate_profile.py",
@@ -4368,8 +4378,8 @@
     },
     {
       "path": "tests/test_wave4_mutant_and_branch_closure.py",
-      "bytes": 748784,
-      "sha256": "b83362ccff6a6e199a2039b940777fe26290d2a33e3214de381d12320e37b832"
+      "bytes": 748861,
+      "sha256": "bbf9267fa0f4f005e1dd6a74dfba4fb5a773b8be7ba1bfe14bb94212b018cb08"
     },
     {
       "path": "tests/test_wave4_zr_and_mmu_fixes.py",
@@ -4378,8 +4388,8 @@
     },
     {
       "path": "tests/test_wave6_core_perf_lifecycle.py",
-      "bytes": 47878,
-      "sha256": "af5899b5a03281bb9638032858818275c648c37469f08efa9a1b9b4d793c3a09"
+      "bytes": 60800,
+      "sha256": "7c0ccccde638591681427149f82e74b27ba56834ec55018f4b5b2d20adfc64fd"
     },
     {
       "path": "tests/test_wsl_sanitizers.py",

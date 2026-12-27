@@ -90,6 +90,7 @@ static int loader_step_modules(FxPortState *s, FxStartupService *startup) {
         }
     }
     fx_port_slot_read_leave(s);
+    if (!shutting_now) fx_port_lifecycle_poll(s);
     return loop_yield;
 }
 

@@ -710,6 +710,7 @@ class LoaderLifecycleTests(unittest.TestCase):
                 'FxPtp *fx_port_core_ptp(FxPortState *s) { (void)s; return &g_ptp; }\n'
                 'FxWorkerWait *fx_port_core_loader_wait(FxPortState *s) { (void)s; return &g_wait; }\n'
                 'FxWorkerWait *fx_port_core_boot_wait(FxPortState *s) { (void)s; return 0; }\n'
+                'void fx_port_lifecycle_poll(FxPortState *s) { (void)s; }\n'
                 'FxSharedAccounts *fx_port_core_accounts(FxPortState *s) { (void)s; return &g_acc; }\n'
                 'FxRetainedAccount fx_shared_loader_account(FxSharedAccounts *a) { (void)a; return (FxRetainedAccount){0}; }\n'
                 'void *fx_port_allocate(uint32_t b) { (void)b; return 0; }\n'

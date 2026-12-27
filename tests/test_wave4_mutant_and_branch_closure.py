@@ -7004,6 +7004,7 @@ int run_worker_bounded(void (*fn)(void *), void *arg, uint8_t *kstack, uint32_t 
                 'void fx_port_ptp_set_enabled(FxPortState *s, int e) { (void)s; (void)e; }\n'
                 'void fx_port_ptp_poll(void) {}\n'
                 'const FxPlatform *fx_platform_target(void) { return 0; }\n'
+                'void fx_port_lifecycle_poll(FxPortState *s) { (void)s; }\n'
                 'FxResult fx_port_task_start(FxPortTaskScope *t, void (*fn)(void *), void *c, void *st, uint32_t sz) {\n'
                 '    (void)t; (void)st; (void)sz; g_task_fn = fn; g_task_arg = c; return FX_OK;\n'
                 '}\n'

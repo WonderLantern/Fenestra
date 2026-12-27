@@ -1,6 +1,7 @@
 #ifndef FENESTRA_MODULE_LIFECYCLE_H
 #define FENESTRA_MODULE_LIFECYCLE_H
 #include "fenestra_module.h"
+#include "fenestra_services.h"
 
 /* Wave-6 compact EL1 service-dispatch stack defaults and declarative 4-tier
  * module lifecycle contract (lives outside the Frozen Card Loader closure). */
@@ -65,5 +66,37 @@ struct FxResident;
 struct FxHookRegistry;
 int fx_resident_reclaim_eligible(const struct FxResident *, const struct FxHookRegistry *);
 FxResult fx_resident_reclaim(struct FxResident *, const struct FxHookRegistry *);
+
+/* Wave-6 validated A:\FENESTRA\INDEX.FXC metadata cache (pure Layer-2 codec). */
+#define FX_INDEX_CACHE_MAGIC   UINT32_C(0x43495846) /* "FXIC" */
+#define FX_INDEX_CACHE_VERSION 1u
+#define FX_INDEX_CACHE_MAX     128u
+
+typedef struct {
+    uint32_t magic, version, header_bytes, entry_count;
+    uint8_t target_sha256[32];
+    uint64_t dir_fingerprint;
+    uint32_t crc32, reserved;
+} FxIndexCacheHeader;
+
+typedef struct {
+    char id[FX_MODULE_ID_BYTES];
+    char file[FX_MODULE_FILE_BYTES];
+    uint32_t bytes, image_bytes, entry_abi, required;
+    uint32_t lifecycle_tier, trigger_mask, period_ms, budget_ms;
+} FxIndexCacheEntry;
+
+_Static_assert(sizeof(FxIndexCacheHeader) == 64u, "INDEX.FXC header is 64 bytes");
+_Static_assert(sizeof(FxIndexCacheEntry) == 128u, "INDEX.FXC entry is 128 bytes");
+
+uint64_t fx_index_cache_fingerprint(const FxDiscoveredModule *entries, uint32_t count);
+FxResult fx_index_cache_encode(const FxIndexCacheEntry *entries, uint32_t count,
+                               const uint8_t target_sha256[32], uint64_t dir_fingerprint,
+                               uint8_t *out, uint32_t capacity, uint32_t *bytes_out);
+FxResult fx_index_cache_decode(const uint8_t *buf, uint32_t bytes,
+                               const uint8_t target_sha256[32], uint64_t expected_fingerprint,
+                               FxIndexCacheEntry *out, uint32_t max_entries, uint32_t *count_out);
+const FxIndexCacheEntry *fx_index_cache_find(const FxIndexCacheEntry *entries, uint32_t count,
+                                             const char *file, uint32_t bytes);
 
 #endif

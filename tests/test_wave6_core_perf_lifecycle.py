@@ -1005,6 +1005,246 @@ int main(void) {
             self.assertEqual(ran.returncode, 0, f'run failed:\n{ran.stdout}\n{ran.stderr}')
             self.assertIn('SLICE_63A1_EL1_GATE_AND_OFF_PASS', ran.stdout)
 
+    def test_07_slice63a2_index_fxc_and_ondemand_20_cycles_asan(self) -> None:
+        """Slice 6.3a-2: INDEX.FXC CRC/fingerprint invalidation + ON_DEMAND 20x trigger/leave cycles (1 task, 0 B RAM)."""
+        from _native_runner import asan_exec_prefix, default_tmp_root, ensure_gcc_ready, run_cmd, to_runner_path
+
+        ensure_gcc_ready(self)
+        harness = r"""
+#define _POSIX_C_SOURCE 200809L
+#include "port_state.h"
+#include "fenestra_module_lifecycle.h"
+#include "fenestra_memory.h"
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+/* --- Tracking allocator + host pthread task harness --- */
+static _Atomic uint32_t g_live_allocs = 0u;
+static _Atomic uint32_t g_task_creates = 0u;
+static pthread_t g_threads[16];
+static _Atomic uint32_t g_tc = 0u;
+static FxSharedAccounts g_accounts;
+static FxCapacityRegistry g_cap;
+static FxWorkerWait g_lwait;
+static FxPtp g_ptp;
+static FxPortBoardProfile g_board;
+static uint8_t g_cache_file[32768];
+static uint32_t g_cache_len = 0u;
+static uint32_t g_cache_pos = 0u;
+
+void *fx_port_allocate(uint32_t n) { atomic_fetch_add(&g_live_allocs, 1u); return calloc(1u, n ? n : 1u); }
+void fx_port_release(void *p) { if (p) { atomic_fetch_sub(&g_live_allocs, 1u); free(p); } }
+void *fx_port_map_allocate(void *c, uint32_t n) { (void)c; return fx_port_allocate(n); }
+void fx_port_map_release(void *c, void *p) { (void)c; fx_port_release(p); }
+const FxPortBoardProfile *fx_port_board(void) { return &g_board; }
+FxSharedAccounts *fx_port_core_accounts(FxPortState *s) { (void)s; return &g_accounts; }
+FxCapacityRegistry *fx_port_core_capacity(FxPortState *s) { (void)s; return &g_cap; }
+FxWorkerWait *fx_port_core_loader_wait(FxPortState *s) { (void)s; return &g_lwait; }
+FxPtp *fx_port_core_ptp(FxPortState *s) { (void)s; return &g_ptp; }
+FxHookRegistry *fx_port_core_hooks(FxPortState *s) { (void)s; return NULL; }
+FxResult fx_port_services_init(FxPortServices *s, uint32_t o, uint32_t g, uint32_t c) {
+    s->platform.owner = o; s->platform.generation = g; s->platform.capabilities = c;
+    atomic_store(&s->platform.phase, FX_OWNER_RUNNING);
+    return FX_OK;
+}
+FxResult fx_port_service_call(void *c, const FxServiceRequest *q, FxServiceReply *a) { (void)c;(void)q;(void)a; return FX_OK; }
+FxResult fx_port_service_stop(void *c, uint32_t p) { (void)c;(void)p; return FX_OK; }
+void fx_platform_destroy(FxPlatformOwner *o) { (void)o; }
+FxResult fx_port_session_layout_stacks(uint32_t pb, uint32_t ib, FxModuleStacks st, FxExecLayout *lay) {
+    (void)pb; (void)ib; (void)st; memset(lay, 0, sizeof(*lay)); lay->bytes = 16384u; lay->image = 4096u; return FX_OK;
+}
+void fx_resident_request_stop(FxResident *r, uint32_t p) { (void)r;(void)p; }
+FxResult fx_resident_poll(FxResident *r) { (void)r; return FX_OK; }
+int fx_resident_reclaim_eligible(const FxResident *r, const FxHookRegistry *h) { (void)r;(void)h; return 0; }
+FxResult fx_resident_reclaim(FxResident *r, const FxHookRegistry *h) { (void)r;(void)h; return FX_BUSY; }
+
+int32_t fx_port_raw_card_open(const char *path, uint32_t flags, uint32_t attr) {
+    (void)attr;
+    if (strstr(path, "INDEX.FXC") == NULL) return -1;
+    if (flags == 0x301u) { g_cache_len = 0u; g_cache_pos = 0u; return 2; }
+    if (g_cache_len == 0u) return -1;
+    g_cache_pos = 0u;
+    return 1;
+}
+static uint32_t mock_card_read(int32_t fd, void *dst, uint32_t n, uint32_t *got) {
+    (void)fd;
+    uint32_t rem = g_cache_pos < g_cache_len ? g_cache_len - g_cache_pos : 0u;
+    uint32_t take = rem < n ? rem : n;
+    if (take) memcpy(dst, g_cache_file + g_cache_pos, take);
+    g_cache_pos += take; *got = take; return 0u;
+}
+static uint32_t mock_card_write(int32_t fd, const void *src, uint32_t n, uint32_t *wrote, void *rsv) {
+    (void)fd; (void)rsv;
+    uint32_t rem = g_cache_len < sizeof(g_cache_file) ? (uint32_t)sizeof(g_cache_file) - g_cache_len : 0u;
+    uint32_t put = rem < n ? rem : n;
+    if (put) memcpy(g_cache_file + g_cache_len, src, put);
+    g_cache_len += put; *wrote = put; return 0u;
+}
+static uint32_t mock_card_close(int32_t fd) { (void)fd; return 0u; }
+
+typedef struct { void (*fn)(void *); void *arg; } TA;
+static void *t_go(void *raw) { TA a = *(TA *)raw; free(raw); a.fn(a.arg); return NULL; }
+FxResult fx_port_task_start(FxPortTaskScope *sc, void (*fn)(void *), void *arg, void *st, uint32_t sz) {
+    (void)st; (void)sz;
+    uint32_t idx = atomic_fetch_add(&g_task_creates, 1u);
+    sc->id = (int32_t)(idx + 1u);
+    TA *ta = malloc(sizeof(*ta)); ta->fn = fn; ta->arg = arg;
+    assert(pthread_create(&g_threads[idx], NULL, t_go, ta) == 0);
+    atomic_store(&g_tc, idx + 1u);
+    return FX_OK;
+}
+FxResult fx_port_task_delay_ticks(uint32_t ticks) {
+    (void)ticks; struct timespec ts = {0, 100000}; nanosleep(&ts, NULL); return FX_OK;
+}
+
+struct FxPortModuleWorker {
+    uint32_t magic; _Atomic uint32_t phase, error, shutdown;
+    char id[FX_MODULE_ID_BYTES]; uint8_t *stack_top;
+};
+uint32_t fx_port_worker_bytes(void) { return (uint32_t)sizeof(struct FxPortModuleWorker); }
+uint32_t fx_port_worker_phase(const FxPortModuleWorker *w) { return w ? atomic_load(&w->phase) : FX_PORT_WORKER_EMPTY; }
+uint32_t fx_port_worker_error(const FxPortModuleWorker *w) { return w ? atomic_load(&w->error) : 0u; }
+const char *fx_port_worker_identity(const FxPortModuleWorker *w) { return w ? w->id : NULL; }
+void *fx_port_worker_stack_top(const FxPortModuleWorker *w) { return w ? w->stack_top : NULL; }
+void fx_port_worker_clear_magic(FxPortModuleWorker *w) { if (w) w->magic = 0u; }
+void fx_port_worker_shutdown(FxPortModuleWorker *w) { if (w) atomic_store(&w->shutdown, 1u); }
+FxResult fx_port_worker_init_pooled(void *wa, uint32_t wb, void *sa, uint32_t sb,
+    const FxDiscoveredModule *dm, uint32_t o, uint32_t g, uint32_t caps, FxServiceBackend be,
+    FxWorkerWait *rw, uint8_t *pre, uint32_t pcap, FxIndexMemory pmem, FxPortModuleWorker **out) {
+    (void)wb;(void)sb;(void)o;(void)g;(void)caps;(void)be;(void)rw;(void)pre;(void)pcap;(void)pmem;
+    struct FxPortModuleWorker *w = wa;
+    memset(w, 0, sizeof(*w)); w->magic = 0x46504d57u;
+    memcpy(w->id, dm->id, FX_MODULE_ID_BYTES);
+    w->stack_top = (uint8_t *)sa + 8192u;
+    atomic_store(&w->phase, FX_PORT_WORKER_LOADING);
+    *out = w; return FX_OK;
+}
+void fx_port_worker_run_inline(FxPortModuleWorker *w, uint32_t auto_reclaim) {
+    assert(auto_reclaim == 1u);
+    atomic_store(&w->phase, FX_PORT_WORKER_ACTIVE);
+    while (!atomic_load(&w->shutdown)) fx_port_task_delay_ticks(1u);
+    atomic_store(&w->phase, FX_PORT_WORKER_QUIESCED);
+}
+FxPortWorkerPool *fx_port_ensure_worker_pool(FxPortState *s) {
+    FxPortWorkerPool *p = atomic_load_explicit(&s->worker_pool, memory_order_acquire);
+    if (p) return p;
+    FxIndexMemory mem = { NULL, fx_port_map_allocate, fx_port_map_release };
+    p = fx_port_pool_create(1u, mem, &g_lwait);
+    atomic_store_explicit(&s->worker_pool, p, memory_order_release);
+    return p;
+}
+
+int main(void) {
+    memset(&g_board, 0, sizeof(g_board));
+    g_board.card_read = (uintptr_t)mock_card_read;
+    g_board.card_write = (uintptr_t)mock_card_write;
+    g_board.card_close = (uintptr_t)mock_card_close;
+    (void)fx_worker_wait_init(&g_lwait, NULL, 10u);
+
+    FxPortState st; memset(&st, 0, sizeof(st));
+    uint8_t sha[32]; memset(sha, 0x77, sizeof(sha));
+    FxDiscoveredModule inv[3]; memset(inv, 0, sizeof(inv));
+    strcpy(inv[0].id, "dorm"); strcpy(inv[0].file, "dorm.wlm"); inv[0].bytes = 256u; inv[0].enabled = 1u;
+    strcpy(inv[1].id, "ond"); strcpy(inv[1].file, "ond.wlm"); inv[1].bytes = 512u; inv[1].enabled = 1u;
+    strcpy(inv[2].id, "res"); strcpy(inv[2].file, "res.wlm"); inv[2].bytes = 1024u; inv[2].enabled = 1u;
+
+    /* 1. INDEX.FXC save -> valid load -> corrupt 1-bit invalidation -> size change invalidation */
+    FxIndexCacheEntry scan[3]; uint32_t scnt = 0u;
+    inv[0].image_bytes = 4096u; inv[0].entry_abi = FX_MODULE_ENTRY_SERVICES;
+    inv[1].image_bytes = 4096u; inv[1].entry_abi = FX_MODULE_ENTRY_SERVICES; inv[1].required = FX_SDK_QUERY;
+    inv[2].image_bytes = 4096u; inv[2].entry_abi = FX_MODULE_ENTRY_SERVICES;
+    fx_port_lifecycle_record_scan(scan, &scnt, &inv[0], FX_MODULE_TIER_DORMANT, 0u);
+    fx_port_lifecycle_record_scan(scan, &scnt, &inv[1], FX_MODULE_TIER_ON_DEMAND, FX_TRIGGER_USB_CONNECTED);
+    fx_port_lifecycle_record_scan(scan, &scnt, &inv[2], FX_MODULE_TIER_RESIDENT, 0u);
+    assert(scnt == 3u);
+    uint64_t fp = fx_index_cache_fingerprint(inv, 3u);
+    fx_port_lifecycle_cache_save(&st, scan, scnt, sha, fp);
+    assert(g_cache_len == 64u + 3u * 128u);
+
+    FxIndexCacheEntry *loaded = NULL; uint32_t lcnt = 0u;
+    assert(fx_port_lifecycle_cache_load(&st, inv, 3u, sha, &loaded, &lcnt) == FX_OK);
+    assert(lcnt == 3u);
+    /* Cached try: DORMANT skipped (1), ON_DEMAND registered (1), RESIDENT proceeds (0) -> 0 opens for DORMANT+ON_DEMAND! */
+    assert(fx_port_lifecycle_try_cached(&st, loaded, lcnt, 0u, &inv[0]) == 1);
+    assert(fx_port_lifecycle_try_cached(&st, loaded, lcnt, 1u, &inv[1]) == 1);
+    assert(fx_port_lifecycle_try_cached(&st, loaded, lcnt, 2u, &inv[2]) == 0);
+    fx_port_release(loaded);
+
+    /* Corrupt 1 bit -> rejected fail-closed! */
+    g_cache_file[80] ^= 0x01u;
+    assert(fx_port_lifecycle_cache_load(&st, inv, 3u, sha, &loaded, &lcnt) == FX_EMPTY);
+    g_cache_file[80] ^= 0x01u;
+    /* File size change -> dir_fingerprint mismatch -> rejected fail-closed! */
+    inv[1].bytes = 516u;
+    assert(fx_port_lifecycle_cache_load(&st, inv, 3u, sha, &loaded, &lcnt) == FX_EMPTY);
+    inv[1].bytes = 512u;
+    /* Target SHA change -> rejected fail-closed! */
+    sha[0] ^= 1u;
+    assert(fx_port_lifecycle_cache_load(&st, inv, 3u, sha, &loaded, &lcnt) == FX_EMPTY);
+    sha[0] ^= 1u;
+
+    /* 2. ON_DEMAND 20x USB trigger/leave cycles -> 1 RTOS task created, 0 B retained module RAM! */
+    FxPortWorkerPool *pool = fx_port_ensure_worker_pool(&st);
+    uint32_t baseline_allocs = atomic_load(&g_live_allocs);
+    for (uint32_t cycle = 0u; cycle < 20u; ++cycle) {
+        assert(fx_port_lifecycle_trigger(&st, FX_TRIGGER_USB_CONNECTED) == 1u);
+        assert(fx_port_lifecycle_leave(&st, FX_TRIGGER_USB_CONNECTED) == 1u);
+        while (fx_port_pool_busy_count(pool) != 0u) fx_port_task_delay_ticks(1u);
+        /* Wait for ondemand_on_reclaim to reset state to INACTIVE */
+        while (fx_port_lifecycle_trigger(&st, 0u) != 0u) {}
+        /* Every cycle returns to baseline_allocs (+1 on cycle 0 for pool's permanent 8 KiB shell_stack) */
+        uint32_t expected_live = baseline_allocs + 1u;
+        assert(atomic_load(&g_live_allocs) == expected_live);
+    }
+    FxPortPoolStats pst;
+    fx_port_pool_stats(pool, &pst);
+    assert(pst.tasks_created == 1u && pst.jobs_completed == 20u && pst.jobs_reclaimed == 20u);
+    assert(atomic_load(&g_task_creates) == 1u);
+
+    fx_port_lifecycle_shutdown(&st);
+    fx_port_pool_shutdown(pool);
+    for (uint32_t i = 0u; i < atomic_load(&g_tc); ++i)
+        assert(pthread_join(g_threads[i], NULL) == 0);
+    fx_port_pool_destroy(pool);
+    fx_port_release(atomic_load(&st.lifecycle_ctrl));
+    assert(atomic_load(&g_live_allocs) == 0u);
+    puts("SLICE_63A2_INDEX_FXC_AND_ONDEMAND_20_PASS");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix='fx-s63a2-', dir=str(default_tmp_root())) as tmp:
+            td = Path(tmp)
+            src = td / 's63a2.c'
+            exe = td / 's63a2.elf'
+            src.write_text(harness, encoding='ascii', newline='\n')
+            comp = run_cmd([
+                'gcc', '-std=c11', '-O2', '-g', '-pthread', '-Wall', '-Wextra', '-Werror',
+                '-ffunction-sections', '-Wl,--gc-sections',
+                '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                '-I', to_runner_path(ROOT / 'include'),
+                '-I', to_runner_path(ROOT / 'src'),
+                '-I', to_runner_path(ROOT / 'src/platform/common'),
+                to_runner_path(src),
+                to_runner_path(ROOT / 'src/module_index_cache.c'),
+                to_runner_path(ROOT / 'src/platform/common/port_lifecycle_tier.c'),
+                to_runner_path(ROOT / 'src/platform/common/port_worker_pool.c'),
+                to_runner_path(ROOT / 'src/worker_wait.c'),
+                to_runner_path(ROOT / 'src/capacity.c'),
+                to_runner_path(ROOT / 'src/accounting.c'),
+                to_runner_path(ROOT / 'src/memory.c'),
+                '-o', to_runner_path(exe),
+            ], capture_output=True, text=True, timeout=60)
+            self.assertEqual(comp.returncode, 0, f'compile failed:\n{comp.stdout}\n{comp.stderr}')
+            ran = run_cmd([*asan_exec_prefix(), to_runner_path(exe)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(ran.returncode, 0, f'run failed:\n{ran.stdout}\n{ran.stderr}')
+            self.assertIn('SLICE_63A2_INDEX_FXC_AND_ONDEMAND_20_PASS', ran.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()
