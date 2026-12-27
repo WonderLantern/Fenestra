@@ -1252,6 +1252,161 @@ int main(void) {
             self.assertEqual(ran.returncode, 0, f'run failed:\n{ran.stdout}\n{ran.stderr}')
             self.assertIn('SLICE_63A2_INDEX_FXC_AND_ONDEMAND_20_PASS', ran.stdout)
 
+    def test_08_slice63b_cli_lifecycle_roundtrip_and_sdk_export(self) -> None:
+        """Slice 6.3b: CLI --lifecycle-tier/--trigger-mask roundtrip across Python, C preflight, and exported SDK."""
+        import json
+        import shutil
+        import struct
+        import subprocess
+        import sys
+        from _native_runner import default_tmp_root, ensure_gcc_ready, run_cmd, to_runner_path
+
+        sys.path.insert(0, str(ROOT / 'host'))
+        import export_sdk
+        import module_header as mh
+        import pack_module as pm
+        import platform_profiles as pp
+
+        # 1. Parser contract (names, ints, hex, comma-separated, fail-closed rejections)
+        self.assertEqual(mh.parse_lifecycle_tier('resident'), 0)
+        self.assertEqual(mh.parse_lifecycle_tier('oneshot'), 1)
+        self.assertEqual(mh.parse_lifecycle_tier('on-demand'), 2)
+        self.assertEqual(mh.parse_lifecycle_tier('on_demand'), 2)
+        self.assertEqual(mh.parse_lifecycle_tier('dormant'), 3)
+        for bad_t in (-1, 4, 'bogus', True):
+            with self.assertRaises(ValueError):
+                mh.parse_lifecycle_tier(bad_t)
+        self.assertEqual(mh.parse_trigger_mask('0'), 0)
+        self.assertEqual(mh.parse_trigger_mask('none'), 0)
+        self.assertEqual(mh.parse_trigger_mask('0x9'), 0x9)
+        self.assertEqual(mh.parse_trigger_mask('menu-open,usb-connected'), 0x9)
+        self.assertEqual(mh.parse_trigger_mask('live_view,photo_mode'), 0x12)
+        for bad_m in (-1, 0x20, '0x20', 'bad-trigger', True):
+            with self.assertRaises(ValueError):
+                mh.parse_trigger_mask(bad_m)
+
+        # 2. Backward-compatible default vs extended lifecycle packing via pack_nor_module + validate_package
+        fw = bytes.fromhex(pp.PROFILES['zr-c110']['module_identity'])
+        wlm_default = pm.pack_nor_module(fw, [{'path': 'demo.nor', 'optional': True}])
+        v_def = mh.validate_package(wlm_default, fw)
+        self.assertEqual(v_def['header_bytes'], 128)
+        self.assertEqual(v_def['header_flags'], 0)
+        self.assertEqual(v_def['lifecycle_tier'], 0)
+        self.assertEqual(v_def['lifecycle_tier_name'], 'resident')
+        self.assertEqual(v_def['trigger_mask'], 0)
+
+        wlm_ondemand = pm.pack_nor_module(
+            fw, [{'path': 'demo.nor', 'optional': True}],
+            lifecycle_tier='on-demand', trigger_mask='menu-open,usb-connected',
+        )
+        v_od = mh.validate_package(wlm_ondemand, fw)
+        self.assertEqual(v_od['header_bytes'], mh.HEADER_EXT_LIFECYCLE)
+        self.assertTrue(v_od['header_flags'] & mh.HEADER_FLAG_LIFECYCLE)
+        self.assertEqual(v_od['lifecycle_tier'], 2)
+        self.assertEqual(v_od['lifecycle_tier_name'], 'on-demand')
+        self.assertEqual(v_od['trigger_mask'], 0x9)
+
+        with self.assertRaises(ValueError):
+            pm.pack_nor_module(fw, [{'path': 'demo.nor'}], lifecycle_tier='resident', trigger_mask='menu-open')
+
+        # 3. fenestra.py nor-module CLI roundtrip + negative CLI rejection + C preflight cross-check
+        ensure_gcc_ready(self)
+        with tempfile.TemporaryDirectory(prefix='fx-s63b-', dir=str(default_tmp_root())) as tmp:
+            td = Path(tmp)
+            out_wlm = td / 'od_nor.wlm'
+            cli = subprocess.run([
+                sys.executable, str(ROOT / 'fenestra.py'), 'nor-module',
+                '--target', 'zr-c110', '--nor', 'demo.nor', '--optional',
+                '--lifecycle-tier', 'on-demand', '--trigger-mask', 'menu-open,usb-connected',
+                '--output', str(out_wlm),
+            ], capture_output=True, text=True, check=True, timeout=60)
+            rep = json.loads(cli.stdout)
+            self.assertEqual(rep['lifecycle_tier'], 'on-demand')
+            self.assertEqual(rep['trigger_mask'], 0x9)
+            raw_wlm = out_wlm.read_bytes()
+            self.assertEqual(raw_wlm, wlm_ondemand)
+
+            bad_cli = subprocess.run([
+                sys.executable, str(ROOT / 'fenestra.py'), 'nor-module',
+                '--target', 'zr-c110', '--nor', 'demo.nor',
+                '--lifecycle-tier', 'oneshot', '--trigger-mask', 'menu-open',
+                '--output', str(td / 'bad.wlm'),
+            ], capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(bad_cli.returncode, 0)
+
+            # Export standalone SDK and verify fenestra_module_lifecycle.h is included & self-contained
+            sdk_dir = td / 'sdk'
+            sdk_manifest = export_sdk.export(sdk_dir)
+            sdk_paths = {row['path'] for row in sdk_manifest['files']}
+            self.assertIn('include/fenestra_module_lifecycle.h', sdk_paths)
+
+            # Cross-check Python-emitted .wlm against real C fx_module_preflight_metadata + exported SDK header
+            c_harness = td / 'check_wlm.c'
+            c_exe = td / 'check_wlm.elf'
+            fw_c = ', '.join(f'0x{b:02x}u' for b in fw)
+            c_harness.write_text(
+                f"""#include "fenestra_module_lifecycle.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+int main(int argc, char **argv) {{
+    assert(argc == 2);
+    FILE *f = fopen(argv[1], "rb"); assert(f);
+    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+    assert(sz > 0);
+    uint8_t *buf = malloc((size_t)sz); assert(buf);
+    assert(fread(buf, 1, (size_t)sz, f) == (size_t)sz); fclose(f);
+    static const uint8_t fw[32] = {{ {fw_c} }};
+    FxModule meta;
+    assert(fx_module_preflight_metadata(buf, (uint32_t)sz, (uint64_t)sz, fw, 0xffffffffu, &meta, NULL) == FX_OK);
+    uint32_t mask = 0u;
+    assert(fx_module_header_lifecycle(buf, (uint32_t)sz, &mask) == FX_MODULE_TIER_ON_DEMAND);
+    assert(mask == (FX_TRIGGER_MENU_OPEN | FX_TRIGGER_USB_CONNECTED));
+    free(buf);
+    puts("SLICE_63B_C_PREFLIGHT_PASS");
+    return 0;
+}}
+""",
+                encoding='ascii',
+                newline='\n',
+            )
+            comp = run_cmd([
+                'gcc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                '-I', to_runner_path(sdk_dir / 'include'),
+                to_runner_path(c_harness),
+                to_runner_path(ROOT / 'src/module.c'),
+                to_runner_path(ROOT / 'src/sha256.c'),
+                to_runner_path(ROOT / 'src/memory.c'),
+                '-o', to_runner_path(c_exe),
+            ], capture_output=True, text=True, timeout=60)
+            self.assertEqual(comp.returncode, 0, f'compile failed:\n{comp.stdout}\n{comp.stderr}')
+            ran = run_cmd([to_runner_path(c_exe), to_runner_path(out_wlm)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(ran.returncode, 0, f'run failed:\n{ran.stdout}\n{ran.stderr}')
+            self.assertIn('SLICE_63B_C_PREFLIGHT_PASS', ran.stdout)
+
+            # 4. If clang + ld.lld are available on host, also verify fenestra.py module end-to-end build!
+            if shutil.which('clang') and shutil.which('ld.lld'):
+                mod_src = td / 'tiny_od.c'
+                mod_src.write_text(
+                    '#include "fenestra_module_lifecycle.h"\n'
+                    'int fenestra_module_entry(void *ctx) { (void)ctx; return 0; }\n',
+                    encoding='ascii',
+                    newline='\n',
+                )
+                mod_out = td / 'mod_build'
+                mcli = subprocess.run([
+                    sys.executable, str(ROOT / 'fenestra.py'), 'module',
+                    str(mod_src), '--id', 'tiny_od', '--portable',
+                    '--lifecycle-tier', 'on-demand', '--trigger-mask', 'menu-open,usb-connected',
+                    '--output-dir', str(mod_out),
+                ], capture_output=True, text=True, check=True, timeout=60)
+                mrep = json.loads(mcli.stdout)
+                self.assertEqual(mrep['modules'][0]['lifecycle_tier'], 'on-demand')
+                self.assertEqual(mrep['modules'][0]['trigger_mask'], 0x9)
+                self.assertEqual(mrep['preflight']['lifecycle_tier'], 2)
+                self.assertEqual(mrep['preflight']['trigger_mask'], 0x9)
+                self.assertEqual(mrep['preflight']['header_bytes'], mh.HEADER_EXT_LIFECYCLE)
+
 
 if __name__ == '__main__':
     unittest.main()

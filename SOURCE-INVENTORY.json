@@ -173,8 +173,8 @@
     },
     {
       "path": "fenestra.py",
-      "bytes": 19736,
-      "sha256": "12f6efaa92103b5046aa3f1232ad607f86c8b47b0ca2b7834d77752feebad2db"
+      "bytes": 20818,
+      "sha256": "f63413e9f9f16675462649fb7ae09516e840e689853a732f10e809223211a8cf"
     },
     {
       "path": "host/__pycache__/core_sources.cpython-311.pyc",
@@ -228,8 +228,8 @@
     },
     {
       "path": "host/build_sdk_module.py",
-      "bytes": 20293,
-      "sha256": "f0860f9fe3210c2f8fed6eada00f81da760e806649a67438e684ba37f50e7764"
+      "bytes": 21333,
+      "sha256": "f2a168ffa4ac0b72de5510a50d34d029ba33da62cb6a50be7df76cfaade8e095"
     },
     {
       "path": "host/build_z63_core.py",
@@ -273,8 +273,8 @@
     },
     {
       "path": "host/export_sdk.py",
-      "bytes": 7630,
-      "sha256": "d91ca290ea482fdffa1e074ec022fe303022f2ecccb180dce18f3bea79610c0d"
+      "bytes": 7793,
+      "sha256": "ccd98df5397355deeda3fa67dda88dc8e2f542abbb37b95d95d1fb2602e31dc5"
     },
     {
       "path": "host/file_io.py",
@@ -338,8 +338,8 @@
     },
     {
       "path": "host/module_header.py",
-      "bytes": 9130,
-      "sha256": "15846144af3cfa07b0ad85109855453143c68debe32f1d653f5f605438ea3c95"
+      "bytes": 11997,
+      "sha256": "fdfa1e905835c44d8414d96223d817e04d6d1edf5cf6c436f28c7cf225522bd1"
     },
     {
       "path": "host/module_manifest.py",
@@ -363,8 +363,8 @@
     },
     {
       "path": "host/pack_module.py",
-      "bytes": 18720,
-      "sha256": "7be7ac93e8cc306c6c599366c577038aee376fbe1cf02b3376eb5eafb6dd586f"
+      "bytes": 20556,
+      "sha256": "4f2609be8e6ffa22e36204d1b927e7ae6b3f7769a1e0114827e09130f09bcf62"
     },
     {
       "path": "host/platform_profiles.py",
@@ -4258,8 +4258,8 @@
     },
     {
       "path": "tests/test_sdk_cpp17_and_abi.py",
-      "bytes": 20696,
-      "sha256": "19ac59d2a7562f9c956c0532293d52882596173245ce63187e27d7a164aa4f32"
+      "bytes": 20766,
+      "sha256": "4e310302d0ba94eff80d019079192b4979009c2cae5aa5cd69af8031ede3df65"
     },
     {
       "path": "tests/test_sdk_helpers.c",
@@ -4388,8 +4388,8 @@
     },
     {
       "path": "tests/test_wave6_core_perf_lifecycle.py",
-      "bytes": 61223,
-      "sha256": "397fe211803808ab11394cf9c5415f3b7819d65a20f86d175e206afa7e0863b0"
+      "bytes": 69336,
+      "sha256": "100a0835180b3d666efd444bc19412dc3eaac39c405dafc74864bb68aef436e1"
     },
     {
       "path": "tests/test_wsl_sanitizers.py",

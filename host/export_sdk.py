@@ -52,6 +52,7 @@ PUBLIC_SDK_HEADERS=(
     'include/fenestra_module.h',
     'include/fenestra_module_bus.h',
     'include/fenestra_module_index.h',
+    'include/fenestra_module_lifecycle.h',
     'include/fenestra_mutex_sdk.h',
     'include/fenestra_native_call.h',
     'include/fenestra_native_hook.h',
@@ -105,6 +106,7 @@ def export(output,*,overwrite=False):
         'Add `--portable` for cross-camera EL0 SDK modules, `--native` for target-pinned `fenestra_native_entry`, '
         '`--nor <relpath.nor>` to declare external `.nor` overlays, '
         '`--native-stack-bytes` / `--user-stack-bytes` for v3 stack sizing, '
+        '`--lifecycle-tier {resident,oneshot,on-demand,dormant}` / `--trigger-mask` for declarative module lifecycle, '
         '`--source` for additional scalar C/C++/asm translation units, '
         '`--optional 0x400000 --simd-source <file.c>` to isolate FP/NEON code behind runtime `FX_SDK_SIMD` checks '
         '(scalar entry/support/`src/memory.c` remain `-mgeneral-regs-only`; `.S`/`.a` inputs are not scanned), '

@@ -85,6 +85,10 @@ def main():
     nor_wlm.add_argument('--nor', action='append', required=True, help='relative .nor path under FENESTRA/ (repeatable)')
     nor_wlm.add_argument('--pin', action='append', default=[], help='optional local .nor file(s) to pin exact SHA-256 (matched by order)')
     nor_wlm.add_argument('--optional', action='store_true', help='mark declared .nor files as optional if missing on card')
+    nor_wlm.add_argument('--lifecycle-tier', choices=('resident', 'oneshot', 'on-demand', 'dormant'), default='resident',
+                         help='declarative 4-tier module lifecycle policy (default: resident)')
+    nor_wlm.add_argument('--trigger-mask', default='0',
+                         help='ON_DEMAND trigger mask (int/hex or comma-separated menu-open,photo-mode,video-mode,usb-connected,live-view; default: 0)')
     nor_wlm.add_argument('--output', type=Path, required=True)
 
     locator = commands.add_parser('locate-profile', help='auto-locate EXPEED 7 firmware bindings and layout by structural signatures')
@@ -201,21 +205,32 @@ def main():
     if args.command == 'nor-module':
         import hashlib
         from file_io import atomic_new
+        from module_header import LIFECYCLE_TIER_NAMES, LIFECYCLE_TIERS, parse_lifecycle_tier, parse_trigger_mask
         from pack_module import pack_nor_module
         from platform_profiles import PROFILES
         profile = PROFILES[args.target]
         if args.pin and len(args.pin) != len(args.nor):
             p.error('--pin must match the number of --nor entries')
+        try:
+            tier = parse_lifecycle_tier(args.lifecycle_tier)
+            tmask = parse_trigger_mask(args.trigger_mask)
+            if tmask and tier != LIFECYCLE_TIERS['on-demand']:
+                raise ValueError('--trigger-mask requires --lifecycle-tier on-demand')
+        except ValueError as exc:
+            p.error(str(exc))
         decls = []
         for idx, relpath in enumerate(args.nor):
             sha256 = hashlib.sha256(args.pin[idx].resolve(strict=True).read_bytes()).digest() if args.pin else None
             decls.append(dict(path=relpath, sha256=sha256, optional=args.optional))
-        data = pack_nor_module(bytes.fromhex(profile['module_identity']), decls)
+        data = pack_nor_module(bytes.fromhex(profile['module_identity']), decls,
+                               lifecycle_tier=tier, trigger_mask=tmask)
         atomic_new(args.output, data)
         print(json.dumps(dict(target=args.target, path=str(args.output), bytes=len(data),
                               sha256=hashlib.sha256(data).hexdigest(),
                               module_identity=profile['module_identity'],
                               application_sha256=profile['sha256'],
+                              lifecycle_tier=LIFECYCLE_TIER_NAMES[tier],
+                              trigger_mask=tmask,
                               nor_files=args.nor,
                               camera_executed=False), indent=2))
         return

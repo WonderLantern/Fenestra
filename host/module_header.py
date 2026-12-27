@@ -5,17 +5,80 @@ HEADER_BASE = 128
 HEADER_EXT_MIN = 144
 HEADER_EXT_SCHED = 152
 HEADER_EXT_INIT = 160
+HEADER_EXT_LIFECYCLE = 168
 HEADER_MAX = 256
 HEADER_FLAG_INIT_ARRAY = 1 << 1
 HEADER_FLAG_SCHEDULE = 1 << 17
+HEADER_FLAG_LIFECYCLE = 1 << 18
 HEADER_FLAG_KNOWN_MANDATORY = HEADER_FLAG_INIT_ARRAY
 HEADER_FLAG_MANDATORY_MASK = 0x0000FFFF
+LIFECYCLE_TIERS = {
+    'resident': 0,
+    'oneshot': 1,
+    'on-demand': 2,
+    'dormant': 3,
+}
+LIFECYCLE_TIER_NAMES = {v: k for k, v in LIFECYCLE_TIERS.items()}
+TRIGGER_BITS = {
+    'menu-open': 1 << 0,
+    'photo-mode': 1 << 1,
+    'video-mode': 1 << 2,
+    'usb-connected': 1 << 3,
+    'live-view': 1 << 4,
+}
+TRIGGER_KNOWN_MASK = 0x1F
 INIT_ARRAY_MAX = 1024
 PERIOD_MIN, PERIOD_MAX = 8, 5000
 BUDGET_MIN, BUDGET_MAX = 10, 2000
 SEG_NOR_DECL = 8
 SEG_PERM_MASK = 7
 SEG_FLAG_MASK = 15
+
+
+def parse_lifecycle_tier(value) -> int:
+    """Parse a declarative .wlm lifecycle tier name or integer (0..3)."""
+    if value is None:
+        return 0
+    if isinstance(value, bool):
+        raise ValueError(f'invalid lifecycle_tier {value!r}')
+    if isinstance(value, int):
+        if 0 <= value <= 3:
+            return value
+        raise ValueError(f'lifecycle_tier must be 0..3, got {value}')
+    key = str(value).strip().lower().replace('_', '-')
+    if key in LIFECYCLE_TIERS:
+        return LIFECYCLE_TIERS[key]
+    raise ValueError(f'unknown lifecycle_tier {value!r} (expected: {", ".join(LIFECYCLE_TIERS)})')
+
+
+def parse_trigger_mask(value) -> int:
+    """Parse an ON_DEMAND trigger mask (int/hex or comma-separated FX_TRIGGER_* names)."""
+    if value is None:
+        return 0
+    if isinstance(value, bool):
+        raise ValueError(f'invalid trigger_mask {value!r}')
+    if isinstance(value, int):
+        if value < 0 or (value & ~TRIGGER_KNOWN_MASK):
+            raise ValueError(f'trigger_mask {value:#x} contains bits outside known mask {TRIGGER_KNOWN_MASK:#x}')
+        return value
+    raw = str(value).strip().lower()
+    if not raw or raw in ('0', 'none'):
+        return 0
+    try:
+        num = int(raw, 0)
+    except ValueError:
+        mask = 0
+        for part in raw.split(','):
+            tok = part.strip().replace('_', '-')
+            if not tok:
+                continue
+            if tok not in TRIGGER_BITS:
+                raise ValueError(f'unknown trigger name {tok!r} (expected: {", ".join(TRIGGER_BITS)})')
+            mask |= TRIGGER_BITS[tok]
+        return mask
+    if num < 0 or (num & ~TRIGGER_KNOWN_MASK):
+        raise ValueError(f'trigger_mask {num:#x} contains bits outside known mask {TRIGGER_KNOWN_MASK:#x}')
+    return num
 
 
 def _header_bytes_valid(version, header, total_len):
@@ -90,6 +153,7 @@ def validate_package(data, identity, *, capabilities=ALL_CAPABILITIES_MASK):
     optional_caps, header_flags = 0, 0
     period_ms, budget_ms = 33, 100
     init_array_offset, init_array_count = 0, 0
+    lifecycle_tier, trigger_mask = 0, 0
     if header_bytes > HEADER_BASE:
         optional_caps, header_flags, hdr_reserved = struct.unpack_from('<QII', data, HEADER_BASE)
         if hdr_reserved != 0:
@@ -116,6 +180,14 @@ def validate_package(data, identity, *, capabilities=ALL_CAPABILITIES_MASK):
             init_array_offset, init_array_count = struct.unpack_from('<II', data, 152)
             if not 1 <= init_array_count <= INIT_ARRAY_MAX or (init_array_offset & 7):
                 raise ValueError('invalid init_array header declaration')
+        if header_flags & HEADER_FLAG_LIFECYCLE:
+            if header_bytes < HEADER_EXT_LIFECYCLE:
+                raise ValueError('truncated lifecycle extended header')
+            lifecycle_tier, trigger_mask = struct.unpack_from('<II', data, 160)
+            if lifecycle_tier > 3:
+                raise ValueError('module lifecycle_tier out of range')
+            if trigger_mask & ~TRIGGER_KNOWN_MASK:
+                raise ValueError('unknown module trigger_mask bits set')
     size, image, entry, count, relocs, required = struct.unpack_from('<5IQ', data, 88)
     if size != len(data) or not 0 < image <= (RESIDENT_IMAGE_LIMIT if native else IMAGE_LIMIT) or required & ~capabilities:
         raise ValueError('module size/image/capabilities outside native worker contract')
@@ -171,4 +243,7 @@ def validate_package(data, identity, *, capabilities=ALL_CAPABILITIES_MASK):
                 header_bytes=header_bytes, header_flags=header_flags, entry_abi=kind,
                 native_stack_bytes=native_stack, user_stack_bytes=user_stack,
                 period_ms=period_ms, budget_ms=budget_ms,
-                init_array_offset=init_array_offset, init_array_count=init_array_count)
+                init_array_offset=init_array_offset, init_array_count=init_array_count,
+                lifecycle_tier=lifecycle_tier,
+                lifecycle_tier_name=LIFECYCLE_TIER_NAMES[lifecycle_tier],
+                trigger_mask=trigger_mask)

@@ -33,11 +33,16 @@ from module_header import (
     BUDGET_MIN,
     HEADER_FLAG_INIT_ARRAY,
     HEADER_FLAG_KNOWN_MANDATORY,
+    HEADER_FLAG_LIFECYCLE,
     HEADER_FLAG_SCHEDULE,
     INIT_ARRAY_MAX,
+    LIFECYCLE_TIERS,
     PERIOD_MAX,
     PERIOD_MIN,
     PORTABLE_IDENTITY,
+    TRIGGER_BITS,
+    parse_lifecycle_tier,
+    parse_trigger_mask,
     validate_package,
 )
 
@@ -87,10 +92,15 @@ def _emit_package(segments, relocations, entry: int, firmware: bytes, capabiliti
     return result
 
 
-def pack_nor_module(firmware: bytes, nor_decls, capabilities: int = 0x10000) -> bytes:
+def pack_nor_module(firmware: bytes, nor_decls, capabilities: int = 0x10000, *,
+                    lifecycle_tier=0, trigger_mask=0) -> bytes:
     """Pack external .nor declaration(s) into a tiny zero-polling services .wlm."""
     if len(firmware) != 32 or not 0 <= capabilities <= 0xffffffffffffffff:
         raise ValueError("invalid target or capability mask")
+    tier = parse_lifecycle_tier(lifecycle_tier)
+    tmask = parse_trigger_mask(trigger_mask)
+    if tmask and tier != LIFECYCLE_TIERS['on-demand']:
+        raise ValueError("trigger_mask requires lifecycle_tier == on-demand")
     # NOR_STUB_WORDS sends FX_S_LIFECYCLE (FX_LIFE_FINISH), which requires FX_SDK_QUERY (0x10000).
     capabilities |= 0x10000
     decl_blob = build_nor_decl(nor_decls)
@@ -102,7 +112,10 @@ def pack_nor_module(firmware: bytes, nor_decls, capabilities: int = 0x10000) -> 
         (0, code, len(code), 5, 4096),                                # FX_READ | FX_EXECUTE
         (decl_addr, decl_blob, len(decl_blob), 1 | SEG_NOR_DECL, 4096),  # FX_READ | FX_SEG_NOR_DECL (FND1)
     ]
-    return _emit_package(segments, [], 0, firmware, capabilities, entry_abi=1, explicit_stacks=False)
+    hflags = HEADER_FLAG_LIFECYCLE if (tier or tmask) else 0
+    extra = struct.pack("<IIIIII", 0, 0, 0, 0, tier, tmask) if hflags else b""
+    return _emit_package(segments, [], 0, firmware, capabilities, entry_abi=1, explicit_stacks=False,
+                         header_flags=hflags, extra_header=extra)
 
 
 def _read_u64_in_segments(segments, addr: int) -> int:
@@ -117,8 +130,13 @@ def _read_u64_in_segments(segments, addr: int) -> int:
 def pack(elf: bytes, firmware: bytes, capabilities: int = 0, *, entry_abi: int = 0,
          native_stack_bytes=None, user_stack_bytes=None, nor_decls=None,
          optional_capabilities: int = 0, header_flags: int = 0, extra_header: bytes = b"",
-         period_ms: int = 0, budget_ms: int = 0):
+         period_ms: int = 0, budget_ms: int = 0,
+         lifecycle_tier=0, trigger_mask=0):
     if type(entry_abi) is not int or entry_abi not in (0,1,2):raise ValueError('unsupported module entry ABI')
+    tier = parse_lifecycle_tier(lifecycle_tier)
+    tmask = parse_trigger_mask(trigger_mask)
+    if tmask and tier != LIFECYCLE_TIERS['on-demand']:
+        raise ValueError("trigger_mask requires lifecycle_tier == on-demand")
     if period_ms and not (PERIOD_MIN <= period_ms <= PERIOD_MAX):
         raise ValueError(f"period_ms must be in {PERIOD_MIN}..{PERIOD_MAX}")
     if budget_ms and not (BUDGET_MIN <= budget_ms <= BUDGET_MAX):
@@ -260,21 +278,24 @@ def pack(elf: bytes, firmware: bytes, capabilities: int = 0, *, entry_abi: int =
     relocations.sort()
     if len(relocations) > RELOCATION_LIMIT:
         raise ValueError("too many relocations")
-    if period_ms or budget_ms or init_array_count:
+    if period_ms or budget_ms or init_array_count or tier or tmask:
         if extra_header:
-            raise ValueError("cannot combine extra_header with schedule/init_array structured extensions")
+            raise ValueError("cannot combine extra_header with schedule/init_array/lifecycle structured extensions")
         if entry_abi == 0:
-            raise ValueError("schedule/init_array extensions require entry_abi >= 1")
+            raise ValueError("schedule/init_array/lifecycle extensions require entry_abi >= 1")
         ext_extra = bytearray()
         if init_array_count:
             if entry_abi != 2:
                 raise ValueError("FX_MODULE_HEADER_FLAG_INIT_ARRAY is supported only for entry_abi == 2 (native resident)")
             header_flags |= HEADER_FLAG_INIT_ARRAY
-            if period_ms or budget_ms:
-                header_flags |= HEADER_FLAG_SCHEDULE
+        if period_ms or budget_ms:
+            header_flags |= HEADER_FLAG_SCHEDULE
+        if tier or tmask:
+            header_flags |= HEADER_FLAG_LIFECYCLE
+            ext_extra += struct.pack("<IIIIII", period_ms, budget_ms, init_array_offset, init_array_count, tier, tmask)
+        elif init_array_count:
             ext_extra += struct.pack("<IIII", period_ms, budget_ms, init_array_offset, init_array_count)
         else:
-            header_flags |= HEADER_FLAG_SCHEDULE
             ext_extra += struct.pack("<II", period_ms, budget_ms)
         extra_header = bytes(ext_extra)
     if nor_decls:
@@ -313,12 +334,23 @@ def main():
                         help=f'advisory worker poll period hint in ms ({PERIOD_MIN}..{PERIOD_MAX})')
     parser.add_argument('--budget-ms', type=int, default=None,
                         help=f'advisory worker tick budget hint in ms ({BUDGET_MIN}..{BUDGET_MAX})')
+    parser.add_argument('--lifecycle-tier', choices=tuple(LIFECYCLE_TIERS), default='resident',
+                        help='declarative 4-tier module lifecycle policy (default: resident)')
+    parser.add_argument('--trigger-mask', default='0',
+                        help=f'ON_DEMAND trigger mask (int/hex or comma-separated: {", ".join(TRIGGER_BITS)}; default: 0)')
     parser.add_argument('--nor', action='append', default=[], help='declare external .nor file relative to FENESTRA/')
     args = parser.parse_args()
     if args.period_ms is not None and not (PERIOD_MIN <= args.period_ms <= PERIOD_MAX):
         parser.error(f'--period-ms must be in {PERIOD_MIN}..{PERIOD_MAX}')
     if args.budget_ms is not None and not (BUDGET_MIN <= args.budget_ms <= BUDGET_MAX):
         parser.error(f'--budget-ms must be in {BUDGET_MIN}..{BUDGET_MAX}')
+    try:
+        tier = parse_lifecycle_tier(args.lifecycle_tier)
+        tmask = parse_trigger_mask(args.trigger_mask)
+        if tmask and tier != LIFECYCLE_TIERS['on-demand']:
+            raise ValueError('--trigger-mask requires --lifecycle-tier on-demand')
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.portable:
         if args.entry_abi != 'services':
             parser.error("--portable requires --entry-abi services")
@@ -332,7 +364,8 @@ def main():
         value = pack(args.elf.read_bytes(), bytes.fromhex(fw_hex), int(args.capabilities, 0),
                      entry_abi={'legacy':0,'services':1,'native':2}[args.entry_abi], native_stack_bytes=args.native_stack_bytes,
                      user_stack_bytes=args.user_stack_bytes, nor_decls=args.nor or None,
-                     period_ms=args.period_ms or 0, budget_ms=args.budget_ms or 0)
+                     period_ms=args.period_ms or 0, budget_ms=args.budget_ms or 0,
+                     lifecycle_tier=tier, trigger_mask=tmask)
     except (OSError, ValueError, struct.error) as exc:
         parser.error(str(exc))
     if not args.portable and PROFILES[args.target].get('require_legacy_c110_pin'):

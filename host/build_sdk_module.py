@@ -14,7 +14,19 @@ from nor_file import parse_nor, validate_nor_relpath
 from target_c110 import PACKAGE_SHA256, require_module_target
 from platform_profiles import PORTABLE_MODULE_IDENTITY, PROFILES
 from profile_registry import default_target
-from module_header import BUDGET_MAX, BUDGET_MIN, PERIOD_MAX, PERIOD_MIN, PORTABLE_IDENTITY, validate_package
+from module_header import (
+    BUDGET_MAX,
+    BUDGET_MIN,
+    LIFECYCLE_TIER_NAMES,
+    LIFECYCLE_TIERS,
+    PERIOD_MAX,
+    PERIOD_MIN,
+    PORTABLE_IDENTITY,
+    TRIGGER_BITS,
+    parse_lifecycle_tier,
+    parse_trigger_mask,
+    validate_package,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 _WINDOWS_RESERVED_IDS = frozenset(
@@ -82,13 +94,17 @@ def main(argv=None):
     p.add_argument('--timeout', type=int, default=60,
                    help='per-invocation compiler/linker timeout in seconds (default: 60)')
     p.add_argument('--native-stack-bytes', type=lambda x: int(x, 0),
-                   help='v3: owned RTOS task stack, 32768..8388608 bytes, page aligned')
+                   help='v3: owned RTOS task stack, 16384..8388608 bytes, page aligned (default: 32768)')
     p.add_argument('--user-stack-bytes', type=lambda x: int(x, 0),
                    help='v3: EL0 module stack, 4096..8388608 bytes, page aligned')
     p.add_argument('--period-ms', type=int, default=None,
                    help=f'advisory worker poll period hint in ms ({PERIOD_MIN}..{PERIOD_MAX})')
     p.add_argument('--budget-ms', type=int, default=None,
                    help=f'advisory worker tick budget hint in ms ({BUDGET_MIN}..{BUDGET_MAX})')
+    p.add_argument('--lifecycle-tier', choices=tuple(LIFECYCLE_TIERS), default='resident',
+                   help='declarative 4-tier module lifecycle policy (default: resident)')
+    p.add_argument('--trigger-mask', default='0',
+                   help=f'ON_DEMAND trigger mask (int/hex or comma-separated: {", ".join(TRIGGER_BITS)}; default: 0)')
     p.add_argument('--target', choices=tuple(PROFILES), default=default_target())
     p.add_argument('--portable', action='store_true',
                    help='build a cross-target portable EL0 service-ABI .wlm (forbids --native and FX_SDK_NATIVE; allows multi-target FNOR v2 --nor)')
@@ -122,6 +138,13 @@ def main(argv=None):
         p.error(f'--period-ms must be in {PERIOD_MIN}..{PERIOD_MAX}')
     if args.budget_ms is not None and not (BUDGET_MIN <= args.budget_ms <= BUDGET_MAX):
         p.error(f'--budget-ms must be in {BUDGET_MIN}..{BUDGET_MAX}')
+    try:
+        lifecycle_tier = parse_lifecycle_tier(args.lifecycle_tier)
+        trigger_mask = parse_trigger_mask(args.trigger_mask)
+        if trigger_mask and lifecycle_tier != LIFECYCLE_TIERS['on-demand']:
+            raise ValueError('--trigger-mask requires --lifecycle-tier on-demand')
+    except ValueError as exc:
+        p.error(str(exc))
     source = args.source.resolve(strict=True)
     entry_exts = {'.c', '.cpp', '.cc'}
     support_exts = {'.c', '.cpp', '.cc', '.S', '.s'}
@@ -245,7 +268,8 @@ def main(argv=None):
         data = pack(elf.read_bytes(), bytes.fromhex(identity), args.required, entry_abi=2 if args.native else 1,
                     native_stack_bytes=args.native_stack_bytes, user_stack_bytes=args.user_stack_bytes,
                     nor_decls=nor_decls, optional_capabilities=args.optional,
-                    period_ms=args.period_ms or 0, budget_ms=args.budget_ms or 0)
+                    period_ms=args.period_ms or 0, budget_ms=args.budget_ms or 0,
+                    lifecycle_tier=lifecycle_tier, trigger_mask=trigger_mask)
         if args.portable:
             if data[24:56] != PORTABLE_IDENTITY:
                 raise ValueError('portable module identity differs')
@@ -261,7 +285,8 @@ def main(argv=None):
                 raise ValueError('module target identity differs')
             preflight = validate_package(data, bytes.fromhex(identity))
             preflight_targets = {args.target: preflight}
-        row.update(sha256=hashlib.sha256(data).hexdigest(), bytes=len(data), portable=bool(args.portable))
+        row.update(sha256=hashlib.sha256(data).hexdigest(), bytes=len(data), portable=bool(args.portable),
+                   lifecycle_tier=LIFECYCLE_TIER_NAMES[lifecycle_tier], trigger_mask=trigger_mask)
         (stage / row['file']).write_bytes(data)
         sources = [source, *support, *simd_support, *libraries, *sorted(dependencies),
                    ROOT / 'host/build_sdk_module.py', ROOT / 'host/file_io.py', ROOT / 'host/pack_module.py', ROOT / 'host/nor_file.py',

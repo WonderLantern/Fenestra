@@ -54,7 +54,8 @@ class SdkCpp17AndAbiTests(unittest.TestCase):
             self.skipTest('LLVM clang required for freestanding AArch64 header compilation')
 
         headers = list(export_sdk.PUBLIC_SDK_HEADERS)
-        self.assertEqual(len(headers), 63)
+        self.assertEqual(len(headers), 64)
+        self.assertIn('include/fenestra_module_lifecycle.h', headers)
         self.assertNotIn('include/fenestra_nor_cpu.h', headers)
 
         common = [
