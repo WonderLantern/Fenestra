@@ -200,11 +200,12 @@ static uint32_t ptp_diagnostics(FxPortState *s, const FxPortHal *hal, uint32_t b
             if (wph == FX_PORT_WORKER_ACTIVE || wph == FX_PORT_WORKER_LOADING) ++outstanding;
             const FxPortExecDiagnostics *d = fx_port_worker_diagnostics(s->workers[i]);
             if (d) {
+                const FxPortExecContext *ec = (const FxPortExecContext *)d;
                 invocations = sat_add_u32(invocations, d->invocations);
                 ctx_checks = sat_add_u32(ctx_checks, d->context_checks);
                 ctx_errors = sat_add_u32(ctx_errors, d->context_errors);
-                el0_entries = sat_add_u32(el0_entries, d->el0_entries);
-                el0_exits = sat_add_u32(el0_exits, d->el0_exits);
+                el0_entries = sat_add_u32(el0_entries, ec->user_entries);
+                el0_exits = sat_add_u32(el0_exits, ec->user_exits);
                 faults = sat_add_u32(faults, d->faults);
                 if (!fault_captured && (d->faults || d->esr || d->elr || d->far)) {
                     esr = d->esr; elr = d->elr; far = d->far;

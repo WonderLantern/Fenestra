@@ -487,10 +487,10 @@ def _inspect_port_tables(plan, original):
 
 
 def _remap_core_route_symbol(target: str, symbol: str) -> str:
-    """Remap target-prefixed Core route entrypoints (fx_<prefix>_<suffix>) -> fx_port_<suffix>."""
+    """Remap target-prefixed Core route entrypoints (<prefix>_<suffix>) -> fx_port_<suffix>."""
     from profile_registry import builder_specs
     prefix = builder_specs(ROOT)[target]['symbol_prefix']
-    head = f'fx_{prefix}_'
+    head = prefix if prefix.endswith('_') else f'{prefix}_'
     if symbol.startswith(head):
         suffix = symbol[len(head):]
         if suffix in CORE_ROUTE_SUFFIXES:

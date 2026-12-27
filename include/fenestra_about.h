@@ -455,7 +455,7 @@ static inline int fx_about_u16_result(const uint16_t *src, uint32_t max_units,
 static inline int fx_about_menu_text(const FxAboutState *ab, uint32_t offset, const uint16_t **text, uint32_t *bytes) {
     const uint16_t *v = u"";
     uint32_t n = 0u;
-#define FX_AB_TXT(t) do { static const uint16_t x[] = u##t; v = x; n = (uint32_t)sizeof(x) - 2u; } while (0)
+#define FX_AB_TXT(t) do { static const uint16_t x[] = u"" t; v = x; n = (uint32_t)sizeof(x) - 2u; } while (0)
     switch (offset) {
     case 0u: FX_AB_TXT("About"); break;
     case 1u: FX_AB_TXT("Fenestra"); break;

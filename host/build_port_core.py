@@ -302,10 +302,10 @@ def build_standard_core(
             '--undefined=fx_native_ptp_profile',
             '--undefined=fx_native_linux_profile',
             '--undefined=fx_native_rtos_profile',
-            f'--undefined=fx_{prefix}_rtos_printf',
-            f'--undefined=fx_{prefix}_menu_metadata',
-            f'--undefined=fx_{prefix}_startup_metadata',
-            f'--undefined=fx_{prefix}_ptp_metadata',
+            f'--undefined={prefix}_rtos_printf',
+            f'--undefined={prefix}_menu_metadata',
+            f'--undefined={prefix}_startup_metadata',
+            f'--undefined={prefix}_ptp_metadata',
         ]
         from card_port_inputs import write as write_port_inputs
         return write_port_inputs(out, target, original, compilations, thin_roots, hooks, ui_keys.keys() | font_keys.keys())
@@ -629,10 +629,10 @@ def build_c110_menu(
             '--undefined=fx_native_ptp_profile',
             '--undefined=fx_native_linux_profile',
             '--undefined=fx_native_rtos_profile',
-            f'--undefined=fx_{prefix}_rtos_printf',
-            f'--undefined=fx_{prefix}_menu_metadata',
-            f'--undefined=fx_{prefix}_startup_metadata',
-            f'--undefined=fx_{prefix}_ptp_metadata',
+            f'--undefined={prefix}_rtos_printf',
+            f'--undefined={prefix}_menu_metadata',
+            f'--undefined={prefix}_startup_metadata',
+            f'--undefined={prefix}_ptp_metadata',
         ]
         from card_port_inputs import write as write_port_inputs
         return write_port_inputs(out, target, original, compilations, thin_roots, hooks, ui_hooks.keys() | font_hooks.keys())

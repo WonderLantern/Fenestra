@@ -66,10 +66,33 @@ def replace_owned_receipt(path,result):
     temporary.replace(path)
 
 
-def records_decode(raw, ticket):
+def _resolve_t1_segments(base_sha=None):
+    if base_sha:
+        for spec in _OBS_SPECS.values():
+            if spec['base_sha256'] == base_sha:
+                return list(spec['segments'])
+        from platform_profiles import PROFILES as PLATFORM_PROFILES
+        from profile_registry import builder_specs
+        bs = builder_specs()
+        for t, prof in PLATFORM_PROFILES.items():
+            if prof['sha256'] == base_sha and t in bs and 'addr_map' in bs[t]:
+                am = bs[t]['addr_map']
+                if all(f'OBS_SEG{i}' in am for i in range(8)):
+                    return [
+                        ('sensor', am['OBS_SEG0'], 408), ('slot-state', am['OBS_SEG1'], 100),
+                        ('request-kind', am['OBS_SEG2'], 4), ('pool', am['OBS_SEG3'], 32),
+                        ('video', am['OBS_SEG4'], 192), ('manager', am['OBS_SEG5'], 64),
+                        ('job-ring', am['OBS_SEG6'], 128), ('job-index', am['OBS_SEG7'], 18),
+                        ('sensor-after', am['OBS_SEG0'], 408), ('video-after', am['OBS_SEG4'], 192),
+                    ]
+    return SEGMENTS
+
+
+def records_decode(raw, ticket, *, segments=None):
     demand(len(raw)==ticket['bytes'],'record export length')
     tpl=ticket.get('template',1)
     if tpl==1:
+        seg_table = list(segments) if segments is not None else _resolve_t1_segments(ticket.get('base_sha256'))
         demand(len(raw)%2154==0,'record export length')
         records=[]
         for offset in range(0,len(raw),2154):
@@ -82,21 +105,21 @@ def records_decode(raw, ticket):
             demand((trigger,template,count)==(1,1,10) and stable<=1 and
                    r[84:96]==bytes(12) and r[96:128].hex()==ticket['build_identity'] and
                    begin<=end and frequency==ticket['frequency'],'record provenance')
-            at=128;segments=[]
-            for label,address,size in SEGMENTS:
+            at=128;decoded_segs=[]
+            for label,address,size in seg_table:
                 actual,length,copied,before,after,par,error,flags=struct.unpack_from('<QIIQQQII',r,at)
                 demand(actual==address and length==size and copied in (0,size) and before<=after and
                        flags==0 and error in (0,1) and bool(error)==(copied==0),'context segment bounds')
                 data=r[at+48:at+48+size]
                 demand(len(data)==size and (copied or not any(data)),'context segment payload')
-                segments.append(dict(name=label,address=hex(address),bytes=size,copied=copied,
+                decoded_segs.append(dict(name=label,address=hex(address),bytes=size,copied=copied,
                     begin_ticks=before,end_ticks=after,par=hex(par),error=error,raw_hex=data.hex()))
                 at+=48+size
-            demand(at==2154 and errors==sum(s['error'] for s in segments),'record length/error count')
+            demand(at==2154 and errors==sum(s['error'] for s in decoded_segs),'record length/error count')
             records.append(dict(sequence=sequence,begin_ticks=begin,end_ticks=end,frequency=frequency,
                 trigger='periodic-software-context',context_equal_before_after=bool(stable),
                 source_atomic=False,recording_active_proved=False,frame_association_proved=False,
-                buffer_generation_proved=False,format_decoded=False,segments=segments))
+                buffer_generation_proved=False,format_decoded=False,segments=decoded_segs))
         return records
     demand(tpl==2,'unsupported observation template')
     records=[];offset=0
@@ -150,8 +173,15 @@ class Observation:
                template in (1,2) and ((template==2 and record_size==0) or 128<=record_size<=8192) and
                boot and activation,'observation limits')
         is_zr_fixed=bool(caps&2)
+        base_sha=raw[64:96].hex()
+        pkg_sha=raw[128:160].hex()
+        from platform_profiles import PROFILES as PLATFORM_PROFILES
+        matched_prof=next((p for p in PLATFORM_PROFILES.values() if p['sha256']==base_sha),None)
         if is_zr_fixed:
-            demand(raw[64:96].hex()==BASE and raw[128:160].hex()==PACKAGE,'observation target/base differs')
+            if matched_prof is not None:
+                demand(pkg_sha==matched_prof['module_identity'],'observation target/package differs')
+            else:
+                demand(base_sha==BASE and pkg_sha==PACKAGE,'observation target/base differs')
         build=raw[96:128].hex()
         demand(any(raw[96:128]) and (self.expected_build is None or build==self.expected_build),
                'observation build identity differs')
@@ -161,10 +191,8 @@ class Observation:
         names=('normal_ram_read','video_pool_read','configuration_snapshot','offline_observation',
                'software_submit_trace','real_rec_events','frame_completion_and_lease','roi_sample',
                'generic_segments')
-        from platform_profiles import PROFILES as PLATFORM_PROFILES
-        ddr_min, ddr_max = PLATFORM_PROFILES[_OBS_TARGET].get('ddr_range', (0xa00000000, 0xa40000000)) if is_zr_fixed else (None, None)
-        base_sha = raw[64:96].hex()
-        pkg_sha = raw[128:160].hex()
+        ddr_min, ddr_max = (matched_prof.get('ddr_range', (0xa00000000, 0xa40000000))
+                            if matched_prof is not None else (None, None))
         self.description=dict(schema='FXOV/1',base_sha256=base_sha,package_base_sha256=pkg_sha,
             build_identity=build,build_identity_kind='source-and-build-configuration/v1',
             boot_epoch=boot,activation_epoch=activation,available={n:bool(caps&(1<<i)) for i,n in enumerate(names)},
@@ -246,7 +274,8 @@ class Observation:
         after=self.status(ticket)
         demand((after['bytes'],after['sha256'],after['phase'])==
                (status['bytes'],status['sha256'],status['phase']),'frozen copy changed')
-        return dict(status=status,records=records_decode(raw,status),output=str(Path(path).resolve()))
+        status_with_base = dict(status, base_sha256=d.get('base_sha256'))
+        return dict(status=status,records=records_decode(raw,status_with_base),output=str(Path(path).resolve()))
 
     def probe64(self):
         self.ensure('video_pool_read');debug=RtosDebug(self.client)

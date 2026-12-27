@@ -122,7 +122,6 @@ FxPlatformIO fx_platform_native_io(void) { return (FxPlatformIO){0, read_bytes, 
 #include "internal/core_runtime_internal.h"
 #include "fenestra_memory.h"
 #include "fenestra_nor_sdk.h"
-#include "fenestra_nor_native.h"
 #include "fenestra_nor_redirect_port.h"
 #include "fenestra_nor_cpu_native.h"
 #include "fenestra_native_editor.h"

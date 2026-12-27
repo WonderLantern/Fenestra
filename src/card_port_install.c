@@ -1,4 +1,4 @@
-#include "card_boot_native.h"
+#include "fenestra_boot_control.h"
 #include <stdatomic.h>
 
 enum { FX_VENEER_WORDS = 6u, FX_VENEER_BYTES = 24u };
@@ -122,18 +122,20 @@ static int inst_alias_live(const FxPortInstallSpec *spec, uintptr_t address, uin
     return inst_is_aliased(spec, address, alias);
 }
 
-static FxCardMountState inst_mount_state(const FxPortInstallSpec *spec) {
-    if (!spec || !spec->drive_index || !spec->drive_status) return FX_CARD_MOUNT_PENDING;
+enum { INST_MOUNT_PENDING = 0, INST_MOUNT_READY = 1, INST_MOUNT_FAILED = 2 };
+
+static int inst_mount_state(const FxPortInstallSpec *spec) {
+    if (!spec || !spec->drive_index || !spec->drive_status) return INST_MOUNT_PENDING;
     char letter = spec->boot_drive ? (char)spec->boot_drive : 'A';
     const char dspec[3] = {letter, ':', '\0'};
     uint32_t drive = INST_FN(spec->drive_index, uint32_t (*)(const char *))(dspec);
     uint32_t max_idx = spec->max_drive_index ? spec->max_drive_index : 7u;
-    if ((drive & UINT32_C(0x80000000)) || drive > max_idx) return FX_CARD_MOUNT_PENDING;
+    if ((drive & UINT32_C(0x80000000)) || drive > max_idx) return INST_MOUNT_PENDING;
     uint32_t status = INST_FN(spec->drive_status, uint32_t (*)(uint32_t))(drive);
-    if (status == 0u) return FX_CARD_MOUNT_READY;
+    if (status == 0u) return INST_MOUNT_READY;
     uint32_t d = status - UINT32_C(0x80001002);
-    if (d == 0u || d == 1u || d == 3u) return FX_CARD_MOUNT_PENDING;
-    return FX_CARD_MOUNT_FAILED;
+    if (d == 0u || d == 1u || d == 3u) return INST_MOUNT_PENDING;
+    return INST_MOUNT_FAILED;
 }
 
 enum { INST_MMU_ATTR = 0u, INST_MMU_MAP = 1u, INST_MMU_UNMAP = 2u, INST_MMU_PROTECT = 3u };
@@ -806,12 +808,12 @@ int fx_card_port_boot_aborted(void) {
     if (!spec || !spec->control_address) return 0;
     if ((atomic_load_explicit((const _Atomic uint32_t *)(spec->control_address + 4u), memory_order_acquire) & FX_BOOT_GATE_ABORT) != 0u)
         return 1;
-    return inst_mount_state(spec) == FX_CARD_MOUNT_FAILED;
+    return inst_mount_state(spec) == INST_MOUNT_FAILED;
 }
 
 int fx_card_port_card_mounted(void) {
     const FxPortInstallSpec *spec = active_install_spec();
-    return spec ? (inst_mount_state(spec) == FX_CARD_MOUNT_READY) : 0;
+    return spec ? (inst_mount_state(spec) == INST_MOUNT_READY) : 0;
 }
 
 void fx_card_port_wait_boot(void) {
@@ -836,7 +838,7 @@ void fx_card_port_wait_boot(void) {
         if (atomic_load_explicit(&g_shutdown_requested, memory_order_acquire) != 0u) return;
         uint32_t gate = atomic_load_explicit(gate_r, memory_order_acquire);
         if (gate & (FX_BOOT_GATE_READY | FX_BOOT_GATE_ABORT | FX_BOOT_GATE_BARRIER_EXPIRED)) return;
-        if (phase == 1u && inst_mount_state(spec) == FX_CARD_MOUNT_FAILED) return;
+        if (phase == 1u && inst_mount_state(spec) == INST_MOUNT_FAILED) return;
         uint64_t now = inst_clock_ms();
         uint32_t seq = atomic_load_explicit(progress_r, memory_order_acquire);
         if (seq != last_seq) { last_seq = seq; last_progress_ms = now; idle_iters = 0u; }
