@@ -35,7 +35,12 @@ typedef struct FxPortObservationState FxPortObservationState;
 typedef struct FxPortWorkerPool FxPortWorkerPool;
 typedef struct FxPortLifecycleCtrl FxPortLifecycleCtrl;
 typedef struct {
-    _Atomic uint32_t ready;
+    _Atomic uint32_t ready; /* 0=empty, 1=FINISHED (module_loaded==1), 2=FAULT/QUIESCED (telemetry only) */
+    uint32_t final_phase, final_error;
+    uint32_t invocations, ctx_checks, ctx_errors;
+    uint32_t el0_entries, el0_exits, faults;
+    uint32_t mod_bytes, pkg_bytes, entry_offset;
+    uint64_t esr, elr, far, hw_irq;
     char id[FX_MODULE_ID_BYTES];
 } FxPortFinishedSlot;
 
@@ -104,12 +109,6 @@ static inline FxPlatformOwner *fx_port_slot_owner(const FxPortState *s, uint32_t
 static inline FxResident *fx_port_slot_resident(const FxPortState *s, uint32_t i) {
     return (s && s->residents) ? __atomic_load_n(&s->residents[i], __ATOMIC_ACQUIRE) : 0;
 }
-static inline void fx_port_copy_id(char dst[FX_MODULE_ID_BYTES], const char *src) {
-    memset(dst, 0, FX_MODULE_ID_BYTES);
-    if (!src) return;
-    for (uint32_t k = 0u; k + 1u < FX_MODULE_ID_BYTES && src[k]; ++k)
-        dst[k] = src[k];
-}
 
 /* --- Dynamic text-ID layout helpers (port_state.c) --- */
 uint32_t fx_port_ui_text_base(void);
@@ -129,6 +128,9 @@ uint32_t fx_port_noop(void *p);
 FxPortState *fx_port_ensure_early_state(void);
 void fx_port_release_unanchored_state(FxPortState *s, int created_unanchored);
 void fx_port_module_fault(FxPlatformOwner *owner, FxResult error);
+void fx_port_finished_record(FxPortState *s, uint32_t slot_id, FxPortModuleWorker *w,
+                             const char *id, uint32_t final_phase, uint32_t final_err);
+int fx_port_stop_retained_service(FxPortServices *svc);
 uint32_t fx_port_module_loaded(const char *id);
 FxResult fx_port_apps_flush_native(void);
 FxResult fx_port_ui_flush_owner(FxPlatformOwner *owner);

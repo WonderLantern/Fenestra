@@ -1,5 +1,6 @@
 #include "port_state.h"
 #include "fenestra_memory.h"
+#include "fenestra_native_scene.h"
 #include "fenestra_nvm_guard.h"
 #if defined(__aarch64__)
 static inline void port_dmb_ish(void) { __asm__ volatile("dmb ish" ::: "memory"); }
@@ -327,6 +328,47 @@ static int id_equal(const char *a, const char *b) {
     return 1;
 }
 
+void fx_port_finished_record(FxPortState *s, uint32_t slot_id, FxPortModuleWorker *w,
+                             const char *id, uint32_t final_phase, uint32_t final_err) {
+    if (!s || !s->finished || slot_id >= s->capacity) return;
+    FxPortFinishedSlot *f = &s->finished[slot_id];
+    atomic_store_explicit(&f->ready, 0u, memory_order_release);
+    f->final_phase = final_phase;
+    f->final_error = final_err;
+    f->invocations = f->ctx_checks = f->ctx_errors = 0u;
+    f->el0_entries = f->el0_exits = f->faults = 0u;
+    f->mod_bytes = f->pkg_bytes = f->entry_offset = 0u;
+    f->esr = f->elr = f->far = f->hw_irq = 0u;
+    if (w) {
+        const FxPortExecDiagnostics *d = fx_port_worker_diagnostics(w);
+        if (d) {
+            const FxPortExecContext *ec = (const FxPortExecContext *)d;
+            f->invocations = d->invocations;
+            f->ctx_checks = d->context_checks;
+            f->ctx_errors = d->context_errors;
+            f->el0_entries = ec->user_entries;
+            f->el0_exits = ec->user_exits;
+            f->faults = d->faults;
+            f->esr = d->esr;
+            f->elr = d->elr;
+            f->far = d->far;
+            f->hw_irq = ec->continuation[35];
+        }
+        const uint8_t *st = 0;
+        (void)fx_port_worker_image_region(w, &st, &f->mod_bytes, &f->entry_offset, &f->pkg_bytes);
+    }
+    fx_port_copy_id(f->id, id);
+    uint32_t tag = (final_phase == FX_PORT_WORKER_FINISHED && id && id[0]) ? 1u : 2u;
+    atomic_store_explicit(&f->ready, tag, memory_order_release);
+}
+
+int fx_port_stop_retained_service(FxPortServices *svc) {
+    if (!svc) return 0;
+    FxResult sr = fx_port_service_stop(svc, 0u);
+    fx_native_scene_poll(&svc->platform);
+    return sr == FX_BUSY || fx_native_scene_needs_poll(&svc->platform);
+}
+
 uint32_t fx_port_module_loaded(const char *id) {
     FxPortState *s = fx_port_state();
     if (!s || atomic_load(&s->phase) != 2u) return 0u;
@@ -345,7 +387,7 @@ uint32_t fx_port_module_loaded(const char *id) {
             loaded = (phase == FX_PORT_WORKER_ACTIVE || phase == FX_PORT_WORKER_FINISHED) ? 1u : 0u;
             break;
         }
-        if (s->finished && atomic_load_explicit(&s->finished[i].ready, memory_order_acquire) &&
+        if (s->finished && atomic_load_explicit(&s->finished[i].ready, memory_order_acquire) == 1u &&
             id_equal(s->finished[i].id, id)) {
             loaded = 1u;
             break;

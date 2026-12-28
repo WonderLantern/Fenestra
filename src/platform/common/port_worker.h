@@ -102,6 +102,37 @@ typedef struct {
 typedef struct {
     uint32_t capacity,busy,tasks_created,jobs_completed,jobs_reclaimed;
 } FxPortPoolStats;
+/* Fail-closed predicate: returns nonzero if an owner holds any persistent
+ * native/platform resource that must survive EL0 FX_LIFE_FINISH until shutdown. */
+static inline int fx_port_owner_has_persistent_state(const FxPlatformOwner *ow) {
+    if (!ow) return 0;
+    return ow->nor_auto_cookie != 0u ||
+           ow->binding_count != 0u ||
+           ow->bindings.active != 0u ||
+           atomic_load_explicit(&ow->bindings.declarations, memory_order_acquire) != 0u ||
+           atomic_load_explicit(&ow->native_ui, memory_order_acquire) != 0u ||
+           atomic_load_explicit(&ow->extensions, memory_order_acquire) != 0u ||
+           atomic_load_explicit(&ow->tick_subscriptions, memory_order_acquire) != 0u ||
+           ow->capacity_watches != 0 ||
+           ow->native_resources != 0 ||
+           atomic_load_explicit(&ow->provider_contexts, memory_order_acquire) != 0 ||
+           atomic_load_explicit(&ow->ui_documents, memory_order_acquire) != 0;
+}
+static inline void fx_port_owner_unbind_worker(FxPlatformOwner *ow) {
+    if (!ow) return;
+    atomic_store_explicit(&ow->wake_callback, 0u, memory_order_seq_cst);
+    ow->wake_context = 0;
+    ow->module_image = 0;
+    ow->module_bytes = 0u;
+    ow->module_segment_count = 0u;
+}
+static inline void fx_port_copy_id(char dst[FX_MODULE_ID_BYTES], const char *src) {
+    for (uint32_t k = 0u; k < FX_MODULE_ID_BYTES; ++k) dst[k] = 0;
+    if (!src) return;
+    for (uint32_t k = 0u; k + 1u < FX_MODULE_ID_BYTES && src[k]; ++k)
+        dst[k] = src[k];
+}
+
 FxPortWorkerPool *fx_port_pool_create(uint32_t max_slots,FxIndexMemory mem,FxWorkerWait *done_wait);
 FxResult fx_port_pool_submit(FxPortWorkerPool *pool,const FxPortPoolJob *job);
 uint32_t fx_port_pool_busy_count(const FxPortWorkerPool *pool);

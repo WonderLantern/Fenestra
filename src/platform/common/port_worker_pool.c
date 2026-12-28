@@ -41,7 +41,7 @@ static void pool_run_trampoline(void *arg) {
     fx_port_worker_run_inline(job->worker, job->auto_reclaim);
 }
 
-static void reclaim_job_memory(const FxPortPoolJob *job) {
+static void reclaim_job_memory(const FxPortPoolJob *job, int can_free_services) {
     if (!job->alloc_mem.release) return;
     if (job->worker) {
         fx_port_worker_clear_magic(job->worker);
@@ -51,12 +51,6 @@ static void reclaim_job_memory(const FxPortPoolJob *job) {
         job->alloc_mem.release(job->alloc_mem.context, job->session_alloc);
     if (job->services) {
         FxPlatformOwner *ow = &job->services->platform;
-        int can_free_services = !job->ui_registered &&
-            atomic_load_explicit(&ow->native_ui, memory_order_acquire) == 0u &&
-            atomic_load_explicit(&ow->extensions, memory_order_acquire) == 0u &&
-            atomic_load_explicit(&ow->tick_subscriptions, memory_order_acquire) == 0u &&
-            !ow->native_resources &&
-            !atomic_load_explicit(&ow->provider_contexts, memory_order_acquire);
         uint64_t rel_bytes = (uint64_t)fx_port_worker_bytes() + job->session_bytes +
             (can_free_services ? sizeof(*job->services) : 0u);
         (void)fx_account_release(&job->services->accounting.allocation, rel_bytes,
@@ -85,9 +79,11 @@ static void pool_thread_main(void *arg) {
             uint32_t final_phase = fx_port_worker_phase(job.worker);
             uint32_t final_err = fx_port_worker_error(job.worker);
             char id_copy[FX_MODULE_ID_BYTES];
-            memset(id_copy, 0, sizeof(id_copy));
-            const char *wid = fx_port_worker_identity(job.worker);
-            if (wid) memcpy(id_copy, wid, sizeof(id_copy));
+            fx_port_copy_id(id_copy, fx_port_worker_identity(job.worker));
+            int retain_svc = !job.auto_reclaim || job.ui_registered ||
+                (job.services && fx_port_owner_has_persistent_state(&job.services->platform));
+            if (job.auto_reclaim && job.services && retain_svc)
+                fx_port_owner_unbind_worker(&job.services->platform);
             /* Dekker seq_cst fence against fx_port_pool_shutdown() before freeing worker. */
             atomic_store_explicit(&slot->active_worker, 0, memory_order_seq_cst);
             while (atomic_load_explicit(&pool->shutdown_readers, memory_order_seq_cst) != 0u)
@@ -95,7 +91,7 @@ static void pool_thread_main(void *arg) {
             if (job.on_reclaim)
                 job.on_reclaim(job.on_reclaim_ctx, job.slot_id, id_copy, final_phase, final_err);
             if (job.auto_reclaim) {
-                reclaim_job_memory(&job);
+                reclaim_job_memory(&job, !retain_svc);
                 atomic_fetch_add_explicit(&pool->jobs_reclaimed, 1u, memory_order_relaxed);
             }
             atomic_fetch_add_explicit(&pool->jobs_completed, 1u, memory_order_relaxed);

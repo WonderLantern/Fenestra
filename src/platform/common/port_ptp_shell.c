@@ -301,6 +301,23 @@ static uint32_t ptp_diagnostics(FxPortState *s, const FxPortHal *hal, uint32_t b
                 FxPlatformOwner *owner = fx_resident_owner(res);
                 if (owner && owner->module_bytes)
                     mod_bytes = sat_add_u32(mod_bytes, owner->module_bytes);
+            } else if (s->finished && atomic_load_explicit(&s->finished[i].ready, memory_order_acquire) != 0u) {
+                const FxPortFinishedSlot *f = &s->finished[i];
+                invocations = sat_add_u32(invocations, f->invocations);
+                ctx_checks = sat_add_u32(ctx_checks, f->ctx_checks);
+                ctx_errors = sat_add_u32(ctx_errors, f->ctx_errors);
+                el0_entries = sat_add_u32(el0_entries, f->el0_entries);
+                el0_exits = sat_add_u32(el0_exits, f->el0_exits);
+                faults = sat_add_u32(faults, f->faults);
+                if (!fault_captured && (f->faults || f->esr || f->elr || f->far)) {
+                    esr = f->esr; elr = f->elr; far = f->far;
+                    fault_captured = 1;
+                }
+                if (f->mod_bytes) {
+                    mod_bytes = sat_add_u32(mod_bytes, f->mod_bytes);
+                    pkg_bytes = sat_add_u32(pkg_bytes, f->pkg_bytes);
+                    if (!entry_captured) { entry_offset = f->entry_offset; entry_captured = 1; }
+                }
             }
         }
     }

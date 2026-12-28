@@ -232,6 +232,16 @@ static uint32_t worker_step_invoke(FxPortModuleWorker *w,FxPlatformOwner *owner,
     return FX_WORKER_POLL;
 }
 static int finish_reclaim_stop(FxPortModuleWorker *w,FxPlatformOwner *owner) {
+    if(fx_port_owner_has_persistent_state(owner) || fx_native_scene_needs_poll(owner)) {
+        /* Keep persistent .nor overlays, hooks, bindings, extensions, UI, or
+         * scene layers live until camera shutdown; still close the EL0 session
+         * and unbind worker/image pointers so worker+session RAM is reclaimed 100%. */
+        (void)fx_port_session_close(w->session);
+        fx_port_owner_unbind_worker(owner);
+        drain_scene_bounded(owner);
+        if(w->ready_wait)fx_worker_wait_signal(w->ready_wait);
+        return 1;
+    }
     for(uint32_t tries=0u;tries<200u;++tries) {
         FxResult r=fx_service_stop(&w->service);
         if(r==FX_OK) {

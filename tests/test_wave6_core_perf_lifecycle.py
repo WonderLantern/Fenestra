@@ -541,13 +541,43 @@ int main(void) {
         mod_free(NULL, svc);
     }
 
+    /* Fail-closed guard (BUG-1): when nor_auto_cookie != 0 (or bindings.active != 0),
+     * worker+session are freed while services are retained AND worker/image pointers unbound! */
+    {
+        FxPortModuleWorker *w = mod_alloc(NULL, fx_port_worker_bytes());
+        void *sess = mod_alloc(NULL, 180u * 1024u);
+        FxPortServices *svc = mod_alloc(NULL, (uint32_t)sizeof(FxPortServices));
+        w->magic = 0x46504d57u;
+        snprintf(w->id, sizeof(w->id), "oneshot_nor");
+        w->stack_top = (uint8_t *)sess + 65536u;
+        svc->platform.nor_auto_cookie = UINT64_C(0x5678);
+        atomic_store(&svc->platform.wake_callback, (uintptr_t)0xdeadbeefu);
+        svc->platform.wake_context = w;
+        svc->platform.module_image = sess;
+        svc->platform.module_bytes = 4096u;
+        assert(fx_runtime_accounts_init(&svc->accounting, 100u, 1u, pmem) == FX_OK);
+        uint64_t tot = (uint64_t)fx_port_worker_bytes() + 180u * 1024u + sizeof(FxPortServices);
+        assert(fx_account_acquire(&svc->accounting.allocation, tot, 3u, 1u) == FX_OK);
+        FxPortPoolJob job = { w, sess, 180u * 1024u, svc, 1u, 0u, 51u, mmem, on_reclaim_cb, NULL };
+        assert(fx_port_pool_submit(pool, &job) == FX_OK);
+        while (fx_port_pool_busy_count(pool) != 0u) fx_port_task_delay_ticks(1u);
+        assert(atomic_load(&g_live_mod_allocs) == 1u);
+        assert(atomic_load(&g_live_mod_bytes) == sizeof(FxPortServices));
+        assert(atomic_load(&svc->platform.wake_callback) == 0u);
+        assert(svc->platform.wake_context == NULL);
+        assert(svc->platform.module_image == NULL && svc->platform.module_bytes == 0u);
+        assert(svc->platform.nor_auto_cookie == UINT64_C(0x5678));
+        (void)fx_account_destroy(&svc->accounting.state);
+        mod_free(NULL, svc);
+    }
+
     FxPortPoolStats st;
     fx_port_pool_stats(pool, &st);
     assert(st.tasks_created == 1u);
-    assert(st.jobs_completed == 51u);
-    assert(st.jobs_reclaimed == 51u);
+    assert(st.jobs_completed == 52u);
+    assert(st.jobs_reclaimed == 52u);
     assert(atomic_load(&g_task_creates) == 1u);
-    assert(atomic_load(&g_reclaim_cbs) == 51u);
+    assert(atomic_load(&g_reclaim_cbs) == 52u);
 
     fx_port_pool_shutdown(pool);
     for (uint32_t i = 0u; i < atomic_load(&g_thread_count); ++i)
@@ -1461,6 +1491,154 @@ int main(int argc, char **argv) {{
                 self.assertEqual(mrep['preflight']['lifecycle_tier'], 2)
                 self.assertEqual(mrep['preflight']['trigger_mask'], 0x9)
                 self.assertEqual(mrep['preflight']['header_bytes'], mh.HEADER_EXT_LIFECYCLE)
+
+    def test_09_reclaimed_fault_telemetry_and_loaded_state(self) -> None:
+        """BUG-1/BUG-3 regression: FxPortFinishedSlot retains fault/exec telemetry while ready==2 keeps module_loaded==0."""
+        from _native_runner import asan_exec_prefix, default_tmp_root, ensure_gcc_ready, run_cmd, to_runner_path
+
+        ensure_gcc_ready(self)
+        harness = r"""
+#include "port_state.h"
+#include "fenestra_memory.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static FxPortState g_state;
+static FxPortModuleWorker *g_workers[4];
+static FxPortServices *g_services[4];
+static FxResident *g_residents[4];
+static FxPlatformOwner *g_owners[4];
+static FxPortFinishedSlot g_finished[4];
+static FxPortHal g_hal;
+static FxPortBoardProfile g_board;
+static FxPortServicesV4 g_svc_v4;
+
+static FxPortExecContext g_ctx_ok, g_ctx_fault;
+struct FxPortModuleWorker { FxPortExecContext *ctx; uint32_t img_sz, pkg_sz, eoff; };
+static struct FxPortModuleWorker g_w_ok, g_w_fault;
+
+const FxPortServicesV4 *fx_core_services(void) { return &g_svc_v4; }
+uintptr_t fx_card_port_state_get(void) { return (uintptr_t)&g_state; }
+uintptr_t fx_card_port_state_publish(uintptr_t v) { return v; }
+int fx_card_port_nvm_on_latch(void) { return FX_OK; }
+void *fx_core_subsys(FxCoreRuntime *rt, uint32_t id) { (void)rt; (void)id; return NULL; }
+FxCoreRuntime *fx_core_runtime_acquire(const FxPortServicesV4 *s, int *o) { (void)s; (void)o; return NULL; }
+void fx_core_runtime_release(FxCoreRuntime *r) { (void)r; }
+void fx_core_image_bounds(FxImageBounds *out) { if (out) memset(out, 0, sizeof(*out)); }
+FxModuleBus *fx_core_module_bus(void) { return NULL; }
+void fx_observation_init(FxObservation *o) { (void)o; }
+void fx_startup_service_init(FxStartupService *s, uint32_t id, FxStartupBackend b) { (void)s;(void)id;(void)b; }
+const FxStartupFileProfile *fx_port_startup_file_profile(FxPortState *s) { (void)s; return NULL; }
+FxResult fx_startup_files(FxStartupIO *io, FxStartupFiles *f) { (void)io;(void)f; return FX_OK; }
+FxResult fx_text_regions_add(FxTextRegions *r, FxTextRegion *s, const void *p, uintptr_t n) { (void)r;(void)s;(void)p;(void)n; return FX_OK; }
+void fx_port_ptp_init(FxPtp *p) { (void)p; }
+FxResult fx_port_start_modules(void *c) { (void)c; return FX_OK; }
+FxResult fx_port_startup_health(void *c) { (void)c; return FX_OK; }
+FxResult fx_port_startup_stop(void *c, uint32_t ep) { (void)c;(void)ep; return FX_OK; }
+uint64_t fx_port_startup_token(void *c) { (void)c; return 1u; }
+FxFileObserver fx_capacity_file_observer(FxCapacityRegistry *c) { (void)c; return (FxFileObserver){0}; }
+int fx_resident_request_stop_edge(FxResident *r, uint32_t p) { (void)r;(void)p; return 0; }
+const char *fx_resident_identity(const FxResident *r) { (void)r; return NULL; }
+uint32_t fx_resident_phase(const FxResident *r) { (void)r; return 0u; }
+void fx_port_worker_shutdown(FxPortModuleWorker *w) { (void)w; }
+const char *fx_port_worker_identity(const FxPortModuleWorker *w) { (void)w; return NULL; }
+uint32_t fx_port_worker_phase(const FxPortModuleWorker *w) { (void)w; return 0u; }
+void fx_worker_wait_signal(void *w) { (void)w; }
+const FxPortExecDiagnostics *fx_port_worker_diagnostics(const FxPortModuleWorker *w) {
+    return (w && w->ctx) ? &w->ctx->diagnostics : NULL;
+}
+int fx_port_worker_image_region(const FxPortModuleWorker *w, const uint8_t **st, uint32_t *sz, uint32_t *eo, uint32_t *pb) {
+    if (!w || !w->img_sz) return 0;
+    if (st) *st = (const uint8_t *)0x1000u;
+    if (sz) *sz = w->img_sz;
+    if (eo) *eo = w->eoff;
+    if (pb) *pb = w->pkg_sz;
+    return 1;
+}
+static uint32_t g_stop_calls = 0u;
+static FxResult g_stop_ret = FX_OK;
+static int g_scene_needs = 0;
+FxResult fx_port_service_stop(void *ctx, uint32_t panic) { (void)ctx; assert(panic == 0u); ++g_stop_calls; return g_stop_ret; }
+void fx_native_scene_poll(FxPlatformOwner *o) { (void)o; }
+int fx_native_scene_needs_poll(FxPlatformOwner *o) { (void)o; return g_scene_needs; }
+
+int main(void) {
+    memset(&g_state, 0, sizeof(g_state));
+    g_hal.menu.state_magic = UINT32_C(0x46585053);
+    g_board.ddr_min = 1u; g_board.ddr_max = UINTPTR_MAX - 65536u;
+    g_svc_v4.hal = &g_hal; g_svc_v4.board = &g_board;
+    g_state.magic = g_hal.menu.state_magic;
+    atomic_store(&g_state.installed, 1u);
+    atomic_store(&g_state.phase, 2u);
+    atomic_store(&g_state.modules, 2u);
+    g_state.capacity = 4u;
+    g_state.workers = g_workers; g_state.services = g_services;
+    g_state.residents = g_residents; g_state.owners = g_owners;
+    g_state.finished = g_finished;
+
+    /* Slot 0: FINISHED EL0 module with execution telemetry -> ready == 1, loaded == 1 */
+    memset(&g_ctx_ok, 0, sizeof(g_ctx_ok));
+    g_ctx_ok.diagnostics.invocations = 4u;
+    g_ctx_ok.diagnostics.context_checks = 4u;
+    g_ctx_ok.user_entries = 3u;
+    g_ctx_ok.user_exits = 3u;
+    g_ctx_ok.continuation[35] = 7u;
+    g_w_ok = (struct FxPortModuleWorker){ &g_ctx_ok, 8192u, 1024u, 64u };
+    fx_port_finished_record(&g_state, 0u, &g_w_ok, "nor_mod", FX_PORT_WORKER_FINISHED, FX_OK);
+    assert(atomic_load(&g_finished[0].ready) == 1u);
+    assert(g_finished[0].el0_entries == 3u && g_finished[0].el0_exits == 3u && g_finished[0].hw_irq == 7u);
+    assert(g_finished[0].mod_bytes == 8192u && g_finished[0].pkg_bytes == 1024u && g_finished[0].entry_offset == 64u);
+    assert(fx_port_module_loaded("nor_mod") == 1u);
+
+    /* Slot 1: FAULTED EL0 module -> ready == 2 (telemetry retained, loaded == 0!) */
+    memset(&g_ctx_fault, 0, sizeof(g_ctx_fault));
+    g_ctx_fault.diagnostics.faults = 1u;
+    g_ctx_fault.diagnostics.esr = (UINT64_C(0x24) << 26u) | 0x7u;
+    g_ctx_fault.diagnostics.far = UINT64_C(0x401ff000);
+    g_ctx_fault.user_entries = 1u;
+    g_w_fault = (struct FxPortModuleWorker){ &g_ctx_fault, 0u, 0u, 0u };
+    fx_port_finished_record(&g_state, 1u, &g_w_fault, "el0_dabort", FX_PORT_WORKER_FAULT, FX_INTEGRITY);
+    assert(atomic_load(&g_finished[1].ready) == 2u);
+    assert(g_finished[1].faults == 1u && g_finished[1].far == UINT64_C(0x401ff000));
+    assert((g_finished[1].esr >> 26u) == 0x24u);
+    assert(fx_port_module_loaded("el0_dabort") == 0u);
+
+    /* Retained service shutdown helper: retries on FX_BUSY / active scene, completes on FX_OK */
+    FxPortServices svc; memset(&svc, 0, sizeof(svc));
+    g_stop_ret = FX_BUSY; g_scene_needs = 0;
+    assert(fx_port_stop_retained_service(&svc) == 1);
+    g_stop_ret = FX_OK; g_scene_needs = 1;
+    assert(fx_port_stop_retained_service(&svc) == 1);
+    g_stop_ret = FX_OK; g_scene_needs = 0;
+    assert(fx_port_stop_retained_service(&svc) == 0);
+    assert(g_stop_calls == 3u);
+
+    puts("BUG123_RETAINED_TELEMETRY_AND_STOP_PASS");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix='fx-b123-', dir=str(default_tmp_root())) as tmp:
+            td = Path(tmp)
+            src = td / 'b123.c'
+            exe = td / 'b123.elf'
+            src.write_text(harness, encoding='ascii', newline='\n')
+            comp = run_cmd([
+                'gcc', '-std=c11', '-O2', '-g', '-Wall', '-Wextra', '-Werror',
+                '-DFX_UNIVERSAL_CORE=1',
+                '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                '-I', to_runner_path(ROOT / 'include'),
+                '-I', to_runner_path(ROOT / 'src'),
+                '-I', to_runner_path(ROOT / 'src/platform/common'),
+                to_runner_path(src),
+                to_runner_path(ROOT / 'src/platform/common/port_state.c'),
+                to_runner_path(ROOT / 'src/memory.c'),
+                '-o', to_runner_path(exe),
+            ], capture_output=True, text=True, timeout=60)
+            self.assertEqual(comp.returncode, 0, f'compile failed:\n{comp.stdout}\n{comp.stderr}')
+            ran = run_cmd([*asan_exec_prefix(), to_runner_path(exe)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(ran.returncode, 0, f'run failed:\n{ran.stdout}\n{ran.stderr}')
+            self.assertIn('BUG123_RETAINED_TELEMETRY_AND_STOP_PASS', ran.stdout)
 
 
 if __name__ == '__main__':
