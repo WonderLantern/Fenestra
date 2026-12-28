@@ -1242,10 +1242,16 @@ int main(void) {
             }
             if (!want_hook && !want_ext && want_cb) {
                 atomic_store_explicit(&ow->native_ui, 0u, memory_order_release);
-                /* Also verify tick_subscriptions fail-closed guard before clean reclaim. */
+                /* Also verify tick_subscriptions, nor_auto_cookie, and ui_documents fail-closed guards (4e03b50). */
                 atomic_store_explicit(&ow->tick_subscriptions, 1u, memory_order_release);
                 assert(fx_resident_reclaim_eligible(res, &g_hooks) == 0);
                 atomic_store_explicit(&ow->tick_subscriptions, 0u, memory_order_release);
+                ow->nor_auto_cookie = 1u;
+                assert(fx_resident_reclaim_eligible(res, &g_hooks) == 0);
+                ow->nor_auto_cookie = 0u;
+                atomic_store_explicit(&ow->ui_documents, (void *)(uintptr_t)0x1000u, memory_order_release);
+                assert(fx_resident_reclaim_eligible(res, &g_hooks) == 0);
+                atomic_store_explicit(&ow->ui_documents, NULL, memory_order_release);
                 assert(fx_resident_reclaim_eligible(res, &g_hooks) == 1);
                 assert(fx_resident_reclaim(res, &g_hooks) == FX_OK);
                 assert(atomic_load(&g_res_live_allocs) == live_before);
@@ -2055,10 +2061,12 @@ uint64_t run_session_loads(uint32_t count, uint32_t mode) {{
         ok_cap, _, _, _, img_cap = run_n(2, mode=2)
         self.assertEqual(ok_cap, 2, f'513-page uncached fallback failed: raw={ok_cap:#x}')
         self.assertGreaterEqual(img_cap, 2 * 2 * 513, f'513-page image must bypass 512-entry cache, got img={img_cap}')
-        # 5) Stock TTBR0_EL1 change between Session 1 and Session 2 MUST invalidate cache & re-probe live (7628510)!
+        # 5) Stock TTBR0_EL1 change between Session 1 and Session 2 MUST bypass stale static .bss cache (6ffee43):
+        #    Session 1 builds cache once (116 AT probes); Session 2 on changed stock TTBR0 bypasses cache in prepare()
+        #    with 116 live AT probes (zero wasted CAS-fail allocation pass) -> exact 2 * 116 = 232!
         ok_sw, _, _, _, img_sw = run_n(2, mode=3)
         self.assertEqual(ok_sw, 2, f'TTBR0_EL1 switch reload failed: raw={ok_sw:#x}')
-        self.assertGreaterEqual(img_sw, 3 * 116, f'changed stock TTBR0_EL1 must bypass stale cache, got img={img_sw}')
+        self.assertEqual(img_sw, 2 * 116, f'changed stock TTBR0_EL1 must bypass stale cache cleanly, got img={img_sw}')
 
     def test_07_fast_loader_single_open_parallel_and_event_wait(self) -> None:
         """Executes REAL port_loader.c + port_lifecycle.c + port_module_stage.c + worker_wait.c in AArch64 Unicorn EL1:
@@ -2405,6 +2413,15 @@ FxResult fx_port_services_init(FxPortServices *s, uint32_t o, uint32_t g, uint32
 }}
 FxResult fx_port_service_call(void *c, const FxServiceRequest *q, FxServiceReply *a) {{ (void)c;(void)q;(void)a; return FX_OK; }}
 FxResult fx_port_service_stop(void *c, uint32_t p) {{ (void)c;(void)p; return FX_OK; }}
+int fx_port_stop_retained_service(FxPortServices *svc) {{ (void)svc; return 0; }}
+void fx_port_finished_record(FxPortState *s, uint32_t slot_id, FxPortModuleWorker *w,
+                             const char *id, uint32_t final_phase, uint32_t final_err) {{
+    (void)w; (void)final_err;
+    if (!s || !s->finished || slot_id >= s->capacity) return;
+    fx_port_copy_id(s->finished[slot_id].id, id);
+    uint32_t tag = (final_phase == FX_PORT_WORKER_FINISHED && id && id[0]) ? 1u : 2u;
+    atomic_store_explicit(&s->finished[slot_id].ready, tag, memory_order_release);
+}}
 FxResult fx_port_worker_start_preloaded(void *wa, uint32_t wb, void *sa, uint32_t sb,
     const FxDiscoveredModule *dm, uint32_t o, uint32_t g, uint32_t caps, FxServiceBackend be,
     FxWorkerWait *rw, uint8_t *preloaded, uint32_t pre_cap, FxIndexMemory pre_mem, FxPortModuleWorker **out) {{

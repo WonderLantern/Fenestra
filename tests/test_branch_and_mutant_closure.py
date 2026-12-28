@@ -3428,6 +3428,15 @@ uint32_t fx_port_raw_card_dir_open(const char *p, int32_t *fd) { return stub_dir
 uint32_t fx_port_raw_card_dir_next(int32_t fd, void *buf) { return stub_dir_next(fd, buf); }
 uint32_t fx_port_raw_card_unlink(const char *p) { (void)p; return 0u; }
 uint32_t fx_port_raw_card_rename(const char *a, const char *b) { (void)a; (void)b; return 0u; }
+int fx_port_stop_retained_service(FxPortServices *svc) { (void)svc; return 0; }
+void fx_port_finished_record(FxPortState *s, uint32_t slot_id, FxPortModuleWorker *w,
+                             const char *id, uint32_t final_phase, uint32_t final_err) {
+    (void)w; (void)final_err;
+    if (!s || !s->finished || slot_id >= s->capacity) return;
+    fx_port_copy_id(s->finished[slot_id].id, id);
+    uint32_t tag = (final_phase == FX_PORT_WORKER_FINISHED && id && id[0]) ? 1u : 2u;
+    atomic_store_explicit(&s->finished[slot_id].ready, tag, memory_order_release);
+}
 
 /* 64-byte non-NUL buffer placed in its own section right before an unmapped 4 KiB guard page! */
 const char __same_name_buf_a[64] __attribute__((section(".rodata_name64"))) = {

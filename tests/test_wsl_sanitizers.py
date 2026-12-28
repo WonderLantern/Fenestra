@@ -1089,7 +1089,7 @@ class WslSanitizerTests(unittest.TestCase):
             # Mutant 2: drop lock_enter/lock_leave in REAL src/nvm_virtual.c -> TSan MUST catch data race!
             vtxt = (ROOT / 'src/nvm_virtual.c').read_text(encoding='utf-8')
             mut2 = folder / 'nvm_virtual_mut2.c'
-            old_le = 'static void lock_enter(FxNvmVirtualStore *s) {\n    while (atomic_exchange_explicit(&s->lock, 1u, memory_order_acquire))\n        nvm_yield();\n}'
+            old_le = 'static void lock_enter(FxNvmVirtualStore *s) { while (atomic_exchange_explicit(&s->lock, 1u, memory_order_acquire)) nvm_yield(); }'
             self.assertIn(old_le, vtxt)
             mut2.write_text(vtxt.replace(old_le, 'static void lock_enter(FxNvmVirtualStore *s) { (void)s; }', 1),
                             encoding='utf-8', newline='\n')

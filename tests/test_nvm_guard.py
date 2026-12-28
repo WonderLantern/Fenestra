@@ -239,6 +239,11 @@ void fx_worker_wait_signal(void *w) { (void)w; }
 void fx_port_worker_shutdown(FxPortModuleWorker *w) { (void)w; }
 const char *fx_port_worker_identity(const FxPortModuleWorker *w) { (void)w; return ""; }
 uint32_t fx_port_worker_phase(const FxPortModuleWorker *w) { (void)w; return 0u; }
+const FxPortExecDiagnostics *fx_port_worker_diagnostics(const FxPortModuleWorker *w) { (void)w; return NULL; }
+int fx_port_worker_image_region(const FxPortModuleWorker *w, const uint8_t **st, uint32_t *sz, uint32_t *eo, uint32_t *pb) { (void)w;(void)st;(void)sz;(void)eo;(void)pb; return 0; }
+FxResult fx_port_service_stop(void *c, uint32_t p) { (void)c;(void)p; return FX_OK; }
+void fx_native_scene_poll(FxPlatformOwner *o) { (void)o; }
+int fx_native_scene_needs_poll(FxPlatformOwner *o) { (void)o; return 0; }
 void fx_port_ptp_init(FxPtp *p) { (void)p; }
 FxResult fx_port_start_modules(void *c) { (void)c; return FX_OK; }
 FxResult fx_port_startup_health(void *c) { (void)c; return FX_OK; }

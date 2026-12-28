@@ -608,6 +608,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         compile_kind='port_common_host',
         test_targets=(
             '?test_usb_debug_9of9_parity_e2e.UsbDebug9Of9ParityE2eTests.test_01_c_v4_core_ptp_shell_attach_oom_pre_usb_hazard_and_detach_self_verify',
+            '?test_wave6_core_perf_lifecycle.Wave6CorePerfLifecycleTests.test_09_reclaimed_fault_telemetry_and_loaded_state',
             'test_stage4_port_common_host_ui.Stage4PortCommonHostUiTests.test_port_ptp_shell_remaining_wrappers_asan',
             'test_r544_critical_fixes.R544CriticalFixesTests.test_05_ptp_ext_slab_multithread_tsan_and_ladder_dedup',
             '?test_usb_debug_9of9_parity_e2e.UsbDebug9Of9ParityE2eTests.test_02_real_python_clients_all_9of9_v4_core_ops_inline_and_256k_e2e',
@@ -633,6 +634,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         test_targets=(
             '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_08_oneshot_0b_reclaim_and_ondemand_1000_cycle_pool',
             'test_wave6_core_perf_lifecycle.Wave6CorePerfLifecycleTests.test_04_slice62b2b_worker_pool_reclaim_50_cycles_asan',
+            '?test_wave6_core_perf_lifecycle.Wave6CorePerfLifecycleTests.test_09_reclaimed_fault_telemetry_and_loaded_state',
         ),
     ),
     ModuleTarget(
@@ -1882,10 +1884,34 @@ def _classify_unittest(proc: subprocess.CompletedProcess[str]) -> tuple[str, int
 # so 190+ host C11 mutants run with zero Windows<->WSL process-spawn overhead and 0 disk writes.
 _POSIX_SHM_RUNNER = r'''
 import concurrent.futures as cf
-import io, json, os, pathlib, queue, re, shutil, subprocess, sys, tarfile, threading, time
+import io, json, os, pathlib, queue, re, shutil, signal, subprocess, sys, tarfile, threading, time
 
 RAN_RE = re.compile(r'Ran\s+(\d+)\s+tests?\s+in\s+[0-9.]+s')
 SKIP_ONLY_RE = re.compile(r'^OK\s+\(skipped=(\d+)\)\s*$', re.MULTILINE)
+
+def _run_pg_timeout(cmd, cwd, env, timeout):
+    """Run cmd in its own process group and SIGKILL the entire group on timeout so
+    infinite-loop mutant grandchild binaries can never hold stdout/stderr pipes open."""
+    p = subprocess.Popen(
+        cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, start_new_session=True,
+    )
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            p.kill()
+        try:
+            p.communicate(timeout=5)
+        except Exception:
+            p.kill()
+            p.wait()
+        raise
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 
 def classify(proc):
     comb = (proc.stdout or '') + '\n' + (proc.stderr or '')
@@ -2098,8 +2124,9 @@ def main():
             t0 = time.monotonic()
             wsb, wtmp = wpool.get()
             cfile = wsb / c['rel_path']
-            orig_b = cfile.read_bytes()
+            orig_b = None
             try:
+                orig_b = cfile.read_bytes()
                 orig_s = orig_b.decode('utf-8')
                 mut_s = orig_s[:c['start']] + c['repl_tok'] + orig_s[c['end']:]
                 cfile.write_bytes(mut_s.encode('utf-8'))
@@ -2130,9 +2157,9 @@ def main():
                             'detail': f'broken baseline on {target}: {bt_res[2]} ({bt_res[4]})',
                         }
                     try:
-                        proc = subprocess.run(
+                        proc = _run_pg_timeout(
                             [sys.executable, '-B', '-m', 'unittest', target],
-                            cwd=str(wsb), env=env, capture_output=True, text=True, timeout=mod_timeout,
+                            cwd=str(wsb), env=env, timeout=mod_timeout,
                         )
                     except subprocess.TimeoutExpired:
                         return {
@@ -2162,7 +2189,9 @@ def main():
                     'duration_sec': round(time.monotonic() - t0, 3), 'detail': last_det,
                 }
             finally:
-                cfile.write_bytes(orig_b)
+                if orig_b is not None and cfile.parent.is_dir():
+                    try: cfile.write_bytes(orig_b)
+                    except OSError: pass
                 shutil.rmtree(wtmp, ignore_errors=True)
                 wtmp.mkdir(parents=True, exist_ok=True)
                 wpool.put((wsb, wtmp))
@@ -2427,13 +2456,39 @@ def _eval_port_common_mutants(
             for item in spool.map(_mk_port_sb, range(wcount)):
                 wpool.put(item)
 
+        def _run_tree_timeout(cmd: list[str], cwd: str, env: dict[str, str], timeout: int) -> subprocess.CompletedProcess[str]:
+            kw: dict = dict(cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            if os.name == 'posix':
+                kw['start_new_session'] = True
+            p = subprocess.Popen(cmd, **kw)
+            try:
+                out, err = p.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                if os.name == 'nt':
+                    subprocess.run(['taskkill', '/F', '/T', '/PID', str(p.pid)],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+                else:
+                    import signal as _sig
+                    try:
+                        os.killpg(p.pid, _sig.SIGKILL)
+                    except OSError:
+                        p.kill()
+                try:
+                    p.communicate(timeout=5)
+                except Exception:
+                    p.kill()
+                    p.wait()
+                raise
+            return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
         def _eval_one(idx_c: tuple[int, dict]) -> dict:
             m_idx, c = idx_c
             t0 = time.monotonic()
             wsb, wtmp = wpool.get()
             cfile = wsb / c['rel_path']
-            orig_b = cfile.read_bytes()
+            orig_b: bytes | None = None
             try:
+                orig_b = cfile.read_bytes()
                 orig_s = orig_b.decode('utf-8')
                 mut_s = orig_s[:c['start']] + c['repl_tok'] + orig_s[c['end']:]
                 cfile.write_bytes(mut_s.encode('utf-8'))
@@ -2453,9 +2508,9 @@ def _eval_port_common_mutants(
                 last_det = ''
                 for target in targets_by_rel[c['rel_path']]:
                     try:
-                        proc = subprocess.run(
+                        proc = _run_tree_timeout(
                             [sys.executable, '-B', '-m', 'unittest', target],
-                            cwd=str(wsb), env=env, capture_output=True, text=True, timeout=timeout_sec,
+                            cwd=str(wsb), env=env, timeout=timeout_sec,
                         )
                     except subprocess.TimeoutExpired:
                         return {
@@ -2485,7 +2540,9 @@ def _eval_port_common_mutants(
                     'duration_sec': round(time.monotonic() - t0, 3), 'detail': last_det,
                 }
             finally:
-                cfile.write_bytes(orig_b)
+                if orig_b is not None and cfile.parent.is_dir():
+                    try: cfile.write_bytes(orig_b)
+                    except OSError: pass
                 shutil.rmtree(wtmp, ignore_errors=True)
                 wtmp.mkdir(parents=True, exist_ok=True)
                 wpool.put((wsb, wtmp))
