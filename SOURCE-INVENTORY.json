@@ -48,8 +48,8 @@
     },
     {
       "path": "docs/api-reference.md",
-      "bytes": 14940,
-      "sha256": "19887378fc22320f007c67322a9d2d660ce31cd02b36a53d0efc937ce98463b0"
+      "bytes": 21186,
+      "sha256": "a09451e270d60fdcdf3e1aa0ee58158446015300fec0ad0beccb878b31855e06"
     },
     {
       "path": "docs/architecture.md",
@@ -63,8 +63,8 @@
     },
     {
       "path": "docs/compatibility.md",
-      "bytes": 10083,
-      "sha256": "245e1b4b2b6cddcbf2f302c8de82c0b1e7969abf645e20833d2b4ebe8924e982"
+      "bytes": 8945,
+      "sha256": "5891e95dbb0f6ccb001d56d4b6c034ee0c8abb870be2ac802cd763cfc0e4f2b9"
     },
     {
       "path": "docs/debugging.md",
@@ -93,23 +93,23 @@
     },
     {
       "path": "docs/module-development.md",
-      "bytes": 11520,
-      "sha256": "0906b9014953b17bd5da90e812dcc2b90a6fd561ff8a18700725613819a3a087"
+      "bytes": 9365,
+      "sha256": "a938663950c368a2f716ccd914c04474e78213e6ab2850ece6c2b45120fe5751"
     },
     {
       "path": "docs/module-format.md",
-      "bytes": 8112,
-      "sha256": "a7b698d9499ab0647fc1e670df348570e29f614e2e0e7fee78b13f7327886479"
+      "bytes": 7197,
+      "sha256": "b57cb1bdc9710af827b95f4e1dec0b8654b5751fe32b7d08b9d7883fa85acc8c"
     },
     {
       "path": "docs/module-services.md",
-      "bytes": 13304,
-      "sha256": "5c954660484be818b2b31853dcb3bc95b349d6049e660056ef0fac2c0a27767d"
+      "bytes": 8479,
+      "sha256": "e03ed85afa09acc1b832ad37efb2a5408c7e8f852142021e7471723de910d459"
     },
     {
       "path": "docs/native-extensions.md",
-      "bytes": 7081,
-      "sha256": "6b04b10f4b6302f00ed8abfed8224aae0dee5372b0b572bdb604da09166fd408"
+      "bytes": 6574,
+      "sha256": "af216a971f0e77dfd48407d0e0a55a324dba48cebb63e47c6b5491521c985aa0"
     },
     {
       "path": "docs/nor-porting.md",
@@ -123,8 +123,8 @@
     },
     {
       "path": "docs/publication.md",
-      "bytes": 4361,
-      "sha256": "ba6ebbbbdd502bc181cf3e176bb0656fedb903790b6d7f8bef10d2b48c473d28"
+      "bytes": 4556,
+      "sha256": "7b4fea2762fe2ad8a9c84a0a56837d31c7c43e6fb2321e58eaec5601061521e1"
     },
     {
       "path": "docs/validation.md",
@@ -3990,6 +3990,11 @@
       "path": "tests/test_deterministic_concurrency_checker.py",
       "bytes": 131345,
       "sha256": "26467de2a1b8fd452d59f7a0c1d2a6fb30ac9a7300cf3fec9166fca99229b22d"
+    },
+    {
+      "path": "tests/test_docs_ground_truth_sync.py",
+      "bytes": 13520,
+      "sha256": "90fb133c8f32a4b883777c6dfcea41970444a53c819da4fa777f0051561f7c03"
     },
     {
       "path": "tests/test_e2e_v3_full_binary_lifecycle.py",
