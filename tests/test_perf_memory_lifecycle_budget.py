@@ -1112,6 +1112,52 @@ int main(void) {
         assert(fx_hook_resource(NULL, FX_RESOURCE_ATTACH, NULL, &tmp_ow, 1u, &tmp_ck, NULL, NULL) == FX_OK);
         assert(fx_hooks_owner_count(&g_hooks, &tmp_ow) == 0u);
         assert(fx_hook_resource(NULL, FX_RESOURCE_DETACH, NULL, &tmp_ow, 1u, &tmp_ck, NULL, NULL) == FX_OK);
+
+        /* AM185 (hooks.c:188 FX_STALE->FX_OK) & AM190 (hooks.c:216 FX_STALE->FX_OK) killers! */
+        FxServiceRequest q; FxServiceReply a;
+        memset(&q, 0, sizeof(q)); memset(&a, 0, sizeof(a));
+        q.operation = FX_S_PLATFORM; q.arg[0] = FX_BIND_OPEN;
+        memcpy(q.data, "test.table", 11u); q.bytes = 64u;
+        assert(fx_platform_dispatch(&tmp_ow, &q, &a) == FX_OK);
+        uint64_t tbl_tok = a.value[0];
+
+        /* 1) FX_VM_CALL with invalid/stale binding token -> COMMIT MUST return FX_STALE (kills AM185) */
+        uint64_t ck_bad_fn = 0u;
+        assert(fx_hook_resource(NULL, FX_RESOURCE_ATTACH, NULL, &tmp_ow, 1u, &ck_bad_fn, NULL, NULL) == FX_OK);
+        FxHookProgramV1 p_bad; memset(&p_bad, 0, sizeof(p_bad));
+        p_bad.abi = 1u; p_bad.bytes = sizeof(p_bad);
+        p_bad.table = tbl_tok; p_bad.offset = 0u;
+        p_bad.expected = (uint64_t)(uintptr_t)g_orig_target;
+        p_bad.before_count = 1u;
+        p_bad.before[0] = (FxHookInstruction){FX_VM_CALL, 0u, 0u, 0u, UINT64_C(0xdeadbeef)};
+        assert(hook_subcall(&tmp_ow, &ck_bad_fn, FX_INTERCEPT_BEGIN, sizeof(p_bad), NULL, 0u) == FX_OK);
+        for (uint32_t off = 0u; off < sizeof(p_bad); ) {
+            uint32_t ch = (uint32_t)sizeof(p_bad) - off;
+            if (ch > FX_SERVICE_BYTES) ch = FX_SERVICE_BYTES;
+            assert(hook_subcall(&tmp_ow, &ck_bad_fn, FX_INTERCEPT_APPEND, off, ((const uint8_t *)&p_bad) + off, ch) == FX_OK);
+            off += ch;
+        }
+        assert(hook_subcall(&tmp_ow, &ck_bad_fn, FX_INTERCEPT_COMMIT, 0u, NULL, 0u) == FX_STALE);
+        assert(fx_hook_resource(NULL, FX_RESOURCE_DETACH, NULL, &tmp_ow, 1u, &ck_bad_fn, NULL, NULL) == FX_OK);
+
+        /* 2) CAS mismatch (wrong expected pointer) -> COMMIT MUST return FX_STALE (kills AM190) */
+        uint64_t ck_bad_cas = 0u;
+        assert(fx_hook_resource(NULL, FX_RESOURCE_ATTACH, NULL, &tmp_ow, 1u, &ck_bad_cas, NULL, NULL) == FX_OK);
+        FxHookProgramV1 p_cas; memset(&p_cas, 0, sizeof(p_cas));
+        p_cas.abi = 1u; p_cas.bytes = sizeof(p_cas);
+        p_cas.table = tbl_tok; p_cas.offset = 0u;
+        p_cas.expected = (uint64_t)(uintptr_t)g_orig_target + 4u; /* mismatch! */
+        p_cas.before_count = 1u;
+        p_cas.before[0] = (FxHookInstruction){FX_VM_CONSTANT, 9u, 0u, 0u, 1u};
+        assert(hook_subcall(&tmp_ow, &ck_bad_cas, FX_INTERCEPT_BEGIN, sizeof(p_cas), NULL, 0u) == FX_OK);
+        for (uint32_t off = 0u; off < sizeof(p_cas); ) {
+            uint32_t ch = (uint32_t)sizeof(p_cas) - off;
+            if (ch > FX_SERVICE_BYTES) ch = FX_SERVICE_BYTES;
+            assert(hook_subcall(&tmp_ow, &ck_bad_cas, FX_INTERCEPT_APPEND, off, ((const uint8_t *)&p_cas) + off, ch) == FX_OK);
+            off += ch;
+        }
+        assert(hook_subcall(&tmp_ow, &ck_bad_cas, FX_INTERCEPT_COMMIT, 0u, NULL, 0u) == FX_STALE);
+        assert(fx_hook_resource(NULL, FX_RESOURCE_DETACH, NULL, &tmp_ow, 1u, &ck_bad_cas, NULL, NULL) == FX_OK);
         fx_platform_destroy(&tmp_ow);
     }
 
@@ -1316,11 +1362,17 @@ int main(int argc, char **argv) {
     assert(fx_module_header_lifecycle(v2, len_v2, &trig) == FX_MODULE_TIER_RESIDENT && trig == 0u);
     FxModule m2_full; memset(&m2_full, 0, sizeof(m2_full));
     assert(fx_module_inspect(v2, len_v2, fw, FX_SDK_CAPS, m2.bytes, &m2_full) == FX_OK);
-    /* module.c boundary killers (AM217, AM219, AM221): exact 128B size, >LIMIT size, foreign fw */
+    /* module.c boundary killers (AM217, AM219, AM221): exact 128B size (with matching u32(hdr+88)==128), >LIMIT size, foreign fw */
     {
         int is_for = 0;
-        assert(fx_module_preflight_header(v2, FX_MODULE_HEADER, fw, FX_SDK_CAPS, NULL, NULL) == FX_BOUNDS);
-        assert(fx_module_preflight_header(v2, (uint64_t)FX_NATIVE_MODULE_PACKAGE_LIMIT + 1u, fw, FX_SDK_CAPS, NULL, NULL) == FX_BOUNDS);
+        uint8_t hdr_128[FX_MODULE_HEADER];
+        memcpy(hdr_128, v2, FX_MODULE_HEADER);
+        uint32_t sz128 = FX_MODULE_HEADER;
+        memcpy(hdr_128 + 88u, &sz128, 4u);
+        assert(fx_module_preflight_header(hdr_128, FX_MODULE_HEADER, fw, FX_SDK_CAPS, NULL, NULL) == FX_BOUNDS);
+        uint32_t szbig = FX_NATIVE_MODULE_PACKAGE_LIMIT + 1u;
+        memcpy(hdr_128 + 88u, &szbig, 4u);
+        assert(fx_module_preflight_header(hdr_128, (uint64_t)szbig, fw, FX_SDK_CAPS, NULL, NULL) == FX_BOUNDS);
         uint8_t wrong_fw[32]; memset(wrong_fw, 0xEE, 32u);
         assert(fx_module_preflight_header(v2, len_v2, wrong_fw, FX_SDK_CAPS, NULL, &is_for) == FX_CAPABILITY && is_for == 1);
     }
@@ -4007,6 +4059,84 @@ int main(void) {
         )
         self.assertTrue(ok_b, out_b)
         self.assertIn('ONDEMAND_20CYC_OK tasks=1 completed=32 reclaimed=32 live=0', out_b)
+
+        # Part B2: Host GCC ASan boundary killers for port_module_stage.c (AM597, AM601, AM605, AM608)
+        part_stage_c = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "port_common.h"
+#include "port_hal.h"
+
+static FxPortBoardProfile g_stg_board;
+const FxPortBoardProfile *fx_port_board(void) { return &g_stg_board; }
+char fx_core_boot_drive(void) { return 'A'; }
+int32_t fx_port_raw_card_open(const char *p, uint32_t f, uint32_t a) { (void)p;(void)f;(void)a; return -1; }
+FxResult fx_port_card_files(FxTextFiles *f, FxPortCardScope *s) { (void)f;(void)s; return FX_IO; }
+void fx_exec_test_sysregs(uint64_t *a, uint64_t *b, uint64_t *c, uint64_t *d, uint64_t *e) {
+    *a = 4u; *b = 1u; *c = 0u; *d = 25u; *e = 0xffu;
+}
+int fx_exec_test_translated(uint64_t a, uint64_t b) { return a == b; }
+
+int main(void) {
+    static _Alignas(4096) uint8_t slab[32768];
+    FxPortModuleStage *st = (FxPortModuleStage *)slab;
+    uint8_t *adj_pre = (uint8_t *)(st + 1); /* y == x + sizeof(*st): adjacent, NOT overlapping! */
+    uint8_t *img = slab + 16384u;
+
+    /* 1. AM605 (overlap y<x+an -> y<=x+an): adjacent preloaded MUST pass arg checks (fails later on bad header, NOT FX_ARGUMENT)! */
+    memset(st, 0, sizeof(*st));
+    memset(adj_pre, 0, 256u);
+    FxResult r_adj = fx_port_module_stage_memory(st, "A:\\FENESTRA\\m00.wlm", "FENESTRA/m00.wlm",
+                                                 256u, NULL, FX_SDK_CAPS, adj_pre, 256u, img, 4096u, 1000u);
+    assert(r_adj != FX_ARGUMENT);
+
+    /* 2. AM608 (overlap(s, sizeof(*s), image, image_capacity) FX_ARGUMENT -> FX_OK): MUST return FX_ARGUMENT! */
+    memset(st, 0, sizeof(*st));
+    assert(fx_port_module_stage_memory(st, "A:\\FENESTRA\\m00.wlm", "FENESTRA/m00.wlm",
+                                       256u, NULL, FX_SDK_CAPS, adj_pre, 256u, slab, 4096u, 1000u) == FX_ARGUMENT);
+
+    /* 3. AM597 (paths i>=FX_MODULE_FILE_BYTES -> i>FX_MODULE_FILE_BYTES): 64-char filename MUST return FX_ARGUMENT! */
+    char long_nat[96] = "A:\\FENESTRA\\";
+    char long_mod[96] = "FENESTRA/";
+    for (uint32_t k = 0u; k < FX_MODULE_FILE_BYTES; ++k) { long_nat[12u + k] = 'a'; long_mod[9u + k] = 'a'; }
+    long_nat[12u + FX_MODULE_FILE_BYTES] = '\0';
+    long_mod[9u + FX_MODULE_FILE_BYTES] = '\0';
+    memset(st, 0, sizeof(*st));
+    assert(fx_port_module_stage_memory(st, long_nat, long_mod, 256u, NULL, FX_SDK_CAPS,
+                                       adj_pre, 256u, img, 4096u, 1000u) == FX_ARGUMENT);
+
+    /* 4. AM601 (bytes > FX_CARD_LIMIT -> bytes >= FX_CARD_LIMIT): exact FX_CARD_LIMIT with attempted=1 MUST reach FX_BUSY (not FX_ARGUMENT)! */
+    memset(st, 0, sizeof(*st));
+    st->attempted = 1u;
+    uintptr_t fake_pre = (uintptr_t)slab + 0x10000000ULL;
+    assert(fx_port_module_stage_memory(st, "A:\\FENESTRA\\m00.wlm", "FENESTRA/m00.wlm",
+                                       FX_CARD_LIMIT, NULL, FX_SDK_CAPS,
+                                       (uint8_t *)fake_pre, FX_CARD_LIMIT, img, 4096u, 1000u) == FX_BUSY);
+
+    printf("STAGE_MEM_BOUNDARY_OK\n");
+    return 0;
+}
+'''
+        ok_s, out_s, _ = _compile_and_run_asan(
+            td, 'stage_mem_boundary',
+            [
+                ROOT / 'src/platform/common/port_module_stage.c',
+                ROOT / 'src/loader.c',
+                ROOT / 'src/file_card.c',
+                ROOT / 'src/card.c',
+                ROOT / 'src/runtime.c',
+                ROOT / 'src/exec.c',
+                ROOT / 'src/module.c',
+                ROOT / 'src/sha256.c',
+                ROOT / 'src/memory.c',
+            ],
+            part_stage_c,
+            extra_cflags=['-DFX_EXEC_UNIT_TEST=1'],
+        )
+        self.assertTrue(ok_s, out_s)
+        self.assertIn('STAGE_MEM_BOUNDARY_OK', out_s)
 
         # Part C: Consolidated N = 1 / 14 / 31 Wave-6 quantitative budget assertion table (#305)
         for n_mods, max_pt_kib, max_opens in ((1, 64, 1), (14, 896, 14), (31, 1984, 31)):

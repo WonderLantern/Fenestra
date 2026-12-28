@@ -428,6 +428,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         subsystem='services',
         compile_kind='core',
         test_targets=(
+            '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_05_wlm_header_compat_and_pack_module_roundtrip',
             '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_04_rtos_observation_services_stream_tasks_closure',
             'test_stage4_core_closure_nor_debug_services',
             'test_systematic_fault_injection.SystematicFaultInjectionTests.test_03_platform_owner_ui_672b_module_manager_and_ui_doc_kth_fault_sweep',
@@ -541,7 +542,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         subsystem='port_module_stage',
         compile_kind='port_common_host',
         test_targets=(
-            '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_07_fast_loader_single_open_parallel_and_event_wait',
+            '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_09_index_fxc_128_fuzz_ondemand_20_cycles_and_consolidated_budget',
             '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_07_port_common_host_closure',
             'test_v3_core_coverage_closure.V3CoreCoverageClosureTests.test_03_port_common_ptp_shell_address_space_and_module_stage_closure',
             'test_port_common_shell.PortCommonShellSanitizerTests.test_port_card_and_module_stage_canary_and_close_fault_asan',
@@ -573,7 +574,6 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         subsystem='port_module_worker',
         compile_kind='port_common',
         test_targets=(
-            '?test_r9_fixes.R9FixesTests.test_worker_shutdown_wait_armed_stale_reply_and_grace_timeout',
             '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_08_port_common_el1_unicorn_closure',
             'test_stage4_port_common_el1_unicorn.Stage4PortCommonEl1UnicornTests.test_port_common_shell_6_modules_el1_unicorn',
             '?test_camera_ports_and_profiles_exhaustive.CameraPortsAndProfilesExhaustiveTests.test_02_port_common_core_shell_el1_modules_exhaustive_closure_unicorn',
