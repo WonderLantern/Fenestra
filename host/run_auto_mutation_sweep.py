@@ -634,6 +634,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         test_targets=(
             '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_08_oneshot_0b_reclaim_and_ondemand_1000_cycle_pool',
             'test_wave6_core_perf_lifecycle.Wave6CorePerfLifecycleTests.test_04_slice62b2b_worker_pool_reclaim_50_cycles_asan',
+            '?test_wave6_core_perf_lifecycle.Wave6CorePerfLifecycleTests.test_05_slice62b2b_worker_pool_concurrent_tsan',
             '?test_wave6_core_perf_lifecycle.Wave6CorePerfLifecycleTests.test_09_reclaimed_fault_telemetry_and_loaded_state',
         ),
     ),

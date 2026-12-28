@@ -68,10 +68,10 @@ static void pool_thread_main(void *arg) {
     FxPortWorkerPool *pool = slot->pool;
     for (;;) {
         uint64_t tkt = fx_worker_wait_ticket(&slot->job_wait);
-        uint32_t st = atomic_load_explicit(&slot->state, memory_order_acquire);
+        uint32_t st = atomic_load_explicit(&slot->state, memory_order_seq_cst);
         if (st == FX_POOL_BUSY) {
             FxPortPoolJob job = slot->job;
-            if (atomic_load_explicit(&pool->shutting_down, memory_order_acquire))
+            if (atomic_load_explicit(&pool->shutting_down, memory_order_seq_cst))
                 fx_port_worker_shutdown(job.worker);
             void *top = fx_port_worker_stack_top(job.worker);
             fx_port_call_on_stack(pool_run_trampoline, &job, top);
@@ -96,17 +96,24 @@ static void pool_thread_main(void *arg) {
             }
             atomic_fetch_add_explicit(&pool->jobs_completed, 1u, memory_order_relaxed);
             memset(&slot->job, 0, sizeof(slot->job));
-            uint32_t next_st = atomic_load_explicit(&pool->shutting_down, memory_order_acquire)
+            uint32_t next_st = atomic_load_explicit(&pool->shutting_down, memory_order_seq_cst)
                 ? FX_POOL_STOPPED : FX_POOL_IDLE;
-            atomic_store_explicit(&slot->state, next_st, memory_order_release);
+            atomic_store_explicit(&slot->state, next_st, memory_order_seq_cst);
             if (pool->done_wait) fx_worker_wait_signal(pool->done_wait);
             if (next_st == FX_POOL_STOPPED) return;
             continue;
         }
-        if (st == FX_POOL_STOPPING || atomic_load_explicit(&pool->shutting_down, memory_order_acquire)) {
-            atomic_store_explicit(&slot->state, FX_POOL_STOPPED, memory_order_release);
-            if (pool->done_wait) fx_worker_wait_signal(pool->done_wait);
-            return;
+        /* Exit ONLY after winning CAS(STOPPING->STOPPED) or CAS(IDLE->STOPPED);
+         * NEVER clobber a concurrent submitter's FX_POOL_CLAIMED slot. */
+        if (st == FX_POOL_STOPPING ||
+            (st == FX_POOL_IDLE && atomic_load_explicit(&pool->shutting_down, memory_order_seq_cst))) {
+            uint32_t expected = st;
+            if (atomic_compare_exchange_strong_explicit(&slot->state, &expected, FX_POOL_STOPPED,
+                    memory_order_seq_cst, memory_order_seq_cst)) {
+                if (pool->done_wait) fx_worker_wait_signal(pool->done_wait);
+                return;
+            }
+            continue;
         }
         uint32_t expired = 0u;
         if (fx_worker_wait_step(&slot->job_wait, tkt, 100u, &expired) != FX_OK)
@@ -128,9 +135,16 @@ FxPortWorkerPool *fx_port_pool_create(uint32_t max_slots, FxIndexMemory mem, FxW
 }
 
 static FxResult start_pool_slot(FxPortWorkerPool *pool, FxPortPoolSlot *slot, const FxPortPoolJob *job) {
+    if (atomic_load_explicit(&pool->shutting_down, memory_order_seq_cst)) {
+        atomic_store_explicit(&slot->state, FX_POOL_STOPPED, memory_order_seq_cst);
+        if (pool->done_wait) fx_worker_wait_signal(pool->done_wait);
+        return FX_STATE;
+    }
     void *raw = pool->mem.allocate(pool->mem.context, FX_PORT_POOL_SHELL_STACK + 16u);
     if (!raw) {
-        atomic_store_explicit(&slot->state, FX_POOL_UNSTARTED, memory_order_release);
+        uint32_t next = atomic_load_explicit(&pool->shutting_down, memory_order_seq_cst)
+            ? FX_POOL_STOPPED : FX_POOL_UNSTARTED;
+        atomic_store_explicit(&slot->state, next, memory_order_seq_cst);
         return FX_BUDGET;
     }
     memset(raw, 0, FX_PORT_POOL_SHELL_STACK + 16u);
@@ -138,15 +152,22 @@ static FxResult start_pool_slot(FxPortWorkerPool *pool, FxPortPoolSlot *slot, co
     (void)fx_worker_wait_init(&slot->job_wait, 0, 10u);
     slot->job = *job;
     atomic_store_explicit(&slot->active_worker, job->worker, memory_order_seq_cst);
-    atomic_store_explicit(&slot->state, FX_POOL_BUSY, memory_order_release);
+    atomic_store_explicit(&slot->state, FX_POOL_BUSY, memory_order_seq_cst);
     void *aligned = (void *)(((uintptr_t)raw + 15u) & ~(uintptr_t)15u);
-    FxResult r = fx_port_task_start(&slot->task, pool_thread_main, slot, aligned, FX_PORT_POOL_SHELL_STACK);
+    FxResult r = atomic_load_explicit(&pool->shutting_down, memory_order_seq_cst)
+        ? FX_STATE
+        : fx_port_task_start(&slot->task, pool_thread_main, slot, aligned, FX_PORT_POOL_SHELL_STACK);
     if (r != FX_OK) {
         atomic_store_explicit(&slot->active_worker, 0, memory_order_seq_cst);
+        while (atomic_load_explicit(&pool->shutdown_readers, memory_order_seq_cst) != 0u)
+            (void)fx_port_task_delay_ticks(1u);
         memset(&slot->job, 0, sizeof(slot->job));
         slot->shell_stack_raw = 0;
         pool->mem.release(pool->mem.context, raw);
-        atomic_store_explicit(&slot->state, FX_POOL_UNSTARTED, memory_order_release);
+        uint32_t next = atomic_load_explicit(&pool->shutting_down, memory_order_seq_cst)
+            ? FX_POOL_STOPPED : FX_POOL_UNSTARTED;
+        atomic_store_explicit(&slot->state, next, memory_order_seq_cst);
+        if (next == FX_POOL_STOPPED && pool->done_wait) fx_worker_wait_signal(pool->done_wait);
         return r;
     }
     atomic_fetch_add_explicit(&pool->tasks_created, 1u, memory_order_relaxed);
@@ -156,20 +177,20 @@ static FxResult start_pool_slot(FxPortWorkerPool *pool, FxPortPoolSlot *slot, co
 
 FxResult fx_port_pool_submit(FxPortWorkerPool *pool, const FxPortPoolJob *job) {
     if (!pool || !job || !job->worker) return FX_ARGUMENT;
-    if (atomic_load_explicit(&pool->shutting_down, memory_order_acquire)) return FX_STATE;
+    if (atomic_load_explicit(&pool->shutting_down, memory_order_seq_cst)) return FX_STATE;
     for (uint32_t i = 0u; i < pool->capacity; ++i) {
         FxPortPoolSlot *slot = &pool->slots[i];
         uint32_t expected = FX_POOL_IDLE;
         if (atomic_compare_exchange_strong_explicit(&slot->state, &expected, FX_POOL_CLAIMED,
-                memory_order_acq_rel, memory_order_acquire)) {
-            if (atomic_load_explicit(&pool->shutting_down, memory_order_acquire)) {
-                atomic_store_explicit(&slot->state, FX_POOL_STOPPING, memory_order_release);
+                memory_order_seq_cst, memory_order_seq_cst)) {
+            if (atomic_load_explicit(&pool->shutting_down, memory_order_seq_cst)) {
+                atomic_store_explicit(&slot->state, FX_POOL_STOPPING, memory_order_seq_cst);
                 fx_worker_wait_signal(&slot->job_wait);
                 return FX_STATE;
             }
             slot->job = *job;
             atomic_store_explicit(&slot->active_worker, job->worker, memory_order_seq_cst);
-            atomic_store_explicit(&slot->state, FX_POOL_BUSY, memory_order_release);
+            atomic_store_explicit(&slot->state, FX_POOL_BUSY, memory_order_seq_cst);
             fx_worker_wait_signal(&slot->job_wait);
             return FX_OK;
         }
@@ -178,7 +199,7 @@ FxResult fx_port_pool_submit(FxPortWorkerPool *pool, const FxPortPoolJob *job) {
         FxPortPoolSlot *slot = &pool->slots[i];
         uint32_t expected = FX_POOL_UNSTARTED;
         if (atomic_compare_exchange_strong_explicit(&slot->state, &expected, FX_POOL_STARTING,
-                memory_order_acq_rel, memory_order_acquire))
+                memory_order_seq_cst, memory_order_seq_cst))
             return start_pool_slot(pool, slot, job);
     }
     return FX_BUSY;
@@ -211,12 +232,15 @@ void fx_port_pool_shutdown(FxPortWorkerPool *pool) {
     atomic_fetch_add_explicit(&pool->shutdown_readers, 1u, memory_order_seq_cst);
     for (uint32_t i = 0u; i < pool->capacity; ++i) {
         FxPortPoolSlot *slot = &pool->slots[i];
-        FxPortModuleWorker *w = atomic_load_explicit(&slot->active_worker, memory_order_acquire);
+        FxPortModuleWorker *w = atomic_load_explicit(&slot->active_worker, memory_order_seq_cst);
         if (w) fx_port_worker_shutdown(w);
         uint32_t idle = FX_POOL_IDLE;
         if (atomic_compare_exchange_strong_explicit(&slot->state, &idle, FX_POOL_STOPPING,
-                memory_order_acq_rel, memory_order_acquire))
+                memory_order_seq_cst, memory_order_seq_cst))
             fx_worker_wait_signal(&slot->job_wait);
+        uint32_t unstarted = FX_POOL_UNSTARTED;
+        (void)atomic_compare_exchange_strong_explicit(&slot->state, &unstarted, FX_POOL_STOPPED,
+                memory_order_seq_cst, memory_order_seq_cst);
     }
     atomic_fetch_sub_explicit(&pool->shutdown_readers, 1u, memory_order_seq_cst);
 }

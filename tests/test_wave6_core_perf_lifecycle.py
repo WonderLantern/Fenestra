@@ -626,6 +626,7 @@ int main(void) {
 #include "fenestra_memory.h"
 #include <assert.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -644,8 +645,20 @@ static _Atomic uint32_t g_reader_hits = 0u;
 static pthread_t g_pool_threads[8];
 static _Atomic uint32_t g_pool_tc = 0u;
 
-static void *h_alloc(void *c, uint32_t n) { (void)c; return calloc(1u, n ? n : 1u); }
-static void h_free(void *c, void *p) { (void)c; free(p); }
+static _Atomic uint32_t g_live_allocs = 0u;
+static _Atomic uint32_t g_fast_inline = 0u;
+static void *h_alloc(void *c, uint32_t n) {
+    (void)c;
+    void *p = calloc(1u, n ? n : 1u);
+    if (p) atomic_fetch_add(&g_live_allocs, 1u);
+    return p;
+}
+static void h_free(void *c, void *p) {
+    (void)c;
+    if (!p) return;
+    atomic_fetch_sub(&g_live_allocs, 1u);
+    free(p);
+}
 typedef struct { void (*fn)(void *); void *arg; } TA;
 static void *t_go(void *raw) { TA a = *(TA *)raw; free(raw); a.fn(a.arg); return NULL; }
 FxResult fx_port_task_start(FxPortTaskScope *sc, void (*fn)(void *), void *arg, void *st, uint32_t sz) {
@@ -660,6 +673,10 @@ FxResult fx_port_task_start(FxPortTaskScope *sc, void (*fn)(void *), void *arg, 
 }
 FxResult fx_port_task_delay_ticks(uint32_t ticks) {
     (void)ticks;
+    if (atomic_load_explicit(&g_fast_inline, memory_order_acquire)) {
+        sched_yield();
+        return FX_OK;
+    }
     struct timespec ts = {0, 50000};
     nanosleep(&ts, NULL);
     return FX_OK;
@@ -682,7 +699,8 @@ void fx_port_worker_shutdown(FxPortModuleWorker *w) { if (w) atomic_store_explic
 void fx_port_worker_run_inline(FxPortModuleWorker *w, uint32_t auto_reclaim) {
     (void)auto_reclaim;
     atomic_store_explicit(&w->phase, FX_PORT_WORKER_ACTIVE, memory_order_release);
-    fx_port_task_delay_ticks(1u);
+    if (!atomic_load_explicit(&g_fast_inline, memory_order_acquire))
+        fx_port_task_delay_ticks(1u);
     atomic_store_explicit(&w->phase, FX_PORT_WORKER_FINISHED, memory_order_release);
 }
 
@@ -718,6 +736,52 @@ static void *reader_thread(void *arg) {
         FxPortPoolStats st;
         fx_port_pool_stats(pool, &st);
     }
+    return NULL;
+}
+
+typedef struct {
+    FxPortWorkerPool *pool;
+    FxIndexMemory mem;
+    _Atomic uint32_t *ready;
+    _Atomic uint32_t *go;
+    uint32_t delay;
+} TsanRace;
+
+static void *tsan_race_submit(void *raw) {
+    TsanRace *rc = raw;
+    enum { NB = 32u };
+    FxPortModuleWorker *ws[NB];
+    void *ss[NB];
+    FxPortServices *sv[NB];
+    FxPortPoolJob jobs[NB];
+    for (uint32_t k = 0u; k < NB; ++k) {
+        ws[k] = h_alloc(NULL, fx_port_worker_bytes());
+        ss[k] = h_alloc(NULL, 256u);
+        sv[k] = h_alloc(NULL, (uint32_t)sizeof(FxPortServices));
+        ws[k]->magic = 0x46504d57u;
+        atomic_store(&ws[k]->phase, FX_PORT_WORKER_LOADING);
+        snprintf(ws[k]->id, sizeof(ws[k]->id), "tr_%02u", k);
+        ws[k]->stack_top = (uint8_t *)ss[k] + 128u;
+        jobs[k] = (FxPortPoolJob){ ws[k], ss[k], 256u, sv[k], 1u, 0u, k, rc->mem, NULL, NULL };
+    }
+    atomic_fetch_add_explicit(rc->ready, 1u, memory_order_release);
+    while (!atomic_load_explicit(rc->go, memory_order_acquire)) sched_yield();
+    uint32_t k = 0u;
+    for (uint32_t tries = 0u; tries < 500u && k < NB; ++tries) {
+        FxResult r = fx_port_pool_submit(rc->pool, &jobs[k]);
+        if (r == FX_OK) { ++k; continue; }
+        assert(r == FX_BUSY || r == FX_STATE);
+        if (r == FX_STATE) break;
+    }
+    for (; k < NB; ++k) { h_free(NULL, sv[k]); h_free(NULL, ss[k]); h_free(NULL, ws[k]); }
+    return NULL;
+}
+
+static void *tsan_race_stop(void *raw) {
+    TsanRace *rc = raw;
+    while (!atomic_load_explicit(rc->go, memory_order_acquire)) sched_yield();
+    for (uint32_t k = 0u; k < rc->delay; ++k) sched_yield();
+    fx_port_pool_shutdown(rc->pool);
     return NULL;
 }
 
@@ -766,6 +830,38 @@ int main(void) {
     for (uint32_t i = 0u; i < NMODS; ++i)
         assert(atomic_load(&g_finished[i].ready) == 1u);
     fx_port_pool_destroy(pool);
+    assert(atomic_load(&g_live_allocs) == 0u);
+
+    /* Phase 2: 200x warmed-IDLE submit vs staggered shutdown race under TSan */
+    atomic_store_explicit(&g_fast_inline, 1u, memory_order_release);
+    for (uint32_t rd = 0u; rd < 200u; ++rd) {
+        atomic_store(&g_pool_tc, 0u);
+        FxPortWorkerPool *rp = fx_port_pool_create(4u, mem, &dw);
+        assert(rp != NULL);
+        /* Warm 4 slots to FX_POOL_IDLE before racing submit vs shutdown! */
+        for (uint32_t w_i = 0u; w_i < 4u; ++w_i) {
+            FxPortModuleWorker *ww = h_alloc(NULL, fx_port_worker_bytes());
+            void *ws = h_alloc(NULL, 256u);
+            FxPortServices *wsv = h_alloc(NULL, (uint32_t)sizeof(FxPortServices));
+            ww->magic = 0x46504d57u; snprintf(ww->id, sizeof(ww->id), "w_%u", w_i);
+            ww->stack_top = (uint8_t *)ws + 128u;
+            FxPortPoolJob wj = { ww, ws, 256u, wsv, 1u, 0u, w_i, mem, NULL, NULL };
+            assert(fx_port_pool_submit(rp, &wj) == FX_OK);
+        }
+        while (fx_port_pool_busy_count(rp) != 0u) sched_yield();
+        _Atomic uint32_t rready = 0u, rgo = 0u;
+        TsanRace rc = { rp, mem, &rready, &rgo, rd & 7u };
+        pthread_t th[4];
+        for (int i = 0; i < 3; ++i) assert(pthread_create(&th[i], NULL, tsan_race_submit, &rc) == 0);
+        assert(pthread_create(&th[3], NULL, tsan_race_stop, &rc) == 0);
+        while (atomic_load_explicit(&rready, memory_order_acquire) < 3u) sched_yield();
+        atomic_store_explicit(&rgo, 1u, memory_order_release);
+        for (int i = 0; i < 4; ++i) assert(pthread_join(th[i], NULL) == 0);
+        uint32_t nt = atomic_load(&g_pool_tc);
+        for (uint32_t i = 0u; i < nt; ++i) assert(pthread_join(g_pool_threads[i], NULL) == 0);
+        fx_port_pool_destroy(rp);
+        assert(atomic_load(&g_live_allocs) == 0u);
+    }
     puts("SLICE_62B2B_POOL_TSAN_PASS");
     return 0;
 }
@@ -1054,6 +1150,7 @@ int main(void) {
 #include "fenestra_memory.h"
 #include <assert.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>

@@ -68,8 +68,8 @@
     },
     {
       "path": "docs/debugging.md",
-      "bytes": 19745,
-      "sha256": "13716f4f4ce3066ca929e8ccb6f41ab703094684440d7c68160c7cb8b84db652"
+      "bytes": 19754,
+      "sha256": "0a035ba236fc689ab6ee51fde18634378f4a19483d11538d4addf46b5f6a145d"
     },
     {
       "path": "docs/design-decisions.md",
@@ -129,7 +129,7 @@
     {
       "path": "docs/validation.md",
       "bytes": 16564,
-      "sha256": "34e25eb2431bb15af8de87750cd86f0b7ed1c522f3674f75c31babd701efbd73"
+      "sha256": "8dd10c6bbc8796223361597715861217b5c0805fa98eabec5070118652ece612"
     },
     {
       "path": "emulation/c110_menu.ld",
@@ -438,8 +438,8 @@
     },
     {
       "path": "host/run_auto_mutation_sweep.py",
-      "bytes": 140858,
-      "sha256": "c9a79f110f52942b575ae80b7b73c8f52b39a8f39abafd590b1ea6f255b54492"
+      "bytes": 140980,
+      "sha256": "bd57e5910175cd8f5eb7efe3c461c1846fd86243d5abe4ef56c686411613be8d"
     },
     {
       "path": "host/run_binary_chaos_preempt.py",
@@ -1953,8 +1953,8 @@
     },
     {
       "path": "src/platform/common/port_worker_pool.c",
-      "bytes": 10593,
-      "sha256": "4a6ba2dbda61c9d2bff8cebeef7185541740b834ea061a22af8ecbe0338a087a"
+      "bytes": 11990,
+      "sha256": "2130eb838c265fdf0c8f8a5e6cef1e3a5cc0be1b4601ed07845009d1eb79acce"
     },
     {
       "path": "src/platform/common/private_call.S",
@@ -2258,8 +2258,8 @@
     },
     {
       "path": "tests/_native_runner.py",
-      "bytes": 21125,
-      "sha256": "c12b3cfb55a94cd6c9c2ea8ab31893313cd032236e5db0f0a4cdc10c17461658"
+      "bytes": 21299,
+      "sha256": "0706b2ceb9cda7c92a9a825b7d39e1175224846f62a5ae8ac1b139b5111213c8"
     },
     {
       "path": "tests/card_payload_fixture.c",
@@ -3978,8 +3978,8 @@
     },
     {
       "path": "tests/test_deterministic_concurrency_checker.py",
-      "bytes": 169808,
-      "sha256": "7a85130b0d57b72001b1a302e9c5d58f130c8b42a34b9fa8954aa143a8cd9fec"
+      "bytes": 169986,
+      "sha256": "9de0ccbace6b99c7780e02d7d7f9a6f8ca43ca7c372c46e63ed3ae1525014c06"
     },
     {
       "path": "tests/test_docs_ground_truth_sync.py",
@@ -4393,8 +4393,8 @@
     },
     {
       "path": "tests/test_wave6_core_perf_lifecycle.py",
-      "bytes": 81769,
-      "sha256": "1cc562d0c676431dc17508e53f7bac8fa3cbcdf7830284e42d5c13c34d952f21"
+      "bytes": 85719,
+      "sha256": "4874db216ea6f0633f9b1f667c800b173705eb3d3b9a0034d2f64fe50a4a744d"
     },
     {
       "path": "tests/test_wsl_sanitizers.py",

@@ -121,7 +121,7 @@ All five supported EXPEED 7 targets expose Core's generic read-only observation 
 
 | Tool | Subcommands | Key Options & Environment Variables |
 | --- | --- | --- |
-| `host/ptp_client.py` | `status`, `identity`, `echo`, `diagnostics`, `regions`, `read-region` | `--profile {auto,zr-c110,zr-c200,z9-c532,z9-c533,z63-c201}`, `--serial`, `--device-index`, `--detach-kernel-driver`, `--timeout` (up to `300 s`) |
+| `host/ptp_client.py` | `hello`, `status`, `identity`, `echo`, `diagnostics`, `regions`, `read-region` | `--profile {auto,zr-c110,zr-c200,z9-c532,z9-c533,z63-c201}`, `--serial`, `--device-index`, `--detach-kernel-driver`, `--timeout` (up to `300 s`) |
 | `host/ptp_rtos.py` | `registers`, `translate`, `read`, `write`, `dump`, `status`, `execute`, `shell`, `call`, `ack`, `cancel`, `recover`, `load-exec`, `bin-list`, `bin-free` | `--binary`, `--arg`, `--keep`, `--writable`, `--slot`, `--line`, `--timeout` |
 | `host/ptp_linux.py` | `info`, `exec`, `shell`, `stat`, `get`, `put`, `maps`, `memory-read`, `memory-write` | `--agent <elf>`, `--timeout` |
 | `host/ptp_observe.py` | `describe`, `probe64`, `snapshot`, `arm`, `find`, `status`, `stop`, `read`, `release` | `--segment ADDR:LEN` (repeatable `1..16`), `--allow-disconnect`, `--period-ms`, `--duration-ms` |

@@ -3889,22 +3889,25 @@ static void *t_tier_poll(void *arg) {
 }
 
 int main(void) {
-    alarm(25);
+    alarm(45);
     s8_init_platform();
     FxIndexMemory mem = {NULL, fx_port_map_allocate, fx_port_map_release};
 
-    /* Phase 1: 4-thread TSan pool submit vs shutdown race */
-    atomic_store(&g_ts8_stop, 0u);
-    atomic_store(&g_s8_fast_mode, 1u);
-    g_ts8_pool = fx_port_pool_create(4u, mem, &g_s8_lwait);
-    assert(g_ts8_pool != NULL);
-    pthread_t pth[4];
-    for (int i = 0; i < 3; ++i) assert(pthread_create(&pth[i], NULL, t_pool_submitter, (void *)(uintptr_t)i) == 0);
-    assert(pthread_create(&pth[3], NULL, t_pool_stats_and_stop, NULL) == 0);
-    for (int i = 0; i < 4; ++i) assert(pthread_join(pth[i], NULL) == 0);
-    s8_join_pool_threads();
-    fx_port_pool_destroy(g_ts8_pool);
-    g_ts8_pool = NULL;
+    /* Phase 1: 30x 4-thread TSan pool submit vs shutdown race (0 leaks/dropped jobs) */
+    for (uint32_t round = 0u; round < 30u; ++round) {
+        atomic_store(&g_ts8_stop, 0u);
+        atomic_store(&g_s8_fast_mode, 1u);
+        g_ts8_pool = fx_port_pool_create(4u, mem, &g_s8_lwait);
+        assert(g_ts8_pool != NULL);
+        pthread_t pth[4];
+        for (int i = 0; i < 3; ++i) assert(pthread_create(&pth[i], NULL, t_pool_submitter, (void *)(uintptr_t)i) == 0);
+        assert(pthread_create(&pth[3], NULL, t_pool_stats_and_stop, NULL) == 0);
+        for (int i = 0; i < 4; ++i) assert(pthread_join(pth[i], NULL) == 0);
+        s8_join_pool_threads();
+        fx_port_pool_destroy(g_ts8_pool);
+        g_ts8_pool = NULL;
+        assert(atomic_load(&g_s8_live) == 0u);
+    }
 
     /* Phase 2: 4-thread TSan hooks.c #311 (9a85c45) fx_hooks_owner_count vs unpublished Hook attach/detach */
     atomic_store(&g_ts8_stop, 0u);

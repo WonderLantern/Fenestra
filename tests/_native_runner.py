@@ -34,6 +34,7 @@ import uuid
 
 
 _STAGE_LOCK = threading.Lock()
+_STAGE_SYNC_LOCK = threading.Lock()
 _STAGE_ROOT: str | None = None
 _STAGE_REGISTERED: dict[str, Path] = {}
 _STAGE_SYNCED_FILES: dict[str, tuple[int, int]] = {}
@@ -307,6 +308,11 @@ def _sync_staged_args(args: list[str]) -> None:
     """
     if is_native_posix():
         return
+    with _STAGE_SYNC_LOCK:
+        _sync_staged_args_locked(args)
+
+
+def _sync_staged_args_locked(args: list[str]) -> None:
     with _STAGE_LOCK:
         stage_root = _STAGE_ROOT
         if not stage_root or not _STAGE_REGISTERED:
@@ -402,7 +408,7 @@ def _sync_staged_args(args: list[str]) -> None:
         payload = _tar_bytes_for_entries(to_pack)
         mkdir_part = ' '.join(f"'{d}'" for d in sorted(dirs_to_create))
         subprocess.run(
-            [*prefix, 'sh', '-c', f"mkdir -p '{stage_root}' {mkdir_part} && tar -xf - -C '{stage_root}' && : > '{stage_root}/.fx_alive'"],
+            [*prefix, 'sh', '-c', f"mkdir -p '{stage_root}' {mkdir_part} && tar --unlink-first -xf - -C '{stage_root}' && : > '{stage_root}/.fx_alive'"],
             input=payload,
             env=_wsl_subprocess_env(),
             capture_output=True,
