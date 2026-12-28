@@ -8,8 +8,8 @@
     },
     {
       "path": ".github/workflows/source-tests.yml",
-      "bytes": 3336,
-      "sha256": "ddf8e4c8720831349480f609a83c5439e685fa0a9dd04eca65226ba6cd3b112e"
+      "bytes": 3334,
+      "sha256": "fbb69831189ba098bd1758f77eceb50c68b8086c73393aa8c48895dc6825d977"
     },
     {
       "path": ".gitignore",
@@ -2328,8 +2328,8 @@
     },
     {
       "path": "tests/fixtures/qemu_virt_e2e/micro_rtos_main.c",
-      "bytes": 70531,
-      "sha256": "69e62e9f8d2149f21ba918933396fb3076584b43c1033207edbdc5f95eebb649"
+      "bytes": 70776,
+      "sha256": "5bc1b331d3e85f46859210b91f2e6201c5ad47cc6de66973a19dd8df3ba12442"
     },
     {
       "path": "tests/fixtures/qemu_virt_e2e/micro_rtos_mmu.c",
@@ -2343,8 +2343,8 @@
     },
     {
       "path": "tests/fixtures/qemu_virt_e2e/res_smp.c",
-      "bytes": 10996,
-      "sha256": "b03d6d23e04bc69b4f677244926cb0a14c9b61daddb273ae7e395457ee16585f"
+      "bytes": 11877,
+      "sha256": "9cd28508c7da39f0486af3c0e626216a2b2b910e1107c2a15daa93d119861e14"
     },
     {
       "path": "tests/fixtures/qemu_virt_e2e/start.S",

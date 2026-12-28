@@ -792,14 +792,16 @@ void kernel_main(void) {
     if (atomic_load_explicit(&g_core2_live_res_word, memory_order_acquire) != expect_nor_res_word)
         rtos_fail("core2_private_root_nor_res_mismatch",
                   atomic_load_explicit(&g_core2_live_res_word, memory_order_acquire));
-    if (atomic_load_explicit(&mb->checksum_errors, memory_order_acquire) != 0u ||
-        !atomic_load_explicit(&mb->stale_reject_ok, memory_order_acquire) ||
-        atomic_load_explicit(&mb->published_frames, memory_order_acquire) < 32u ||
-        atomic_load_explicit(&mb->latest_acquired, memory_order_acquire) < 8u ||
-        atomic_load_explicit(&mb->ordered_acquired, memory_order_acquire) < 16u ||
-        atomic_load_explicit(&mb->churn_cycles, memory_order_acquire) < 8u)
+    uint64_t fb_chk = atomic_load_explicit(&mb->checksum_errors, memory_order_acquire);
+    uint64_t fb_stale = atomic_load_explicit(&mb->stale_reject_ok, memory_order_acquire);
+    uint64_t fb_pub = atomic_load_explicit(&mb->published_frames, memory_order_acquire);
+    uint64_t fb_lat = atomic_load_explicit(&mb->latest_acquired, memory_order_acquire);
+    uint64_t fb_ord = atomic_load_explicit(&mb->ordered_acquired, memory_order_acquire);
+    uint64_t fb_chu = atomic_load_explicit(&mb->churn_cycles, memory_order_acquire);
+    if (fb_chk != 0u || !fb_stale || fb_pub < 32u || fb_lat < 8u || fb_ord < 16u || fb_chu < 8u)
         rtos_fail("frame_broker_smp_verification_failed",
-                  atomic_load_explicit(&mb->checksum_errors, memory_order_acquire));
+                  (fb_chk << 48u) | ((fb_stale & 1u) << 44u) | ((fb_pub & 0xFFFu) << 32u) |
+                  ((fb_lat & 0xFFFu) << 20u) | ((fb_ord & 0xFFFu) << 8u) | (fb_chu & 0xFFu));
 
     /* 8. Phase 4: Attach Setup Menu on Boot 2 + Verify Setup / Fenestra (0x7000) / WonderLantern (0x7001) */
     *(uint64_t *)(uintptr_t)(cfg->page_roots + 16u) = RTOS_PAGE_ARRAY_BASE;

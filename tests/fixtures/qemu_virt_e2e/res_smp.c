@@ -40,7 +40,7 @@ static FxSmpResidentMailbox *mailbox(void) {
 static void res_smp_core2_worker(void) {
     FxSmpResidentMailbox *mb = mailbox();
     uint32_t checked_stale = 0u;
-    for (uint32_t iter = 0u; iter < 4000u; ++iter) {
+    for (uint32_t iter = 0u; iter < 2000000u; ++iter) {
         if (atomic_load_explicit(&mb->stop_workers, memory_order_acquire) &&
             atomic_load_explicit(&mb->latest_acquired, memory_order_relaxed) >= 16u)
             break;
@@ -64,6 +64,9 @@ static void res_smp_core2_worker(void) {
             }
             atomic_fetch_add_explicit(&mb->latest_acquired, 1u, memory_order_release);
         } else {
+            if (atomic_load_explicit(&mb->core3_done, memory_order_acquire) &&
+                atomic_load_explicit(&mb->latest_acquired, memory_order_acquire) >= 8u)
+                break;
             __asm__ volatile("yield" ::: "memory");
         }
     }
@@ -123,6 +126,17 @@ static void res_smp_core3_worker(void) {
                     (void)fx_frame_broker_release(&g_broker, &clease);
                 if (fx_frame_broker_unsubscribe(&g_broker, 2u) == FX_OK)
                     atomic_fetch_add_explicit(&mb->churn_cycles, 1u, memory_order_release);
+            }
+        }
+        /* Under loaded TCG 4-vCPU hosts, Core 3 can publish all 128 frames before Core 2
+         * receives a single timeslice (coalescing LATEST to 1 frame). Bound-pace every 8th
+         * frame so Core 2 deterministically acquires >= 16 distinct frames across both cores. */
+        if ((iter & 7u) == 7u) {
+            uint64_t want = (uint64_t)((iter >> 3u) + 1u);
+            for (uint32_t wait = 0u; wait < 200000u &&
+                 !atomic_load_explicit(&mb->core2_done, memory_order_acquire) &&
+                 atomic_load_explicit(&mb->latest_acquired, memory_order_acquire) < want; ++wait) {
+                __asm__ volatile("yield" ::: "memory");
             }
         }
     }
