@@ -369,11 +369,8 @@ static uint32_t  g_next_event_id = 2u;
 static RtosTask  g_tasks[16];
 static uint32_t  g_task_count = 0u;
 static _Atomic uint32_t g_core1_cur_task = 0u;
-static uint64_t  g_spawned_workers[16];
-static uint32_t  g_spawned_worker_cnt = 0u;
 
-uint32_t rtos_spawned_worker_count(void) { return g_spawned_worker_cnt; }
-uint64_t rtos_spawned_worker_ptr(uint32_t idx) { return idx < g_spawned_worker_cnt ? g_spawned_workers[idx] : 0u; }
+uint32_t rtos_spawned_task_count(void) { return g_task_count; }
 uint32_t rtos_core1_current_task(void) { return atomic_load_explicit(&g_core1_cur_task, memory_order_acquire); }
 
 static inline uint64_t read_cntpct(void) {
@@ -560,7 +557,6 @@ void rtos_reset_runtime_services(const FxQemuTargetConfig *cfg, int reset_card_f
     memset(&g_tasks[1], 0, sizeof(g_tasks) - sizeof(g_tasks[0]));
     g_task_count = 0u;
     g_core1_cur_task = 0u;
-    g_spawned_worker_cnt = 0u;
 
     g_current_gui_page = 0u;
     g_about_work_va = 0u;
@@ -715,10 +711,6 @@ El1FullFrame *el1_sync_handler(El1FullFrame *tf) {
         f->spsr = UINT64_C(0x345); /* EL1h, DAIF.I == 0 (hardware GICv2 timer IRQs enabled!) */
         f->cpacr = (UINT64_C(3) << 20u);
         g_tasks[tid] = (RtosTask){ TASK_CREATED, f, ctx, 0u, 0u, 0u, 0u };
-        if (ctx >= RTOS_DDR_BASE && *(const uint32_t *)(uintptr_t)ctx == UINT32_C(0x46504d57) &&
-            g_spawned_worker_cnt < 16u) {
-            g_spawned_workers[g_spawned_worker_cnt++] = ctx;
-        }
         rtos_spin_unlock(&g_sched_lock);
         ret = tid;
         break;

@@ -623,7 +623,7 @@ int fx_resident_reclaim_eligible(const FxResident *r, const FxHookRegistry *hook
     if (atomic_load_explicit(&r->owner.extensions, memory_order_acquire) != 0u) return 0;
     if (atomic_load_explicit(&r->owner.native_ui, memory_order_acquire) != 0u) return 0;
     if (atomic_load_explicit(&r->owner.tick_subscriptions, memory_order_acquire) != 0u) return 0;
-    if (r->owner.capacity_watches || r->owner.native_resources || atomic_load_explicit(&r->owner.provider_contexts, memory_order_acquire) != NULL) return 0;
+    if (r->owner.nor_auto_cookie || r->owner.capacity_watches || r->owner.native_resources || atomic_load_explicit(&r->owner.provider_contexts, memory_order_acquire) != NULL || atomic_load_explicit(&r->owner.ui_documents, memory_order_acquire) != NULL) return 0;
     return (r->owner.bindings.active == 0u && atomic_load_explicit(&r->owner.bindings.declarations, memory_order_acquire) == 0u) ? 1 : 0;
 }
 FxResult fx_resident_reclaim(FxResident *r, const FxHookRegistry *hooks) {

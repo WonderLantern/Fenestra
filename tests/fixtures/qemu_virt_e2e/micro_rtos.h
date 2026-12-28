@@ -337,8 +337,7 @@ uint64_t rtos_pool1_live_bytes(void);
 uint32_t rtos_heap_error_count(void);
 uint32_t rtos_open_handle_count(void);
 uint64_t rtos_first_core_runtime_addr(void);
-uint32_t rtos_spawned_worker_count(void);
-uint64_t rtos_spawned_worker_ptr(uint32_t idx);
+uint32_t rtos_spawned_task_count(void);
 uint32_t rtos_core1_current_task(void);
 void rtos_core1_idle_loop(void);
 

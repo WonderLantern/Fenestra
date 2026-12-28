@@ -90,7 +90,7 @@ Merging onto one shared memory card (inserted into **slot 0 `"A:"`**, exFAT or F
 
 ```text
 FENESTRA/
-  BOOT.BIN                 # Universal FNB3+FPI1 PIE Core (458,980 B; 851 dynamic exports; <= 16 MiB DDR)
+  BOOT.BIN                 # Universal FNB3+FPI1 PIE Core (458,988 B; 853 dynamic exports; <= 16 MiB DDR)
   INDEX.FXC                # Auto-generated validated module catalog cache ("FXIC" 64 B hdr + 128 B entries)
   PORTS/
     P_606D61.BIN           # ZR C 1.10 thin PIE Port (21,328 B; 22 Core imports; 52 routes; 1,248 B veneer)

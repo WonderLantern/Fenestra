@@ -2,6 +2,7 @@
 #include "fenestra_boot_control.h"
 #include "fenestra_memory.h"
 #include "fenestra_ptp.h"
+#include "port_state.h"
 
 uint8_t g_core_stacks[4][65536] __attribute__((aligned(64)));
 
@@ -537,7 +538,7 @@ void kernel_main(void) {
     (void)dispatch_system_event(cfg, cfg->evt_create_2nd);
     (void)dispatch_system_event(cfg, cfg->evt_app_ready);
     if (*(const volatile uint32_t *)(uintptr_t)(FX_CONTROL_VA + 0u) != 0u ||
-        rtos_spawned_worker_count() != 0u)
+        rtos_spawned_task_count() != 0u)
         rtos_fail("boot1_pending_should_not_start",
                   *(const volatile uint32_t *)(uintptr_t)(FX_CONTROL_VA + 0u));
     (void)dispatch_system_event(cfg, cfg->evt_app_ready + 1u); /* PowerOnBoot */
@@ -649,15 +650,77 @@ void kernel_main(void) {
     void (*fn_set_easter_egg)(const void *) =
         (void (*)(const void *))(uintptr_t)(reloc_core_base + cfg->core_set_easter_egg_off);
 
+    const uint32_t *owner_meta = (const uint32_t *)(uintptr_t)(reloc_core_base + cfg->port_owner_meta_off);
+    if (owner_meta[0] != UINT32_C(0x46584c4f))
+        rtos_fail("owner_metadata_magic_bad", owner_meta[0]);
+    uint32_t session_off = owner_meta[2];
+
+    FxPortState *ps = (FxPortState *)(uintptr_t)port_state;
+    uint64_t el0_good_irqs = 0u;
+    uint32_t el0_good_entries = 0u, el0_good_exits = 0u;
+    uint32_t saw_el0_svc_fault = 0u, saw_el0_dabort_fault = 0u;
+
     uint64_t wait_t0 = now_ms();
     while (now_ms() - wait_t0 < 4000ULL) {
-        if (fn_mod_loaded("res_smp") == 1u &&
+        if (atomic_load_explicit(&ps->phase, memory_order_acquire) == 2u &&
+            fn_mod_loaded("res_smp") == 1u &&
             fn_mod_loaded("nor_mod") == 1u &&
-            fn_mod_loaded("el0_good") == 1u &&
-            rtos_spawned_worker_count() >= 3u) {
-            /* Give el0_bad and el0_dabort a few ms to execute & fault cleanly */
-            sleep_ms(30u);
-            break;
+            fn_mod_loaded("el0_good") == 1u) {
+            uint32_t mcnt = atomic_load_explicit(&ps->modules, memory_order_acquire);
+            el0_good_irqs = 0u; el0_good_entries = 0u; el0_good_exits = 0u;
+            saw_el0_svc_fault = 0u; saw_el0_dabort_fault = 0u;
+            fx_port_slot_read_enter(ps);
+            for (uint32_t si = 0u; si < mcnt; ++si) {
+                uint32_t faults = 0u, ctx_er = 0u, u_ent = 0u, u_ext = 0u;
+                uint64_t esr = 0u, far = 0u, hw_irq = 0u;
+                int have_diag = 0;
+                FxPortModuleWorker *w = fx_port_slot_worker(ps, si);
+                if (w) {
+                    uint64_t sptr = *(const uint64_t *)(uintptr_t)((uintptr_t)w + session_off);
+                    if (sptr) {
+                        const FxPortExecContext *ec = (const FxPortExecContext *)(uintptr_t)sptr;
+                        faults = ec->diagnostics.faults;
+                        esr    = ec->diagnostics.esr;
+                        far    = ec->diagnostics.far;
+                        ctx_er = ec->diagnostics.context_errors;
+                        u_ent  = ec->user_entries;
+                        u_ext  = ec->user_exits;
+                        hw_irq = ec->continuation[35];
+                        have_diag = 1;
+                    }
+                } else if (ps->finished &&
+                           atomic_load_explicit(&ps->finished[si].ready, memory_order_acquire) != 0u) {
+                    const FxPortFinishedSlot *f = &ps->finished[si];
+                    faults = f->faults;
+                    esr    = f->esr;
+                    far    = f->far;
+                    ctx_er = f->ctx_errors;
+                    u_ent  = f->el0_entries;
+                    u_ext  = f->el0_exits;
+                    hw_irq = f->hw_irq;
+                    have_diag = 1;
+                }
+                if (!have_diag) continue;
+                if (ctx_er != 0u) {
+                    fx_port_slot_read_leave(ps);
+                    rtos_fail("el0_sysreg_context_drift", ctx_er);
+                }
+                if (faults == 0u && u_ent > el0_good_entries) {
+                    el0_good_entries = u_ent;
+                    el0_good_exits   = u_ext;
+                    el0_good_irqs    = hw_irq;
+                } else if (faults > 0u) {
+                    uint32_t ec_code = (uint32_t)(esr >> 26u);
+                    if (ec_code == 0x15u && (esr & 0xffffu) == 0xdeadu)
+                        saw_el0_svc_fault = 1u;
+                    else if (ec_code == 0x24u && far == FX_CONTROL_VA)
+                        saw_el0_dabort_fault = 1u;
+                }
+            }
+            fx_port_slot_read_leave(ps);
+            if (el0_good_entries >= 2u && el0_good_exits >= 2u && el0_good_irqs > 0u &&
+                saw_el0_svc_fault && saw_el0_dabort_fault)
+                break;
         }
         sleep_ms(5u);
     }
@@ -686,40 +749,6 @@ void kernel_main(void) {
             rtos_fail("route_branch_bad", routes[i].site);
     }
 
-    /* Inspect real hardware FxPortExecContext diagnostics & EL0 IRQ preemptions on all 3 EL0 workers! */
-    const uint32_t *owner_meta = (const uint32_t *)(uintptr_t)(reloc_core_base + cfg->port_owner_meta_off);
-    if (owner_meta[0] != UINT32_C(0x46584c4f))
-        rtos_fail("owner_metadata_magic_bad", owner_meta[0]);
-    uint32_t session_off = owner_meta[2];
-
-    uint64_t el0_good_irqs = 0u;
-    uint32_t el0_good_entries = 0u, el0_good_exits = 0u;
-    uint32_t saw_el0_svc_fault = 0u, saw_el0_dabort_fault = 0u;
-    for (uint32_t wi = 0u; wi < rtos_spawned_worker_count(); ++wi) {
-        uint64_t wptr = rtos_spawned_worker_ptr(wi);
-        uint64_t sptr = *(const uint64_t *)(uintptr_t)(wptr + session_off);
-        if (!sptr) continue;
-        uint32_t faults = *(const uint32_t *)(uintptr_t)(sptr + 48u);
-        uint64_t esr    = *(const uint64_t *)(uintptr_t)(sptr + 56u);
-        uint64_t far    = *(const uint64_t *)(uintptr_t)(sptr + 72u);
-        uint32_t ctx_er = *(const uint32_t *)(uintptr_t)(sptr + 84u);
-        uint32_t u_ent  = *(const uint32_t *)(uintptr_t)(sptr + 264u);
-        uint32_t u_ext  = *(const uint32_t *)(uintptr_t)(sptr + 268u);
-        uint64_t hw_irq = *(const uint64_t *)(uintptr_t)(sptr + 552u);
-        if (ctx_er != 0u)
-            rtos_fail("el0_sysreg_context_drift", ctx_er);
-        if (faults == 0u && u_ent > 0u) {
-            el0_good_entries = u_ent;
-            el0_good_exits   = u_ext;
-            el0_good_irqs    = hw_irq;
-        } else if (faults > 0u) {
-            uint32_t ec = (uint32_t)(esr >> 26u);
-            if (ec == 0x15u && (esr & 0xffffu) == 0xdeadu)
-                saw_el0_svc_fault = 1u;
-            else if (ec == 0x24u && far == FX_CONTROL_VA)
-                saw_el0_dabort_fault = 1u;
-        }
-    }
     if (el0_good_entries < 2u || el0_good_exits < 2u)
         rtos_fail("el0_good_did_not_run_turns", el0_good_entries);
     if (el0_good_irqs == 0u)
@@ -1087,11 +1116,16 @@ void kernel_main(void) {
     if (ptp_body_len != 8192u || memcmp(ptp_body, big_echo, 8192u) != 0)
         rtos_fail("ptp_echo_8k_mismatch", ptp_body_len);
 
-    /* Op 3: DIAGNOSTICS (FXD1) */
+    /* Op 3: DIAGNOSTICS (FXD1) — verifies live + reclaimed EL0 fault/exec telemetry survives pool reclaim! */
     DO_PTP_OP(FX_PTP_DIAGNOSTICS, NULL, 0u, FX_PTP_OK);
     if (ptp_body_len != 128u || memcmp(ptp_body, "FXD1", 4u) != 0 ||
+        *(const uint32_t *)(const void *)(ptp_body + 48u) < 2u ||
+        *(const uint32_t *)(const void *)(ptp_body + 52u) < 2u ||
+        *(const uint32_t *)(const void *)(ptp_body + 56u) < 2u ||
+        *(const uint64_t *)(const void *)(ptp_body + 64u) == 0u ||
         *(const uint32_t *)(const void *)(ptp_body + 112u) != 511u)
-        rtos_fail("ptp_diag_mismatch", ptp_body_len);
+        rtos_fail("ptp_diag_mismatch",
+                  ((uint64_t)(*(const uint32_t *)(const void *)(ptp_body + 56u)) << 32u) | ptp_body_len);
 
     /* Op 4 & 5: MODULE_REGIONS (FXR3) + READ_REGION (> 1,024 B) */
     uint32_t reg_cursor = 0u;

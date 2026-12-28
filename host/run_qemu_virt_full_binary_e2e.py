@@ -182,8 +182,9 @@ def build_micro_rtos_binaries(out_dir: Path) -> tuple[Path, Path]:
             cc, '--target=aarch64-none-elf', '-mstrict-align',
             '-ffreestanding', '-fno-builtin',
             '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
-            '-O2', '-DFX_FREESTANDING=1',
-            '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'), '-I', str(FIX_QEMU),
+            '-O2', '-DFX_FREESTANDING=1', '-DFX_UNIVERSAL_CORE=1',
+            '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
+            '-I', str(ROOT / 'src/platform/common'), '-I', str(FIX_QEMU),
         ]
         if src.suffix == '.c':
             cmd += ['-mgeneral-regs-only', '-std=c11', '-Wall', '-Wextra', '-Werror']
