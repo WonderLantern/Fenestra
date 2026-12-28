@@ -498,7 +498,10 @@ def _run_worker_module(
                     and not _is_mutant_build(s_pre)
                     and not any(x.endswith(('.S', '.s')) for x in s_pre)
                     and not (
-                        module_name != 'test_wave4_mutant_and_branch_closure'
+                        module_name not in (
+                            'test_wave4_mutant_and_branch_closure',
+                            'test_aarch64_core_and_frozen_loader_coverage',
+                        )
                         and any('card_boot_entry.c' in x.replace('\\', '/') for x in s_pre)
                     )
                     and not (
@@ -1673,6 +1676,8 @@ def _render_markdown(ledger: dict) -> str:
         else 'R544 batch skipped (`--skip-r544-batch`)'
     )
     pcom_agg = ledger['port_common_aggregate']
+    wre = ledger.get('whole_repo_effective', {})
+    enf = ledger.get('enforcement', {})
     cam_cnt = s['camera_ports']['file_count']
     lines = [
         f"# Fenestra Whole-v4 Strict Coverage Ledger (`{ledger['git_head'][:12]}`)",
@@ -1683,6 +1688,8 @@ def _render_markdown(ledger: dict) -> str:
         f"- **Git HEAD**: `{ledger['git_head']}`",
         f"- **Generated UTC**: `{ledger['generated_utc']}`",
         f"- **Whole-Repo Zero-Hit Files**: **`{ledger['whole_repo_zero_hit_files']}`**",
+        f"- **Whole-Repo Effective Line Coverage**: **`{wre.get('hit_lines', 0)} / {wre.get('instrumented_lines', 0)}` (`{wre.get('line_pct', 0.0):.2f}%`)**",
+        f"- **Coverage Floor Enforcement (`>= {enf.get('min_line_pct', 95.0):.1f}%` whole-repo + every domain)**: **`{'PASS' if enf.get('passed') else 'FAIL'}`** (enforced=`{enf.get('enabled', False)}`, violations=`{len(enf.get('violations', []))}`)",
         f"- **Shared `port_common` Aggregate (`{pcom_agg['file_count']} / {pcom_agg['file_count']}` files, Core `BOOT.BIN`)**: **`{pcom_agg['hit_lines']} / {pcom_agg['instrumented_lines']}` (`{pcom_agg['line_pct']:.2f}%` line, `{pcom_agg['branch_pct']:.2f}%` branch)**",
         f"- **Denominator Policy**: 100% whole-file `gcc -std=c11 -O2 --coverage -c` (`gcov -j -b`, **no `--gc-sections` shrinking**) for host C11 + 100% whole-file standalone `clang --target=aarch64-none-elf -O1 -fprofile-instr-generate -fcoverage-mapping` (`llvm-cov`, **no `--gc-sections` shrinking**) for AArch64 EL1 & camera ports, harvested across {r544_desc} and `{ledger['modules_executed']}` repo C/Unicorn test suites.",
         '- **Tier Separation**: Tier-1 strict host `-O2` (`gcov`) and Tier-2 AArch64 Unicorn (`llvm-cov` + DWARF) are reported in separate columns and never conflated.',
@@ -1822,6 +1829,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--worker-timeout', type=int, default=600)
     ap.add_argument('--modules', default='', help='Optional comma-separated subset of test modules')
     ap.add_argument('--skip-r544-batch', action='store_true')
+    ap.add_argument('--min-line-pct', type=float, default=95.0,
+                    help='Minimum effective line coverage %% enforced across whole-repo and every domain under --enforce')
+    ap.add_argument('--enforce', action='store_true',
+                    help='Fail non-zero if zero_hit>0, Scale-3 symbols not live, or any domain/whole-repo < --min-line-pct')
     ap.add_argument('--json-out', type=Path, default=None)
     ap.add_argument('--md-out', type=Path, default=None)
     # Internal single-module worker mode
@@ -2038,6 +2049,14 @@ def main(argv: list[str] | None = None) -> int:
         'zero_hit_files': ph['zero_hit_files'] + pa['zero_hit_files'],
     }
     whole_repo_zero_hit = sum(g['zero_hit_files'] for g in summary.values())
+    whole_eff_inst = sum(g['effective_instrumented_lines'] for g in summary.values())
+    whole_eff_hit = sum(g['effective_hit_lines'] for g in summary.values())
+    whole_eff_pct = round(100.0 * whole_eff_hit / whole_eff_inst, 2) if whole_eff_inst else 0.0
+    whole_repo_effective = {
+        'instrumented_lines': whole_eff_inst,
+        'hit_lines': whole_eff_hit,
+        'line_pct': whole_eff_pct,
+    }
 
     s3_rows = []
     for s3_file, s3_sym in SCALE3_REQUIRED_SYMBOLS:
@@ -2050,13 +2069,40 @@ def main(argv: list[str] | None = None) -> int:
         'deleted_zr_non_generic_hooks_present': deleted_present,
     }
 
+    violations: list[str] = []
+    min_pct = float(args.min_line_pct)
+    if whole_repo_zero_hit > 0:
+        violations.append(f'whole_repo_zero_hit_files={whole_repo_zero_hit} > 0')
+    if not scale3_proofs['all_required_symbols_live']:
+        violations.append('scale3_v4_symbol_proofs.all_required_symbols_live=False')
+    if deleted_present:
+        violations.append(f'deleted_zr_non_generic_hooks_present={deleted_present}')
+    if whole_eff_pct < min_pct:
+        violations.append(f'whole_repo_effective={whole_eff_pct:.2f}% < {min_pct:.2f}%')
+    if port_common_aggregate['line_pct'] < min_pct:
+        violations.append(f"port_common_aggregate={port_common_aggregate['line_pct']:.2f}% < {min_pct:.2f}%")
+    for dom_key, dom_sum in summary.items():
+        if dom_sum['effective_instrumented_lines'] > 0:
+            dpct = float(dom_sum['effective_line_pct'] or 0.0)
+            if dpct < min_pct:
+                violations.append(f'{dom_key}={dpct:.2f}% < {min_pct:.2f}%')
+    enforced_passed = len(violations) == 0
+
     ledger = {
         'schema': 'fenestra.whole-v4-coverage-ledger/v1',
+        'passed': enforced_passed,
         'physical_qualified': False,
         'git_head': git_head,
         'generated_utc': dt.datetime.now(dt.timezone.utc).isoformat(),
         'modules_executed': len(worker_reports),
         'whole_repo_zero_hit_files': whole_repo_zero_hit,
+        'whole_repo_effective': whole_repo_effective,
+        'enforcement': {
+            'enabled': bool(args.enforce),
+            'min_line_pct': min_pct,
+            'passed': enforced_passed,
+            'violations': violations,
+        },
         'port_common_aggregate': port_common_aggregate,
         'scale3_v4_symbol_proofs': scale3_proofs,
         'r544_batch': r544_summary,
@@ -2090,14 +2136,21 @@ def main(argv: list[str] | None = None) -> int:
     ch = summary['core_host_o2']
     cp = summary['camera_ports']
     print(
-        f"WHOLE_V4_COVERAGE: core_o2={ch['o2_hit_lines']}/{ch['o2_instrumented_lines']} ({ch['o2_line_pct']}%) "
+        f"WHOLE_V4_COVERAGE: whole_eff={whole_eff_hit}/{whole_eff_inst} ({whole_eff_pct}%) "
+        f"core_o2={ch['o2_hit_lines']}/{ch['o2_instrumented_lines']} ({ch['o2_line_pct']}%) "
         f"core_br={ch['o2_branches_taken']}/{ch['o2_branches_total']} ({ch['o2_branch_pct']}%) "
+        f"core_a64={summary['core_aarch64_asm']['effective_line_pct']}% "
+        f"frozen_el1={summary['frozen_boot_el1']['effective_line_pct']}% "
         f"port_common={port_common_aggregate['hit_lines']}/{port_common_aggregate['instrumented_lines']} "
         f"({port_common_aggregate['line_pct']}%, a64={pa['aarch64_llvm_cov_line_pct']}%) "
         f"camera_ports_a64={cp['aarch64_llvm_cov_hit_lines']}/{cp['aarch64_llvm_cov_instrumented_lines']} "
         f"({cp['aarch64_llvm_cov_line_pct']}%, rodata={cp['rodata_const_tables_verified']}/{cp['rodata_const_tables_total']}) "
-        f"scale3_live={scale3_proofs['all_required_symbols_live']} zero_hit={whole_repo_zero_hit}"
+        f"scale3_live={scale3_proofs['all_required_symbols_live']} zero_hit={whole_repo_zero_hit} "
+        f"floor_{min_pct:.1f}={'PASS' if enforced_passed else 'FAIL'}"
     )
+    if args.enforce and not enforced_passed:
+        print(f'COVERAGE_FLOOR_VIOLATIONS: {"; ".join(violations)}', file=sys.stderr)
+        return 1
     return 0
 
 
