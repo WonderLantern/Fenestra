@@ -1353,6 +1353,10 @@ int fx_port_user_call(uintptr_t entry, const void *api, uintptr_t user_root,
     int (*fn)(const void *) = (int (*)(const void *))entry;
     return fn(api);
 }
+void fx_port_call_on_stack(void (*fn)(void *), void *arg, void *stack_top) {
+    (void)stack_top;
+    if (fn) fn(arg);
+}
 
 static FxPortModuleSession *g_call_sess;
 static FxPortSessionBuffers g_call_sbufs;
