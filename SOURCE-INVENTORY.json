@@ -43,8 +43,8 @@
     },
     {
       "path": "docs/anyzcam.md",
-      "bytes": 12540,
-      "sha256": "f377a781ee0e8cb2e8d0ccc3b0d9c9f119a257e3716a201bdd33df6b314b12dc"
+      "bytes": 10710,
+      "sha256": "9821d4ac3609a17612e0e62e70c2597fa0e1d90195dae97393d2bc3a440f8608"
     },
     {
       "path": "docs/api-reference.md",
@@ -73,8 +73,8 @@
     },
     {
       "path": "docs/design-decisions.md",
-      "bytes": 23705,
-      "sha256": "630cde37ee67da91bb18fd80b310f3a54e7a6ab1cd46162bf1e08f542abc7274"
+      "bytes": 17451,
+      "sha256": "2e68691a7c6d2f747b489196166f4da4a46fa071a2d5bee5d793e2892007e34f"
     },
     {
       "path": "docs/engineering-lessons.md",
@@ -83,13 +83,13 @@
     },
     {
       "path": "docs/file-substitution.md",
-      "bytes": 23131,
-      "sha256": "01f4ff55059f56c0b34a61e5d8a8a31433631b0c1c6ec5b870fffbf09cef1681"
+      "bytes": 15672,
+      "sha256": "f0b909efcb25b3e6cba50dc9b498bd3ddf6c14781f95e214ed143c8f93bd2f9a"
     },
     {
       "path": "docs/getting-started.md",
-      "bytes": 13604,
-      "sha256": "81126a706abe7e8b5b0bfdcb6f480f1f5c4e88e791bb2c82fc009bbbc457cd7c"
+      "bytes": 14426,
+      "sha256": "6b066304abc04b4276a382f10477a20c23621ec94497877c42ce40a2283cdca8"
     },
     {
       "path": "docs/module-development.md",
@@ -113,13 +113,13 @@
     },
     {
       "path": "docs/nor-porting.md",
-      "bytes": 9950,
-      "sha256": "92dd14c90034cc17dc90c74b89bcb298cd750aeddcd6c55e044db493d4b50f38"
+      "bytes": 10150,
+      "sha256": "f41f615c0d0295461e34e7532eeb7181665538e1fc94f5765a2f6703e2241f7a"
     },
     {
       "path": "docs/porting.md",
-      "bytes": 13745,
-      "sha256": "eb6ee17f22235a4eb579372d3fc0e98e75aa8dac42208b772c6b7827308b9485"
+      "bytes": 10392,
+      "sha256": "25509ea80cef1928bc491817a26444a53c0958332e2562c4bb9265118ab36498"
     },
     {
       "path": "docs/publication.md",
