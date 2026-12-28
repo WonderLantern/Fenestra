@@ -128,8 +128,8 @@
     },
     {
       "path": "docs/validation.md",
-      "bytes": 12108,
-      "sha256": "c20f7a4f8037fb489657e0c9d346060a233363aad854e764cbe41e3fc8ea18ef"
+      "bytes": 16564,
+      "sha256": "34e25eb2431bb15af8de87750cd86f0b7ed1c522f3674f75c31babd701efbd73"
     },
     {
       "path": "emulation/c110_menu.ld",
@@ -438,8 +438,8 @@
     },
     {
       "path": "host/run_auto_mutation_sweep.py",
-      "bytes": 129963,
-      "sha256": "1c307ea82526969c101b18c15f3cfa07e00f3f150031df7c70b0772ed968e099"
+      "bytes": 140858,
+      "sha256": "c9a79f110f52942b575ae80b7b73c8f52b39a8f39abafd590b1ea6f255b54492"
     },
     {
       "path": "host/run_binary_chaos_preempt.py",
@@ -453,8 +453,8 @@
     },
     {
       "path": "host/run_coverage_ledger.py",
-      "bytes": 100532,
-      "sha256": "4afb434e6990fe9c2db8ca48ed651ac2a0899e30c0eb82bcb6d3d55a12d76c7e"
+      "bytes": 100627,
+      "sha256": "d1102953f48962bd13f491f376d12b753b6837284655546bfeaf1bf4e8f5cbcb"
     },
     {
       "path": "host/run_linux_vfs_tests.sh",
@@ -523,8 +523,8 @@
     },
     {
       "path": "host/verify_target_rom_contracts.py",
-      "bytes": 77971,
-      "sha256": "f826842b0e0c15bd5779b14afd8c5032904bed1c849e18fc9459b7e9f6fea9ff"
+      "bytes": 78009,
+      "sha256": "c632e8f86ddfc459d0d57b64fa7c45fe2d695bf3513764ea4dc633013772f4fe"
     },
     {
       "path": "host/verify_test_quality.py",
@@ -3953,13 +3953,13 @@
     },
     {
       "path": "tests/test_branch_and_mutant_closure.py",
-      "bytes": 182391,
-      "sha256": "69183888362ebfee9f56466367fa2b3b67a8fdb5b81d1fefcfc974df670a2ac5"
+      "bytes": 184216,
+      "sha256": "d2e007f23eee5e53df27ac21c5240d6a4f8114959258eef13067cf27d7f851a4"
     },
     {
       "path": "tests/test_camera_ports_and_profiles_exhaustive.py",
-      "bytes": 75659,
-      "sha256": "7d201f5933256f6095d93a52111dfd9a92eaba297dda59a09bb11af2c20ef18b"
+      "bytes": 75780,
+      "sha256": "79857d62e157db362d18bc92f0c6f14cc99ebfa60e5cfa3e4d0591036c8076c7"
     },
     {
       "path": "tests/test_card_fenestra.py",
@@ -3978,8 +3978,8 @@
     },
     {
       "path": "tests/test_deterministic_concurrency_checker.py",
-      "bytes": 131345,
-      "sha256": "26467de2a1b8fd452d59f7a0c1d2a6fb30ac9a7300cf3fec9166fca99229b22d"
+      "bytes": 169808,
+      "sha256": "7a85130b0d57b72001b1a302e9c5d58f130c8b42a34b9fa8954aa143a8cd9fec"
     },
     {
       "path": "tests/test_docs_ground_truth_sync.py",
@@ -4043,8 +4043,8 @@
     },
     {
       "path": "tests/test_model_resident_wake.py",
-      "bytes": 44997,
-      "sha256": "d0d0f5c011f593b0d570985fc7189110544908639897aa2e1a4d1080593eb818"
+      "bytes": 45207,
+      "sha256": "2edb7517e036367d3bf906ef7bfa5791af8e0a2d0f6f7a8c58b3a9b958f7f2eb"
     },
     {
       "path": "tests/test_model_segments_and_text_lock.py",
@@ -4093,13 +4093,18 @@
     },
     {
       "path": "tests/test_nvm_guard.py",
-      "bytes": 16269,
-      "sha256": "0378e1daef6066a2cccea2ae646beb30047d671d1d76ff40feefbe91fc40fa12"
+      "bytes": 16781,
+      "sha256": "7350b838f3c755a80715520621616fd1f5bcf2de3b2055976a244aaf50b15f1d"
     },
     {
       "path": "tests/test_overlay_ranges.py",
       "bytes": 6017,
       "sha256": "4d46a48ba6bc283a96ec651929cf2be5e51a84cca598e20e5ccb0a0afe0e6c11"
+    },
+    {
+      "path": "tests/test_perf_memory_lifecycle_budget.py",
+      "bytes": 199768,
+      "sha256": "15c18bb8f62b6de6cf0bcdaeca7258707450dd1c33357a6fd6c41eebcc540d6d"
     },
     {
       "path": "tests/test_port_common_shell.py",
@@ -4108,8 +4113,8 @@
     },
     {
       "path": "tests/test_pre_v10_freeze_audit.py",
-      "bytes": 61880,
-      "sha256": "2031d65617ac8a1f2979166402e3ef9c9c864782861a0f3742ff4bd9706d828f"
+      "bytes": 61891,
+      "sha256": "b27145234873be322a05c7fabfe9b461f0c04269da8ca99e24db294efd3709ec"
     },
     {
       "path": "tests/test_profile_registry.py",
@@ -4168,8 +4173,8 @@
     },
     {
       "path": "tests/test_r17_perf_and_about.py",
-      "bytes": 62294,
-      "sha256": "15e3e7682ed0c7ce4b7f80c267830bab6e3d07a32101ae62dc45e3c3f3460174"
+      "bytes": 62786,
+      "sha256": "ec18317d2197323e93470cca8392d390dfd3e252c73a8c50098bcab3cc63c02b"
     },
     {
       "path": "tests/test_r544_critical_fixes.py",
@@ -4213,13 +4218,13 @@
     },
     {
       "path": "tests/test_r9_fixes.py",
-      "bytes": 60544,
-      "sha256": "7ebf83ae6c20ca82671bc68b01af932c5f42637533b9046f704ac1f68b028622"
+      "bytes": 60788,
+      "sha256": "af50fa54bc467fc16a090f0cf1f2f2d6c8ddd4b8f959ad4928d14e833d5b5aaf"
     },
     {
       "path": "tests/test_resident_runtime.c",
-      "bytes": 9652,
-      "sha256": "43fe48121c1f022a0829e8efabf43b69d95903f1d8cd525202371b6db428901c"
+      "bytes": 9808,
+      "sha256": "aa1c2c370ce50d07bd1b31c691833e75a31f826c80f54a4151355a2e5d65ef2c"
     },
     {
       "path": "tests/test_review_fixes_1f4ef6a.py",
@@ -4228,8 +4233,8 @@
     },
     {
       "path": "tests/test_review_fixes_5eb2977.py",
-      "bytes": 39439,
-      "sha256": "938d53ec87ef251545a9032b96a93164f3feea3221508157b5817afe61cc33de"
+      "bytes": 40012,
+      "sha256": "0f39c5eeac2c758d91f82e57b4845a05599f23ab13f8d9455600d504251ab07f"
     },
     {
       "path": "tests/test_review_fixes_5f5e81b.py",
@@ -4238,13 +4243,13 @@
     },
     {
       "path": "tests/test_review_fixes_7f7f183.py",
-      "bytes": 26877,
-      "sha256": "fc03af32cf229dba37f9cab09202ba7c77663d9915a300f0133bf661e6559552"
+      "bytes": 27135,
+      "sha256": "4bd1ba204990620a2dd34160b00e18e9e3d3a78059ff2799084a291d55980a8e"
     },
     {
       "path": "tests/test_review_fixes_b4870e7.py",
-      "bytes": 119571,
-      "sha256": "aafc653aeb7ef3212eea796e57e8dac72aae56cd8ed4d0bf76f1ba1b3a136119"
+      "bytes": 120059,
+      "sha256": "47212dc5abb0fe96eb51df6c1d36d1a86531dd9cc4fe184b2180701879719fe3"
     },
     {
       "path": "tests/test_review_fixes_e033e54.py",
@@ -4293,8 +4298,8 @@
     },
     {
       "path": "tests/test_stage4_core_closure_resident_platform_nvm.py",
-      "bytes": 25267,
-      "sha256": "c53b76538125df17c86c0308dea7e358f1e6291eeeb147b4d488164507884af2"
+      "bytes": 25411,
+      "sha256": "55129dd0b75148ea0368946709d53e00f60e3e4e89659f2dba481aac7902ed87"
     },
     {
       "path": "tests/test_stage4_core_closure_rtos_linux_port.py",
@@ -4303,8 +4308,8 @@
     },
     {
       "path": "tests/test_stage4_port_common_el1_unicorn.py",
-      "bytes": 39653,
-      "sha256": "e6c2a4dcb022b2f46bba2d156d5de6308c82f4eb3386074ac724b3ab1f5969bd"
+      "bytes": 40735,
+      "sha256": "a658bfb4ec97ce95c5848d9be1b35c3370401cc05f8c541d8c096d58e4a95a93"
     },
     {
       "path": "tests/test_stage4_port_common_host_ui.py",
@@ -4338,8 +4343,8 @@
     },
     {
       "path": "tests/test_usb_debug_9of9_parity_e2e.py",
-      "bytes": 129921,
-      "sha256": "7bc496e6458522eeb5cb8a38d670f43683b687e65cfe1b9e730cffe946872a59"
+      "bytes": 130475,
+      "sha256": "dfd367ab5678523975095e4245398ca2a1bb7a90e5442cc09133e069be3554af"
     },
     {
       "path": "tests/test_v10_r3_hardening.py",
@@ -4358,8 +4363,8 @@
     },
     {
       "path": "tests/test_v3_hardening_fixes.py",
-      "bytes": 74136,
-      "sha256": "e2a0e100af982dff95dd4238d1ac84711b064bbeffbda439dd00fccf80c451f4"
+      "bytes": 74424,
+      "sha256": "efc3556423b40e3ead49c125417f2d8d658fffa0e5db4b44efa5fb8651649eff"
     },
     {
       "path": "tests/test_verify_all.py",
@@ -4378,8 +4383,8 @@
     },
     {
       "path": "tests/test_wave4_mutant_and_branch_closure.py",
-      "bytes": 748861,
-      "sha256": "bbf9267fa0f4f005e1dd6a74dfba4fb5a773b8be7ba1bfe14bb94212b018cb08"
+      "bytes": 752291,
+      "sha256": "6f912ccf7fc748283730d8f4def7b93c9379e3421c3647d4da3d817ff4b6ce0a"
     },
     {
       "path": "tests/test_wave4_zr_and_mmu_fixes.py",
@@ -4393,8 +4398,8 @@
     },
     {
       "path": "tests/test_wsl_sanitizers.py",
-      "bytes": 71392,
-      "sha256": "4af935c0855b0c64107a2c0492dfbb2c7feda864d7130d5c0c1759d3670e9b8a"
+      "bytes": 71377,
+      "sha256": "eccaa9511a9983deeb570faf837288684c6eab3545f8a5667be47204733968b2"
     },
     {
       "path": "tests/test_xip_mmu_bbm_fault_exhaustion.py",
