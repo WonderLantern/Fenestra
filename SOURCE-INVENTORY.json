@@ -2343,8 +2343,8 @@
     },
     {
       "path": "tests/fixtures/qemu_virt_e2e/res_smp.c",
-      "bytes": 11877,
-      "sha256": "9cd28508c7da39f0486af3c0e626216a2b2b910e1107c2a15daa93d119861e14"
+      "bytes": 11838,
+      "sha256": "4c18001d346eca188c913a28ecd168724d910ab88bb78714157035af60dcdbb5"
     },
     {
       "path": "tests/fixtures/qemu_virt_e2e/start.S",

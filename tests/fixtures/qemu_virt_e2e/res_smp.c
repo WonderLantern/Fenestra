@@ -27,7 +27,7 @@ typedef struct {
 
 static volatile uint32_t g_ctor_cookie = 0u;
 static FxFrameBroker g_broker;
-static _Alignas(64) uint64_t g_frame_bufs[8][16];
+static _Alignas(64) uint64_t g_frame_bufs[128][16];
 
 __attribute__((constructor)) static void init_cookie(void) {
     g_ctor_cookie = UINT32_C(0xc7044242);
@@ -78,9 +78,8 @@ static void res_smp_core3_worker(void) {
     for (uint32_t iter = 0u; iter < 128u; ++iter) {
         if (atomic_load_explicit(&mb->stop_workers, memory_order_acquire) && iter >= 32u)
             break;
-        uint32_t buf_idx = iter & 7u;
         uint64_t next_seq_hint = iter + 1u;
-        volatile uint64_t *buf = g_frame_bufs[buf_idx];
+        volatile uint64_t *buf = g_frame_bufs[iter];
         uint64_t actual_seq = 0u;
         /* Populate frame payload keyed by user_tag first; verify after publish too. */
         uint64_t tag = UINT64_C(0x99000000) | next_seq_hint;
