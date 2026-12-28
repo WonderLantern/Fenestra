@@ -1267,8 +1267,8 @@ int main(void) {{
             self.assertIn('previous overlay was detached before failure', rb.stderr)
             self.assertIn('replacement is active, but staging cleanup failed', rb.stderr)
         compat_doc = (ROOT / 'docs/compatibility.md').read_text(encoding='utf-8')
-        self.assertIn('header_extra', compat_doc)
-        self.assertIn('header_extra_bytes', compat_doc)
+        self.assertIn('128..256 B', compat_doc)
+        self.assertIn('FX_MODULE_HEADER_FLAG_LIFECYCLE', compat_doc)
         self.assertNotIn('extra_header_bytes', compat_doc)
 
 

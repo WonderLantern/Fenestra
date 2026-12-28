@@ -374,6 +374,7 @@ const FxNativeLinuxProfile fx_native_linux_profile = {
 void hw01_setup(void) {
     fx_memset(&g_bridge, 0, sizeof(g_bridge));
     fx_memset(&g_ptp, 0, sizeof(g_ptp));
+    atomic_store(&g_ptp.enabled, 1u);
     atomic_store(&g_ptp.generation, 1u);
     atomic_store(&g_ptp.backend_session, 1u);
     atomic_store(&g_callback, (uintptr_t)h_orig_receive);

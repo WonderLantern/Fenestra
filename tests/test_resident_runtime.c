@@ -8,6 +8,12 @@ FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) {
     (void)o;
     return domain;
 }
+struct FxHookRegistry;
+uint32_t fx_hooks_owner_count(const struct FxHookRegistry *h, const FxPlatformOwner *o) {
+    (void)h;
+    (void)o;
+    return 0u;
+}
 static uint8_t package[188];
 static uint32_t protections, entries, notifications, reads;
 static const FxNativeBootstrap *saved;

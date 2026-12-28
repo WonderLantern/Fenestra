@@ -802,6 +802,12 @@ FxResult fx_port_module_stage(FxPortModuleStage *st, const char *np, const char 
     (void)st;(void)np;(void)lp;(void)b;(void)d;(void)caps;(void)pb;(void)pcap;(void)s;(void)scap;(void)img;(void)icap;(void)now;
     return FX_CAPABILITY;
 }}
+FxResult fx_port_module_stage_memory(FxPortModuleStage *st, const char *np, const char *lp, uint32_t b,
+    const uint8_t *d, uint64_t caps, uint8_t *pb, uint32_t pcap, uint8_t *img, uint32_t icap, uint64_t now) {{
+    (void)st;(void)np;(void)lp;(void)b;(void)d;(void)caps;(void)pb;(void)pcap;(void)img;(void)icap;(void)now;
+    return FX_CAPABILITY;
+}}
+FxResult fx_account_acquire(FxAccountRow *r, uint64_t b, uint64_t u, uint32_t ret) {{ (void)r;(void)b;(void)u;(void)ret; return FX_OK; }}
 const uint8_t fx_port_user_return[4] = {{0}};
 FxResult fx_loader_activate_mapped(FxLoader *l, FxExecArena *a, uint64_t now) {{ (void)l;(void)a;(void)now; return FX_CAPABILITY; }}
 FxResult fx_loader_source_released(FxLoader *l) {{ (void)l; return FX_CAPABILITY; }}
