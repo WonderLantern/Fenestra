@@ -221,8 +221,8 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         subsystem='port_lifecycle',
         compile_kind='port_common',
         test_targets=(
-            '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_07_fast_loader_single_open_parallel_and_event_wait',
             '?test_branch_and_mutant_closure.BranchAndMutantClosureTests.test_06_port_common_el1_unicorn_branches',
+            '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_07_fast_loader_single_open_parallel_and_event_wait',
             '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_08_port_common_el1_unicorn_closure',
             'test_stage4_port_common_el1_unicorn.Stage4PortCommonEl1UnicornTests.test_port_common_shell_6_modules_el1_unicorn',
         ),
@@ -232,8 +232,8 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         subsystem='port_loader',
         compile_kind='port_common',
         test_targets=(
-            '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_07_fast_loader_single_open_parallel_and_event_wait',
             '?test_branch_and_mutant_closure.BranchAndMutantClosureTests.test_06_port_common_el1_unicorn_branches',
+            '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_07_fast_loader_single_open_parallel_and_event_wait',
             '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_08_port_common_el1_unicorn_closure',
             'test_stage4_port_common_el1_unicorn.Stage4PortCommonEl1UnicornTests.test_port_common_shell_6_modules_el1_unicorn',
         ),
@@ -267,10 +267,10 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         compile_kind='core',
         test_targets=(
             '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_04_el1_reclaim_gate_prerequisites_8tuple',
+            'test_model_resident_wake.ModelResidentWakeTests.test_m1_exhaustive_ctrl_state_space',
             '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_01_hooks_resident_extensions_and_mmu_nor_closure',
             'test_review_fixes_7f7f183.ReviewFixes7f7f183Tests.test_real_resident_wake_isolation_owner_fault_and_busy_retry',
             'test_v3_core_coverage_closure_part2.V3CoreCoverageClosurePart2Tests.test_07_resident_memory_runtime_lifecycle_and_ui_navigation_closure',
-            'test_model_resident_wake.ModelResidentWakeTests.test_m1_exhaustive_ctrl_state_space',
             'test_model_resident_wake.ModelResidentWakeTests.test_m1_green_and_positive_control_mutants',
             'test_stage4_core_closure_resident_platform_nvm',
             'test_systematic_fault_injection.SystematicFaultInjectionTests.test_05_display_scene_hooks_resident_and_extensions_bus_kth_fault_sweep',
@@ -563,8 +563,8 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         subsystem='port_module_session',
         compile_kind='port_common',
         test_targets=(
-            '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_06_aarch64_unicorn_at_probe_scaling_probe',
             '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_08_port_common_el1_unicorn_closure',
+            '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_06_aarch64_unicorn_at_probe_scaling_probe',
             'test_stage4_port_common_el1_unicorn.Stage4PortCommonEl1UnicornTests.test_port_common_shell_6_modules_el1_unicorn',
             '?test_camera_ports_and_profiles_exhaustive.CameraPortsAndProfilesExhaustiveTests.test_02_port_common_core_shell_el1_modules_exhaustive_closure_unicorn',
         ),
