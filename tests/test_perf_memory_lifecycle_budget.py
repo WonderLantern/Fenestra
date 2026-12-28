@@ -1260,6 +1260,30 @@ int main(void) {
     }
 
     assert(allowed_count == 1u && refused_count == 7u);
+
+    /* AM205 (resident.c:153 owner_fault_err != FX_OWNER_FAULT -> ==):
+     * Graceful stop (stop==1) with owner fault latched BEFORE poll MUST record FX_RESIDENT_FAULT with FX_IO! */
+    {
+        FxDiscoveredModule ent;
+        memset(&ent, 0, sizeof(ent));
+        snprintf(ent.id, sizeof(ent.id), "el1_of");
+        snprintf(ent.file, sizeof(ent.file), "el1_of.wlm");
+        ent.enabled = 1u; ent.entry_abi = FX_MODULE_ENTRY_NATIVE;
+        ent.bytes = g_nat_pkg_len; ent.image_bytes = 4096u;
+        ent.period_ms = FX_MODULE_PERIOD_DEFAULT; ent.budget_ms = FX_MODULE_BUDGET_DEFAULT;
+        ent.stacks = (FxModuleStacks){0u, 0u};
+        memcpy(ent.digest, g_nat_sha, 32u);
+        FxResident *res_f = NULL;
+        assert(fx_resident_start(&res_f, &g_plat, &ent, 99u, 1u, &dio, host) == FX_OK && res_f != NULL);
+        FxPlatformOwner *ow_f = fx_resident_owner(res_f);
+        assert(ow_f != NULL);
+        fx_resident_request_stop(res_f, 0u);
+        assert(fx_owner_latch_fault(ow_f, FX_IO) == 1);
+        (void)fx_resident_poll(res_f);
+        assert(fx_resident_phase(res_f) == FX_RESIDENT_FAULT);
+        assert(fx_resident_error(res_f) == FX_IO);
+    }
+
     printf("EL1_RECLAIM_8TUPLE_OK allowed=%u refused=%u\n", allowed_count, refused_count);
     fflush(stdout);
     _exit(0); /* hook cells are intentionally reboot-lifetime pinned */

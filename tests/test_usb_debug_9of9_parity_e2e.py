@@ -932,7 +932,11 @@ static void run_self_verify(void) {
 
     /* 10. Kill remaining port_ptp_shell.c & port_observation.c mutation survivors directly */
     {
-        /* 10a. port_ptp_shell.c:12 (ptp_now_ms()==0 on host), L233 (!count || id>2*count), L246 (oversized resident) */
+        /* 10a. port_ptp_shell.c:12 (ptp_now_ms()==0 on host), L273 (QUIESCED not outstanding -> kills AM632),
+         *      L233 (!count || id>2*count), L246 (oversized resident) */
+        configure_live_owners(2u);
+        uint32_t saved_w0_ph = g_workers_storage[0].phase;
+        g_workers_storage[0].phase = FX_PORT_WORKER_QUIESCED;
         uint8_t dreq[FX_PTP_HEADER], dresp[256];
         uint32_t dgot = 0u;
         memset(dreq, 0, sizeof(dreq));
@@ -948,6 +952,8 @@ static void run_self_verify(void) {
         assert(native_fetch(sess, 90u, 0u, sizeof(dresp), dresp, &dgot) == 0x2001u);
         assert(dgot == FX_PTP_HEADER + 128u && memcmp(dresp + FX_PTP_HEADER, "FXD1", 4u) == 0);
         assert(fx_ptp_get64(dresp + FX_PTP_HEADER + 16u) == 0u); /* kills port_ptp_shell.c:12 0u->1u! */
+        assert(fx_ptp_get32(dresp + FX_PTP_HEADER + 96u) == 1u); /* slot0 QUIESCED (0) + slot1 RUNNING resident (1) == 1 (kills AM632)! */
+        g_workers_storage[0].phase = saved_w0_ph;
 
         /* L233 (!count || id > 2*count -> &&): count=2, leave valid worker in slot 2, query id=6 -> FX_PTP_ARGUMENT! */
         configure_live_owners(2u);

@@ -3310,7 +3310,13 @@ FxResult fx_platform_capacity_init(FxCapacityRegistry *c, FxNativeCapacityDomain
     (void)c;(void)d;(void)m;(void)o;(void)u; return FX_OK;
 }
 FxCapacityDomain *fx_capacity_find(FxCapacityRegistry *c, const char *n) { (void)c;(void)n; return NULL; }
-FxFileObserver fx_capacity_file_observer(FxCapacityRegistry *c) { (void)c; return (FxFileObserver){0}; }
+static uint32_t g_obs_close_calls = 0u;
+static FxCapacityClaim stub_obs_open(void *c, int32_t fd) { (void)c; (void)fd; return (FxCapacityClaim){0}; }
+static void stub_obs_close(FxCapacityClaim *c, uint32_t r) { (void)c; (void)r; ++g_obs_close_calls; }
+FxFileObserver fx_capacity_file_observer(FxCapacityRegistry *c) {
+    (void)c;
+    return (FxFileObserver){NULL, stub_obs_open, stub_obs_close, NULL};
+}
 FxResult fx_worker_wait_init(FxWorkerWait *w, const FxPlatform *p, uint32_t ms) { (void)w;(void)p;(void)ms; return FX_OK; }
 uint64_t fx_worker_wait_ticket(const FxWorkerWait *w) { (void)w; return 0u; }
 FxResult fx_worker_wait_step(FxWorkerWait *w, uint64_t t, uint32_t ms, uint32_t *e) { (void)w;(void)t;(void)ms;(void)e; return FX_OK; }
@@ -3492,12 +3498,14 @@ uint32_t drv_run_loader_and_rows(void) {
     /* AM039: unsupported required_capabilities -> rejected before starting! */
     g_card_open_fd = 0;
     g_card_close_calls = 0u;
+    g_obs_close_calls = 0u;
     g_last_closed_fd = -99;
     g_preflight_rc = FX_OK;
     g_preflight_abi = FX_MODULE_ENTRY_NATIVE;
     g_preflight_req_caps = UINT64_C(1) << 62;
     fx_port_load_once(&g_s);
     if (g_card_close_calls != 1u || g_last_closed_fd != 0) return 20u; /* proves fd==0 closed! (AM038) */
+    if (g_obs_close_calls != 1u) return 29u; /* proves fx_file_observe_close called! (AM751) */
     if (g_lt.modules_accepted != 0u) return 21u; /* rejected by required_capabilities! (AM039) */
 
     g_preflight_req_caps = 0u;
