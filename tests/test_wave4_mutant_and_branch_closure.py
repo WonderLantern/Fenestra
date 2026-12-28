@@ -7200,6 +7200,7 @@ int run_worker_bounded(void (*fn)(void *), void *arg, uint8_t *kstack, uint32_t 
         """Exhaustive behavioral contract & boundary-branch closure for pure freestanding Core C11 modules:
         overlay, overlay_ranges (FNR1+FNR2), overlay_bulk, nor, nor_cpu, capture_profile,
         video_configuration, module_load_buffer, file_card, accounting, runtime, loader, exec, settings."""
+        ensure_gcc_ready(self)
         c_src = r'''
 #include <assert.h>
 #include <stdint.h>
@@ -8573,6 +8574,7 @@ int main(void) {
         """Exhaustive behavioral contract & boundary-branch closure for Platform/UI/Native Core C11 modules:
         scene, machine, capacity, worker_wait, platform_bindings, platform_ui_snapshot,
         platform_ui_events, ui_document, ui_dispatch, native_editor."""
+        ensure_gcc_ready(self)
         c_src = r'''
 #include <assert.h>
 #include <stdint.h>
@@ -9309,6 +9311,7 @@ int main(void) {
     def test_11_core_o2_branch_closure_services_hooks_ext_obs(self) -> None:
         """Exhaustive behavioral contract & boundary-branch closure for services, module_index,
         observation, hooks + hook_vm, extensions (providers/streams/logs/timers), platform & platform_ui_store."""
+        ensure_gcc_ready(self)
         c_src = r'''
 #include <assert.h>
 #include <stdint.h>
@@ -10045,6 +10048,7 @@ int main(void) {
     def test_12_core_o2_branch_closure_nor_cpu_and_redirect(self) -> None:
         """Exhaustive behavioral contract & boundary-branch closure for native_nor_cpu,
         nor_redirect, nor_redirect_spans, nor_redirect_shadow, nor_redirect_file, nor_redirect_dma."""
+        ensure_gcc_ready(self)
         c_src = r'''
 #include <assert.h>
 #include <stdint.h>
@@ -10701,6 +10705,7 @@ int main(void) {
     def test_13_core_o2_branch_closure_native_resources(self) -> None:
         """Exhaustive behavioral contract & boundary-branch closure for native_resources,
         native_res_files, native_res_mapping, native_res_events, and module_bus."""
+        ensure_gcc_ready(self)
         c_src = r'''
 #include <assert.h>
 #include <stdint.h>

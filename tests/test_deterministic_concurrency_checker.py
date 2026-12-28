@@ -3178,7 +3178,7 @@ static int32_t s7_open(const char *path, uint32_t flags, uint32_t attr) {
     for (int i = 0; i < (int)S7_MAX_FILES; ++i)
         if (g_files[i].used && strcmp(g_files[i].path, path) == 0) { fidx = i; break; }
     if (fidx < 0) {
-        if (!(flags & 0x301u)) { pthread_mutex_unlock(&g_fs_mu); return -1; }
+        if (!(flags & 0x301u)) { pthread_mutex_unlock(&g_fs_mu); return (int32_t)UINT32_C(0x80000010); }
         for (int i = 0; i < (int)S7_MAX_FILES; ++i)
             if (!g_files[i].used) { fidx = i; g_files[i].used = 1; snprintf(g_files[i].path, 96u, "%s", path); g_files[i].len = 0u; break; }
         if (fidx < 0) { pthread_mutex_unlock(&g_fs_mu); return -1; }
