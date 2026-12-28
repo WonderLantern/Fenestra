@@ -3376,7 +3376,8 @@ typedef struct {
 
 static _Atomic uint32_t g_live_allocs = 0u;
 static _Atomic uint32_t g_alloc_fail_at = 0u, g_alloc_seq = 0u;
-static _Atomic uint32_t g_worker_init_fail = 0u, g_pool_null = 0u;
+static _Atomic uint32_t g_worker_init_fail = 0u, g_pool_null = 0u, g_fast_finish = 0u;
+static _Atomic uint32_t g_leave_race_stop = 0u;
 static _Atomic uint32_t g_card_read_fail = 0u, g_card_write_fail = 0u;
 static _Atomic uint32_t g_reclaim_el1_calls = 0u, g_reclaim_el1_elig = 1u;
 static _Atomic uint32_t g_el1_stop_calls = 0u, g_el1_poll_busy_left = 0u, g_el1_poll_calls = 0u;
@@ -3580,10 +3581,19 @@ void fx_port_worker_run_inline(FxPortModuleWorker *w, uint32_t auto_reclaim) {
     (void)auto_reclaim;
     MockPooledWorker *mw = (MockPooledWorker *)w;
     atomic_store_explicit(&mw->running, 1u, memory_order_release);
-    /* Wait until fx_port_lifecycle_leave() / shutdown signals stop_req! */
-    while (!atomic_load_explicit(&mw->stop_req, memory_order_acquire)) sched_yield();
+    /* Wait until fx_port_lifecycle_leave() / shutdown signals stop_req (unless fast_finish=1)! */
+    while (!atomic_load_explicit(&g_fast_finish, memory_order_acquire) &&
+           !atomic_load_explicit(&mw->stop_req, memory_order_acquire)) sched_yield();
     mw->phase = FX_PORT_WORKER_FINISHED;
     mw->error = FX_OK;
+}
+static void *submit_fail_leave_racer(void *arg) {
+    (void)arg;
+    while (!atomic_load_explicit(&g_leave_race_stop, memory_order_acquire)) {
+        (void)fx_port_lifecycle_leave(&g_state, FX_TRIGGER_VIDEO_MODE);
+        sched_yield();
+    }
+    return NULL;
 }
 void fx_platform_destroy(FxPlatformOwner *o) { (void)o; }
 void fx_platform_destroy_ui(FxPlatformOwner *o) { (void)o; }
@@ -3796,6 +3806,39 @@ int main(void) {
     }
     assert(st_end.jobs_reclaimed == 21u && st_end.tasks_created == 1u);
 
+    /* 3b. #320 Bug 2 regression (b5625d1): 10x fast-finish immediate reclaim cycles (0 zombie-slot overwrites!) */
+    atomic_store_explicit(&g_fast_finish, 1u, memory_order_release);
+    for (uint32_t fc = 0u; fc < 10u; ++fc) {
+        assert(fx_port_lifecycle_trigger(&g_state, FX_TRIGGER_VIDEO_MODE) == 1u);
+        for (uint32_t spin = 0u; spin < 500000u; ++spin) {
+            fx_port_pool_stats(pool, &st_end);
+            if (st_end.jobs_reclaimed >= 22u + fc && st_end.busy == 0u) break;
+            sched_yield();
+        }
+        assert(st_end.jobs_reclaimed == 22u + fc && st_end.busy == 0u && st_end.tasks_created == 1u);
+        while (atomic_load(&g_live_allocs) > base_allocs + 1u) sched_yield();
+    }
+    atomic_store_explicit(&g_fast_finish, 0u, memory_order_release);
+
+    /* 3c. #320 Bug 3 regression (b5625d1): 20x pool_submit(FX_BUSY) failures racing concurrent leave() pthread! */
+    assert(fx_port_lifecycle_trigger(&g_state, FX_TRIGGER_USB_CONNECTED) == 1u); /* occupies the sole pool slot */
+    atomic_store_explicit(&g_leave_race_stop, 0u, memory_order_release);
+    pthread_t race_th;
+    assert(pthread_create(&race_th, NULL, submit_fail_leave_racer, NULL) == 0);
+    for (uint32_t sf = 0u; sf < 20u; ++sf) {
+        assert(fx_port_lifecycle_trigger(&g_state, FX_TRIGGER_VIDEO_MODE) == 0u);
+    }
+    atomic_store_explicit(&g_leave_race_stop, 1u, memory_order_release);
+    assert(pthread_join(race_th, NULL) == 0);
+    assert(fx_port_lifecycle_leave(&g_state, FX_TRIGGER_USB_CONNECTED) == 1u);
+    for (uint32_t spin = 0u; spin < 500000u; ++spin) {
+        fx_port_pool_stats(pool, &st_end);
+        if (st_end.jobs_reclaimed >= 32u && st_end.busy == 0u) break;
+        sched_yield();
+    }
+    assert(st_end.jobs_reclaimed == 32u && st_end.tasks_created == 1u);
+    while (atomic_load(&g_live_allocs) > base_allocs + 1u) sched_yield();
+
     /* 4. Pool NULL & Worker init failure roll back cleanly (kills L94 RET 0->1, 0 leaks) */
     atomic_store(&g_pool_null, 1u);
     assert(fx_port_lifecycle_trigger(&g_state, FX_TRIGGER_VIDEO_MODE) == 0u);
@@ -3815,29 +3858,27 @@ int main(void) {
     }
     assert(fx_port_lifecycle_register_ondemand(&g_state, &dm_usb, FX_TRIGGER_LIVE_VIEW) == FX_BUDGET);
 
-    /* 5. fx_port_lifecycle_try_reclaim_el1: exact poll loop count (kills L319 <200 / ==BUSY) + eligible vs ineligible */
+    /* 5. fx_port_lifecycle_try_reclaim_el1: #320 Bug 1 short literal "ok" (3B) under ASan + exact poll loop count */
     FxResident *res_arr[2] = {(FxResident *)(uintptr_t)0x1111u, (FxResident *)(uintptr_t)0x2222u};
     FxPlatformOwner *own_arr[2] = {(FxPlatformOwner *)(uintptr_t)0x3333u, (FxPlatformOwner *)(uintptr_t)0x4444u};
     FxPortFinishedSlot fin_arr[2]; memset(fin_arr, 0, sizeof(fin_arr));
     g_state.residents = res_arr; g_state.owners = own_arr; g_state.finished = fin_arr; g_state.capacity = 2u;
-    char id_ok[FX_MODULE_ID_BYTES] = "el1_ok";
-    char id_pin[FX_MODULE_ID_BYTES] = "el1_pin";
     atomic_store(&g_el1_poll_calls, 0u);
     atomic_store(&g_el1_poll_busy_left, 2u);
     atomic_store(&g_reclaim_el1_elig, 1u);
-    fx_port_lifecycle_try_reclaim_el1(&g_state, 0u, id_ok);
+    fx_port_lifecycle_try_reclaim_el1(&g_state, 0u, "ok");
     assert(atomic_load(&g_el1_poll_calls) == 3u); /* 2 BUSY + 1 OK (kills ==FX_BUSY -> !=FX_BUSY) */
     assert(atomic_load(&g_reclaim_el1_calls) == 1u && res_arr[0] == NULL && own_arr[0] == NULL);
-    assert(atomic_load(&fin_arr[0].ready) == 1u && strcmp(fin_arr[0].id, "el1_ok") == 0);
+    assert(atomic_load(&fin_arr[0].ready) == 1u && strcmp(fin_arr[0].id, "ok") == 0 && fin_arr[0].id[31] == '\0');
     /* Always-BUSY resident polls EXACTLY 200 times (kills tries < 200u -> tries <= 200u)! */
     atomic_store(&g_el1_poll_calls, 0u);
     atomic_store(&g_el1_poll_busy_left, 999u);
     atomic_store(&g_reclaim_el1_elig, 0u);
-    fx_port_lifecycle_try_reclaim_el1(&g_state, 1u, id_pin);
+    fx_port_lifecycle_try_reclaim_el1(&g_state, 1u, "pin");
     assert(atomic_load(&g_el1_poll_calls) == 200u);
     assert(atomic_load(&g_reclaim_el1_calls) == 1u && res_arr[1] != NULL);
-    fx_port_lifecycle_try_reclaim_el1(&g_state, 99u, id_ok);
-    fx_port_lifecycle_try_reclaim_el1(NULL, 0u, id_ok);
+    fx_port_lifecycle_try_reclaim_el1(&g_state, 99u, "ok");
+    fx_port_lifecycle_try_reclaim_el1(NULL, 0u, "ok");
 
     /* 6. Clean shutdown + pool destroy + lifecycle_ctrl release -> 0 B leaked under LSan! */
     fx_port_lifecycle_shutdown(&g_state);
@@ -3874,7 +3915,7 @@ int main(void) {
             extra_cflags=['-pthread', '-DFX_EXEC_UNIT_TEST=1'],
         )
         self.assertTrue(ok_b, out_b)
-        self.assertIn('ONDEMAND_20CYC_OK tasks=1 completed=21 reclaimed=21 live=0', out_b)
+        self.assertIn('ONDEMAND_20CYC_OK tasks=1 completed=32 reclaimed=32 live=0', out_b)
 
         # Part C: Consolidated N = 1 / 14 / 31 Wave-6 quantitative budget assertion table (#305)
         for n_mods, max_pt_kib, max_opens in ((1, 64, 1), (14, 896, 14), (31, 1984, 31)):
