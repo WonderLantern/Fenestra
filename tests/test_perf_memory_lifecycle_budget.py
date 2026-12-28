@@ -1104,6 +1104,17 @@ int main(void) {
     assert(fx_resident_reclaim_eligible(NULL, &g_hooks) == 0);
     assert(fx_resident_reclaim(NULL, &g_hooks) == FX_ARGUMENT);
 
+    /* #311 / AM184 (hooks.c:364 <3u -> <2u): unpublished state==2 Hook cell MUST NOT be counted! */
+    {
+        FxPlatformOwner tmp_ow;
+        assert(fx_platform_init(&tmp_ow, &g_plat, 777u, 1u, FX_SDK_CAPS) == FX_OK);
+        uint64_t tmp_ck = 0u;
+        assert(fx_hook_resource(NULL, FX_RESOURCE_ATTACH, NULL, &tmp_ow, 1u, &tmp_ck, NULL, NULL) == FX_OK);
+        assert(fx_hooks_owner_count(&g_hooks, &tmp_ow) == 0u);
+        assert(fx_hook_resource(NULL, FX_RESOURCE_DETACH, NULL, &tmp_ow, 1u, &tmp_ck, NULL, NULL) == FX_OK);
+        fx_platform_destroy(&tmp_ow);
+    }
+
     uint32_t allowed_count = 0u, refused_count = 0u;
     for (uint32_t mask = 0u; mask < 8u; ++mask) {
         uint32_t want_hook = (mask >> 0u) & 1u;
@@ -1305,6 +1316,36 @@ int main(int argc, char **argv) {
     assert(fx_module_header_lifecycle(v2, len_v2, &trig) == FX_MODULE_TIER_RESIDENT && trig == 0u);
     FxModule m2_full; memset(&m2_full, 0, sizeof(m2_full));
     assert(fx_module_inspect(v2, len_v2, fw, FX_SDK_CAPS, m2.bytes, &m2_full) == FX_OK);
+    /* module.c boundary killers (AM217, AM219, AM221): exact 128B size, >LIMIT size, foreign fw */
+    {
+        int is_for = 0;
+        assert(fx_module_preflight_header(v2, FX_MODULE_HEADER, fw, FX_SDK_CAPS, NULL, NULL) == FX_BOUNDS);
+        assert(fx_module_preflight_header(v2, (uint64_t)FX_NATIVE_MODULE_PACKAGE_LIMIT + 1u, fw, FX_SDK_CAPS, NULL, NULL) == FX_BOUNDS);
+        uint8_t wrong_fw[32]; memset(wrong_fw, 0xEE, 32u);
+        assert(fx_module_preflight_header(v2, len_v2, wrong_fw, FX_SDK_CAPS, NULL, &is_for) == FX_CAPABILITY && is_for == 1);
+    }
+    /* services.c boundary killers (AM422 capacity<room -> <=, AM427 loadord trailing space OOB under ASan) */
+    {
+        OffSkipDir sd_one = {.alpha_pkg = v2, .alpha_len = len_v2};
+        FxModuleDirectory dio_one = {&sd_one, off_open, off_next, off_close, off_read};
+        uint32_t exact_room = len_v2 + 1u;
+        uint8_t *exact_buf = (uint8_t *)malloc(exact_room);
+        assert(exact_buf != NULL);
+        FxModule m_ex; uint8_t dig_ex[32];
+        /* NULL memory forces scratch usage; under capacity<=room it enters alloc branch -> FX_ARGUMENT! */
+        assert(fx_module_directory_inspect(&dio_one, "alpha.wlm", len_v2, fw, FX_SDK_CAPS,
+                                           (FxIndexMemory){0}, exact_buf, exact_room, &m_ex, dig_ex) == FX_OK);
+        free(exact_buf);
+
+        /* Heap-exact 1-byte space buffer for fx_modules_apply_load_order: kills start<=end ASan OOB read! */
+        uint8_t *sp1 = (uint8_t *)malloc(1u); assert(sp1 != NULL); sp1[0] = ' ';
+        FxDiscoveredModule two[2]; memset(two, 0, sizeof(two));
+        strcpy(two[0].id, "bbb"); strcpy(two[1].id, "aaa");
+        FxModuleInventory linv = {0}; linv.entries = two; linv.count = 2u;
+        fx_modules_apply_load_order(&linv, sp1, 1u);
+        assert(strcmp(two[0].id, "aaa") == 0);
+        free(sp1);
+    }
 
     /* 1b. Slice 6.3a-0 (8fcace4): .off & .disabled dormant 0-read skip + conflict isolation! */
     {
@@ -1333,6 +1374,17 @@ int main(int argc, char **argv) {
     assert(m3.stacks.native_bytes == FX_MODULE_NATIVE_STACK_COMPACT_MIN);
     assert(m3.stacks.user_bytes == 16384u);
     assert(m3.period_ms == 50u && m3.budget_ms == 80u);
+    /* module.c:113 (AM222 pms > FX_MODULE_PERIOD_MAX -> >=): exact FX_MODULE_PERIOD_MAX MUST succeed! */
+    {
+        uint8_t hdr_pmax[FX_MODULE_HEADER_MAX];
+        uint32_t copy_n = len_v3 < FX_MODULE_HEADER_MAX ? len_v3 : FX_MODULE_HEADER_MAX;
+        memcpy(hdr_pmax, v3, copy_n);
+        uint32_t pmax = FX_MODULE_PERIOD_MAX;
+        memcpy(hdr_pmax + 144u, &pmax, 4u);
+        FxModule mp; memset(&mp, 0, sizeof(mp));
+        assert(fx_module_preflight_metadata(hdr_pmax, copy_n, len_v3, fw, FX_SDK_CAPS, &mp, NULL) == FX_OK);
+        assert(mp.period_ms == FX_MODULE_PERIOD_MAX);
+    }
     free(v3);
 
     /* 2b. Direct fx_module_header_lifecycle() contract across all 4 tiers + unknown tier fail-safe */
@@ -2536,6 +2588,45 @@ uint64_t run_fast_loader_suite(void) {{
     fx_port_load_once(&g_state);
     if (g_mock_res_starts != 1u || g_mock_res_stops != 1u || g_mock_res_reclaims != 0u) return 165u;
     if (g_state.residents[0] == 0 || g_state.owners[0] == 0) return 166u;
+
+    /* 9. port_loader.c:327 (AM751 i+1u -> i+2u) & port_module_stage.c (AM597, AM605, AM608) killers! */
+    {{
+        static uint8_t bad_hdr_pkg[256];
+        memset(bad_hdr_pkg, 0, sizeof(bad_hdr_pkg));
+        memcpy(bad_hdr_pkg, "BADMAGIC", 8u);
+        reset_env(1u);
+        g_active_pkg = bad_hdr_pkg;
+        g_active_pkg_len = (uint32_t)sizeof(bad_hdr_pkg);
+        atomic_store(&g_state.phase, 1u);
+        fx_port_load_once(&g_state);
+        if (atomic_load(&g_state.modules) != 1u) return 171u; /* kills AM751 i+1u -> i+2u */
+
+        /* port_module_stage_memory exact boundary checks */
+        static _Alignas(4096) uint8_t stg_slab[16384];
+        FxPortModuleStage *st = (FxPortModuleStage *)stg_slab;
+        uint8_t *adj_pre = (uint8_t *)(st + 1); /* immediately adjacent: y == x + an, NOT overlapping! */
+        uint8_t *stg_img = stg_slab + 8192u;
+        memset(st, 0, sizeof(*st));
+        memcpy(adj_pre, g_wlm_pkg, sizeof(g_wlm_pkg));
+        /* Adjacent preloaded MUST succeed (kills AM605 overlap y<x+an -> y<=x+an)! */
+        if (fx_port_module_stage_memory(st, "A:\\\\FENESTRA\\\\m00.wlm", "FENESTRA/m00.wlm",
+                (uint32_t)sizeof(g_wlm_pkg), 0, FX_SDK_CAPS, adj_pre, (uint32_t)sizeof(g_wlm_pkg),
+                stg_img, 4096u, 1000u) != FX_OK) return 172u;
+        /* Overlapping image with s MUST return FX_ARGUMENT (kills AM608 FX_ARGUMENT -> FX_OK)! */
+        memset(st, 0, sizeof(*st));
+        if (fx_port_module_stage_memory(st, "A:\\\\FENESTRA\\\\m00.wlm", "FENESTRA/m00.wlm",
+                (uint32_t)sizeof(g_wlm_pkg), 0, FX_SDK_CAPS, adj_pre, (uint32_t)sizeof(g_wlm_pkg),
+                stg_slab, 4096u, 1000u) != FX_ARGUMENT) return 173u;
+        /* 64-char filename (i == FX_MODULE_FILE_BYTES) MUST be rejected (kills AM597 i>=64 -> i>64)! */
+        char long_nat[96] = "A:\\\\FENESTRA\\\\";
+        char long_mod[96] = "FENESTRA/";
+        for (uint32_t k = 0u; k < FX_MODULE_FILE_BYTES; ++k) {{ long_nat[12u + k] = 'a'; long_mod[9u + k] = 'a'; }}
+        long_nat[12u + FX_MODULE_FILE_BYTES] = 0; long_mod[9u + FX_MODULE_FILE_BYTES] = 0;
+        memset(st, 0, sizeof(*st));
+        if (fx_port_module_stage_memory(st, long_nat, long_mod, (uint32_t)sizeof(g_wlm_pkg), 0,
+                FX_SDK_CAPS, adj_pre, (uint32_t)sizeof(g_wlm_pkg), stg_img, 4096u, 1000u) != FX_ARGUMENT)
+            return 174u;
+    }}
 
     return 0u;
 }}

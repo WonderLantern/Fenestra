@@ -436,6 +436,7 @@ int main(void) {
                             te_body = content
                     code = f"""
 #define _POSIX_C_SOURCE 200809L
+#define FX_PORT_TEXT_INITIAL_ROOM 4096u
 #include "fenestra_native_font.h"
 #include <assert.h>
 #include <pthread.h>
@@ -605,14 +606,19 @@ int main(void) {{
                 self.assertIsNotNone(inv_g_m, srel)
                 self.assertIsNotNone(inv_n_m, srel)
                 grace_m = re.search(r'static int worker_stop_grace_step\(.*?\n\}', wtxt, re.S)
-                sd_m = re.search(r'static void worker_step_shutdown\(.*?\n\}', wtxt, re.S)
+                sd_m = re.search(r'static (?:void|int) worker_step_shutdown\(.*?\n\}', wtxt, re.S)
                 self.assertIsNotNone(grace_m, wrel)
                 self.assertIsNotNone(sd_m, wrel)
                 sd_body = sd_m.group(0)
                 cut = sd_body.find('    FxResult r=fx_service_stop(&w->service);')
                 self.assertGreater(cut, 0, wrel)
-                sd_head = sd_body[:cut] + '}\n'
-                sd_head = sd_head.replace('FxPlatformOwner *owner) {', 'void *owner) { (void)owner;', 1)
+                sd_head = sd_body[:cut] + '    return 0;\n}\n'
+                sd_head = re.sub(
+                    r'FxPlatformOwner \*owner(?:,\s*uint32_t auto_reclaim)?\)\s*\{',
+                    'void *owner, uint32_t auto_reclaim) { (void)owner; (void)auto_reclaim;',
+                    sd_head,
+                    count=1,
+                )
                 blk = grace_m.group(0) + '\n' + sd_head.replace('worker_step_shutdown', 'step_shutdown_impl')
                 blk = blk.replace('FxPortModuleWorker', 'Worker')
                 for mode in ('ok_wait_armed', 'ok_pending_expired', 'ok_grace_race', 'ok_path_a_grace_release', 'ok_clock_max_fault', 'ok_watchdog_panic_not_masked', 'mut_no_grace'):
@@ -710,8 +716,7 @@ static void fault_worker(Worker *w, FxResult r) {{ w->faulted = 1; w->fault_err 
 #define FX_{prefix.upper()}_WORKER_STOPPING FX_W_STOPPING
 {b}
 static int step_shutdown(Worker *w) {{
-    step_shutdown_impl(w, NULL);
-    return 0;
+    return step_shutdown_impl(w, NULL, 0u);
 }}
 int main(void) {{
     FxServiceModule api = {{0}};

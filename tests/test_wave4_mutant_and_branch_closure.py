@@ -6333,8 +6333,8 @@ uint32_t drv_port_common_closure(void) {
     memset(&stray_owner, 0, sizeof(stray_owner));
     atomic_store(&stray_owner.phase, FX_OWNER_RUNNING);
     {
-        static uint8_t dummy_wk_buf[4096] __attribute__((aligned(64)));
-        static uint8_t zero_wk_buf[4096] __attribute__((aligned(64)));
+        static uint8_t dummy_wk_buf[8192] __attribute__((aligned(64)));
+        static uint8_t zero_wk_buf[8192] __attribute__((aligned(64)));
         memset(dummy_wk_buf, 0, sizeof(dummy_wk_buf));
         memset(zero_wk_buf, 0, sizeof(zero_wk_buf));
         FxPlatformOwner **sv_own_arr = s->owners;
@@ -6343,10 +6343,14 @@ uint32_t drv_port_common_closure(void) {
         FxPlatformOwner *tmp_own[2] = {sv_own_arr[0], &stray_owner};
         FxResident *tmp_res[2] = {sv_res_arr[0], 0};
         FxPortModuleWorker *tmp_wk[2] = {0, (FxPortModuleWorker *)dummy_wk_buf};
+        *(uint32_t *)dummy_wk_buf = 0x46504d57u; /* FX_PORT_WORKER_MAGIC so shutdown mutates it if accessed! */
+        *(uint32_t *)zero_wk_buf = 0x46504d57u;
         s->owners = tmp_own; s->residents = tmp_res; s->workers = tmp_wk;
         fx_native_module_fault(&stray_owner, FX_IO);
         s->owners = sv_own_arr; s->residents = sv_res_arr; s->workers = sv_wk_arr;
-        if (memcmp(dummy_wk_buf, zero_wk_buf, fx_port_worker_bytes()) != 0) return 47u; /* kills AM676 L221 < -> <=! */
+        if (fx_port_worker_bytes() > sizeof(dummy_wk_buf)) return 49u;
+        if (memcmp(dummy_wk_buf, zero_wk_buf, fx_port_worker_bytes()) != 0) return 47u; /* kills AM774 L286 < -> <=! */
+        if (atomic_load(&s->slot_readers) != 0u) return 48u; /* kills AM784 L298 SKIP slot_read_leave! */
     }
 
     /* Exercise port_menu_ui.c unhit lines: fx_port_menu_navigate, fx_port_menu_page, core_enable_label! */
@@ -7010,7 +7014,8 @@ int run_worker_bounded(void (*fn)(void *), void *arg, uint8_t *kstack, uint32_t 
                 '}\n'
                 'FxResult fx_port_task_delay_ticks(uint32_t t) {\n'
                 '    (void)t;\n'
-                '    ((void (*)(uint32_t))(uintptr_t)0x4000ff00u)(g_nvm_status_calls ? 3u : 0u);\n'
+                '    uint32_t rc = g_nvm_status_calls ? 3u : (atomic_load(&g_s.slot_readers) ? 6u : 0u);\n'
+                '    ((void (*)(uint32_t))(uintptr_t)0x4000ff00u)(rc);\n'
                 '    return FX_OK;\n'
                 '}\n'
                 'int fx_resident_step(FxResident *r, uint64_t n, uint32_t p, int s, void (*pl)(FxPlatformOwner *, uint64_t), void (*sp)(FxPlatformOwner *), void (*ft)(FxPlatformOwner *, FxResult)) { (void)r; (void)n; (void)p; (void)s; (void)pl; (void)sp; (void)ft; return 0; }\n'

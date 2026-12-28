@@ -573,6 +573,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         subsystem='port_module_worker',
         compile_kind='port_common',
         test_targets=(
+            '?test_r9_fixes.R9FixesTests.test_worker_shutdown_wait_armed_stale_reply_and_grace_timeout',
             '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_08_port_common_el1_unicorn_closure',
             'test_stage4_port_common_el1_unicorn.Stage4PortCommonEl1UnicornTests.test_port_common_shell_6_modules_el1_unicorn',
             '?test_camera_ports_and_profiles_exhaustive.CameraPortsAndProfilesExhaustiveTests.test_02_port_common_core_shell_el1_modules_exhaustive_closure_unicorn',
@@ -1323,6 +1324,29 @@ EQUIVALENT_PROOFS: dict[tuple[str, str, str, str], str] = {
         'src/platform/common/port_lifecycle_tier.c:52-55,68,140,159-168: static ondemand_on_reclaim '
         'is only passed to fx_port_pool_submit by launch_ondemand_slot(s, c, idx) where c != NULL and '
         '0 <= idx < FX_PORT_ON_DEMAND_MAX unconditionally; both disjuncts are always false.'
+    ),
+    (
+        'src/platform/common/port_lifecycle.c',
+        'LOG',
+        'if (bw && bw->initialized) fx_worker_wait_signal(bw);',
+        'if (bw || bw->initialized) fx_worker_wait_signal(bw);',
+    ): (
+        'src/platform/common/port_lifecycle.c:19-26,61,115,129 & src/worker_wait.c:37-38: '
+        'static signal_boot_ready(s) has sole caller loader_step_nvm_and_settle(s, ...) from loader(s) '
+        'where s != NULL and fx_port_core_boot_wait(s) returns non-NULL &s->runtime->boot_wait; '
+        'when bw != NULL and bw->initialized == 0, fx_worker_wait_signal(bw) immediately returns at '
+        'worker_wait.c:38 (if (!s || !s->initialized) return;) with zero side effects.'
+    ),
+    (
+        'src/module.c',
+        'REL',
+        'if (header_bytes == FX_MODULE_HEADER) return header_bytes <= size;',
+        'if (header_bytes == FX_MODULE_HEADER) return header_bytes < size;',
+    ): (
+        'src/module.c:41-42,61,248,253: at the sole boundary size == FX_MODULE_HEADER (128u), '
+        'fx_module_preflight_header rejects package_size <= FX_MODULE_HEADER at L61 before calling '
+        'header_bytes_valid, and inspect_core enforces segment_count >= 1 (L248) so '
+        'tables_end = 128 + segment_count * 24 >= 152 > 128 at L253 unconditionally returns FX_BOUNDS.'
     ),
 }
 
