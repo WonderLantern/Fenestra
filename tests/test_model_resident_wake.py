@@ -45,6 +45,7 @@ M1_HARNESS = r"""
 static FxHookRegistry g_hooks;
 static FxSceneLayerRegistry g_scene_layers;
 FxHookRegistry *fx_native_hooks(void) { return &g_hooks; }
+uint32_t fx_hooks_owner_count(const FxHookRegistry *h, const FxPlatformOwner *o) { (void)h; (void)o; return 0u; }
 FxSceneLayerRegistry *fx_core_scene_layers(void) { return &g_scene_layers; }
 static int g_disp_global_ready = 1;
 static int g_disp_current = 1;
@@ -554,6 +555,7 @@ EXHAUSTIVE_HARNESS = r"""
 #include <string.h>
 
 FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) { (void)o; return NULL; }
+uint32_t fx_hooks_owner_count(const FxHookRegistry *h, const FxPlatformOwner *o) { (void)h; (void)o; return 0u; }
 static _Atomic uint32_t g_ex_notif = 0u, g_ex_on_fault = 0u;
 static FxResult ex_notify(void *ctx, uint32_t ev) {
     (void)ctx; (void)ev;
@@ -802,10 +804,10 @@ class ModelResidentWakeTests(unittest.TestCase):
             self.assertNotEqual(r2.returncode, 0, 'Mutant 2 (unthrottled pulse) unexpectedly passed!')
 
             # Mutant 3: skip poll_scene() inside resident.c fx_resident_step()
-            old_s = '    if (poll_scene)\n        poll_scene(&r->owner);\n    if (status == FX_BUSY)\n        yield_tick = 1;'
+            old_s = '    if (poll_scene)\n        poll_scene(&r->owner);\n    if (status == FX_BUSY) yield_tick = 1;'
             self.assertIn(old_s, res_txt)
             m_res2 = folder / 'resident_mut_scene.c'
-            m_res2.write_text(res_txt.replace(old_s, '    if (0 && poll_scene)\n        poll_scene(&r->owner);\n    if (status == FX_BUSY)\n        yield_tick = 1;', 1), encoding='utf-8', newline='\n')
+            m_res2.write_text(res_txt.replace(old_s, '    if (0 && poll_scene)\n        poll_scene(&r->owner);\n    if (status == FX_BUSY) yield_tick = 1;', 1), encoding='utf-8', newline='\n')
             r3 = _build_run(folder, 'm1_mut_scene', [], _m1_sources(ROOT, {'src/resident.c': m_res2}), 'asan')
             self.assertNotEqual(r3.returncode, 0, 'Mutant 3 (skip scene poll) unexpectedly passed!')
 

@@ -176,6 +176,8 @@ static void t_free(void *ptr) {
 
 char fx_core_boot_drive(void) { return 'A'; }
 void fx_native_ui_refresh_owner(FxPlatformOwner *o) { (void)o; }
+struct FxHookRegistry;
+uint32_t fx_hooks_owner_count(const struct FxHookRegistry *h, const FxPlatformOwner *o) { (void)h; (void)o; return 0u; }
 
 static FxServiceRequest g_req;
 static FxServiceReply g_rep;
@@ -589,6 +591,8 @@ static uint32_t m_read(void *c, int32_t fd, void *b, uint32_t m, uint32_t *a) {
 }
 static uint32_t m_close(void *c, int32_t fd) { (void)c; (void)fd; return 0u; }
 static FxResult m_copy(uint32_t o, const void *d, uint32_t n) { (void)o; (void)d; (void)n; return FX_OK; }
+struct FxHookRegistry;
+uint32_t fx_hooks_owner_count(const struct FxHookRegistry *h, const FxPlatformOwner *o) { (void)h; (void)o; return 0u; }
 static FxResult m_protect(uintptr_t b, uint32_t rx, uint32_t rw) {
     (void)b; (void)rx; (void)rw;
     ++g_protect_calls;

@@ -60,6 +60,8 @@ class ReviewFixes7f7f183Tests(unittest.TestCase):
 
 static FxExtensionDomain *g_domain;
 FxExtensionDomain *fx_native_extensions(FxPlatformOwner *o) { (void)o; return g_domain; }
+struct FxHookRegistry;
+uint32_t fx_hooks_owner_count(const struct FxHookRegistry *h, const FxPlatformOwner *o) { (void)h; (void)o; return 0u; }
 
 static FxWorkerWait g_ctrl_wait;
 static FxPlatformOwner *g_entered_owner = NULL;
@@ -391,6 +393,7 @@ static void my_free(void *p) { free(p); }
 
 static FxSceneLayerRegistry g_scene_layers;
 FxHookRegistry *fx_native_hooks(void) { return &g_hooks; }
+uint32_t fx_hooks_owner_count(const FxHookRegistry *h, const FxPlatformOwner *o) { (void)h; (void)o; return 0u; }
 FxSceneLayerRegistry *fx_core_scene_layers(void) { return &g_scene_layers; }
 void fx_native_module_fault(FxPlatformOwner *o, FxResult e) { (void)o; (void)e; }
 const FxNamedBinding *fx_platform_find(const FxPlatformOwner *o, const char *name) {

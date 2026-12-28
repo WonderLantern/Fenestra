@@ -75,6 +75,8 @@ static void put64(uint8_t *p, uint64_t v) {
 
 static FxModuleBus g_bus;
 FxModuleBus *fx_native_module_bus(void) { return &g_bus; }
+struct FxHookRegistry;
+uint32_t fx_hooks_owner_count(const struct FxHookRegistry *h, const FxPlatformOwner *o) { (void)h; (void)o; return 0u; }
 
 static int g_fail_alloc_at = -1;
 static int g_alloc_num = 0;
