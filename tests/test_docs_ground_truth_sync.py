@@ -236,7 +236,7 @@ class DocsGroundTruthSyncTests(unittest.TestCase):
             '_Static_assert(sizeof(FxFrameBroker) == 25728u, "FxFrameBroker");\n'
             '_Static_assert(FX_UI_CONTROL_ABI == 2u && sizeof(FxUiControl) == 672u, "FxUiControl");\n'
             '_Static_assert(FX_PTP_CAPABILITIES == 511u && FX_PTP_MAX_PAYLOAD == 262144u, "PTP");\n'
-            '_Static_assert(sizeof(FxIndexCacheHeader) == 64u && sizeof(FxIndexCacheEntry) == 128u, "FXIC");\n'
+            '_Static_assert(sizeof(FxIndexCacheHeader) == 64u && sizeof(FxIndexCacheEntry) == 152u, "FXIC");\n'
             '_Static_assert(sizeof(FxAboutEasterEgg) == 56u && sizeof(FxPortAboutInfo) == 48u, "About");\n'
         )
         rc = subprocess.run([

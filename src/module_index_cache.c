@@ -1,11 +1,41 @@
 #include "fenestra_module_lifecycle.h"
 #include "fenestra_memory.h"
 
+#if defined(__aarch64__) && defined(__clang__) && \
+    (!defined(__BYTE_ORDER__) || __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+#if __has_builtin(__builtin_arm_rsr64) && __has_builtin(__builtin_arm_crc32d) && __has_builtin(__builtin_arm_crc32b)
+#define FX_CACHE_HW_CRC32 1
+typedef uint64_t FxCacheWord64 __attribute__((__may_alias__));
+__attribute__((target("crc")))
+static uint32_t crc32_hw(uint32_t crc, const uint8_t *p, uint32_t len) {
+    if (!((uintptr_t)p & 7u)) {
+        const FxCacheWord64 *w = (const FxCacheWord64 *)(const void *)p;
+        while (len >= 8u) { crc = __builtin_arm_crc32d(crc, *w++); len -= 8u; }
+        p = (const uint8_t *)w;
+    }
+    while (len--) crc = __builtin_arm_crc32b(crc, *p++);
+    return crc;
+}
+#endif
+#endif
+
+static const uint32_t crc32_nibble[16] = {
+    UINT32_C(0x00000000), UINT32_C(0x1db71064), UINT32_C(0x3b6e20c8), UINT32_C(0x26d930ac),
+    UINT32_C(0x76dc4190), UINT32_C(0x6b6b51f4), UINT32_C(0x4db26158), UINT32_C(0x5005713c),
+    UINT32_C(0xedb88320), UINT32_C(0xf00f9344), UINT32_C(0xd6d6a3e8), UINT32_C(0xcb61b38c),
+    UINT32_C(0x9b64c2b0), UINT32_C(0x86d3d2d4), UINT32_C(0xa00ae278), UINT32_C(0xbdbdf21c)
+};
+
 static uint32_t crc32_update(uint32_t crc, const uint8_t *data, uint32_t len) {
+    if (!len) return crc;
+#ifdef FX_CACHE_HW_CRC32
+    if ((__builtin_arm_rsr64("id_aa64isar0_el1") >> 16u) & 15u)
+        return crc32_hw(crc, data, len);
+#endif
     for (uint32_t i = 0u; i < len; ++i) {
         crc ^= data[i];
-        for (uint32_t b = 0u; b < 8u; ++b)
-            crc = (crc >> 1) ^ (UINT32_C(0xEDB88320) & (0u - (crc & 1u)));
+        crc = (crc >> 4u) ^ crc32_nibble[crc & 15u];
+        crc = (crc >> 4u) ^ crc32_nibble[crc & 15u];
     }
     return crc;
 }
@@ -92,6 +122,11 @@ FxResult fx_index_cache_encode(const FxIndexCacheEntry *entries, uint32_t count,
         put32(dst + 116u, entries[i].trigger_mask & FX_TRIGGER_KNOWN_MASK);
         put32(dst + 120u, entries[i].period_ms);
         put32(dst + 124u, entries[i].budget_ms);
+        put64(dst + 128u, entries[i].optional);
+        put32(dst + 136u, entries[i].stacks.native_bytes);
+        put32(dst + 140u, entries[i].stacks.user_bytes);
+        put32(dst + 144u, entries[i].boot_flags & FX_INDEX_CACHE_FLAGS_KNOWN);
+        put32(dst + 148u, 0u);
     }
     put32(out + 56u, cache_crc32(out, total));
     *bytes_out = total;
@@ -130,10 +165,18 @@ FxResult fx_index_cache_decode(const uint8_t *buf, uint32_t bytes,
         e.trigger_mask = get32(src + 116u) & FX_TRIGGER_KNOWN_MASK;
         e.period_ms = get32(src + 120u);
         e.budget_ms = get32(src + 124u);
+        e.optional = get64(src + 128u);
+        e.stacks.native_bytes = get32(src + 136u);
+        e.stacks.user_bytes = get32(src + 140u);
+        e.boot_flags = get32(src + 144u);
+        e.reserved = get32(src + 148u);
         if (!cstr_valid(e.id, FX_MODULE_ID_BYTES) ||
             !cstr_valid(e.file, FX_MODULE_FILE_BYTES) ||
             e.lifecycle_tier > FX_MODULE_TIER_DORMANT ||
-            e.bytes <= FX_MODULE_HEADER)
+            e.bytes <= FX_MODULE_HEADER ||
+            (e.boot_flags & ~FX_INDEX_CACHE_FLAGS_KNOWN) != 0u ||
+            e.reserved != 0u ||
+            ((e.stacks.native_bytes || e.stacks.user_bytes) && !fx_module_stacks_valid_v6(e.stacks)))
             return FX_INTEGRITY;
         out[i] = e;
     }

@@ -3353,7 +3353,7 @@ static void resign_crc(uint8_t *buf, uint32_t bytes) {
 
 int main(void) {
     _Static_assert(sizeof(FxIndexCacheHeader) == 64u, "64B header");
-    _Static_assert(sizeof(FxIndexCacheEntry) == 128u, "128B entry");
+    _Static_assert(sizeof(FxIndexCacheEntry) == 152u, "152B v2 entry");
 
     uint8_t sha[32];
     for (uint32_t i = 0u; i < 32u; ++i) sha[i] = (uint8_t)(0xA0u + i);
@@ -3388,7 +3388,7 @@ int main(void) {
 
     /* 2. Encode/decode valid round-trips across N = 0, 1, 14, 31, 128 + find parity */
     const uint32_t ns[] = {0u, 1u, 14u, 31u, FX_INDEX_CACHE_MAX};
-    uint32_t max_buf_sz = 64u + FX_INDEX_CACHE_MAX * 128u + 16u;
+    uint32_t max_buf_sz = 64u + FX_INDEX_CACHE_MAX * (uint32_t)sizeof(FxIndexCacheEntry) + 16u;
     uint8_t *buf = (uint8_t *)malloc(max_buf_sz);
     FxIndexCacheEntry *src = (FxIndexCacheEntry *)calloc(FX_INDEX_CACHE_MAX, sizeof(*src));
     FxIndexCacheEntry *dst = (FxIndexCacheEntry *)calloc(FX_INDEX_CACHE_MAX, sizeof(*dst));
@@ -3408,10 +3408,16 @@ int main(void) {
             src[i].trigger_mask = FX_TRIGGER_MENU_OPEN | FX_TRIGGER_USB_CONNECTED | UINT32_C(0x80000000);
             src[i].period_ms = 33u + i;
             src[i].budget_ms = 100u + i;
+            src[i].optional = (uint64_t)(i & 3u) << 16;
+            src[i].stacks = (src[i].entry_abi == FX_MODULE_ENTRY_NATIVE)
+                ? (FxModuleStacks){0u, 0u}
+                : (FxModuleStacks){FX_MODULE_NATIVE_STACK_DEFAULT, FX_MODULE_STACK_DEFAULT};
+            src[i].boot_flags = (i & 1u) ? FX_INDEX_CACHE_FLAG_EARLY : 0u;
         }
         uint32_t out_bytes = 0u;
-        assert(fx_index_cache_encode(src, n, sha, fp3 + n, buf, 64u + n * 128u, &out_bytes) == FX_OK);
-        assert(out_bytes == 64u + n * 128u);
+        uint32_t expect_bytes = 64u + n * (uint32_t)sizeof(FxIndexCacheEntry);
+        assert(fx_index_cache_encode(src, n, sha, fp3 + n, buf, expect_bytes, &out_bytes) == FX_OK);
+        assert(out_bytes == expect_bytes);
         uint32_t dec_n = 999u;
         assert(fx_index_cache_decode(buf, out_bytes, sha, fp3 + n, dst, n ? n : 1u, &dec_n) == FX_OK);
         assert(dec_n == n);
@@ -3423,6 +3429,10 @@ int main(void) {
             assert(dst[i].lifecycle_tier == src[i].lifecycle_tier);
             assert(dst[i].trigger_mask == (FX_TRIGGER_MENU_OPEN | FX_TRIGGER_USB_CONNECTED));
             assert(dst[i].period_ms == src[i].period_ms && dst[i].budget_ms == src[i].budget_ms);
+            assert(dst[i].optional == src[i].optional);
+            assert(dst[i].stacks.native_bytes == src[i].stacks.native_bytes);
+            assert(dst[i].stacks.user_bytes == src[i].stacks.user_bytes);
+            assert(dst[i].boot_flags == src[i].boot_flags);
         }
         if (n > 0u) {
             const FxIndexCacheEntry *hit = fx_index_cache_find(dst, n, dst[n - 1u].file, dst[n - 1u].bytes);
@@ -3441,7 +3451,7 @@ int main(void) {
     assert(fx_index_cache_encode(src, 1u, sha, fp3, buf, 512u, NULL) == FX_ARGUMENT);
     assert(fx_index_cache_encode(NULL, 1u, sha, fp3, buf, 512u, &eb) == FX_ARGUMENT);
     assert(fx_index_cache_encode(src, FX_INDEX_CACHE_MAX + 1u, sha, fp3, buf, max_buf_sz, &eb) == FX_ARGUMENT);
-    assert(fx_index_cache_encode(src, 1u, sha, fp3, buf, 64u + 127u, &eb) == FX_BOUNDS);
+    assert(fx_index_cache_encode(src, 1u, sha, fp3, buf, 64u + (uint32_t)sizeof(FxIndexCacheEntry) - 1u, &eb) == FX_BOUNDS);
     FxIndexCacheEntry bad_e = src[0];
     bad_e.id[0] = '\0';
     assert(fx_index_cache_encode(&bad_e, 1u, sha, fp3, buf, 512u, &eb) == FX_ARGUMENT);
@@ -3456,9 +3466,10 @@ int main(void) {
     bad_e = src[0]; bad_e.bytes = FX_MODULE_HEADER;
     assert(fx_index_cache_encode(&bad_e, 1u, sha, fp3, buf, 512u, &eb) == FX_ARGUMENT);
 
-    /* 4. >= 160 deterministic corruption fuzz cases on 2-entry valid image (320 B) */
+    /* 4. >= 160 deterministic corruption fuzz cases on 2-entry valid v2 image (368 B) */
     uint32_t valid_len = 0u;
-    assert(fx_index_cache_encode(src, 2u, sha, fp3, buf, max_buf_sz, &valid_len) == FX_OK && valid_len == 320u);
+    assert(fx_index_cache_encode(src, 2u, sha, fp3, buf, max_buf_sz, &valid_len) == FX_OK &&
+           valid_len == 64u + 2u * (uint32_t)sizeof(FxIndexCacheEntry));
     /* Independent IEEE 802.3 CRC-32 cross-check (kills 7-bit / 9-bit CRC loop mutations!) */
     assert(get32(buf + 56u) == ref_crc32(buf, valid_len));
     uint8_t *mut = (uint8_t *)malloc(valid_len + 16u);
@@ -3472,7 +3483,7 @@ int main(void) {
     assert(fx_index_cache_decode(buf, valid_len, sha, fp3, NULL, 4u, &dn) == FX_ARGUMENT); ++fuzz_cases;
 
     /* 4b. Truncation sweep + trailing garbage (20 cases) */
-    const uint32_t truncs[] = {0u, 1u, 3u, 7u, 15u, 31u, 55u, 59u, 63u, 64u, 65u, 127u, 191u, 192u, 255u, 318u, 319u};
+    const uint32_t truncs[] = {0u, 1u, 3u, 7u, 15u, 31u, 55u, 59u, 63u, 64u, 65u, 127u, 191u, 215u, 216u, 366u, 367u};
     for (uint32_t i = 0u; i < sizeof(truncs) / sizeof(truncs[0]); ++i) {
         assert(fx_index_cache_decode(buf, truncs[i], sha, fp3, dst, 4u, &dn) == FX_BOUNDS && dn == 0u);
         ++fuzz_cases;
@@ -3485,8 +3496,8 @@ int main(void) {
     memcpy(mut, buf, valid_len); put32(mut + 12u, FX_INDEX_CACHE_MAX + 1u); resign_crc(mut, valid_len);
     assert(fx_index_cache_decode(mut, valid_len, sha, fp3, dst, FX_INDEX_CACHE_MAX + 2u, &dn) == FX_BOUNDS); ++fuzz_cases;
 
-    /* 4c. 128-byte single-bit flip sweep covering EVERY header field (0..63) + entry bytes (64..127) */
-    for (uint32_t off = 0u; off < 128u; ++off) {
+    /* 4c. Single-bit flip sweep covering EVERY header field (0..63) + v2 entry bytes (64..215) */
+    for (uint32_t off = 0u; off < 64u + (uint32_t)sizeof(FxIndexCacheEntry); ++off) {
         memcpy(mut, buf, valid_len);
         mut[off] ^= (uint8_t)(1u << (off & 7u));
         FxResult dr = fx_index_cache_decode(mut, valid_len, sha, fp3, dst, 4u, &dn);
@@ -3898,7 +3909,7 @@ int main(void) {
         }
         uint64_t fp128 = fx_index_cache_fingerprint(inv128, FX_INDEX_CACHE_MAX);
         fx_port_lifecycle_cache_save(&g_state, sc128, FX_INDEX_CACHE_MAX, sha, fp128);
-        assert(g_fxc_len == 64u + FX_INDEX_CACHE_MAX * 128u);
+        assert(g_fxc_len == 64u + FX_INDEX_CACHE_MAX * (uint32_t)sizeof(FxIndexCacheEntry));
         FxIndexCacheEntry *l128 = NULL; uint32_t n128 = 0u;
         assert(fx_port_lifecycle_cache_load(&g_state, inv128, FX_INDEX_CACHE_MAX, sha, &l128, &n128) == FX_OK);
         assert(n128 == FX_INDEX_CACHE_MAX && l128 != NULL);
@@ -3909,7 +3920,7 @@ int main(void) {
 
     /* Save & warm load */
     fx_port_lifecycle_cache_save(&g_state, scan, scan_n, sha, fp);
-    assert(g_fxc_len == 64u + 3u * 128u);
+    assert(g_fxc_len == 64u + 3u * (uint32_t)sizeof(FxIndexCacheEntry));
     assert(fx_port_lifecycle_cache_load(&g_state, inv, 3u, sha, &loaded, &loaded_n) == FX_OK);
     assert(loaded != NULL && loaded_n == 3u);
 

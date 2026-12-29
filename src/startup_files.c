@@ -6,6 +6,12 @@ static FxResult read_record(void *context,uint32_t id,uint8_t *data,uint32_t cap
     *bytes=0;
     if(id>FX_STARTUP_CFG1 || !data || capacity!=65u)return FX_ARGUMENT;
     const FxStartupFileProfile *p=s->profile;
+    if(atomic_load_explicit(&s->dir_hint.valid,memory_order_acquire) &&
+       !(atomic_load_explicit(&s->dir_hint.present_mask,memory_order_acquire)&(1u<<id))) {
+        atomic_store(&s->native_error,p->missing);
+        atomic_fetch_add_explicit(&s->dir_hint.skipped,1u,memory_order_relaxed);
+        return FX_EMPTY;
+    }
     int32_t fd=p->open(p->paths[id],0u,0u);
     FxCapacityClaim claim=fx_file_observe_open(s->observer,fd);
     atomic_store(&s->native_error,fd<0?(uint32_t)fd:0u);
@@ -40,6 +46,7 @@ static FxResult create_record(void *context,uint32_t id,const uint8_t *data,uint
     FxStartupFiles *s=context;
     if(files_shutting_down(s))return FX_STATE;
     if(id>FX_STARTUP_CFG1 || !data || bytes!=FX_STARTUP_RECORD)return FX_ARGUMENT;
+    atomic_store_explicit(&s->dir_hint.valid,0u,memory_order_release);
     const FxStartupFileProfile *p=s->profile;
     int32_t fd=p->open(p->paths[id],0x101u,0u);
     FxCapacityClaim claim=fx_file_observe_open(s->observer,fd);
@@ -61,6 +68,7 @@ static FxResult remove_record(void *context,uint32_t id) {
     FxStartupFiles *s=context;
     if(id>FX_STARTUP_CFG1)return FX_ARGUMENT;
     if(files_remove_blocked(s,id))return FX_TIMEOUT;
+    atomic_store_explicit(&s->dir_hint.valid,0u,memory_order_release);
     uint32_t r=s->profile->remove(s->profile->paths[id]);atomic_store(&s->native_error,r);
     return r?FX_IO:FX_OK;
 }
@@ -75,5 +83,18 @@ void fx_startup_files_set_clean_epoch(const FxStartupIO *io,uint32_t ep) {
     if(io && io->remove==remove_record && io->context) {
         FxStartupFiles *f=io->context;
         atomic_store_explicit(&f->clean_shutdown_epoch,ep,memory_order_release);
+    }
+}
+void fx_startup_files_set_dir_hint(const FxStartupIO *io,uint32_t present_mask) {
+    if(io && io->read==read_record && io->context) {
+        FxStartupFiles *f=io->context;
+        atomic_store_explicit(&f->dir_hint.present_mask,present_mask&7u,memory_order_relaxed);
+        atomic_store_explicit(&f->dir_hint.valid,1u,memory_order_release);
+    }
+}
+void fx_startup_files_clear_dir_hint(const FxStartupIO *io) {
+    if(io && io->read==read_record && io->context) {
+        FxStartupFiles *f=io->context;
+        atomic_store_explicit(&f->dir_hint.valid,0u,memory_order_release);
     }
 }

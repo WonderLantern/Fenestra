@@ -15,12 +15,20 @@ typedef struct {
     uint32_t missing;
 } FxStartupFileProfile;
 typedef struct {
+    _Atomic uint32_t valid;
+    _Atomic uint32_t present_mask; /* bit 0=FLAG, bit 1=CFG0, bit 2=CFG1 */
+    _Atomic uint32_t skipped;
+} FxStartupDirHint;
+typedef struct {
     const FxStartupFileProfile *profile;
     const _Atomic uint32_t *shutdown_epoch; /* Single-word authority (fenestra_shutdown_epoch.h). */
     _Atomic uint32_t clean_shutdown_epoch;
     _Atomic uint32_t native_error;
     FxFileObserver observer;
+    FxStartupDirHint dir_hint;
 } FxStartupFiles;
 FxResult fx_startup_files(FxStartupIO *,FxStartupFiles *);
 void fx_startup_files_set_clean_epoch(const FxStartupIO *,uint32_t ep);
+void fx_startup_files_set_dir_hint(const FxStartupIO *,uint32_t present_mask);
+void fx_startup_files_clear_dir_hint(const FxStartupIO *);
 #endif

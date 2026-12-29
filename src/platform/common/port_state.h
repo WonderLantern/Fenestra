@@ -34,6 +34,8 @@
 typedef struct FxPortObservationState FxPortObservationState;
 typedef struct FxPortWorkerPool FxPortWorkerPool;
 typedef struct FxPortLifecycleCtrl FxPortLifecycleCtrl;
+typedef struct FxPortDirSnapshot FxPortDirSnapshot;
+typedef struct FxPortBootPlan FxPortBootPlan;
 typedef struct {
     _Atomic uint32_t ready; /* 0=empty, 1=FINISHED (module_loaded==1), 2=FAULT/QUIESCED (telemetry only) */
     uint32_t final_phase, final_error;
@@ -88,6 +90,10 @@ struct FxPortState {
     FxPortFinishedSlot *finished;
     _Atomic(FxPortLifecycleCtrl *) lifecycle_ctrl;
     _Atomic uint32_t pending_triggers;
+    FxPortDirSnapshot *dir_snapshot;
+    FxPortBootPlan *boot_plan;
+    _Atomic uint32_t dir_snap_dirty;
+    uint32_t boot_plan_armed;
 };
 _Static_assert(offsetof(FxPortState, setup) == 0, "Setup descriptor prefix at offset 0");
 
@@ -217,9 +223,22 @@ void fx_port_lifecycle_cache_save(FxPortState *s, const FxIndexCacheEntry *entri
                                   const uint8_t target_sha[32], uint64_t dir_fp);
 int fx_port_lifecycle_try_cached(FxPortState *s, const FxIndexCacheEntry *cache, uint32_t cache_cnt,
                                  uint32_t i, FxDiscoveredModule *entry);
+int fx_port_lifecycle_cache_hydrate(const FxIndexCacheEntry *cache, uint32_t cache_cnt,
+                                    FxDiscoveredModule *entry, uint32_t *tier,
+                                    uint32_t *mask, uint32_t *boot_flags);
 void fx_port_lifecycle_record_scan(FxIndexCacheEntry *scan_out, uint32_t *scan_cnt,
                                    const FxDiscoveredModule *entry, uint32_t tier, uint32_t mask);
 void fx_port_lifecycle_try_reclaim_el1(FxPortState *s, uint32_t i, const char *id);
+void fx_port_dir_snapshot_capture(FxPortState *s);
+void fx_port_dir_snapshot_capture_io(FxPortState *s, const FxModuleDirectory *io, const FxStartupIO *startup_io);
+void fx_port_dir_snapshot_free(FxPortState *s);
+int fx_port_dir_snapshot_index_present(const FxPortState *s);
+int fx_port_dir_snapshot_bind_io(const FxPortState *s, const FxModuleDirectory *live_io,
+                                 void *ctx_storage, uint32_t ctx_bytes, FxModuleDirectory *out_io);
+FxPortBootPlan *fx_port_boot_plan_begin(FxPortState *s, uint32_t *early_out, uint32_t *deferred_out);
+int fx_port_boot_plan_run_early(FxPortState *s, FxPortBootPlan *plan);
+int fx_port_boot_plan_step_deferred(FxPortState *s, FxPortBootPlan *plan);
+void fx_port_boot_plan_abort(FxPortState *s, FxPortBootPlan *plan, int mark_phase_done);
 
 /* --- Lifecycle, attach, system dispatch (port_lifecycle.c) --- */
 void fx_port_ensure_loader_started(FxPortState *s);

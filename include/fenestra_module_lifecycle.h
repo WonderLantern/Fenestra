@@ -67,10 +67,32 @@ struct FxHookRegistry;
 int fx_resident_reclaim_eligible(const struct FxResident *, const struct FxHookRegistry *);
 FxResult fx_resident_reclaim(struct FxResident *, const struct FxHookRegistry *);
 
-/* Wave-6 validated A:\FENESTRA\INDEX.FXC metadata cache (pure Layer-2 codec). */
-#define FX_INDEX_CACHE_MAGIC   UINT32_C(0x43495846) /* "FXIC" */
-#define FX_INDEX_CACHE_VERSION 1u
-#define FX_INDEX_CACHE_MAX     128u
+/* Wave-7 validated A:\FENESTRA\INDEX.FXC v2 metadata cache (pure Layer-2 codec). */
+#define FX_INDEX_CACHE_MAGIC       UINT32_C(0x43495846) /* "FXIC" */
+#define FX_INDEX_CACHE_VERSION     2u
+#define FX_INDEX_CACHE_MAX         128u
+#define FX_INDEX_CACHE_FLAG_EARLY  (UINT32_C(1) << 0)
+#define FX_INDEX_CACHE_FLAGS_KNOWN FX_INDEX_CACHE_FLAG_EARLY
+
+static inline uint32_t fx_module_classify_boot_flags(const uint8_t *buf, uint32_t avail, const FxModule *meta) {
+    if (!meta) return 0u;
+    if (meta->entry_abi == FX_MODULE_ENTRY_NATIVE) return FX_INDEX_CACHE_FLAG_EARLY;
+    if (((meta->required_capabilities | meta->optional_capabilities) & FX_SDK_NATIVE) != 0u)
+        return FX_INDEX_CACHE_FLAG_EARLY;
+    if (buf && meta->header_bytes >= FX_MODULE_HEADER && meta->segment_count > 0u &&
+        meta->segment_count <= FX_MODULE_SEGMENTS) {
+        uint64_t seg_end = (uint64_t)meta->header_bytes + (uint64_t)meta->segment_count * 24u;
+        if (seg_end <= (uint64_t)avail) {
+            for (uint32_t i = 0u; i < meta->segment_count; ++i) {
+                const uint8_t *p = buf + meta->header_bytes + i * 24u;
+                uint32_t sflags = (uint32_t)p[16] | ((uint32_t)p[17] << 8) |
+                                  ((uint32_t)p[18] << 16) | ((uint32_t)p[19] << 24);
+                if (sflags & FX_SEG_NOR_DECL) return FX_INDEX_CACHE_FLAG_EARLY;
+            }
+        }
+    }
+    return 0u;
+}
 
 typedef struct {
     uint32_t magic, version, header_bytes, entry_count;
@@ -84,10 +106,13 @@ typedef struct {
     char file[FX_MODULE_FILE_BYTES];
     uint32_t bytes, image_bytes, entry_abi, required;
     uint32_t lifecycle_tier, trigger_mask, period_ms, budget_ms;
+    uint64_t optional;
+    FxModuleStacks stacks;
+    uint32_t boot_flags, reserved;
 } FxIndexCacheEntry;
 
 _Static_assert(sizeof(FxIndexCacheHeader) == 64u, "INDEX.FXC header is 64 bytes");
-_Static_assert(sizeof(FxIndexCacheEntry) == 128u, "INDEX.FXC entry is 128 bytes");
+_Static_assert(sizeof(FxIndexCacheEntry) == 152u, "INDEX.FXC v2 entry is 152 bytes");
 
 uint64_t fx_index_cache_fingerprint(const FxDiscoveredModule *entries, uint32_t count);
 FxResult fx_index_cache_encode(const FxIndexCacheEntry *entries, uint32_t count,

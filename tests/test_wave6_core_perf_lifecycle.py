@@ -1319,7 +1319,7 @@ int main(void) {
     assert(scnt == 3u);
     uint64_t fp = fx_index_cache_fingerprint(inv, 3u);
     fx_port_lifecycle_cache_save(&st, scan, scnt, sha, fp);
-    assert(g_cache_len == 64u + 3u * 128u);
+    assert(g_cache_len == 64u + 3u * (uint32_t)sizeof(FxIndexCacheEntry));
 
     FxIndexCacheEntry *loaded = NULL; uint32_t lcnt = 0u;
     assert(fx_port_lifecycle_cache_load(&st, inv, 3u, sha, &loaded, &lcnt) == FX_OK);

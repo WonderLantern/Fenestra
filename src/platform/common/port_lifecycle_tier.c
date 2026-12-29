@@ -114,7 +114,7 @@ static int launch_ondemand_slot(FxPortState *s, FxPortLifecycleCtrl *c, uint32_t
     }
     memset(w, 0, wbytes);
     uintptr_t sbase = ((uintptr_t)sess + 4095u) & ~(uintptr_t)4095u;
-    memset(sess, 0, (size_t)(sbase - (uintptr_t)sess) + (size_t)layout.image);
+    memset((void *)sbase, 0, (size_t)layout.private_tables);
     memset(svc, 0, sizeof(*svc));
     uint32_t caps = (dm.required | (uint32_t)dm.optional) & (FX_SDK_CAPS & ~FX_SDK_MENU);
     uint32_t gen = ++sl->generation;
@@ -216,6 +216,7 @@ FxResult fx_port_lifecycle_cache_load(FxPortState *s, const FxDiscoveredModule *
     if (out_entries) *out_entries = 0;
     if (out_count) *out_count = 0u;
     if (!s || !inv || !inv_count || !target_sha || !out_entries || !out_count) return FX_EMPTY;
+    if (fx_port_dir_snapshot_index_present(s) == 0) return FX_EMPTY;
     const FxPortBoardProfile *b = fx_port_board();
     if (!b || !b->card_read || !b->card_close) return FX_EMPTY;
     char path[24] = "A:\\FENESTRA\\INDEX.FXC";
@@ -282,6 +283,16 @@ void fx_port_lifecycle_cache_save(FxPortState *s, const FxIndexCacheEntry *entri
     fx_port_release(buf);
 }
 
+static void apply_cache_entry(FxDiscoveredModule *entry, const FxIndexCacheEntry *hit) {
+    entry->image_bytes = hit->image_bytes; entry->entry_abi = hit->entry_abi;
+    entry->required = hit->required; entry->optional = hit->optional;
+    entry->stacks = fx_module_stacks_valid_v6(hit->stacks) ? hit->stacks
+        : (hit->entry_abi == FX_MODULE_ENTRY_NATIVE ? (FxModuleStacks){0u, 0u}
+            : (FxModuleStacks){FX_MODULE_NATIVE_STACK_DEFAULT, FX_MODULE_STACK_DEFAULT});
+    entry->period_ms = hit->period_ms ? hit->period_ms : FX_MODULE_PERIOD_DEFAULT;
+    entry->budget_ms = hit->budget_ms ? hit->budget_ms : FX_MODULE_BUDGET_DEFAULT;
+    entry->preflight_only = 1u;
+}
 int fx_port_lifecycle_try_cached(FxPortState *s, const FxIndexCacheEntry *cache, uint32_t cache_cnt,
                                  uint32_t i, FxDiscoveredModule *entry) {
     if (!cache || !cache_cnt || !entry || !entry->enabled) return 0;
@@ -292,14 +303,24 @@ int fx_port_lifecycle_try_cached(FxPortState *s, const FxIndexCacheEntry *cache,
         return 1;
     }
     if (hit->lifecycle_tier == FX_MODULE_TIER_ON_DEMAND) {
-        entry->image_bytes = hit->image_bytes; entry->entry_abi = hit->entry_abi;
-        entry->required = hit->required; entry->period_ms = hit->period_ms;
-        entry->budget_ms = hit->budget_ms; entry->preflight_only = 1u;
+        apply_cache_entry(entry, hit);
         (void)fx_port_lifecycle_register_ondemand(s, entry, hit->trigger_mask);
         atomic_store_explicit(&s->modules, i + 1u, memory_order_release);
         return 1;
     }
     return 0;
+}
+int fx_port_lifecycle_cache_hydrate(const FxIndexCacheEntry *cache, uint32_t cache_cnt,
+                                    FxDiscoveredModule *entry, uint32_t *tier,
+                                    uint32_t *mask, uint32_t *boot_flags) {
+    if (!cache || !cache_cnt || !entry) return 0;
+    const FxIndexCacheEntry *hit = fx_index_cache_find(cache, cache_cnt, entry->file, entry->bytes);
+    if (!hit) return 0;
+    apply_cache_entry(entry, hit);
+    if (tier) *tier = hit->lifecycle_tier;
+    if (mask) *mask = hit->trigger_mask;
+    if (boot_flags) *boot_flags = hit->boot_flags;
+    return 1;
 }
 
 void fx_port_lifecycle_record_scan(FxIndexCacheEntry *scan_out, uint32_t *scan_cnt,
@@ -313,6 +334,10 @@ void fx_port_lifecycle_record_scan(FxIndexCacheEntry *scan_out, uint32_t *scan_c
     ce->entry_abi = entry->entry_abi; ce->required = entry->required;
     ce->lifecycle_tier = tier; ce->trigger_mask = mask;
     ce->period_ms = entry->period_ms; ce->budget_ms = entry->budget_ms;
+    ce->optional = entry->optional; ce->stacks = entry->stacks;
+    if (entry->entry_abi == FX_MODULE_ENTRY_NATIVE ||
+        (((uint64_t)entry->required | entry->optional) & FX_SDK_NATIVE) != 0u)
+        ce->boot_flags = FX_INDEX_CACHE_FLAG_EARLY;
 }
 
 void fx_port_lifecycle_try_reclaim_el1(FxPortState *s, uint32_t i, const char *id) {
@@ -332,4 +357,125 @@ void fx_port_lifecycle_try_reclaim_el1(FxPortState *s, uint32_t i, const char *i
     while (atomic_load_explicit(&s->slot_readers, memory_order_seq_cst) != 0u)
         (void)fx_port_task_delay_ticks(1u);
     (void)fx_resident_reclaim(res, fx_port_core_hooks(s));
+}
+
+enum { FX_PORT_SNAP_MAX = 192u };
+struct FxPortDirSnapshot {
+    FxModuleDirectoryEntry entries[FX_PORT_SNAP_MAX];
+    uint32_t count, startup_mask, index_fxc_bytes;
+    uint8_t valid, overflow, has_index_fxc, has_nvm_dir, has_loadord;
+};
+__attribute__((weak)) void fx_startup_files_set_dir_hint(const FxStartupIO *io, uint32_t present_mask);
+__attribute__((weak)) void fx_startup_files_clear_dir_hint(const FxStartupIO *io);
+
+static const char *snap_basename(const char *path) {
+    if (!path) return 0;
+    const char *last = path;
+    for (const char *p = path; *p; ++p) if (*p == '\\' || *p == '/') last = p + 1;
+    return last;
+}
+static int snap_ieq(const char *a, const char *b) {
+    if (!a || !b) return 0;
+    for (uint32_t i = 0u; i < FX_MODULE_FILE_BYTES; ++i) {
+        char ca = a[i], cb = b[i];
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca + 32);
+        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb + 32);
+        if (ca != cb) return 0;
+        if (!ca) return 1;
+    }
+    return 1;
+}
+static int snap_keep_entry(const FxModuleDirectoryEntry *item) {
+    if ((item->attributes & 0x18u) || !item->name[0] || (item->name[0] == '.' && item->name[1] == '_')) return 0;
+    if (snap_ieq(item->name, "loadord.txt")) return 1;
+    uint32_t n = 0u;
+    while (n < FX_MODULE_FILE_BYTES && item->name[n]) ++n;
+    if (n > 9u && memcmp(item->name + n - 9u, ".disabled", 9u) == 0) n -= 9u;
+    else if (n > 4u && memcmp(item->name + n - 4u, ".off", 4u) == 0) n -= 4u;
+    return n >= 5u && memcmp(item->name + n - 4u, ".wlm", 4u) == 0;
+}
+
+void fx_port_dir_snapshot_free(FxPortState *s) {
+    if (!s || !s->dir_snapshot) return;
+    fx_port_release(s->dir_snapshot);
+    s->dir_snapshot = 0;
+}
+
+void fx_port_dir_snapshot_capture_io(FxPortState *s, const FxModuleDirectory *io, const FxStartupIO *startup_io) {
+    if (!s || !io || !io->open || !io->next || !io->close) return;
+    const FxPortBoardProfile *b = fx_port_board();
+    if (!b) return;
+    if (startup_io && fx_startup_files_clear_dir_hint) fx_startup_files_clear_dir_hint(startup_io);
+    FxPortDirSnapshot *sn = s->dir_snapshot;
+    if (!sn) {
+        sn = fx_port_allocate((uint32_t)sizeof(*sn));
+        if (!sn) return;
+        s->dir_snapshot = sn;
+    }
+    memset(sn, 0, sizeof(*sn));
+    FxResult dr = io->open(io->context);
+    if (dr == FX_EMPTY) { sn->valid = 1u; return; }
+    if (dr != FX_OK) { fx_port_dir_snapshot_free(s); return; }
+    const char *snames[3] = {snap_basename(b->boot_flag_path), snap_basename(b->startup_slot0_path),
+                             snap_basename(b->startup_slot1_path)};
+    int ok = 1; uint32_t seen = 0u;
+    for (uint32_t iter = 0u; iter < 4096u; ++iter) {
+        FxModuleDirectoryEntry item;
+        FxResult nr = io->next(io->context, &item);
+        if (nr == FX_EMPTY) break;
+        if (nr != FX_OK) { ok = 0; break; }
+        ++seen;
+        if (!item.name[0]) continue;
+        if (item.attributes & 0x10u) {
+            if (snap_ieq(item.name, "NVM") || (item.name[0] == 'N' && item.name[1] == 'V' && item.name[2] == 'M'))
+                sn->has_nvm_dir = 1u;
+            continue;
+        }
+        for (uint32_t k = 0u; k < 3u; ++k)
+            if (snames[k] && snap_ieq(item.name, snames[k])) sn->startup_mask |= (1u << k);
+        if (snap_ieq(item.name, "INDEX.FXC")) { sn->has_index_fxc = 1u; sn->index_fxc_bytes = (uint32_t)item.bytes; }
+        if (snap_ieq(item.name, "loadord.txt")) sn->has_loadord = 1u;
+        if (snap_keep_entry(&item)) {
+            if (sn->count < FX_PORT_SNAP_MAX) sn->entries[sn->count++] = item;
+            else sn->overflow = 1u;
+        }
+    }
+    if (io->close(io->context) != FX_OK) ok = 0;
+    if (ok) {
+        sn->valid = 1u;
+        if (seen > 0u && startup_io && fx_startup_files_set_dir_hint)
+            fx_startup_files_set_dir_hint(startup_io, sn->startup_mask);
+    } else {
+        fx_port_dir_snapshot_free(s);
+    }
+}
+
+int fx_port_dir_snapshot_index_present(const FxPortState *s) {
+    if (!s || !s->dir_snapshot || !s->dir_snapshot->valid) return -1;
+    return s->dir_snapshot->has_index_fxc ? 1 : 0;
+}
+
+typedef struct { const FxPortDirSnapshot *sn; const FxModuleDirectory *live; uint32_t pos; } SnapDirCtx;
+static FxResult snap_dir_open(void *c) { ((SnapDirCtx *)c)->pos = 0u; return FX_OK; }
+static FxResult snap_dir_next(void *c, FxModuleDirectoryEntry *out) {
+    SnapDirCtx *ctx = c;
+    if (ctx->pos >= ctx->sn->count) return FX_EMPTY;
+    *out = ctx->sn->entries[ctx->pos++];
+    return FX_OK;
+}
+static FxResult snap_dir_close(void *c) { (void)c; return FX_OK; }
+static FxResult snap_dir_read(void *c, const char *f, uint8_t *o, uint32_t cap, uint32_t *b) {
+    SnapDirCtx *ctx = c;
+    return ctx->live->read(ctx->live->context, f, o, cap, b);
+}
+
+int fx_port_dir_snapshot_bind_io(const FxPortState *s, const FxModuleDirectory *live_io,
+                                 void *ctx_storage, uint32_t ctx_bytes, FxModuleDirectory *out_io) {
+    if (!s || !s->dir_snapshot || !s->dir_snapshot->valid || s->dir_snapshot->overflow ||
+        !live_io || !ctx_storage || ctx_bytes < (uint32_t)sizeof(SnapDirCtx) || !out_io)
+        return 0;
+    SnapDirCtx *ctx = (SnapDirCtx *)ctx_storage;
+    *ctx = (SnapDirCtx){s->dir_snapshot, live_io, 0u};
+    *out_io = (FxModuleDirectory){ctx, snap_dir_open, snap_dir_next, snap_dir_close, snap_dir_read};
+    return 1;
 }

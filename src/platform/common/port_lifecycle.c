@@ -15,6 +15,13 @@ extern int fx_card_port_nvm_poll(uint64_t now_ms, int force_all);
 extern int fx_card_port_nvm_clear(void);
 extern uint32_t fx_card_port_nvm_status(int clearing);
 #endif
+__attribute__((weak)) void fx_port_dir_snapshot_capture(FxPortState *s);
+__attribute__((weak)) void fx_port_dir_snapshot_free(FxPortState *s);
+__attribute__((weak)) void fx_startup_files_clear_dir_hint(const FxStartupIO *io);
+__attribute__((weak)) FxPortBootPlan *fx_port_boot_plan_begin(FxPortState *s, uint32_t *early_out, uint32_t *deferred_out);
+__attribute__((weak)) int fx_port_boot_plan_run_early(FxPortState *s, FxPortBootPlan *plan);
+__attribute__((weak)) int fx_port_boot_plan_step_deferred(FxPortState *s, FxPortBootPlan *plan);
+__attribute__((weak)) void fx_port_boot_plan_abort(FxPortState *s, FxPortBootPlan *plan, int mark_phase_done);
 
 static FxWorkerWait *boot_ready_wait(FxPortState *s) {
     return s ? fx_port_core_boot_wait(s) : 0;
@@ -110,6 +117,112 @@ static uint32_t loader_delay(FxPortState *s, uint32_t *last_ptp_exec, uint32_t *
     return 10u;
 }
 
+static void sync_startup_atomics(FxStartupService *startup) {
+    atomic_store(&startup->desired, startup->journal.desired);
+    atomic_store(&startup->error, (uint32_t)startup->journal.error);
+    atomic_store(&startup->abnormal_flag, startup->journal.abnormal_flag);
+    atomic_store_explicit(&startup->phase, startup->journal.phase, memory_order_release);
+}
+
+static void boot_settle_now(FxPortState *s, FxStartupService *startup) {
+    startup->automatic_attempted = 1u;
+    atomic_store_explicit(&s->boot_settled, 1u, memory_order_release);
+    signal_boot_ready(s);
+}
+
+static int boot_arm_journal(FxPortState *s, FxStartupService *startup) {
+    if (fx_startup_service_shutting_down(startup)) return 0;
+    uint64_t tok = startup->backend.token ? startup->backend.token(startup->backend.context) : 1u;
+    FxResult ar = fx_startup_arm(&startup->journal, &startup->io, tok ? tok : 1u);
+    sync_startup_atomics(startup);
+    if (ar != FX_OK) {
+        atomic_store(&s->error, (uint32_t)ar);
+        atomic_store(&s->phase, 3u);
+        return 0;
+    }
+    s->boot_plan_armed = 1u;
+    return 1;
+}
+
+static int boot_inspect_step(FxPortState *s, FxStartupService *startup, int *skip_tick_out) {
+    uint32_t limit = startup->max_attempts ? startup->max_attempts : FX_STARTUP_MAX_ATTEMPTS;
+    uint32_t inspect = atomic_exchange_explicit(&startup->inspect_requested, 0u, memory_order_acquire);
+    if (startup->inspect_attempts >= limit && !inspect) { startup->automatic_attempted = 1u; return 0; }
+    uint32_t dirty = atomic_exchange_explicit(&s->dir_snap_dirty, 0u, memory_order_acq_rel);
+    if (dirty || (startup->journal.phase == FX_STARTUP_UNCHECKED && !s->dir_snapshot)) {
+        if (fx_port_dir_snapshot_capture) fx_port_dir_snapshot_capture(s);
+    } else if (startup->journal.phase == FX_STARTUP_IO_ERROR && fx_startup_files_clear_dir_hint) {
+        fx_startup_files_clear_dir_hint(&startup->io);
+    }
+    uint32_t prev_err = (uint32_t)startup->journal.error;
+    ++startup->inspect_attempts;
+    (void)fx_startup_inspect(&startup->journal, &startup->io);
+    uint32_t cur_err = (uint32_t)startup->journal.error;
+    if (startup->inspect_attempts > 1u && cur_err != prev_err && startup->progress_renewals < 2u &&
+        (startup->journal.phase == FX_STARTUP_UNCHECKED || startup->journal.phase == FX_STARTUP_IO_ERROR)) {
+        ++startup->progress_renewals;
+        if (startup->inspect_attempts > limit / 2u) startup->inspect_attempts = limit / 2u;
+    }
+    startup->last_inspect_error = cur_err;
+    sync_startup_atomics(startup);
+    if (startup->journal.phase != FX_STARTUP_READY) {
+        if (fx_port_dir_snapshot_free) fx_port_dir_snapshot_free(s);
+        if (fx_startup_files_clear_dir_hint) fx_startup_files_clear_dir_hint(&startup->io);
+        if (startup->inspect_attempts >= limit) startup->automatic_attempted = 1u;
+        *skip_tick_out = (atomic_load_explicit(&startup->command, memory_order_acquire) == 0u);
+        return 0;
+    }
+    return 1;
+}
+
+static int loader_boot_orchestrate(FxPortState *s, FxStartupService *startup, int *skip_tick_out) {
+    *skip_tick_out = 0;
+    if (fx_startup_service_shutting_down(startup)) {
+        if (s->boot_plan && fx_port_boot_plan_abort)
+            fx_port_boot_plan_abort(s, s->boot_plan, (int)s->boot_plan_armed);
+        if (s->dir_snapshot && fx_port_dir_snapshot_free) fx_port_dir_snapshot_free(s);
+        return 0;
+    }
+    if (s->boot_plan && fx_port_boot_plan_step_deferred)
+        return fx_port_boot_plan_step_deferred(s, s->boot_plan);
+    if (startup->automatic_attempted || !fx_port_boot_plan_begin) return 0;
+    if (startup->journal.phase != FX_STARTUP_UNCHECKED && startup->journal.phase != FX_STARTUP_IO_ERROR) return 0;
+    if (!boot_inspect_step(s, startup, skip_tick_out)) return 0;
+    startup->automatic_attempted = 1u;
+    if (!(startup->journal.desired & FX_STARTUP_AUTO)) {
+        if (fx_port_dir_snapshot_free) fx_port_dir_snapshot_free(s);
+        boot_settle_now(s, startup);
+        return 0;
+    }
+    FxNativeModules *m = atomic_load_explicit(&s->management, memory_order_acquire);
+    if (m && fx_module_manager_freeze(&m->manager) != FX_OK) {
+        if (fx_port_dir_snapshot_free) fx_port_dir_snapshot_free(s);
+        boot_settle_now(s, startup);
+        return 0;
+    }
+    uint32_t zero = 0u;
+    if (!atomic_compare_exchange_strong(&s->activation, &zero, 1u)) { boot_settle_now(s, startup); return 0; }
+    atomic_store(&s->phase, 1u);
+    uint32_t early_cnt = 0u, def_cnt = 0u;
+    FxPortBootPlan *plan = fx_port_boot_plan_begin(s, &early_cnt, &def_cnt);
+    if (!plan) { boot_settle_now(s, startup); return 0; }
+    s->boot_plan = plan; s->boot_plan_armed = 0u;
+    if (early_cnt == 0u) {
+        /* Zero-Early Instant Release: unblock camera boot BEFORE arm/NVM/Phase B. */
+        boot_settle_now(s, startup);
+        if (!boot_arm_journal(s, startup)) { fx_port_boot_plan_abort(s, plan, 0); return 0; }
+        if (def_cnt == 0u) return fx_port_boot_plan_step_deferred(s, plan);
+        return 1;
+    }
+    /* Early-Present Tiered Barrier: arm -> NVM -> Phase A -> boot_settled -> Phase B. */
+    if (!boot_arm_journal(s, startup)) { fx_port_boot_plan_abort(s, plan, 0); boot_settle_now(s, startup); return 0; }
+    (void)fx_port_boot_plan_run_early(s, plan);
+    if (fx_startup_service_shutting_down(startup)) { fx_port_boot_plan_abort(s, plan, 1); return 0; }
+    boot_settle_now(s, startup);
+    if (def_cnt == 0u) return fx_port_boot_plan_step_deferred(s, plan);
+    return 1;
+}
+
 static void loader(void *context) {
     FxPortState *s = context;
     FxStartupService *startup = fx_port_core_startup(s);
@@ -127,13 +240,15 @@ static void loader(void *context) {
         uint32_t old_error = atomic_load(&startup->error), old_abnormal = atomic_load(&startup->abnormal_flag);
         uint32_t old_cfg_err = atomic_load(&startup->config_error), old_cmd = atomic_load(&startup->command);
         uint32_t old_mphase = atomic_load(&s->phase), old_nvm = current_nvm_status(s);
-        fx_startup_service_tick(startup);
+        int skip_tick = 0;
+        int boot_yield = loader_boot_orchestrate(s, startup, &skip_tick);
+        if (!skip_tick) fx_startup_service_tick(startup);
         loader_step_nvm_and_settle(s, startup, card_mounted);
         if (!atomic_load_explicit(&s->menu_attached, memory_order_acquire) &&
             !fx_startup_service_shutting_down(startup))
             fx_port_try_install_menu();
         fx_port_ptp_poll();
-        int loop_yield = loader_step_modules(s, startup);
+        int loop_yield = loader_step_modules(s, startup) || boot_yield;
         uint32_t cur_sd_ep = atomic_load_explicit(&startup->shutdown_epoch, memory_order_acquire);
         if (!fx_startup_service_shutting_down(startup)) {
             if (cur_sd_ep != last_sd_ep) {
@@ -296,7 +411,12 @@ uint64_t fx_port_system_dispatch(void *message, uint32_t sync) {
 #endif
     if (b && event == b->evt_card_mount) {
         FxPortState *s = fx_port_state();
-        if (s) atomic_store(&fx_port_core_startup(s)->inspect_requested, 1u);
+        if (s) {
+            atomic_store_explicit(&s->dir_snap_dirty, 1u, memory_order_release);
+            atomic_store_explicit(&fx_port_core_startup(s)->inspect_requested, 1u, memory_order_release);
+            FxWorkerWait *lw = fx_port_core_loader_wait(s);
+            if (lw && lw->initialized) fx_worker_wait_signal(lw);
+        }
     }
     return r;
 }
