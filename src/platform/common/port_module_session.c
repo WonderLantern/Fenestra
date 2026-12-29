@@ -85,17 +85,25 @@ static int identity(void *context,uintptr_t va,uint32_t flags) {
     uint64_t pa=0u;
     return resolve_page(context,va,flags,&pa) && pa==va;
 }
-static volatile uint64_t *image_leaf(FxPortModuleSession *s) {
-    uint64_t *table=s->private_tables[0];uintptr_t va=(uintptr_t)s->image;
+static volatile uint64_t *private_leaf(const FxPortModuleSession *s,uintptr_t va) {
+    uint64_t *table=s->private_tables[0];
     for(uint32_t shift=30u;shift>12u;shift-=9u) {
         uint64_t pte=table[(va>>shift)&511u];uintptr_t p=(uintptr_t)(pte&FX_EXEC_PA_MASK);
         if((pte&3u)!=3u || p<(uintptr_t)s->private_tables ||
            p>=(uintptr_t)s->private_tables+(uintptr_t)s->private_space.used*4096u)return 0;
         table=(uint64_t *)p;
     }
-    volatile uint64_t *first=&table[(va>>12)&511u];
-    /* The shared backend walks and validates every distinct L3 table. */
-    return first;
+    return &table[(va>>12)&511u];
+}
+static volatile uint64_t *image_leaf(FxPortModuleSession *s) {
+    return private_leaf(s,(uintptr_t)s->image);
+}
+static int user_identity(void *context,uintptr_t va,uint32_t flags) {
+    const FxPortModuleSession *s=context; (void)flags;
+    if(!s || s->private_space.sealed!=1u || (va&4095u) ||
+       va<s->base || va>s->end-4096u || va==(uintptr_t)s->native_stack-4096u)return 0;
+    volatile uint64_t *pte=private_leaf(s,va);
+    return pte && ((*pte)&3u)==3u && ((*pte)&FX_EXEC_PA_MASK)==(uint64_t)va;
 }
 static uint32_t count_span_tables(const uintptr_t begins[4],const uintptr_t ends[4],uint32_t count) {
     uint64_t l2_keys[32],l3_keys[64];
@@ -249,26 +257,36 @@ static const FxPortImagePaCache *get_or_build_img_cache(FxPortModuleSession *s,c
     atomic_store_explicit(&g_img_pa_cache_state,2u,memory_order_release);
     return &g_img_pa_cache_buf;
 }
+/* Caller verified g_img_pa_cache_state==2, bounds match, and TTBR0_EL1 once
+ * at map_port_images() entry, avoiding per-page mrs ttbr0_el1 overhead. */
 static int resolve_cached_page(void *context,uintptr_t va,uint32_t flags,uint64_t *out_pa) {
-    FxPortModuleSession *s=context;
-    if(atomic_load_explicit(&g_img_pa_cache_state,memory_order_acquire)==2u &&
-       img_cache_ttbr0_ok(s,&g_img_pa_cache_buf)) {
-        const FxPortImagePaCache *c=&g_img_pa_cache_buf;
-        uintptr_t bs[4]={c->bounds.core_rx_begin,c->bounds.core_rw_begin,c->bounds.port_rx_begin,c->bounds.port_rw_begin};
-        uintptr_t es[4]={c->bounds.core_rx_end,c->bounds.core_rw_end,c->bounds.port_rx_end,c->bounds.port_rw_end};
-        for(uint32_t i=0u;i<4u;++i) {
-            if(va>=bs[i] && va<es[i]) {
-                int rx_seg=(i==0u || i==2u);
-                if(rx_seg && (flags&FX_PORT_MAP_WRITE))return 0;
-                if(!rx_seg && (flags&(FX_PORT_MAP_EXECUTE|FX_PORT_MAP_USER)))return 0;
-                uint32_t idx=(uint32_t)((va-bs[i])/4096u);
-                if(idx<c->seg_pages[i]){if(out_pa)*out_pa=c->pa[c->seg_off[i]+idx];return 1;}
-            }
+    const FxPortImagePaCache *c=&g_img_pa_cache_buf;
+    uintptr_t bs[4]={c->bounds.core_rx_begin,c->bounds.core_rw_begin,c->bounds.port_rx_begin,c->bounds.port_rw_begin};
+    uintptr_t es[4]={c->bounds.core_rx_end,c->bounds.core_rw_end,c->bounds.port_rx_end,c->bounds.port_rw_end};
+    for(uint32_t i=0u;i<4u;++i) {
+        if(va>=bs[i] && va<es[i]) {
+            int rx_seg=(i==0u || i==2u);
+            if(rx_seg && (flags&FX_PORT_MAP_WRITE))return 0;
+            if(!rx_seg && (flags&(FX_PORT_MAP_EXECUTE|FX_PORT_MAP_USER)))return 0;
+            uint32_t idx=(uint32_t)((va-bs[i])/4096u);
+            if(idx<c->seg_pages[i]){if(out_pa)*out_pa=c->pa[c->seg_off[i]+idx];return 1;}
         }
     }
     return resolve_page(context,va,flags,out_pa);
 }
 #endif
+static FxResult map_rx_span(FxPortAddressSpace *space,uintptr_t begin,uintptr_t end,
+                            uintptr_t trampoline,int (*resolver)(void *,uintptr_t,uint32_t,uint64_t *)) {
+    uint32_t rx=FX_PORT_MAP_READ|FX_PORT_MAP_EXECUTE;
+    if(!trampoline || trampoline<begin || trampoline>=end)
+        return fx_port_space_map_resolved(space,begin,(uint32_t)(end-begin),rx,resolver);
+    FxResult r=FX_OK;
+    if(trampoline>begin)r=fx_port_space_map_resolved(space,begin,(uint32_t)(trampoline-begin),rx,resolver);
+    if(r==FX_OK)r=fx_port_space_map_resolved(space,trampoline,4096u,rx|FX_PORT_MAP_USER,resolver);
+    if(r==FX_OK && trampoline+4096u<end)
+        r=fx_port_space_map_resolved(space,trampoline+4096u,(uint32_t)(end-(trampoline+4096u)),rx,resolver);
+    return r;
+}
 static FxResult map_port_images(FxPortModuleSession *s,FxPortAddressSpace *space,uintptr_t trampoline) {
     FxResult r=FX_OK;
 #if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
@@ -286,65 +304,53 @@ static FxResult map_port_images(FxPortModuleSession *s,FxPortAddressSpace *space
 #else
     (void)s;
 #endif
-    for(uintptr_t va=b.core_rx_begin;va<b.core_rx_end;va+=4096u) {
-        uint32_t flags=FX_PORT_MAP_READ|FX_PORT_MAP_EXECUTE;
-        if(trampoline && va==trampoline)flags|=FX_PORT_MAP_USER;
-        r=fx_port_space_map_resolved(space,va,4096u,flags,resolver);
-        if(r!=FX_OK)return r;
-    }
-    if(b.core_rw_end>b.core_rw_begin) {
-        r=fx_port_space_map_resolved(space,b.core_rw_begin,(uint32_t)(b.core_rw_end-b.core_rw_begin),
-                                     FX_PORT_MAP_READ|FX_PORT_MAP_WRITE,resolver);
-        if(r!=FX_OK)return r;
-    }
-    for(uintptr_t va=b.port_rx_begin;va<b.port_rx_end;va+=4096u) {
-        uint32_t flags=FX_PORT_MAP_READ|FX_PORT_MAP_EXECUTE;
-        if(trampoline && va==trampoline)flags|=FX_PORT_MAP_USER;
-        r=fx_port_space_map_resolved(space,va,4096u,flags,resolver);
-        if(r!=FX_OK)return r;
-    }
-    if(b.port_rw_end>b.port_rw_begin) {
-        r=fx_port_space_map_resolved(space,b.port_rw_begin,(uint32_t)(b.port_rw_end-b.port_rw_begin),
-                                     FX_PORT_MAP_READ|FX_PORT_MAP_WRITE,resolver);
-        if(r!=FX_OK)return r;
-    }
-    return FX_OK;
+    r=map_rx_span(space,b.core_rx_begin,b.core_rx_end,trampoline,resolver);
+    if(r==FX_OK && b.core_rw_end>b.core_rw_begin)
+        r=fx_port_space_map_resolved(space,b.core_rw_begin,(uint32_t)(b.core_rw_end-b.core_rw_begin),FX_PORT_MAP_READ|FX_PORT_MAP_WRITE,resolver);
+    if(r==FX_OK)r=map_rx_span(space,b.port_rx_begin,b.port_rx_end,trampoline,resolver);
+    if(r==FX_OK && b.port_rw_end>b.port_rw_begin)
+        r=fx_port_space_map_resolved(space,b.port_rw_begin,(uint32_t)(b.port_rw_end-b.port_rw_begin),FX_PORT_MAP_READ|FX_PORT_MAP_WRITE,resolver);
+    return r;
 #else
     (void)s;
     uintptr_t cbegin=code_begin(),cend=code_end();
     if(cend<=cbegin)return FX_CAPABILITY;
     if(trampoline && ((trampoline&4095u) || trampoline<cbegin || trampoline>cend-4096u))return FX_CAPABILITY;
-    for(uintptr_t va=cbegin;va<cend;va+=4096u) {
-        uint32_t flags=FX_PORT_MAP_READ|FX_PORT_MAP_EXECUTE;
-        if(trampoline && va==trampoline)flags|=FX_PORT_MAP_USER;
-        r=fx_port_space_map_resolved(space,va,4096u,flags,resolve_page);
-        if(r!=FX_OK)return r;
-    }
-    return FX_OK;
+    return map_rx_span(space,cbegin,cend,trampoline,resolve_page);
 #endif
 }
 static FxResult user_view(FxPortModuleSession *s) {
     uint32_t ucnt=s->layout.user_table_count?s->layout.user_table_count:s->layout.tables;
-    FxResult r=fx_port_space_init(&s->user_space,s->user_tables,ucnt,s,identity);
+    FxResult r=fx_port_space_init(&s->user_space,s->user_tables,ucnt,s,user_identity);
     if(r!=FX_OK)return r;
     uintptr_t trampoline=(uintptr_t)fx_port_user_return;
     if(trampoline&4095u)return FX_CAPABILITY;
+    uintptr_t run_va=0u; uint32_t run_flags=0u;
     for(uintptr_t va=s->base;va<s->end;va+=4096u) {
+        int skip=(va==(uintptr_t)s->native_stack-4096u || va==(uintptr_t)s->user_stack-4096u ||
+                  va==(uintptr_t)s->user_stack+s->layout.user_stack_bytes);
         uint32_t flags=FX_PORT_MAP_READ|FX_PORT_MAP_WRITE;
-        if(va==(uintptr_t)s->native_stack-4096u ||
-           va==(uintptr_t)s->user_stack-4096u ||
-           va==(uintptr_t)s->user_stack+s->layout.user_stack_bytes)continue;
-        if(va==(uintptr_t)s->api)flags=FX_PORT_MAP_READ|FX_PORT_MAP_USER;
-        else if((va>=(uintptr_t)s->exchange && va<(uintptr_t)s->exchange+EXCHANGE) ||
-                (va>=(uintptr_t)s->user_stack && va<(uintptr_t)s->user_stack+s->layout.user_stack_bytes))flags|=FX_PORT_MAP_USER;
-        else if(va>=(uintptr_t)s->image && va<(uintptr_t)s->image+s->layout.image_bytes) {
-            uint64_t pte=s->arena.expected[(va-(uintptr_t)s->image)/4096u];if(!pte)continue;
-            flags=FX_PORT_MAP_READ|FX_PORT_MAP_USER;
-            if(!(pte&(UINT64_C(1)<<7)))flags|=FX_PORT_MAP_WRITE;
-            if(!(pte&FX_EXEC_PXN))flags|=FX_PORT_MAP_EXECUTE;
+        if(!skip) {
+            if(va==(uintptr_t)s->api)flags=FX_PORT_MAP_READ|FX_PORT_MAP_USER;
+            else if((va>=(uintptr_t)s->exchange && va<(uintptr_t)s->exchange+EXCHANGE) ||
+                    (va>=(uintptr_t)s->user_stack && va<(uintptr_t)s->user_stack+s->layout.user_stack_bytes))flags|=FX_PORT_MAP_USER;
+            else if(va>=(uintptr_t)s->image && va<(uintptr_t)s->image+s->layout.image_bytes) {
+                uint64_t pte=s->arena.expected[(va-(uintptr_t)s->image)/4096u];
+                if(!pte)skip=1;
+                else {
+                    flags=FX_PORT_MAP_READ|FX_PORT_MAP_USER;
+                    if(!(pte&(UINT64_C(1)<<7)))flags|=FX_PORT_MAP_WRITE;
+                    if(!(pte&FX_EXEC_PXN))flags|=FX_PORT_MAP_EXECUTE;
+                }
+            }
         }
-        r=fx_port_space_map(&s->user_space,va,4096u,flags);if(r!=FX_OK)return r;
+        if(skip || (run_va && flags!=run_flags)) {
+            if(run_va){r=fx_port_space_map(&s->user_space,run_va,(uint32_t)(va-run_va),run_flags);if(r!=FX_OK)return r;run_va=0u;}
+            if(skip)continue;
+        }
+        if(!run_va){run_va=va;run_flags=flags;}
     }
+    if(run_va){r=fx_port_space_map(&s->user_space,run_va,(uint32_t)(s->end-run_va),run_flags);if(r!=FX_OK)return r;}
     r=map_port_images(s,&s->user_space,trampoline);
     if(r!=FX_OK)return r;
     return fx_port_space_seal(&s->user_space,&s->user_root);

@@ -6,7 +6,7 @@
 #define UXN (UINT64_C(1)<<54)
 #define PXN (UINT64_C(1)<<53)
 
-static uint64_t *leaf(FxPortAddressSpace *s,uintptr_t va) {
+static uint64_t *leaf_table(FxPortAddressSpace *s,uintptr_t va) {
     uint64_t *table=s->tables[0];
     for(uint32_t shift=30u;shift>12u;shift-=9u) {
         uint64_t *entry=&table[(va>>shift)&511u];
@@ -19,7 +19,7 @@ static uint64_t *leaf(FxPortAddressSpace *s,uintptr_t va) {
         if(next<begin || next>=begin+(uintptr_t)s->used*PAGE || (next&(PAGE-1u)))return 0;
         table=(uint64_t *)next;
     }
-    return &table[(va>>12)&511u];
+    return table;
 }
 FxResult fx_port_space_init(FxPortAddressSpace *s,void *tables,uint32_t capacity,
                             void *context,int (*probe)(void *,uintptr_t,uint32_t)) {
@@ -48,6 +48,9 @@ FxResult fx_port_space_map_resolved(FxPortAddressSpace *s,uintptr_t begin,uint32
     if(!(flags&FX_PORT_MAP_WRITE))attributes|=UINT64_C(2)<<6;
     if(flags&FX_PORT_MAP_USER)attributes|=UINT64_C(1)<<6;
     if(flags&FX_PORT_MAP_EXECUTE)attributes&=~((flags&FX_PORT_MAP_USER)?UXN:PXN);
+    /* Hoist L3 table walk across contiguous pages within each 2 MiB L2 block. */
+    uint64_t *l3=0;
+    uintptr_t l3_block=UINTPTR_MAX;
     for(uintptr_t va=begin;va<begin+bytes;va+=PAGE) {
         uint64_t pa=va;
         if(resolve) {
@@ -59,10 +62,16 @@ FxResult fx_port_space_map_resolved(FxPortAddressSpace *s,uintptr_t begin,uint32
             if(va!=begin || s->used!=used_before)s->sealed=2u;
             return FX_CAPABILITY;
         }
-        uint64_t *pte=leaf(s,va);
+        uintptr_t blk=va>>21u;
+        if(!l3 || blk!=l3_block) {
+            l3=leaf_table(s,va);
+            l3_block=blk;
+            if(!l3){s->sealed=2u;return FX_BUDGET;}
+        }
+        uint64_t *pte=&l3[(va>>12)&511u];
         /* Failure poisons the unpublished view; the caller must discard it.
          * Never silently override an existing permission or keep building. */
-        if(!pte || *pte){s->sealed=2u;return pte?FX_INTEGRITY:FX_BUDGET;}
+        if(*pte){s->sealed=2u;return FX_INTEGRITY;}
         *pte=pa|attributes;
     }
     return FX_OK;

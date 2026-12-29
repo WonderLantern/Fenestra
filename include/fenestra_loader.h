@@ -27,6 +27,13 @@ FxResult fx_loader_prepare_self_verified(FxLoader *, const FxCardIO *, const cha
                                          const uint8_t firmware_sha256[32], uint8_t *package_buffer,
                                          uint32_t package_capacity, uint8_t *image_buffer,
                                          uint32_t image_capacity, uint64_t now, uint64_t timeout);
+/* Single-pass load verifying embedded body SHA-256 + full structure via
+ * fx_module_inspect() without computing a redundant whole-package SHA-256. */
+FxResult fx_loader_prepare_body_verified(FxLoader *, const FxCardIO *, const char *path,
+                                         uint32_t package_bytes,
+                                         const uint8_t firmware_sha256[32], uint8_t *package_buffer,
+                                         uint32_t package_capacity, uint8_t *image_buffer,
+                                         uint32_t image_capacity, uint64_t now, uint64_t timeout);
 /* Bare-metal activation checks EL/MMU state and cache visibility. Mapped
  * activation uses a separately bound private EL1 arena with page permissions.
  * Neither backend infers executable heap permissions or changes stock tables

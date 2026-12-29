@@ -33,7 +33,7 @@ static FxResult stage_run_loader(FxPortModuleStage *s,uint32_t bytes,int pinned,
     FxResult r=pinned
         ? fx_loader_prepare(&s->loader,&io,s->module_path,bytes,s->digest,b->module_identity,package,package_capacity,
                             image,image_capacity,now,10000u)
-        : fx_loader_prepare_self_verified(&s->loader,&io,s->module_path,bytes,b->module_identity,package,package_capacity,
+        : fx_loader_prepare_body_verified(&s->loader,&io,s->module_path,bytes,b->module_identity,package,package_capacity,
                                           image,image_capacity,now,10000u);
     if(r==FX_OK && !pinned)memcpy(s->digest,s->loader.package_sha256,32u);
     s->result=r;return r;

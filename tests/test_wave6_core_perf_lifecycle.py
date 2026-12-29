@@ -333,9 +333,16 @@ int main(void) {
         total, NULL, FX_SDK_CAPS, pkg, total + 1u, img, sizeof(img), 1000u);
     assert(r == FX_OK);
     assert(g_card_open_calls == 0u);
-    assert(memcmp(st.digest, sha, 32u) == 0);
+    assert(st.loader.card.verified == 1u);
+    uint8_t zero_sha[32] = {0};
+    assert(memcmp(st.digest, zero_sha, 32u) == 0);
     assert(st.loader.module.entry_abi == FX_MODULE_ENTRY_SERVICES);
     assert(st.loader.module.bytes == 4096u);
+    /* Pinned path still verifies and records whole-package SHA-256 with 0 card opens. */
+    memset(&st, 0, sizeof(st));
+    assert(fx_port_module_stage_memory(&st, "A:\\FENESTRA\\fast.wlm", "FENESTRA/fast.wlm",
+        total, sha, FX_SDK_CAPS, pkg, total + 1u, img, sizeof(img), 1000u) == FX_OK);
+    assert(g_card_open_calls == 0u && memcmp(st.digest, sha, 32u) == 0);
     /* Corrupt 1 byte -> SHA-256 verification still fails closed with FX_INTEGRITY! */
     pkg[160] ^= 0xffu;
     memset(&st, 0, sizeof(st));

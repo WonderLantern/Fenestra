@@ -170,17 +170,25 @@ static int overlap(uint64_t a, uint64_t size, const FxExecArena *arena) {
 }
 static FxResult aliases_walk(const FxExecArena *a, uint64_t table_pa, unsigned shift,
                              uint32_t entries, uint64_t va_prefix, uint32_t *tables) {
+    const volatile uint64_t *tbl = (const volatile uint64_t *)(uintptr_t)table_pa;
+    if (shift == 12u) {
+        const uint64_t pa_begin = a->physical_base;
+        const uint64_t pa_end = pa_begin + a->capacity;
+        const uint64_t va_delta = a->virtual_base - pa_begin;
+        for (uint32_t i = 0u; i < entries; ++i) {
+            uint64_t e = tbl[i];
+            if (!(e & 1u)) continue;
+            if ((e & 3u) != 3u) return FX_INTEGRITY;
+            uint64_t p = e & FX_EXEC_PA_MASK;
+            if (p >= pa_begin && p < pa_end && (va_prefix | ((uint64_t)i << 12)) != p + va_delta)
+                return FX_INTEGRITY;
+        }
+        return FX_OK;
+    }
     for (uint32_t i = 0u; i < entries; ++i) {
-        uint64_t e = ((volatile uint64_t *)(uintptr_t)table_pa)[i];
+        uint64_t e = tbl[i];
         if (!(e & 1u)) continue;
         uint64_t p = e & FX_EXEC_PA_MASK;
-        if (shift == 12u) {
-            if ((e & 3u) != 3u) return FX_INTEGRITY;
-            if (!overlap(p, FX_EXEC_PAGE, a)) continue;
-            uint64_t va = va_prefix | ((uint64_t)i << 12);
-            if (va != a->virtual_base + p - a->physical_base) return FX_INTEGRITY;
-            continue;
-        }
         if ((e & 3u) == 1u) {
             if (shift == 39u) return FX_INTEGRITY;
             uint64_t bpa = p & ~((UINT64_C(1) << shift) - 1u);
@@ -224,17 +232,31 @@ static void invalidate(FxExecArena *a) {
     __asm__ volatile("dsb ish; isb" : : : "memory");
 #endif
 }
-static void visible(uint64_t va, uint32_t bytes) {
+static void visible_exec_segments(const FxExecArena *a, const FxModule *module) {
 #ifdef FX_EXEC_UNIT_TEST
-    (void)va; (void)bytes;
+    (void)a; (void)module;
 #else
-    uint64_t ctr, line, address, end = va + bytes;
+    uint64_t ctr;
     __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
-    line = 4u << ((ctr >> 16) & 15u);
-    for (address = va; address < end; address += line) __asm__ volatile("dc cvau, %0" : : "r"(address) : "memory");
+    uint64_t dline = 4u << ((ctr >> 16) & 15u);
+    uint64_t iline = 4u << (ctr & 15u);
+    for (uint32_t i = 0u; i < module->segment_count; ++i) {
+        const FxSegment *seg = &module->segments[i];
+        if (!(seg->flags & FX_EXECUTE)) continue;
+        uint64_t start = a->virtual_base + seg->image_offset;
+        uint64_t end = start + seg->memory_bytes;
+        for (uint64_t addr = start & ~(dline - 1u); addr < end; addr += dline)
+            __asm__ volatile("dc cvau, %0" : : "r"(addr) : "memory");
+    }
     __asm__ volatile("dsb ish" : : : "memory");
-    line = 4u << (ctr & 15u);
-    for (address = va; address < end; address += line) __asm__ volatile("ic ivau, %0" : : "r"(address) : "memory");
+    for (uint32_t i = 0u; i < module->segment_count; ++i) {
+        const FxSegment *seg = &module->segments[i];
+        if (!(seg->flags & FX_EXECUTE)) continue;
+        uint64_t start = a->virtual_base + seg->image_offset;
+        uint64_t end = start + seg->memory_bytes;
+        for (uint64_t addr = start & ~(iline - 1u); addr < end; addr += iline)
+            __asm__ volatile("ic ivau, %0" : : "r"(addr) : "memory");
+    }
     __asm__ volatile("dsb ish; isb" : : : "memory");
 #endif
 }
@@ -321,7 +343,7 @@ FxResult fx_exec_publish(FxExecArena *a, const FxModule *module) {
             if (a->staging[i]) a->staging[i] = (a->staging[i] & ~(UINT64_C(7) << 2)) | slot;
     }
     result = aliases(a); if (result != FX_OK) return result;
-    visible(a->virtual_base, module->bytes); invalidate(a);
+    visible_exec_segments(a, module); invalidate(a);
     for (i = 0; i < a->pages; ++i) *entry(a,i) = a->staging[i];
 #ifndef FX_EXEC_UNIT_TEST
     __asm__ volatile("dsb ishst; isb" : : : "memory");
