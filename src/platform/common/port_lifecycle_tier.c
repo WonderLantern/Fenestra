@@ -418,11 +418,11 @@ void fx_port_dir_snapshot_capture_io(FxPortState *s, const FxModuleDirectory *io
     if (dr != FX_OK) { fx_port_dir_snapshot_free(s); return; }
     const char *snames[3] = {snap_basename(b->boot_flag_path), snap_basename(b->startup_slot0_path),
                              snap_basename(b->startup_slot1_path)};
-    int ok = 1; uint32_t seen = 0u;
+    int ok = 1, eof = 0; uint32_t seen = 0u;
     for (uint32_t iter = 0u; iter < 4096u; ++iter) {
         FxModuleDirectoryEntry item;
         FxResult nr = io->next(io->context, &item);
-        if (nr == FX_EMPTY) break;
+        if (nr == FX_EMPTY) { eof = 1; break; }
         if (nr != FX_OK) { ok = 0; break; }
         ++seen;
         if (!item.name[0]) continue;
@@ -441,7 +441,7 @@ void fx_port_dir_snapshot_capture_io(FxPortState *s, const FxModuleDirectory *io
         }
     }
     if (io->close(io->context) != FX_OK) ok = 0;
-    if (ok) {
+    if (ok && eof) {
         sn->valid = 1u;
         if (seen > 0u && startup_io && fx_startup_files_set_dir_hint)
             fx_startup_files_set_dir_hint(startup_io, sn->startup_mask);

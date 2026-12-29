@@ -171,6 +171,7 @@ static int boot_inspect_step(FxPortState *s, FxStartupService *startup, int *ski
     ++startup->inspect_attempts;
     uint64_t t_ins = fx_load_ticks_now();
     (void)fx_startup_inspect(&startup->journal, &startup->io);
+    if (fx_startup_files_clear_dir_hint) fx_startup_files_clear_dir_hint(&startup->io);
     if (lt) lt->startup_inspect_ticks += fx_load_ticks_now() - t_ins;
     uint32_t cur_err = (uint32_t)startup->journal.error;
     if (startup->inspect_attempts > 1u && cur_err != prev_err && startup->progress_renewals < 2u &&
@@ -182,7 +183,6 @@ static int boot_inspect_step(FxPortState *s, FxStartupService *startup, int *ski
     sync_startup_atomics(startup);
     if (startup->journal.phase != FX_STARTUP_READY) {
         if (fx_port_dir_snapshot_free) fx_port_dir_snapshot_free(s);
-        if (fx_startup_files_clear_dir_hint) fx_startup_files_clear_dir_hint(&startup->io);
         if (startup->inspect_attempts >= limit) startup->automatic_attempted = 1u;
         *skip_tick_out = (atomic_load_explicit(&startup->command, memory_order_acquire) == 0u);
         return 0;
@@ -449,8 +449,10 @@ uint64_t fx_port_system_dispatch(void *message, uint32_t sync) {
     if (b && event == b->evt_card_mount) {
         FxPortState *s = fx_port_state();
         if (s) {
+            FxStartupService *st = fx_port_core_startup(s);
             atomic_store_explicit(&s->dir_snap_dirty, 1u, memory_order_release);
-            atomic_store_explicit(&fx_port_core_startup(s)->inspect_requested, 1u, memory_order_release);
+            if (fx_startup_files_clear_dir_hint) fx_startup_files_clear_dir_hint(&st->io);
+            atomic_store_explicit(&st->inspect_requested, 1u, memory_order_release);
             FxWorkerWait *lw = fx_port_core_loader_wait(s);
             if (lw && lw->initialized) fx_worker_wait_signal(lw);
         }

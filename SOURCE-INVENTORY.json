@@ -53,8 +53,8 @@
     },
     {
       "path": "docs/architecture.md",
-      "bytes": 21699,
-      "sha256": "bb8d3bd16517db7c0d02ed04779d71f48a19ca4164bca6136e5c717a465ce98e"
+      "bytes": 21714,
+      "sha256": "548eda6c9cb25e8da309b422e37e265b33436b2c638c0d6da9ba717988aaf2c4"
     },
     {
       "path": "docs/card-payload.md",
@@ -68,8 +68,8 @@
     },
     {
       "path": "docs/debugging.md",
-      "bytes": 20427,
-      "sha256": "c62da84f42ae239b7533c44a692a111c2296649f8af02271c6d81d81404970bc"
+      "bytes": 20440,
+      "sha256": "378ddac0cfca045f3347983d2af7e23a5f473f556914aef595f204bb4a351586"
     },
     {
       "path": "docs/design-decisions.md",
@@ -78,8 +78,8 @@
     },
     {
       "path": "docs/engineering-lessons.md",
-      "bytes": 29949,
-      "sha256": "b7c6a568ac20392afa9947d269f1b4228f6c5033b4749b1cdd189e3ca2b87ac0"
+      "bytes": 30504,
+      "sha256": "a6831c2a5ee9de6e7b9bdd2681540518e27761b7589b4aab09c0b90b0f29b595"
     },
     {
       "path": "docs/file-substitution.md",
@@ -128,8 +128,8 @@
     },
     {
       "path": "docs/validation.md",
-      "bytes": 17789,
-      "sha256": "c733ba98100134d559f5de0ec63b17671f89e5aa8c1ad15e2141f0546734fccb"
+      "bytes": 17877,
+      "sha256": "87c47836108ce3183bd7d14596f4ee003161d3459d08b53f007b3ad9317e14a7"
     },
     {
       "path": "emulation/c110_menu.ld",
@@ -1858,13 +1858,13 @@
     },
     {
       "path": "src/platform/common/port_lifecycle.c",
-      "bytes": 22035,
-      "sha256": "e6553354945f681a1437434b4557b0acbc807babff9526ccc3b290802c95667a"
+      "bytes": 22161,
+      "sha256": "551df5034c683538f6d5ab4c08092c80c380102ebd3b93495b14ceeba8e4bccf"
     },
     {
       "path": "src/platform/common/port_lifecycle_tier.c",
-      "bytes": 23255,
-      "sha256": "d29c665b874b76d92c388456f935b7233a9a566a46871919b1a9bcee12a96e50"
+      "bytes": 23284,
+      "sha256": "affaf7923645c5f54d1d499128bd0d97ca16cd3d7c86aba141d25496ce4cff29"
     },
     {
       "path": "src/platform/common/port_loader.c",
@@ -4408,8 +4408,8 @@
     },
     {
       "path": "tests/test_wave7_boot_speedup.py",
-      "bytes": 119948,
-      "sha256": "6b68561c229b6a606832e36e1e31695037cf95e1e9887d2b11f6e78cf56ffac9"
+      "bytes": 122517,
+      "sha256": "af4582c9ebac6fb8f2ad9ad9e5057f42ec103f11a92d39b0793ef55658a20019"
     },
     {
       "path": "tests/test_wsl_sanitizers.py",

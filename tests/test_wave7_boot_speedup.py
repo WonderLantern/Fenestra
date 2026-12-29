@@ -1985,6 +1985,30 @@ static void reset_runtime_keep_vfs(void) {
     fx_memset(g_plat.module_identity, 0x22, 32u);
 }
 
+static FxResult huge_dir_open(void *c) { *(uint32_t *)c = 0u; return FX_OK; }
+static FxResult huge_dir_next(void *c, FxModuleDirectoryEntry *out) {
+    uint32_t *n = (uint32_t *)c;
+    if (*n >= 4200u) return FX_EMPTY;
+    ++(*n);
+    fx_memset(out, 0, sizeof(*out));
+    fx_memcpy(out->name, "x.txt", 6u);
+    out->bytes = 16u;
+    return FX_OK;
+}
+static FxResult huge_dir_close(void *c) { (void)c; return FX_OK; }
+
+static void add_foreign_cfg0(void) {
+    VFile *vf = &g_vfs[g_vfs_count++];
+    fx_memset(vf, 0, sizeof(*vf));
+    vf->used = 1u; fx_memcpy(vf->name, "S_ZRC110.0", 11u);
+    vf->size = FX_STARTUP_RECORD;
+    fx_memcpy(vf->data, "FXCONF1\0", 8u);
+    put32(vf->data + 8u, 999u); /* foreign record_identity != 1u */
+    put32(vf->data + 12u, 1u);
+    put32(vf->data + 16u, FX_STARTUP_AUTO | FX_STARTUP_DEMO);
+    put32(vf->data + 60u, startup_crc60(vf->data));
+}
+
 static void reset_scenario(void) {
     g_vfs_count = 0u;
     fx_memset(g_vfs, 0, sizeof(g_vfs));
@@ -2079,6 +2103,33 @@ uint32_t run_w73_boot_barrier_a64(void) {
     if (s->boot_plan != 0 || s->dir_snapshot != 0) return 443u;
     /* Critical #384 regression proof: phase MUST NOT stay stuck at 1u ("Loading") after abort! */
     if (atomic_load(&s->phase) == 1u) return 444u;
+
+    /* ==== Scenario 5 (cold-audit #395 Finding 1): Enable=Off clears dir_hint; hot-swap foreign cfg0 rejected ==== */
+    reset_scenario();
+    add_wlm_vfile("def1.wlm", FX_MODULE_ENTRY_SERVICES, FX_MODULE_TIER_RESIDENT, 0u);
+    s = fx_port_ensure_early_state();
+    if (!s) return 450u;
+    fx_port_ensure_loader_started(s);
+    run_loader_iters(g_loader_fn, g_loader_arg, 2u);
+    /* All 3 missing journal opens were skipped during boot_inspect_step, AND dir_hint is cleared unconditionally! */
+    if (atomic_load(&g_c_sfiles.dir_hint.skipped) != 3u) return 451u;
+    if (atomic_load(&g_c_sfiles.dir_hint.valid) != 0u) return 452u;
+    /* Simulate hot-swap to Card #2 with a foreign-identity S_ZRC110.0 -> configure MUST read live card & reject! */
+    add_foreign_cfg0();
+    if (fx_startup_configure(&g_c_startup.journal, &g_c_startup.io, FX_STARTUP_AUTO | FX_STARTUP_DEMO) != FX_INTEGRITY)
+        return 453u;
+    /* Also prove EVT_CARD_MOUNT unconditionally clears any armed dir_hint! */
+    fx_startup_files_set_dir_hint(&g_c_startup.io, 0u);
+    if (atomic_load(&g_c_sfiles.dir_hint.valid) != 1u) return 454u;
+    (void)fx_port_system_dispatch(msg, 0u);
+    if (atomic_load(&g_c_sfiles.dir_hint.valid) != 0u) return 455u;
+
+    /* ==== Scenario 6 (cold-audit #395 Finding 2): >4096-entry dir fails closed (no truncated dir_hint) ==== */
+    uint32_t huge_ctx = 0u;
+    const FxModuleDirectory huge_io = { .context = &huge_ctx, .open = huge_dir_open, .next = huge_dir_next, .close = huge_dir_close };
+    fx_port_dir_snapshot_capture_io(s, &huge_io, &g_c_startup.io);
+    if (s->dir_snapshot != 0) return 460u;
+    if (atomic_load(&g_c_sfiles.dir_hint.valid) != 0u) return 461u;
     return 0u;
 }
 '''
