@@ -853,6 +853,7 @@ static uint32_t f_read(void *c, int32_t fd, void *buf, uint32_t want, uint32_t *
     if (f->offset >= f->total_size) { *got = 0u; return 0u; }
     uint32_t rem = f->total_size - f->offset;
     uint32_t n = want < rem ? want : rem;
+    if (n > 65536u) n = 65536u; /* Simulate slow 64 KiB/read card driver for SL-08 multi-chunk progress-lease test */
     memset(buf, 0x42, n);
     f->offset += n;
     *got = n;

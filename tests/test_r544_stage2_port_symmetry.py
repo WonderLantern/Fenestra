@@ -1274,7 +1274,7 @@ class R544Stage2PortSymmetryTests(unittest.TestCase):
             vm.card_files[f'{drive}:\\FENESTRA\\S_{tag}.0'] = slot_bytes
             vm.card_files[f'{drive}:\\FENESTRA\\A.WLM'] = b'\x00' * 256
             vm.card_files[f'{drive}:\\FENESTRA\\B.WLM'] = b'\x00' * 256
-            vm.card_dir_entries = [('a.wlm', 256), ('b.wlm', 256)]
+            vm.card_dir_entries = [(f'S_{tag}.0', len(slot_bytes)), ('a.wlm', 256), ('b.wlm', 256)]
             vm.fail_card_close = True
             vm.fail_card_close_paths = {f'{drive}:\\FENESTRA\\A.WLM'}
 

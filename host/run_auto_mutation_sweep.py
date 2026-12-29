@@ -95,6 +95,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
             '?test_branch_and_mutant_closure.BranchAndMutantClosureTests.test_02_card_port_install_xip_and_route_branches',
             '?test_xip_mmu_bbm_fault_exhaustion',
             '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_08_port_common_el1_unicorn_closure',
+            '?test_wave7_boot_speedup.Wave7BootSpeedupTests.test_02_w7_1_card_port_install_xip_slab_and_native_font_poison',
             'test_card_payload',
         ),
     ),
@@ -225,6 +226,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
             '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_07_fast_loader_single_open_parallel_and_event_wait',
             '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_08_port_common_el1_unicorn_closure',
             '?test_port_common_and_branch_95pct_closure.PortCommonAndBranch95PctClosureTests.test_03_port_loader_menu_lifecycle_state_95pct_and_2_mutants_unicorn',
+            '?test_wave7_boot_speedup.Wave7BootSpeedupTests.test_04_w7_3_snapshot_index_v2_tiered_barrier_and_mount_wake',
             'test_stage4_port_common_el1_unicorn.Stage4PortCommonEl1UnicornTests.test_port_common_shell_6_modules_el1_unicorn',
         ),
     ),
@@ -237,6 +239,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
             '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_07_fast_loader_single_open_parallel_and_event_wait',
             '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_08_port_common_el1_unicorn_closure',
             '?test_port_common_and_branch_95pct_closure.PortCommonAndBranch95PctClosureTests.test_03_port_loader_menu_lifecycle_state_95pct_and_2_mutants_unicorn',
+            '?test_wave7_boot_speedup.Wave7BootSpeedupTests.test_04_w7_3_snapshot_index_v2_tiered_barrier_and_mount_wake',
             'test_stage4_port_common_el1_unicorn.Stage4PortCommonEl1UnicornTests.test_port_common_shell_6_modules_el1_unicorn',
         ),
     ),
@@ -538,6 +541,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
             '?test_wave4_mutant_and_branch_closure.Wave4MutantAndBranchClosureTests.test_07_port_common_host_closure',
             'test_v3_core_coverage_closure.V3CoreCoverageClosureTests.test_03_port_common_ptp_shell_address_space_and_module_stage_closure',
             'test_port_common_shell.PortCommonShellSanitizerTests.test_port_address_space_contract_and_poisoning_asan',
+            '?test_wave7_boot_speedup.Wave7BootSpeedupTests.test_03_w7_2_body_verified_loader_batched_mmu_and_exec_icache',
         ),
     ),
     ModuleTarget(
@@ -571,6 +575,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
             '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_06_aarch64_unicorn_at_probe_scaling_probe',
             'test_stage4_port_common_el1_unicorn.Stage4PortCommonEl1UnicornTests.test_port_common_shell_6_modules_el1_unicorn',
             '?test_camera_ports_and_profiles_exhaustive.CameraPortsAndProfilesExhaustiveTests.test_02_port_common_core_shell_el1_modules_exhaustive_closure_unicorn',
+            '?test_wave7_boot_speedup.Wave7BootSpeedupTests.test_03_w7_2_body_verified_loader_batched_mmu_and_exec_icache',
         ),
     ),
     ModuleTarget(
@@ -619,6 +624,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
             '?test_usb_debug_9of9_parity_e2e.UsbDebug9Of9ParityE2eTests.test_02_real_python_clients_all_9of9_v4_core_ops_inline_and_256k_e2e',
             'test_port_common_shell.PortCommonShellSanitizerTests.test_port_ptp_shell_canary_dispatch_and_tsan',
             'test_v3_core_coverage_closure.V3CoreCoverageClosureTests.test_03_port_common_ptp_shell_address_space_and_module_stage_closure',
+            '?test_wave7_boot_speedup.Wave7BootSpeedupTests.test_05_w7_4_boot_perf_ptp_fxp1_and_fxd1_zero_mock_e2e',
         ),
     ),
     ModuleTarget(
@@ -650,6 +656,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
         test_targets=(
             '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_09_index_fxc_128_fuzz_ondemand_20_cycles_and_consolidated_budget',
             'test_wave6_core_perf_lifecycle.Wave6CorePerfLifecycleTests.test_07_slice63a2_index_fxc_and_ondemand_20_cycles_asan',
+            '?test_wave7_boot_speedup.Wave7BootSpeedupTests.test_04_w7_3_snapshot_index_v2_tiered_barrier_and_mount_wake',
         ),
     ),
     ModuleTarget(
@@ -660,6 +667,7 @@ TARGET_MODULES: tuple[ModuleTarget, ...] = (
             '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_09_index_fxc_128_fuzz_ondemand_20_cycles_and_consolidated_budget',
             'test_wave6_core_perf_lifecycle.Wave6CorePerfLifecycleTests.test_07_slice63a2_index_fxc_and_ondemand_20_cycles_asan',
             '?test_perf_memory_lifecycle_budget.PerfMemoryLifecycleBudgetTests.test_07_fast_loader_single_open_parallel_and_event_wait',
+            '?test_wave7_boot_speedup.Wave7BootSpeedupTests.test_04_w7_3_snapshot_index_v2_tiered_barrier_and_mount_wake',
         ),
     ),
 )
@@ -2368,6 +2376,7 @@ def _eval_port_common_mutants(
                     cmd = [
                         clang, '--target=aarch64-none-elf', '-std=c11', '-O2',
                         '-Wall', '-Wextra', '-Werror', '-Wconversion', '-Wshadow',
+                        '-Wtype-limits', '-Wtautological-unsigned-zero-compare',
                         '-ffreestanding', '-fno-builtin', '-mgeneral-regs-only', '-mstrict-align',
                         *extra_d,
                         '-I', str(synth_inc),
@@ -2501,6 +2510,9 @@ def _eval_port_common_mutants(
                 env = os.environ.copy()
                 env.update({
                     'PYTHONDONTWRITEBYTECODE': '1',
+                    'FENESTRA_QEMU_AARCH64': '/nonexistent/fenestra-qemu-disabled',
+                    'FENESTRA_REQUIRE_QEMU': '0',
+                    'FENESTRA_STRICT_TESTS': '0',
                     'FENESTRA_A64_OBJ_CACHE': str(a64_cache),
                     'FENESTRA_TEST_ROOT': str(wsb),
                     'FENESTRA_TMP_DIR': str(wtmp),

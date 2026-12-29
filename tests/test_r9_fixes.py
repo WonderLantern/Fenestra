@@ -437,6 +437,7 @@ int main(void) {
                     code = f"""
 #define _POSIX_C_SOURCE 200809L
 #define FX_PORT_TEXT_INITIAL_ROOM 4096u
+#include "fenestra_load_sequence.h"
 #include "fenestra_native_font.h"
 #include <assert.h>
 #include <pthread.h>
@@ -450,6 +451,7 @@ typedef struct {{
     _Atomic(FxNativeTextBank *) text_bank;
     struct {{ _Atomic uint32_t ready; }} accounting;
 }} State;
+extern __attribute__((weak)) FxLoadTiming *fx_port_core_load_timing(State *s);
 typedef struct {{ _Atomic uint64_t descriptor; }} Page;
 static uintptr_t g_font_root = 0xaaaau, g_attr_root = 0xbbbbu;
 static uint8_t g_attr_page[16];

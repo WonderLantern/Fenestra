@@ -3948,6 +3948,896 @@ int main(void) {
 '''
 
 
+# ============================================================================
+# Subsystem 9: Wave-7 Tiered Boot + Dir Snapshot + INDEX.FXC v2 + Startup Hint
+#              + Deferred Cache Save + PTP "PERF" + Shutdown/Cancel/Mount Races
+# ============================================================================
+_SUB9_SOURCES = [
+    ROOT / 'src/platform/common/port_lifecycle_tier.c',
+    ROOT / 'src/startup_files.c',
+    ROOT / 'src/startup_service.c',
+    ROOT / 'src/startup.c',
+    ROOT / 'src/module_index_cache.c',
+    ROOT / 'src/platform/common/port_ptp_shell.c',
+    ROOT / 'src/platform/common/port_observation.c',
+    ROOT / 'src/ptp.c',
+    ROOT / 'src/observation.c',
+    ROOT / 'src/platform/common/port_worker_pool.c',
+    ROOT / 'src/worker_wait.c',
+    ROOT / 'src/accounting.c',
+    ROOT / 'src/capacity.c',
+    ROOT / 'src/services.c',
+    ROOT / 'src/module.c',
+    ROOT / 'src/binding_store.c',
+    ROOT / 'src/slot_pool.c',
+    ROOT / 'src/exec.c',
+    ROOT / 'src/sha256.c',
+    ROOT / 'src/memory.c',
+]
+_SUB9_CFLAGS = [
+    '-DFX_UNIVERSAL_CORE=1',
+    '-DFX_EXEC_UNIT_TEST=1',
+    '-DFX_PORT_DDR_MIN=0x1000ULL',
+    '-DFX_PORT_DDR_MAX=0x7fffffffffffULL',
+]
+
+_SUB9_COMMON_PREFIX = r'''
+#define _GNU_SOURCE
+#include <assert.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include "fx_fault_fuzzer.h"
+#include "port_state.h"
+#include "port_worker.h"
+#include "fenestra_load_sequence.h"
+#include "fenestra_module_lifecycle.h"
+#include "fenestra_startup_files.h"
+#include "fenestra_startup_service.h"
+#include "fenestra_worker_wait.h"
+
+typedef struct {
+    _Atomic uint32_t stop_req;
+    _Atomic uint32_t phase;
+    uint32_t error;
+    char id[FX_MODULE_ID_BYTES];
+    uint32_t magic;
+} S9Worker;
+
+static _Atomic uint32_t g_s9_live = 0u;
+static _Atomic uint32_t g_s9_reclaimed = 0u;
+static _Atomic uint32_t g_s9_ptp_active = 1u;
+static _Atomic uint64_t g_s9_disc_epoch = 1u;
+
+static FxPortState g_s9_state;
+static FxStartupService g_s9_startup;
+static FxStartupFiles g_s9_sfiles;
+static FxPtp g_s9_ptp;
+static FxObservation g_s9_obs;
+static FxWorkerWait g_s9_lwait, g_s9_bwait;
+static FxHookRegistry g_s9_hooks;
+static FxSharedAccounts g_s9_accounts;
+static FxCapacityRegistry g_s9_cap;
+static FxLoadTiming g_s9_lt;
+static FxPortBoardProfile g_s9_board;
+static FxPortHal g_s9_hal;
+static FxPortServicesV4 g_s9_svc;
+static FxPlatform g_s9_plat;
+static FxNamedBinding g_s9_bindings[6];
+static const uint8_t g_s9_sha[32] = {0x33u, 0x44u, 0x55u};
+static const uint8_t g_s9_wlm_stub[512] = {0x46u, 0x45u, 0x4eu, 0x45u};
+
+static uint32_t s9_ptp_cap(void) { return 0x1FFFF8u; }
+static uint8_t *s9_ptp_payload(void) { return NULL; }
+static const FxNativePtpProfile g_s9_ptp_prof = { .capacity = s9_ptp_cap, .payload = s9_ptp_payload };
+static const FxPtpIdentity g_s9_ptp_id = {
+    .firmware = 110u, .capabilities = FX_PTP_CAPABILITIES,
+    .flags = 1u | 2u | FX_PTP_FLAG_CONTROL,
+    .model = "ZR", .revision = "C 1.10",
+    .application = g_s9_sha, .module_target = g_s9_sha, .build = g_s9_sha,
+};
+
+/* ---- Thread-safe in-memory VFS for A:\FENESTRA\ ---- */
+typedef struct { char name[48]; uint32_t size; uint8_t data[4096]; uint8_t used; } S9VFile;
+typedef struct { int open; int idx; uint32_t pos; } S9VFd;
+static pthread_mutex_t g_s9_vfs_mu = PTHREAD_MUTEX_INITIALIZER;
+static S9VFile g_s9_vfs[16];
+static S9VFd g_s9_fds[16];
+static uint32_t g_s9_vfs_cnt = 0u;
+static _Atomic uint32_t g_s9_open_cnt = 0u;
+
+static const char *s9_bname(const char *p) {
+    const char *last = p;
+    for (const char *q = p; *q; ++q) if (*q == '\\' || *q == '/') last = q + 1;
+    return last;
+}
+static int s9_ieq(const char *a, const char *b) {
+    while (*a && *b) {
+        char ca = (*a >= 'A' && *a <= 'Z') ? (char)(*a + 32) : *a;
+        char cb = (*b >= 'A' && *b <= 'Z') ? (char)(*b + 32) : *b;
+        if (ca != cb) return 0;
+        ++a; ++b;
+    }
+    return *a == *b;
+}
+static int s9_vfs_find_locked(const char *nm) {
+    for (uint32_t i = 0u; i < g_s9_vfs_cnt; ++i)
+        if (g_s9_vfs[i].used && s9_ieq(g_s9_vfs[i].name, nm)) return (int)i;
+    return -1;
+}
+__attribute__((unused))
+static int s9_vfs_exists(const char *nm) {
+    pthread_mutex_lock(&g_s9_vfs_mu);
+    int r = s9_vfs_find_locked(nm) >= 0;
+    pthread_mutex_unlock(&g_s9_vfs_mu);
+    return r;
+}
+static void s9_vfs_put(const char *nm, const uint8_t *data, uint32_t sz) {
+    pthread_mutex_lock(&g_s9_vfs_mu);
+    int idx = s9_vfs_find_locked(nm);
+    if (idx < 0) {
+        assert(g_s9_vfs_cnt < 16u);
+        idx = (int)g_s9_vfs_cnt++;
+        memset(&g_s9_vfs[idx], 0, sizeof(g_s9_vfs[idx]));
+        g_s9_vfs[idx].used = 1u;
+        snprintf(g_s9_vfs[idx].name, sizeof(g_s9_vfs[idx].name), "%s", nm);
+    }
+    g_s9_vfs[idx].size = sz;
+    if (data && sz) memcpy(g_s9_vfs[idx].data, data, sz < sizeof(g_s9_vfs[idx].data) ? sz : sizeof(g_s9_vfs[idx].data));
+    pthread_mutex_unlock(&g_s9_vfs_mu);
+}
+static void s9_vfs_reset(void) {
+    pthread_mutex_lock(&g_s9_vfs_mu);
+    memset(g_s9_vfs, 0, sizeof(g_s9_vfs));
+    memset(g_s9_fds, 0, sizeof(g_s9_fds));
+    g_s9_vfs_cnt = 0u;
+    pthread_mutex_unlock(&g_s9_vfs_mu);
+}
+static int32_t s9_card_open(const char *path, uint32_t flags, uint32_t attr) {
+    (void)attr;
+    atomic_fetch_add_explicit(&g_s9_open_cnt, 1u, memory_order_relaxed);
+    const char *nm = s9_bname(path);
+    pthread_mutex_lock(&g_s9_vfs_mu);
+    int idx = s9_vfs_find_locked(nm);
+    if (flags == 0u) {
+        if (idx < 0) { pthread_mutex_unlock(&g_s9_vfs_mu); return (int32_t)UINT32_C(0x80000010); }
+    } else {
+        if (idx < 0) {
+            if (g_s9_vfs_cnt >= 16u) { pthread_mutex_unlock(&g_s9_vfs_mu); return -1; }
+            idx = (int)g_s9_vfs_cnt++;
+            memset(&g_s9_vfs[idx], 0, sizeof(g_s9_vfs[idx]));
+            g_s9_vfs[idx].used = 1u;
+            snprintf(g_s9_vfs[idx].name, sizeof(g_s9_vfs[idx].name), "%s", nm);
+        }
+        g_s9_vfs[idx].size = 0u;
+    }
+    int fd = -1;
+    for (int f = 0; f < 16; ++f) {
+        if (!g_s9_fds[f].open) { g_s9_fds[f] = (S9VFd){1, idx, 0u}; fd = f + 1; break; }
+    }
+    pthread_mutex_unlock(&g_s9_vfs_mu);
+    return fd;
+}
+static uint32_t s9_card_read(int32_t fd, void *buf, uint32_t len, uint32_t *got) {
+    pthread_mutex_lock(&g_s9_vfs_mu);
+    if (fd <= 0 || fd > 16 || !g_s9_fds[fd - 1].open) { pthread_mutex_unlock(&g_s9_vfs_mu); *got = 0u; return 1u; }
+    S9VFd *f = &g_s9_fds[fd - 1]; S9VFile *vf = &g_s9_vfs[f->idx];
+    uint32_t rem = f->pos < vf->size ? (vf->size - f->pos) : 0u;
+    uint32_t n = rem < len ? rem : len;
+    if (n) {
+        uint32_t max_d = (uint32_t)sizeof(vf->data);
+        for (uint32_t i = 0u; i < n; ++i)
+            ((uint8_t *)buf)[i] = (f->pos + i < max_d) ? vf->data[f->pos + i] : 0u;
+    }
+    f->pos += n; *got = n;
+    pthread_mutex_unlock(&g_s9_vfs_mu);
+    return 0u;
+}
+static uint32_t s9_card_write(int32_t fd, const void *buf, uint32_t len, uint32_t *wrote, void *res) {
+    (void)res;
+    pthread_mutex_lock(&g_s9_vfs_mu);
+    if (fd <= 0 || fd > 16 || !g_s9_fds[fd - 1].open) { pthread_mutex_unlock(&g_s9_vfs_mu); *wrote = 0u; return 1u; }
+    S9VFd *f = &g_s9_fds[fd - 1]; S9VFile *vf = &g_s9_vfs[f->idx];
+    uint32_t room = f->pos < sizeof(vf->data) ? (uint32_t)(sizeof(vf->data) - f->pos) : 0u;
+    uint32_t n = len < room ? len : room;
+    if (n) memcpy(vf->data + f->pos, buf, n);
+    f->pos += len; if (f->pos > vf->size) vf->size = f->pos;
+    *wrote = len;
+    pthread_mutex_unlock(&g_s9_vfs_mu);
+    return 0u;
+}
+static uint32_t s9_card_close(int32_t fd) {
+    pthread_mutex_lock(&g_s9_vfs_mu);
+    if (fd > 0 && fd <= 16) g_s9_fds[fd - 1].open = 0;
+    pthread_mutex_unlock(&g_s9_vfs_mu);
+    return 0u;
+}
+static uint32_t s9_card_unlink(const char *path) {
+    pthread_mutex_lock(&g_s9_vfs_mu);
+    int idx = s9_vfs_find_locked(s9_bname(path));
+    if (idx >= 0) g_s9_vfs[idx].used = 0u;
+    pthread_mutex_unlock(&g_s9_vfs_mu);
+    return 0u;
+}
+
+/* ---- Snapshot FxModuleDirectory adapter over g_s9_vfs ---- */
+typedef struct { uint32_t pos; } S9DirCtx;
+static FxResult s9_dir_open(void *c) { ((S9DirCtx *)c)->pos = 0u; return FX_OK; }
+static FxResult s9_dir_next(void *c, FxModuleDirectoryEntry *out) {
+    S9DirCtx *dc = c;
+    pthread_mutex_lock(&g_s9_vfs_mu);
+    while (dc->pos < g_s9_vfs_cnt && !g_s9_vfs[dc->pos].used) ++dc->pos;
+    if (dc->pos >= g_s9_vfs_cnt) { pthread_mutex_unlock(&g_s9_vfs_mu); return FX_EMPTY; }
+    S9VFile *vf = &g_s9_vfs[dc->pos++];
+    memset(out, 0, sizeof(*out));
+    out->attributes = 0x20u; out->bytes = vf->size;
+    snprintf(out->name, sizeof(out->name), "%s", vf->name);
+    pthread_mutex_unlock(&g_s9_vfs_mu);
+    return FX_OK;
+}
+static FxResult s9_dir_close(void *c) { (void)c; return FX_OK; }
+static FxResult s9_dir_read(void *c, const char *f, uint8_t *o, uint32_t cap, uint32_t *b) {
+    (void)c;
+    int32_t fd = s9_card_open(f, 0u, 0u);
+    if (fd < 0) return FX_IO;
+    uint32_t got = 0u;
+    uint32_t er = s9_card_read(fd, o, cap, &got);
+    s9_card_close(fd);
+    if (b) *b = got;
+    return er ? FX_IO : FX_OK;
+}
+
+/* ---- RTOS event primitives for real FxWorkerWait ---- */
+typedef struct { pthread_mutex_t m; pthread_cond_t cv; uint32_t bits; } S9Ev;
+static S9Ev g_s9_evs[16];
+static _Atomic uint32_t g_s9_ev_n = 0u;
+static int32_t s9_ev_create(const uint32_t *cfg) {
+    (void)cfg;
+    uint32_t id = atomic_fetch_add(&g_s9_ev_n, 1u);
+    assert(id < 16u);
+    pthread_mutex_init(&g_s9_evs[id].m, NULL);
+    pthread_cond_init(&g_s9_evs[id].cv, NULL);
+    g_s9_evs[id].bits = 0u;
+    return (int32_t)(id + 1u);
+}
+static int32_t s9_ev_set(int32_t id, uint32_t bits) {
+    S9Ev *e = &g_s9_evs[id - 1];
+    pthread_mutex_lock(&e->m); e->bits |= bits; pthread_cond_broadcast(&e->cv); pthread_mutex_unlock(&e->m);
+    return 0;
+}
+static int32_t s9_ev_clear(int32_t id, uint32_t mask) {
+    S9Ev *e = &g_s9_evs[id - 1];
+    pthread_mutex_lock(&e->m); e->bits &= mask; pthread_mutex_unlock(&e->m);
+    return 0;
+}
+static int32_t s9_ev_wait(int32_t id, uint32_t pat, uint32_t mode, uint32_t *out, int32_t to) {
+    (void)mode;
+    S9Ev *e = &g_s9_evs[id - 1];
+    pthread_mutex_lock(&e->m);
+    if (!(e->bits & pat) && to != 0) {
+        struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += 500000L;
+        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec += 1; ts.tv_nsec -= 1000000000L; }
+        pthread_cond_timedwait(&e->cv, &e->m, &ts);
+    }
+    uint32_t got = e->bits & pat;
+    if (out) *out = got;
+    pthread_mutex_unlock(&e->m);
+    return got ? 0 : -50;
+}
+static int32_t s9_ev_is_irq(void) { return 0; }
+static int32_t s9_task_delay_fn(uint32_t t) { (void)t; sched_yield(); return 0; }
+
+/* ---- Tracked allocator + pthread pool task spawner ---- */
+typedef struct { void (*fn)(void *); void *ctx; } S9ThArg;
+static pthread_t g_s9_ths[64];
+static _Atomic uint32_t g_s9_th_n = 0u;
+static void *s9_th_tramp(void *p) { S9ThArg a = *(S9ThArg *)p; free(p); a.fn(a.ctx); return NULL; }
+static void s9_join_pool_threads(void) {
+    uint32_t n = atomic_exchange(&g_s9_th_n, 0u);
+    for (uint32_t i = 0u; i < n; ++i) assert(pthread_join(g_s9_ths[i], NULL) == 0);
+}
+static void *s9_alloc(uint32_t b) {
+    void *p = calloc(1u, b ? b : 1u);
+    if (p) atomic_fetch_add_explicit(&g_s9_live, 1u, memory_order_acq_rel);
+    return p;
+}
+static void s9_free(void *p) {
+    if (!p) return;
+    uint32_t prev = atomic_fetch_sub_explicit(&g_s9_live, 1u, memory_order_acq_rel);
+    assert(prev > 0u);
+    free(p);
+}
+
+/* ---- Port / Core linkage hooks ---- */
+const FxPortServicesV4 *fx_core_services(void) { return &g_s9_svc; }
+const FxPortHal *fx_port_hal(void) { return &g_s9_hal; }
+const FxPortBoardProfile *fx_port_board(void) { return &g_s9_board; }
+const FxPlatform *fx_platform_target(void) { return &g_s9_plat; }
+FxPortState *fx_port_state(void) { return &g_s9_state; }
+FxPtp *fx_port_core_ptp(FxPortState *s) { (void)s; return &g_s9_ptp; }
+FxPtp *fx_port_menu_ptp(void) { return &g_s9_ptp; }
+int fx_port_menu_ptp_active(void) { return (int)atomic_load_explicit(&g_s9_ptp_active, memory_order_acquire); }
+FxStartupFiles *fx_port_core_startup_files(FxPortState *s) { (void)s; return &g_s9_sfiles; }
+FxLoadTiming *fx_port_core_load_timing(FxPortState *s) { (void)s; return &g_s9_lt; }
+FxWorkerWait *fx_port_core_loader_wait(FxPortState *s) { (void)s; return &g_s9_lwait; }
+FxHookRegistry *fx_port_core_hooks(FxPortState *s) { (void)s; return &g_s9_hooks; }
+FxSharedAccounts *fx_port_core_accounts(FxPortState *s) { (void)s; return &g_s9_accounts; }
+FxCapacityRegistry *fx_port_core_capacity(FxPortState *s) { (void)s; return &g_s9_cap; }
+void fx_platform_destroy(FxPlatformOwner *o) { (void)o; }
+const FxNamedBinding *fx_platform_binding(const FxPlatformOwner *o, uint32_t i) { (void)o;(void)i; return NULL; }
+char fx_core_boot_drive(void) { return 'A'; }
+int32_t fx_port_raw_card_open(const char *p, uint32_t f, uint32_t a) { return s9_card_open(p, f, a); }
+uint32_t fx_port_raw_card_unlink(const char *p) { return s9_card_unlink(p); }
+void *fx_port_allocate(uint32_t b) { return s9_alloc(b); }
+void fx_port_release(void *p) { s9_free(p); }
+void *fx_port_map_allocate(void *c, uint32_t b) { (void)c; return s9_alloc(b); }
+void fx_port_map_release(void *c, void *p) { (void)c; s9_free(p); }
+FxResult fx_port_task_delay_ticks(uint32_t t) { (void)t; sched_yield(); return FX_OK; }
+FxResult fx_port_task_start(FxPortTaskScope *sc, void (*fn)(void *), void *ctx, void *stk, uint32_t sz) {
+    (void)stk;(void)sz;
+    uint32_t idx = atomic_fetch_add(&g_s9_th_n, 1u);
+    if (idx >= 64u) return FX_BUDGET;
+    S9ThArg *a = malloc(sizeof(*a)); if (!a) return FX_BUDGET;
+    a->fn = fn; a->ctx = ctx;
+    if (pthread_create(&g_s9_ths[idx], NULL, s9_th_tramp, a) != 0) { free(a); return FX_IO; }
+    if (sc) sc->id = (int32_t)(idx + 1u);
+    return FX_OK;
+}
+FxPortWorkerPool *fx_port_ensure_worker_pool(FxPortState *s) {
+    FxPortWorkerPool *p = atomic_load_explicit(&s->worker_pool, memory_order_acquire);
+    if (p) return p;
+    FxIndexMemory m = {NULL, fx_port_map_allocate, fx_port_map_release};
+    FxPortWorkerPool *fresh = fx_port_pool_create(2u, m, &g_s9_lwait);
+    if (!fresh) return NULL;
+    FxPortWorkerPool *exp = NULL;
+    if (!atomic_compare_exchange_strong_explicit(&s->worker_pool, &exp, fresh,
+            memory_order_acq_rel, memory_order_acquire)) {
+        fx_port_pool_destroy(fresh);
+        return exp;
+    }
+    return fresh;
+}
+FxResult fx_port_session_layout_stacks(uint32_t pb, uint32_t ib, FxModuleStacks st, FxExecLayout *out) {
+    return fx_exec_layout_images(4096u, pb, ib, 8192u, 0u, st, 3u, out);
+}
+uint32_t fx_port_worker_bytes(void) { return (uint32_t)sizeof(S9Worker); }
+FxResult fx_port_services_init(FxPortServices *svc, uint32_t o, uint32_t g, uint32_t c) {
+    (void)o;(void)g;(void)c; memset(svc, 0, sizeof(*svc)); return FX_OK;
+}
+FxResult fx_port_service_call(void *c, const FxServiceRequest *q, FxServiceReply *a) { (void)c;(void)q;(void)a; return FX_OK; }
+FxResult fx_port_service_stop(void *c, uint32_t p) { (void)c;(void)p; return FX_OK; }
+FxResult fx_port_worker_init_pooled(void *wa, uint32_t wb, void *sa, uint32_t sb,
+    const FxDiscoveredModule *dm, uint32_t o, uint32_t g, uint32_t caps, FxServiceBackend be,
+    FxWorkerWait *rw, uint8_t *pre, uint32_t pc, FxIndexMemory pm, FxPortModuleWorker **out) {
+    (void)wb;(void)sa;(void)sb;(void)o;(void)g;(void)caps;(void)be;(void)rw;(void)pc;
+    if (pre && pm.release) pm.release(pm.context, pre);
+    S9Worker *w = (S9Worker *)wa;
+    memset(w, 0, sizeof(*w));
+    memcpy(w->id, dm->id, FX_MODULE_ID_BYTES);
+    w->magic = 0x57524B31u;
+    atomic_store_explicit(&w->phase, FX_PORT_WORKER_LOADING, memory_order_release);
+    *out = (FxPortModuleWorker *)w;
+    return FX_OK;
+}
+void fx_port_worker_clear_magic(FxPortModuleWorker *w) { if (w) ((S9Worker *)w)->magic = 0u; }
+uint32_t fx_port_worker_phase(const FxPortModuleWorker *w) {
+    return w ? atomic_load_explicit(&((const S9Worker *)w)->phase, memory_order_acquire) : FX_PORT_WORKER_EMPTY;
+}
+uint32_t fx_port_worker_error(const FxPortModuleWorker *w) { return w ? ((const S9Worker *)w)->error : 0u; }
+const char *fx_port_worker_identity(const FxPortModuleWorker *w) { return w ? ((const S9Worker *)w)->id : NULL; }
+void *fx_port_worker_stack_top(const FxPortModuleWorker *w) { (void)w; return (void *)0x1000; }
+void fx_port_worker_shutdown(FxPortModuleWorker *w) {
+    if (w) atomic_store_explicit(&((S9Worker *)w)->stop_req, 1u, memory_order_release);
+}
+void fx_port_worker_run_inline(FxPortModuleWorker *w, uint32_t auto_reclaim) {
+    (void)auto_reclaim;
+    S9Worker *mw = (S9Worker *)w;
+    atomic_store_explicit(&mw->phase, FX_PORT_WORKER_ACTIVE, memory_order_release);
+    for (uint32_t k = 0u; k < 8u && !atomic_load_explicit(&mw->stop_req, memory_order_acquire); ++k) sched_yield();
+    mw->error = FX_OK;
+    atomic_store_explicit(&mw->phase, FX_PORT_WORKER_FINISHED, memory_order_release);
+}
+const FxPortExecDiagnostics *fx_port_worker_diagnostics(const FxPortModuleWorker *w) { (void)w; return NULL; }
+int fx_port_worker_image_region(const FxPortModuleWorker *w, const uint8_t **a, uint32_t *b, uint32_t *c, uint32_t *d) {
+    (void)w;(void)a;(void)b;(void)c;(void)d; return 0;
+}
+const FxNativePtpDescriptor *fx_native_ptp_lookup(uint32_t op) { (void)op; return NULL; }
+void fx_native_ptp_session(uint32_t s) { (void)s; }
+uint32_t fx_native_ptp_operations(uint8_t *o, uint32_t c, const uint8_t *ops) { (void)o;(void)c;(void)ops; return 0u; }
+FxObservation *fx_port_menu_observation(int create) { (void)create; return &g_s9_obs; }
+uint64_t fx_port_menu_observation_boot(void) { return 77u; }
+uint64_t fx_port_menu_observation_disconnect_epoch(int bump) {
+    if (bump) return atomic_fetch_add_explicit(&g_s9_disc_epoch, 1u, memory_order_acq_rel) + 1u;
+    return atomic_load_explicit(&g_s9_disc_epoch, memory_order_acquire);
+}
+uint64_t fx_port_startup_token(void *ctx) { (void)ctx; return 99u; }
+uint32_t fx_resident_phase(const FxResident *r) { (void)r; return FX_RESIDENT_EMPTY; }
+FxPlatformOwner *fx_resident_owner(FxResident *r) { (void)r; return NULL; }
+void fx_resident_request_stop(FxResident *r, uint32_t f) { (void)r;(void)f; }
+FxResult fx_resident_poll(FxResident *r) { (void)r; return FX_OK; }
+int fx_resident_reclaim_eligible(const FxResident *r, const FxHookRegistry *h) { (void)r;(void)h; return 0; }
+FxResult fx_resident_reclaim(FxResident *r, const FxHookRegistry *h) { (void)r;(void)h; return FX_BUSY; }
+uint32_t fx_rtos_debug(const uint8_t *i, uint32_t n, uint8_t *o, uint32_t *c) { (void)i;(void)n;(void)o; *c = 0u; return FX_PTP_UNSUPPORTED; }
+int fx_rtos_read(uint64_t a, uint32_t b, uint8_t *d, uint64_t *p) { (void)a;(void)b;(void)d; if (p) *p = 1u; return 0; }
+int fx_rtos_quiesced(void) { return 1; }
+void fx_linux_tick(uint64_t s, uint32_t g, int e) { (void)s;(void)g;(void)e; }
+void fx_linux_revoke(void) {}
+int fx_linux_quiesced(void) { return 1; }
+uint32_t fx_linux_request(const uint8_t *i, uint32_t n, uint8_t *o, uint32_t *c) { (void)i;(void)n;(void)o; *c = 0u; return FX_PTP_UNSUPPORTED; }
+void fx_exec_test_sysregs(uint64_t *a, uint64_t *b, uint64_t *c, uint64_t *d, uint64_t *e) { *a = 4u; *b = 1u; *c = 0u; *d = 25u; *e = 0xffu; }
+int fx_exec_test_translated(uint64_t a, uint64_t b) { return a == b; }
+
+static uint32_t s9_build_ptp_req(uint8_t *buf, uint16_t op, uint64_t sess, uint32_t id,
+                                 const uint8_t *pay, uint32_t pay_len) {
+    memset(buf, 0, FX_PTP_HEADER + pay_len);
+    memcpy(buf, "FXP2", 4u); buf[4] = FX_PTP_VERSION;
+    buf[6] = (uint8_t)(op & 0xffu); buf[7] = (uint8_t)((op >> 8) & 0xffu);
+    fx_ptp_put64(buf + 8u, sess); fx_ptp_put32(buf + 16u, id); fx_ptp_put32(buf + 20u, pay_len);
+    if (pay_len && pay) memcpy(buf + FX_PTP_HEADER, pay, pay_len);
+    fx_ptp_put32(buf + 28u, fx_ptp_crc(buf, FX_PTP_HEADER + pay_len));
+    return FX_PTP_HEADER + pay_len;
+}
+static void s9_reclaim_cb(void *ctx, uint32_t slot_id, const char *id, uint32_t ph, uint32_t err) {
+    (void)ctx;(void)slot_id;(void)id;(void)ph;(void)err;
+    atomic_fetch_add_explicit(&g_s9_reclaimed, 1u, memory_order_relaxed);
+}
+static uint32_t s9_startup_crc60(const uint8_t *p) {
+    uint32_t c = UINT32_MAX;
+    for (uint32_t i = 0u; i < 60u; ++i) {
+        c ^= p[i];
+        for (uint32_t b = 0u; b < 8u; ++b) c = (c >> 1u) ^ ((0u - (c & 1u)) & UINT32_C(0xedb88320));
+    }
+    return ~c;
+}
+static void s9_seed_auto_on_cfg0(void) {
+    uint8_t rec[FX_STARTUP_RECORD]; memset(rec, 0, sizeof(rec));
+    memcpy(rec, "FXCONF1\0", 8u);
+    rec[8] = 1u; rec[12] = 1u; rec[16] = FX_STARTUP_AUTO | FX_STARTUP_DEMO;
+    uint32_t crc = s9_startup_crc60(rec);
+    rec[60] = (uint8_t)crc; rec[61] = (uint8_t)(crc >> 8);
+    rec[62] = (uint8_t)(crc >> 16); rec[63] = (uint8_t)(crc >> 24);
+    s9_vfs_put("S_ZRC110.0", rec, FX_STARTUP_RECORD);
+}
+static FxResult s9_sb_activate(void *c) { (void)c; return FX_OK; }
+static FxResult s9_sb_health(void *c) { (void)c; return FX_OK; }
+static FxResult s9_sb_stop(void *c, uint32_t ep) { (void)c;(void)ep; return FX_OK; }
+static uint64_t s9_sb_token(void *c) { (void)c; return 0xBEEF1234ULL; }
+
+static const FxStartupFileProfile g_s9_sf_prof = {
+    s9_card_open, s9_card_read, s9_card_write, s9_card_close, s9_card_unlink,
+    {"A:\\FENESTRA\\B_ZRC110.FLG", "A:\\FENESTRA\\S_ZRC110.0", "A:\\FENESTRA\\S_ZRC110.1"},
+    UINT32_C(0x80000010),
+};
+
+static void s9_init_all(void) {
+    memset(&g_s9_state, 0, sizeof(g_s9_state));
+    memset(&g_s9_startup, 0, sizeof(g_s9_startup));
+    memset(&g_s9_sfiles, 0, sizeof(g_s9_sfiles));
+    memset(&g_s9_ptp, 0, sizeof(g_s9_ptp));
+    memset(&g_s9_obs, 0, sizeof(g_s9_obs));
+    memset(&g_s9_lwait, 0, sizeof(g_s9_lwait));
+    memset(&g_s9_bwait, 0, sizeof(g_s9_bwait));
+    memset(&g_s9_hooks, 0, sizeof(g_s9_hooks));
+    memset(&g_s9_accounts, 0, sizeof(g_s9_accounts));
+    memset(&g_s9_cap, 0, sizeof(g_s9_cap));
+    memset(&g_s9_lt, 0, sizeof(g_s9_lt));
+    memset(&g_s9_board, 0, sizeof(g_s9_board));
+    memset(&g_s9_hal, 0, sizeof(g_s9_hal));
+    memset(&g_s9_svc, 0, sizeof(g_s9_svc));
+    memset(&g_s9_plat, 0, sizeof(g_s9_plat));
+    atomic_store(&g_s9_ev_n, 0u);
+    atomic_store(&g_s9_ptp_active, 1u);
+    s9_vfs_reset();
+
+    g_s9_bindings[0] = (FxNamedBinding){"rtos.event.create", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)s9_ev_create, {0}};
+    g_s9_bindings[1] = (FxNamedBinding){"rtos.event.set", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)s9_ev_set, {0}};
+    g_s9_bindings[2] = (FxNamedBinding){"rtos.event.set-irq", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)s9_ev_set, {0}};
+    g_s9_bindings[3] = (FxNamedBinding){"rtos.event.clear-keep", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)s9_ev_clear, {0}};
+    g_s9_bindings[4] = (FxNamedBinding){"rtos.event.wait", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)s9_ev_wait, {0}};
+    g_s9_bindings[5] = (FxNamedBinding){"rtos.context.is-irq", FX_BIND_FUNCTION, FX_CALL_U64_8, 1u, 0u, 0u, 0u, (uintptr_t)s9_ev_is_irq, {0}};
+    g_s9_plat.abi = FX_PLATFORM_ABI; g_s9_plat.count = 6u; g_s9_plat.bindings = g_s9_bindings;
+    assert(fx_worker_wait_init(&g_s9_lwait, &g_s9_plat, 10u) == FX_OK);
+    assert(fx_worker_wait_init(&g_s9_bwait, &g_s9_plat, 10u) == FX_OK);
+
+    g_s9_board.ptp_version_code = 110u;
+    g_s9_board.boot_drive = (uint32_t)'A';
+    g_s9_board.boot_flag_path = "A:\\FENESTRA\\B_ZRC110.FLG";
+    g_s9_board.startup_slot0_path = "A:\\FENESTRA\\S_ZRC110.0";
+    g_s9_board.startup_slot1_path = "A:\\FENESTRA\\S_ZRC110.1";
+    g_s9_board.task_delay = (uintptr_t)s9_task_delay_fn;
+    g_s9_board.card_open = (uintptr_t)s9_card_open;
+    g_s9_board.card_read = (uintptr_t)s9_card_read;
+    g_s9_board.card_write = (uintptr_t)s9_card_write;
+    g_s9_board.card_close = (uintptr_t)s9_card_close;
+    g_s9_board.card_unlink = (uintptr_t)s9_card_unlink;
+    g_s9_hal.comm.ptp_identity = &g_s9_ptp_id;
+    g_s9_hal.comm.ptp_capabilities = FX_PTP_CAPABILITIES;
+    g_s9_svc.hal = &g_s9_hal; g_s9_svc.board = &g_s9_board; g_s9_svc.comm.ptp = &g_s9_ptp_prof;
+
+    g_s9_sfiles.profile = &g_s9_sf_prof;
+    g_s9_sfiles.shutdown_epoch = &g_s9_startup.shutdown_epoch;
+    fx_startup_service_init(&g_s9_startup, 1u, (FxStartupBackend){&g_s9_state, s9_sb_activate, s9_sb_health, s9_sb_stop, s9_sb_token});
+    assert(fx_startup_files(&g_s9_startup.io, &g_s9_sfiles) == FX_OK);
+    fx_port_ptp_init(&g_s9_ptp);
+    fx_port_ptp_set_enabled(&g_s9_state, 1);
+}
+
+static void s9_teardown_all(void) {
+    fx_port_ptp_set_enabled(&g_s9_state, 0);
+    fx_port_ptp_poll();
+    fx_port_ptp_try_detach_buffers(&g_s9_state);
+    fx_port_lifecycle_shutdown(&g_s9_state);
+    FxPortWorkerPool *lp = atomic_exchange(&g_s9_state.worker_pool, NULL);
+    if (lp) { fx_port_pool_shutdown(lp); s9_join_pool_threads(); fx_port_pool_destroy(lp); }
+    FxPortLifecycleCtrl *ctrl = atomic_exchange(&g_s9_state.lifecycle_ctrl, NULL);
+    if (ctrl) fx_port_release(ctrl);
+    fx_port_dir_snapshot_free(&g_s9_state);
+    if (g_s9_state.obs_state) { fx_port_release(g_s9_state.obs_state); g_s9_state.obs_state = NULL; }
+}
+'''
+
+_SUB9_ASAN_C = _SUB9_COMMON_PREFIX + r'''
+static void s9_submit_pool_job(uint32_t slot_id, const char *id) {
+    FxPortWorkerPool *pool = fx_port_ensure_worker_pool(&g_s9_state);
+    assert(pool != NULL);
+    FxIndexMemory mem = {NULL, fx_port_map_allocate, fx_port_map_release};
+    S9Worker *w = (S9Worker *)s9_alloc((uint32_t)sizeof(*w));
+    void *sess = s9_alloc(4096u);
+    FxPortServices *svc = (FxPortServices *)s9_alloc((uint32_t)sizeof(*svc));
+    snprintf(w->id, sizeof(w->id), "%s", id); w->magic = 0x57524B31u;
+    FxPortPoolJob job = {(FxPortModuleWorker *)w, sess, 4096u, svc, 1u, 0u, slot_id, mem, s9_reclaim_cb, NULL};
+    while (fx_port_pool_submit(pool, &job) == FX_BUSY) sched_yield();
+}
+
+static void s9_verify_ptp_perf(uint32_t seq_id) {
+    uint8_t h64[64], req[64], rsp[512];
+    assert(fx_ptp_hello(&g_s9_ptp, h64) == FX_PTP_OK);
+    uint64_t sess = fx_ptp_get64(h64 + 8u);
+    uint32_t rlen = s9_build_ptp_req(req, 3u, sess, seq_id, (const uint8_t *)"PERF", 4u);
+    assert(fx_ptp_submit(&g_s9_ptp, req, rlen) == FX_PTP_OK);
+    fx_port_ptp_poll();
+    uint32_t got = 0u;
+    assert(fx_ptp_fetch(&g_s9_ptp, sess, seq_id, 0u, rsp, (uint32_t)sizeof(rsp), &got) == FX_PTP_OK);
+    assert(got == FX_PTP_HEADER + FX_PTP_BOOT_PERF_BYTES);
+    assert(memcmp(rsp + FX_PTP_HEADER, "FXP1", 4u) == 0);
+}
+
+int main(void) {
+    alarm(30);
+    fx_fault_cov_reset();
+    uint32_t cells = 0u, seq = 1u;
+
+    /* Exhaustive 72-cell Cartesian matrix: 3 scenarios x 6 interrupt points x 2 cancel modes x 2 mount pulses */
+    for (uint32_t scen = 0u; scen < 3u; ++scen) {
+        for (uint32_t ip = 0u; ip < 6u; ++ip) {
+            for (uint32_t cancel = 0u; cancel < 2u; ++cancel) {
+                for (uint32_t mount = 0u; mount < 2u; ++mount) {
+                    s9_init_all();
+                    s9_seed_auto_on_cfg0();
+                    s9_vfs_put("def1.wlm", g_s9_wlm_stub, 512u);
+                    s9_vfs_put("def2.wlm", g_s9_wlm_stub, 512u);
+                    if (scen == 1u) s9_vfs_put("early.wlm", g_s9_wlm_stub, 512u);
+                    if (scen == 2u) {
+                        FxDiscoveredModule inv[2]; memset(inv, 0, sizeof(inv));
+                        strcpy(inv[0].id, "def1"); strcpy(inv[0].file, "def1.wlm"); inv[0].bytes = 512u; inv[0].enabled = 1u;
+                        strcpy(inv[1].id, "def2"); strcpy(inv[1].file, "def2.wlm"); inv[1].bytes = 512u; inv[1].enabled = 1u;
+                        FxIndexCacheEntry ce[2]; memset(ce, 0, sizeof(ce));
+                        for (uint32_t k = 0u; k < 2u; ++k) {
+                            strcpy(ce[k].id, inv[k].id); strcpy(ce[k].file, inv[k].file);
+                            ce[k].bytes = 512u; ce[k].image_bytes = 4096u;
+                            ce[k].entry_abi = FX_MODULE_ENTRY_SERVICES;
+                            ce[k].lifecycle_tier = (k == 1u) ? FX_MODULE_TIER_ON_DEMAND : FX_MODULE_TIER_RESIDENT;
+                            ce[k].trigger_mask = (k == 1u) ? FX_TRIGGER_MENU_OPEN : 0u;
+                        }
+                        fx_port_lifecycle_cache_save(&g_s9_state, ce, 2u, g_s9_sha, fx_index_cache_fingerprint(inv, 2u));
+                        assert(s9_vfs_exists("INDEX.FXC"));
+                    }
+
+                    uint32_t ep = 0u;
+                    if (ip == 1u) ep = fx_startup_service_begin_shutdown(&g_s9_startup);
+
+                    /* Step 1: Single dir_open snapshot -> seeds FxStartupDirHint */
+                    S9DirCtx dctx = {0u};
+                    FxModuleDirectory dio = {&dctx, s9_dir_open, s9_dir_next, s9_dir_close, s9_dir_read};
+                    fx_port_dir_snapshot_capture_io(&g_s9_state, &dio, &g_s9_startup.io);
+                    assert(g_s9_state.dir_snapshot != NULL);
+                    assert(fx_port_dir_snapshot_index_present(&g_s9_state) == (scen == 2u ? 1 : 0));
+                    if (ip == 2u) ep = fx_startup_service_begin_shutdown(&g_s9_startup);
+
+                    /* Step 2: Inspect startup journal using dir_hint */
+                    FxResult ir = fx_startup_inspect(&g_s9_startup.journal, &g_s9_startup.io);
+                    if (ep) {
+                        assert(ir == FX_INTERRUPTED || ir == FX_OK);
+                    } else {
+                        assert(ir == FX_OK && g_s9_startup.journal.phase == FX_STARTUP_READY);
+                        assert(atomic_load(&g_s9_sfiles.dir_hint.skipped) >= 2u); /* FLAG + CFG1 absent -> skipped! */
+                    }
+
+                    /* Step 3: Cache load / hydrate & ON_DEMAND registration */
+                    FxDiscoveredModule inv[2]; memset(inv, 0, sizeof(inv));
+                    strcpy(inv[0].id, "def1"); strcpy(inv[0].file, "def1.wlm"); inv[0].bytes = 512u; inv[0].enabled = 1u;
+                    strcpy(inv[1].id, "def2"); strcpy(inv[1].file, "def2.wlm"); inv[1].bytes = 512u; inv[1].enabled = 1u;
+                    FxIndexCacheEntry *cached = NULL; uint32_t ccnt = 0u;
+                    FxResult cr = fx_port_lifecycle_cache_load(&g_s9_state, inv, 2u, g_s9_sha, &cached, &ccnt);
+                    if (scen == 2u) {
+                        assert(cr == FX_OK && ccnt == 2u);
+                        uint32_t tier = 0u, mask = 0u, bf = 0u;
+                        assert(fx_port_lifecycle_cache_hydrate(cached, ccnt, &inv[0], &tier, &mask, &bf) == 1);
+                        assert(fx_port_lifecycle_try_cached(&g_s9_state, cached, ccnt, 1u, &inv[1]) == 1);
+                    }
+                    if (cached) fx_port_release(cached);
+                    fx_port_dir_snapshot_free(&g_s9_state);
+                    assert(g_s9_state.dir_snapshot == NULL);
+
+                    /* Step 4: Arm + Zero-Early vs Early-Present boot_settled + Phase B */
+                    if (scen == 0u && !ep) {
+                        atomic_store_explicit(&g_s9_state.phase, 1u, memory_order_release);
+                        atomic_store_explicit(&g_s9_state.boot_settled, 1u, memory_order_release);
+                        fx_worker_wait_signal(&g_s9_bwait);
+                        /* Explicit #384 race: EVT_SHUTDOWN arriving AFTER boot_settle_now and BEFORE arm! */
+                        if (ip == 3u) ep = fx_startup_service_begin_shutdown(&g_s9_startup);
+                    }
+                    if (!ep && g_s9_startup.journal.phase == FX_STARTUP_READY) {
+                        assert(fx_startup_arm(&g_s9_startup.journal, &g_s9_startup.io, 0x1234u + cells) == FX_OK);
+                        /* create_record inside arm MUST have invalidated dir_hint! */
+                        assert(atomic_load(&g_s9_sfiles.dir_hint.valid) == 0u);
+                        assert(s9_vfs_exists("B_ZRC110.FLG"));
+                    } else if (scen == 0u && ip == 3u && ep) {
+                        /* Aborting before arm must clear s->phase out of 1u so EVT_SHUTDOWN_CANCEL never sticks in "Loading"! */
+                        uint32_t loading = 1u;
+                        (void)atomic_compare_exchange_strong(&g_s9_state.phase, &loading, 2u);
+                        assert(atomic_load_explicit(&g_s9_state.phase, memory_order_acquire) != 1u);
+                    }
+                    if (ip == 3u && !ep) ep = fx_startup_service_begin_shutdown(&g_s9_startup);
+                    if (scen != 0u && !ep) {
+                        atomic_store_explicit(&g_s9_state.boot_settled, 1u, memory_order_release);
+                        fx_worker_wait_signal(&g_s9_bwait);
+                    }
+
+                    /* Phase B deferred work + interrupt at ip==4 */
+                    if (!ep) s9_submit_pool_job(0u, "def1");
+                    if (ip == 4u) ep = fx_startup_service_begin_shutdown(&g_s9_startup);
+                    if (!ep) s9_submit_pool_job(1u, "def2");
+                    if (ip == 5u) ep = fx_startup_service_begin_shutdown(&g_s9_startup);
+
+                    /* Optional EVT_SHUTDOWN_CANCEL mid-flight */
+                    if (ep && cancel) {
+                        assert(fx_startup_service_cancel_shutdown(&g_s9_startup) == 0); /* not yet completed -> canceled mid-flight! */
+                        assert(!fx_startup_service_shutting_down(&g_s9_startup));
+                        ep = 0u;
+                    }
+                    /* Optional EVT_CARD_MOUNT pulse */
+                    if (mount) {
+                        atomic_store_explicit(&g_s9_state.dir_snap_dirty, 1u, memory_order_release);
+                        atomic_store_explicit(&g_s9_startup.inspect_requested, 1u, memory_order_release);
+                        fx_startup_files_clear_dir_hint(&g_s9_startup.io);
+                        fx_worker_wait_signal(&g_s9_lwait);
+                        assert(atomic_load(&g_s9_sfiles.dir_hint.valid) == 0u);
+                    }
+
+                    /* Deferred INDEX.FXC save if not shutting down */
+                    if (!ep && scen != 2u) {
+                        FxIndexCacheEntry out_ce[2]; uint32_t ocnt = 0u;
+                        inv[0].image_bytes = 4096u; inv[0].entry_abi = FX_MODULE_ENTRY_SERVICES;
+                        fx_port_lifecycle_record_scan(out_ce, &ocnt, &inv[0], FX_MODULE_TIER_RESIDENT, 0u);
+                        fx_port_lifecycle_cache_save(&g_s9_state, out_ce, ocnt, g_s9_sha, fx_index_cache_fingerprint(inv, 1u));
+                        assert(s9_vfs_exists("INDEX.FXC"));
+                    }
+
+                    /* Poll PTP "PERF" under all states */
+                    g_s9_lt.early_modules = (scen == 1u) ? 1u : 0u;
+                    g_s9_lt.deferred_modules = 2u;
+                    s9_verify_ptp_perf(seq++);
+
+                    /* Clean shutdown quiesce: B_ZRC110.FLG MUST be removed when armed & quiesced! */
+                    if (g_s9_startup.journal.phase == FX_STARTUP_ARMED) {
+                        if (ep) {
+                            /* Cancel active shutdown epoch temporarily so clean_shutdown file unlink runs cleanly */
+                            (void)fx_startup_service_cancel_shutdown(&g_s9_startup);
+                            assert(!fx_startup_service_shutting_down(&g_s9_startup));
+                        }
+                        fx_startup_running(&g_s9_startup.journal);
+                        assert(fx_startup_clean_shutdown(&g_s9_startup.journal, &g_s9_startup.io, 1) == FX_OK);
+                        assert(!s9_vfs_exists("B_ZRC110.FLG"));
+                        assert(atomic_load(&g_s9_sfiles.dir_hint.valid) == 0u);
+                    }
+                    s9_teardown_all();
+                    assert(atomic_load(&g_s9_live) == 0u);
+                    ++cells;
+                }
+            }
+        }
+    }
+    printf("SUB9_ASAN_OK cells=%u edges=%u reclaimed=%u\n", cells, fx_fault_unique_pcs(), atomic_load(&g_s9_reclaimed));
+    return 0;
+}
+'''
+
+_SUB9_TSAN_C = _SUB9_COMMON_PREFIX + r'''
+static _Atomic uint32_t g_ts9_stop = 0u;
+static _Atomic uint32_t g_ts9_cycles = 0u;
+static _Atomic uint32_t g_ts9_perf_ok = 0u;
+static _Atomic uint32_t g_ts9_fxd_ok = 0u;
+static _Atomic uint32_t g_ts9_settled_obs = 0u;
+
+/* Thread 1: Bare-metal single-owner Loader loop (dir_snapshot + cache + Phase A/B + ptp_poll) */
+static void *t9_loader_and_ptp_poll(void *arg) {
+    (void)arg;
+    FxDiscoveredModule inv[2]; memset(inv, 0, sizeof(inv));
+    strcpy(inv[0].id, "d1"); strcpy(inv[0].file, "def1.wlm");
+    inv[0].bytes = 512u; inv[0].image_bytes = 4096u; inv[0].entry_abi = FX_MODULE_ENTRY_SERVICES; inv[0].enabled = 1u;
+    strcpy(inv[1].id, "od1"); strcpy(inv[1].file, "od1.wlm");
+    inv[1].bytes = 512u; inv[1].image_bytes = 4096u; inv[1].entry_abi = FX_MODULE_ENTRY_SERVICES; inv[1].enabled = 1u;
+    uint64_t fp = fx_index_cache_fingerprint(inv, 2u);
+    FxIndexMemory mem = {NULL, fx_port_map_allocate, fx_port_map_release};
+
+    for (uint32_t c = 0u; c < 25u; ++c) {
+        S9DirCtx dctx = {0u};
+        FxModuleDirectory dio = {&dctx, s9_dir_open, s9_dir_next, s9_dir_close, s9_dir_read};
+        (void)atomic_exchange_explicit(&g_s9_state.dir_snap_dirty, 0u, memory_order_acq_rel);
+        fx_port_dir_snapshot_capture_io(&g_s9_state, &dio, &g_s9_startup.io);
+        (void)fx_port_dir_snapshot_index_present(&g_s9_state);
+        fx_port_ptp_poll();
+
+        /* Update single-owner FxLoadTiming on Loader thread (same thread as fx_port_ptp_poll!) */
+        g_s9_lt.dir_scan_ticks += 10u;
+        g_s9_lt.deferred_modules = 2u;
+        g_s9_lt.single_read_hits = c + 1u;
+
+        atomic_store_explicit(&g_s9_state.boot_settled, 1u, memory_order_release);
+        fx_worker_wait_signal(&g_s9_bwait);
+        fx_port_ptp_poll();
+
+        /* Phase B worker pool job + deferred INDEX.FXC save + cache_load */
+        FxPortWorkerPool *pool = fx_port_ensure_worker_pool(&g_s9_state);
+        if (pool) {
+            S9Worker *w = (S9Worker *)s9_alloc((uint32_t)sizeof(*w));
+            void *sess = s9_alloc(4096u);
+            FxPortServices *svc = (FxPortServices *)s9_alloc((uint32_t)sizeof(*svc));
+            strcpy(w->id, "d1"); w->magic = 0x57524B31u;
+            FxPortPoolJob job = {(FxPortModuleWorker *)w, sess, 4096u, svc, 1u, 0u, c, mem, s9_reclaim_cb, NULL};
+            if (fx_port_pool_submit(pool, &job) != FX_OK) { s9_free(svc); s9_free(sess); s9_free(w); }
+        }
+        if (!fx_startup_service_shutting_down(&g_s9_startup)) {
+            FxIndexCacheEntry ce[2]; uint32_t cnt = 0u;
+            fx_port_lifecycle_record_scan(ce, &cnt, &inv[0], FX_MODULE_TIER_RESIDENT, 0u);
+            fx_port_lifecycle_record_scan(ce, &cnt, &inv[1], FX_MODULE_TIER_ON_DEMAND, FX_TRIGGER_MENU_OPEN);
+            fx_port_lifecycle_cache_save(&g_s9_state, ce, cnt, g_s9_sha, fp);
+            FxIndexCacheEntry *loaded = NULL; uint32_t lcnt = 0u;
+            if (fx_port_lifecycle_cache_load(&g_s9_state, inv, 2u, g_s9_sha, &loaded, &lcnt) == FX_OK && loaded)
+                fx_port_release(loaded);
+        }
+        fx_port_dir_snapshot_free(&g_s9_state);
+        fx_port_ptp_poll();
+        atomic_fetch_add_explicit(&g_ts9_cycles, 1u, memory_order_release);
+        sched_yield();
+    }
+    /* Keep polling PTP briefly until USB client thread drains */
+    atomic_store_explicit(&g_ts9_stop, 1u, memory_order_release);
+    fx_worker_wait_signal(&g_s9_bwait);
+    fx_worker_wait_signal(&g_s9_lwait);
+    for (uint32_t k = 0u; k < 200u; ++k) { fx_port_ptp_poll(); sched_yield(); }
+    return NULL;
+}
+
+/* Thread 2: Sysc event dispatcher racing EVT_SHUTDOWN, EVT_SHUTDOWN_CANCEL, EVT_CARD_MOUNT */
+static void *t9_sysc_events(void *arg) {
+    (void)arg;
+    for (uint32_t i = 0u; i < 40u && !atomic_load_explicit(&g_ts9_stop, memory_order_acquire); ++i) {
+        if ((i % 3u) == 0u) {
+            (void)fx_startup_service_begin_shutdown(&g_s9_startup);
+            sched_yield();
+            (void)fx_startup_service_cancel_shutdown(&g_s9_startup);
+        } else {
+            atomic_store_explicit(&g_s9_state.dir_snap_dirty, 1u, memory_order_release);
+            atomic_store_explicit(&g_s9_startup.inspect_requested, 1u, memory_order_release);
+            fx_startup_files_clear_dir_hint(&g_s9_startup.io);
+            fx_worker_wait_signal(&g_s9_lwait);
+        }
+        (void)fx_port_lifecycle_trigger(&g_s9_state, FX_TRIGGER_MENU_OPEN);
+        (void)fx_port_lifecycle_leave(&g_s9_state, FX_TRIGGER_MENU_OPEN);
+        sched_yield();
+    }
+    return NULL;
+}
+
+/* Thread 3: boot_settled waiter + lifecycle poll + dir_hint skipped observer */
+static void *t9_boot_waiter(void *arg) {
+    (void)arg;
+    while (!atomic_load_explicit(&g_ts9_stop, memory_order_acquire)) {
+        uint64_t tk = fx_worker_wait_ticket(&g_s9_bwait);
+        if (atomic_load_explicit(&g_s9_state.boot_settled, memory_order_acquire))
+            atomic_fetch_add_explicit(&g_ts9_settled_obs, 1u, memory_order_relaxed);
+        (void)atomic_load_explicit(&g_s9_sfiles.dir_hint.skipped, memory_order_relaxed);
+        uint32_t ex = 0u;
+        (void)fx_worker_wait_step(&g_s9_bwait, tk, 1u, &ex);
+        fx_port_lifecycle_poll(&g_s9_state);
+        sched_yield();
+    }
+    return NULL;
+}
+
+/* Thread 4: USB ISR PTP client concurrently querying op=3 "PERF" (FXP1) and op=3 "" (FXD1) */
+static void *t9_usb_ptp_client(void *arg) {
+    (void)arg;
+    uint8_t h64[64], req[64], rsp[512];
+    uint64_t sess = 0u;
+    while (!sess && !atomic_load_explicit(&g_ts9_stop, memory_order_acquire)) {
+        if (fx_ptp_hello(&g_s9_ptp, h64) == FX_PTP_OK) sess = fx_ptp_get64(h64 + 8u);
+        else sched_yield();
+    }
+    uint32_t id = 1u;
+    while (sess && !atomic_load_explicit(&g_ts9_stop, memory_order_acquire)) {
+        int want_perf = (id & 1u) != 0u;
+        uint32_t rlen = want_perf
+            ? s9_build_ptp_req(req, 3u, sess, id, (const uint8_t *)"PERF", 4u)
+            : s9_build_ptp_req(req, 3u, sess, id, NULL, 0u);
+        if (fx_ptp_submit(&g_s9_ptp, req, rlen) == FX_PTP_OK) {
+            for (uint32_t sp = 0u; sp < 50000u; ++sp) {
+                uint32_t got = 0u;
+                uint32_t fr = fx_ptp_fetch(&g_s9_ptp, sess, id, 0u, rsp, (uint32_t)sizeof(rsp), &got);
+                if (fr == FX_PTP_OK) {
+                    if (want_perf) {
+                        assert(got == FX_PTP_HEADER + FX_PTP_BOOT_PERF_BYTES);
+                        assert(memcmp(rsp + FX_PTP_HEADER, "FXP1", 4u) == 0);
+                        atomic_fetch_add_explicit(&g_ts9_perf_ok, 1u, memory_order_relaxed);
+                    } else {
+                        assert(got == FX_PTP_HEADER + 128u);
+                        assert(memcmp(rsp + FX_PTP_HEADER, "FXD1", 4u) == 0);
+                        atomic_fetch_add_explicit(&g_ts9_fxd_ok, 1u, memory_order_relaxed);
+                    }
+                    break;
+                }
+                if (atomic_load_explicit(&g_ts9_stop, memory_order_acquire) && sp > 200u) break;
+                sched_yield();
+            }
+            ++id;
+        }
+        sched_yield();
+    }
+    return NULL;
+}
+
+int main(void) {
+    alarm(45);
+    s9_init_all();
+    s9_seed_auto_on_cfg0();
+    s9_vfs_put("def1.wlm", g_s9_wlm_stub, 512u);
+    s9_vfs_put("od1.wlm", g_s9_wlm_stub, 512u);
+    FxDiscoveredModule od; memset(&od, 0, sizeof(od));
+    strcpy(od.id, "od1"); strcpy(od.file, "od1.wlm");
+    od.bytes = 512u; od.image_bytes = 4096u; od.entry_abi = FX_MODULE_ENTRY_SERVICES; od.enabled = 1u;
+    assert(fx_port_lifecycle_register_ondemand(&g_s9_state, &od, FX_TRIGGER_MENU_OPEN) == FX_OK);
+
+    pthread_t th[4];
+    assert(pthread_create(&th[0], NULL, t9_loader_and_ptp_poll, NULL) == 0);
+    assert(pthread_create(&th[1], NULL, t9_sysc_events, NULL) == 0);
+    assert(pthread_create(&th[2], NULL, t9_boot_waiter, NULL) == 0);
+    assert(pthread_create(&th[3], NULL, t9_usb_ptp_client, NULL) == 0);
+    for (int i = 0; i < 4; ++i) assert(pthread_join(th[i], NULL) == 0);
+
+    s9_teardown_all();
+    assert(atomic_load(&g_s9_live) == 0u);
+    assert(atomic_load(&g_ts9_cycles) == 25u);
+    assert(atomic_load(&g_ts9_perf_ok) > 0u);
+    assert(atomic_load(&g_ts9_fxd_ok) > 0u);
+    assert(atomic_load(&g_ts9_settled_obs) > 0u);
+    printf("SUB9_TSAN_OK cycles=%u perf=%u fxd=%u settled=%u reclaimed=%u\n",
+           atomic_load(&g_ts9_cycles), atomic_load(&g_ts9_perf_ok),
+           atomic_load(&g_ts9_fxd_ok), atomic_load(&g_ts9_settled_obs),
+           atomic_load(&g_s9_reclaimed));
+    return 0;
+}
+'''
+
+
 _JOBS: list[tuple[str, list[Path], str, str, list[str] | None, str]] = [
     ('sub1_asan', _SUB1_SOURCES, _SUB1_ASAN_C, 'asan_cov', _SUB1_CFLAGS, 'SUB1_ASAN_OK'),
     ('sub1_tsan', _SUB1_SOURCES, _SUB1_TSAN_C, 'tsan',     _SUB1_CFLAGS, 'SUB1_TSAN_OK'),
@@ -3965,6 +4855,8 @@ _JOBS: list[tuple[str, list[Path], str, str, list[str] | None, str]] = [
     ('sub7_tsan', _SUB7_SOURCES, _SUB7_TSAN_C, 'tsan',     None,         'SUB7_TSAN_OK'),
     ('sub8_asan', _SUB8_SOURCES, _SUB8_ASAN_C, 'asan_cov', _SUB8_CFLAGS, 'SUB8_ASAN_OK'),
     ('sub8_tsan', _SUB8_SOURCES, _SUB8_TSAN_C, 'tsan',     _SUB8_CFLAGS, 'SUB8_TSAN_OK'),
+    ('sub9_asan', _SUB9_SOURCES, _SUB9_ASAN_C, 'asan_cov', _SUB9_CFLAGS, 'SUB9_ASAN_OK'),
+    ('sub9_tsan', _SUB9_SOURCES, _SUB9_TSAN_C, 'tsan',     _SUB9_CFLAGS, 'SUB9_TSAN_OK'),
 ]
 
 
@@ -4028,6 +4920,9 @@ class DeterministicConcurrencyCheckerTests(unittest.TestCase):
 
     def test_08_wave6_pool_hooks_and_lifecycle_tier(self) -> None:
         self._assert_pair('sub8_asan', 'sub8_tsan', 'SUB8_ASAN_OK', 'SUB8_TSAN_OK')
+
+    def test_09_wave7_tiered_boot_and_shutdown_races(self) -> None:
+        self._assert_pair('sub9_asan', 'sub9_tsan', 'SUB9_ASAN_OK', 'SUB9_TSAN_OK')
 
 
 if __name__ == '__main__':

@@ -4975,19 +4975,24 @@ static void test_port_module_stage_survivors(void) {
                                 fbuf, sizeof(fbuf), pbuf, sizeof(pbuf), ibuf, 4096u, 100u) == FX_ARGUMENT);
     assert(g_card_files_called == 0);
 
-    /* L23 x2: 4-char ".wlm" rejected (FX_ARGUMENT); 5-char "a.wlm" accepted (FX_OK) & L64 unpinned digest copied! */
+    /* L23 x2: 4-char ".wlm" rejected (FX_ARGUMENT); 5-char "a.wlm" accepted (FX_OK) with body-verified single SHA-256 (W7-2) + pinned digest! */
+    uint8_t zero32[32] = {0};
     memset(&stg, 0, sizeof(stg));
     assert(fx_port_module_stage(&stg, "A:\\FENESTRA\\.wlm", "FENESTRA/.wlm", tot, NULL, FX_SDK_CAPS,
                                 fbuf, sizeof(fbuf), pbuf, sizeof(pbuf), ibuf, 4096u, 100u) == FX_ARGUMENT);
     memset(&stg, 0, sizeof(stg));
     assert(fx_port_module_stage(&stg, "A:\\FENESTRA\\a.wlm", "FENESTRA/a.wlm", tot, NULL, FX_SDK_CAPS,
                                 fbuf, sizeof(fbuf), pbuf, sizeof(pbuf), ibuf, 4096u, 100u) == FX_OK);
+    assert(stg.loader.card.verified == 1u && stg.loader.module.prepared == 1u);
+    assert(memcmp(stg.digest, zero32, 32u) == 0);
+    memset(&stg, 0, sizeof(stg));
+    assert(fx_port_module_stage(&stg, "A:\\FENESTRA\\a.wlm", "FENESTRA/a.wlm", tot, wsha, FX_SDK_CAPS,
+                                fbuf, sizeof(fbuf), pbuf, sizeof(pbuf), ibuf, 4096u, 100u) == FX_OK);
     assert(memcmp(stg.digest, wsha, 32u) == 0);
 
     /* L64: corrupt unpinned .wlm -> fails FX_INTEGRITY AND stg.digest MUST stay all-zero! */
     g_stg_pkg[160] ^= 0xffu;
     memset(&stg, 0, sizeof(stg));
-    uint8_t zero32[32] = {0};
     assert(fx_port_module_stage(&stg, "A:\\FENESTRA\\a.wlm", "FENESTRA/a.wlm", tot, NULL, FX_SDK_CAPS,
                                 fbuf, sizeof(fbuf), pbuf, sizeof(pbuf), ibuf, 4096u, 100u) == FX_INTEGRITY);
     assert(memcmp(stg.digest, zero32, 32u) == 0);
@@ -5345,7 +5350,7 @@ int main(void) {
                 'static uint32_t g_scratch_off = 0u, g_alloc_non_ddr = 0u, g_free_a_calls = 0u;\n'
                 'static void *stub_a_alloc(uint32_t b, uint32_t f) {\n'
                 '    (void)f;\n'
-                '    if (g_alloc_non_ddr && b == 2u * FX_BOOT_PAGE - 1u) return (void *)(uintptr_t)0x52100000ULL;\n'
+                '    if (g_alloc_non_ddr && (b == 2u * FX_BOOT_PAGE - 1u || b == 3u * FX_BOOT_PAGE - 1u)) return (void *)(uintptr_t)0x52100000ULL;\n'
                 '    uint32_t a = (b + 63u) & ~63u;\n'
                 '    if (!a) a = 64u; if (g_scratch_off + a > sizeof(g_scratch_pool)) return 0;\n'
                 '    void *p = g_scratch_pool + g_scratch_off; g_scratch_off += a; return p;\n'
@@ -6967,6 +6972,7 @@ int run_worker_bounded(void (*fn)(void *), void *arg, uint8_t *kstack, uint32_t 
                 'FxRetainedAccount fx_shared_text_account(FxSharedAccounts *a) { (void)a; return (FxRetainedAccount){0}; }\n'
                 'void fx_observation_init(FxObservation *o) { (void)o; }\n'
                 'FxResult fx_startup_files(FxStartupIO *i, FxStartupFiles *sf) { (void)i; (void)sf; return FX_OK; }\n'
+                'FxResult fx_module_manager_freeze(FxModuleManager *m) { (void)m; return FX_OK; }\n'
                 'void fx_startup_files_set_clean_epoch(const FxStartupIO *i, uint32_t ep) { (void)i; (void)ep; }\n'
                 'uint32_t fx_native_ui_page_open(void *p) { (void)p; return 1u; }\n'
                 'int fx_native_ui_page_matches(const FxNativeUi *u, const FxNativePage *p) { (void)u; (void)p; return 1; }\n'
@@ -11842,6 +11848,7 @@ int main(void) {
 #include "fenestra_events.h"
 #include "fenestra_extensions.h"
 #include "fenestra_irq.h"
+#include "fenestra_load_sequence.h"
 #include "fenestra_memory.h"
 #include "fenestra_platform.h"
 #include "fenestra_port_services.h"
@@ -11864,6 +11871,7 @@ static int g_alloc_fail = 0;
 
 FxResult fx_core_runtime_init(const FxPortServicesV4 *svc) { (void)svc; return g_rt_init_rc; }
 void fx_core_runtime_bind(FxCoreRuntime *rt, const FxPortServicesV4 *svc) { (void)rt; (void)svc; }
+FxLoadTiming *fx_core_load_timing(void) { return NULL; }
 const FxPortServicesV4 *fx_core_services(void) { return NULL; }
 FxHookRegistry *fx_native_hooks(void) { return NULL; }
 FxAccountState *fx_native_shared_accounts(void) { return NULL; }
@@ -11983,6 +11991,8 @@ static void test_core_port_branches(void) {
     RECRC_AND_CHECK(h.dispatch = 4096u, FX_BOUNDS);
     RECRC_AND_CHECK(h.services = 0x204u, FX_BOUNDS);
     RECRC_AND_CHECK({ FxPortServicesV4 s = {0}; memcpy(img + h.services, &s, sizeof(s)); }, FX_INTEGRITY);
+    RECRC_AND_CHECK({ FxPortServicesV4 s = {0}; s.abi = FX_PORT_SERVICES_ABI; s.bytes = (uint32_t)sizeof(s) - 4u; memcpy(img + h.services, &s, sizeof(s)); }, FX_INTEGRITY);
+    RECRC_AND_CHECK({ FxPortServicesV4 s = {0}; s.abi = FX_PORT_SERVICES_ABI ^ 1u; s.bytes = (uint32_t)sizeof(s); memcpy(img + h.services, &s, sizeof(s)); }, FX_INTEGRITY);
     /* Bad relocs: misaligned, duplicate/unsorted, addend > total_mem, missing hdr slot */
     RECRC_AND_CHECK({ uint32_t bad = (uint32_t)offsetof(FxCorePort, install) + 4u; memcpy(img + h.reloc_offset, &bad, 4u); }, FX_INTEGRITY);
     RECRC_AND_CHECK({ uint32_t dup = (uint32_t)offsetof(FxCorePort, install); memcpy(img + h.reloc_offset + 4u, &dup, 4u); }, FX_INTEGRITY);

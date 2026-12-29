@@ -863,10 +863,12 @@ int main(void) {
 #include <stdint.h>
 #include <string.h>
 #include "fenestra_core_port.h"
+#include "fenestra_load_sequence.h"
 static uint8_t g_core_img[8192] __attribute__((aligned(4096)));
 static uint8_t g_ctrl[4096] __attribute__((aligned(4096)));
 const FxCoreExport fx_core_exports[1] = {{0u, 0}};
 const uint32_t fx_core_export_count = 0u;
+FxLoadTiming *fx_core_load_timing(void) { return 0; }
 #define FX_UNIVERSAL_CORE 1
 #undef FX_BOOT_CONTROL_ADDRESS
 #undef FX_BOOT_ALIAS_ADDRESS

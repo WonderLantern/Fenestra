@@ -2196,41 +2196,45 @@ int main(void) {
 """
         def _compile_and_run_clang(c_path: Path, obs_src: Path, inc_dir: Path, exe_base: Path) -> tuple[subprocess.CompletedProcess[str], subprocess.CompletedProcess[str]]:
             sha_obj = exe_base.with_suffix('.sha256.o')
+            mem_obj = exe_base.with_suffix('.memory.o')
             if host_clang:
                 exe_path = exe_base.with_suffix('.exe')
-                # FIPS 180-4 SHA-256 uses intentional mod-2^32 unsigned addition; compile sha256.c with UBSan only.
-                sha_p = subprocess.run([
-                    host_clang, '-std=c11', '-Werror', '-D_CRT_SECURE_NO_WARNINGS',
-                    '-fsanitize=undefined', '-fsanitize-trap=undefined',
-                    '-I', str(inc_dir), '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
-                    '-c', str(ROOT / 'src/sha256.c'), '-o', str(sha_obj),
-                ], capture_output=True, text=True, timeout=60)
-                self.assertEqual(sha_p.returncode, 0, sha_p.stdout + sha_p.stderr)
+                # FIPS 180-4 SHA-256 & standard C while(bytes--) memory loops use intentional unsigned wrap;
+                # compile sha256.c and memory.c with UBSan only while observation.c/ptp.c keep unsigned-integer-overflow!
+                for src_rel, obj_out in (('src/sha256.c', sha_obj), ('src/memory.c', mem_obj)):
+                    obj_p = subprocess.run([
+                        host_clang, '-std=c11', '-Werror', '-D_CRT_SECURE_NO_WARNINGS',
+                        '-fsanitize=undefined', '-fsanitize-trap=undefined',
+                        '-I', str(inc_dir), '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
+                        '-c', str(ROOT / src_rel), '-o', str(obj_out),
+                    ], capture_output=True, text=True, timeout=60)
+                    self.assertEqual(obj_p.returncode, 0, obj_p.stdout + obj_p.stderr)
                 comp_p = subprocess.run([
                     host_clang, '-std=c11', '-Werror', '-D_CRT_SECURE_NO_WARNINGS',
                     '-fsanitize=undefined,unsigned-integer-overflow',
                     '-fsanitize-trap=undefined,unsigned-integer-overflow',
                     '-I', str(inc_dir), '-I', str(ROOT / 'include'), '-I', str(ROOT / 'src'),
-                    str(c_path), str(obs_src), str(ROOT / 'src/ptp.c'), str(ROOT / 'src/memory.c'),
-                    str(sha_obj), '-o', str(exe_path),
+                    str(c_path), str(obs_src), str(ROOT / 'src/ptp.c'),
+                    str(mem_obj), str(sha_obj), '-o', str(exe_path),
                 ], capture_output=True, text=True, timeout=60)
                 self.assertEqual(comp_p.returncode, 0, comp_p.stdout + comp_p.stderr)
                 run_p = subprocess.run([str(exe_path)], capture_output=True, text=True, timeout=30)
                 return comp_p, run_p
-            sha_p = run_cmd([
-                'clang', '-std=c11', '-Werror',
-                '-fsanitize=undefined', '-fsanitize-trap=undefined',
-                '-I', _to_wsl(inc_dir), '-I', _to_wsl(ROOT / 'include'), '-I', _to_wsl(ROOT / 'src'),
-                '-c', _to_wsl(ROOT / 'src/sha256.c'), '-o', _to_wsl(sha_obj),
-            ], capture_output=True, text=True, timeout=60)
-            self.assertEqual(sha_p.returncode, 0, sha_p.stdout + sha_p.stderr)
+            for src_rel, obj_out in (('src/sha256.c', sha_obj), ('src/memory.c', mem_obj)):
+                obj_p = run_cmd([
+                    'clang', '-std=c11', '-Werror',
+                    '-fsanitize=undefined', '-fsanitize-trap=undefined',
+                    '-I', _to_wsl(inc_dir), '-I', _to_wsl(ROOT / 'include'), '-I', _to_wsl(ROOT / 'src'),
+                    '-c', _to_wsl(ROOT / src_rel), '-o', _to_wsl(obj_out),
+                ], capture_output=True, text=True, timeout=60)
+                self.assertEqual(obj_p.returncode, 0, obj_p.stdout + obj_p.stderr)
             comp_p = run_cmd([
                 'clang', '-std=c11', '-Werror',
                 '-fsanitize=undefined,unsigned-integer-overflow',
                 '-fsanitize-trap=undefined,unsigned-integer-overflow',
                 '-I', _to_wsl(inc_dir), '-I', _to_wsl(ROOT / 'include'), '-I', _to_wsl(ROOT / 'src'),
-                _to_wsl(c_path), _to_wsl(obs_src), _to_wsl(ROOT / 'src/ptp.c'), _to_wsl(ROOT / 'src/memory.c'),
-                _to_wsl(sha_obj), '-o', _to_wsl(exe_base),
+                _to_wsl(c_path), _to_wsl(obs_src), _to_wsl(ROOT / 'src/ptp.c'),
+                _to_wsl(mem_obj), _to_wsl(sha_obj), '-o', _to_wsl(exe_base),
             ], capture_output=True, text=True, timeout=60)
             self.assertEqual(comp_p.returncode, 0, comp_p.stdout + comp_p.stderr)
             run_p = run_cmd([_to_wsl(exe_base)], capture_output=True, text=True, timeout=30)
