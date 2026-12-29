@@ -73,10 +73,10 @@
   "allowed_core_loader_includes": [],
   "grandfathered_camera_headers": [],
   "frozen_loader_c_sha256": {
-    "src/card_boot_entry.c": "199c789e580dc174bbedacc87742a59dde2280ac70fe1a07789e81cb4db3b432",
+    "src/card_boot_entry.c": "cd497cd86aa4f5e7589ad348301100861c951e6aa4a4a24f405ea328d0c07998",
     "src/card_boot_native.c": "52c3a84e59a9bbcd78a7cf272866b086d807e64647e61314f94e49209652ae9f",
-    "src/card_payload.c": "7f7a1c5621e230219f3e4d1c9cde0bd83fc43fab3d394c7a3779cb1c247303da",
-    "src/memory.c": "2c515934a9858b4b3fd229918427bc10e78f0efea771be445c809550e9b07005"
+    "src/card_payload.c": "47a492cd740e02f15db876f439d653d8484d6d375e8079ba6ad52b8990432d74",
+    "src/memory.c": "e8ae35bb89821cf5472b8e095d75f75274c9cbcb4f6c8a20da00c9aff3b28b0c"
   },
   "frozen_loader_closure_headers": [
     "include/fenestra.h",

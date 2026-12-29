@@ -180,7 +180,7 @@ class LoaderLifecycleTests(unittest.TestCase):
                 '#include <stdint.h>\n'
                 '#include <stdlib.h>\n'
                 '#include <string.h>\n'
-                'enum { CHUNK = 65536u, CHUNKS = 18u, BODY = CHUNK * CHUNKS };\n'
+                'enum { CHUNK = 524288u, CHUNKS = 18u, BODY = CHUNK * CHUNKS };\n'
                 'typedef struct {\n'
                 '    uint8_t *file;\n'
                 '    uint32_t total, pos, read_calls, clock_calls, mount_calls, body_clock, body_mount;\n'

@@ -4,10 +4,14 @@
 /* The supported GNU/Clang native toolchains provide a byte-alias-safe word
  * type. Never cast an unaligned pointer, overread a tail, or access beyond the
  * supplied object. Strictly honors -mstrict-align on AArch64. */
-#if (defined(__GNUC__) || defined(__clang__)) && !defined(FX_RAM_TINY)
+#if defined(__GNUC__) || defined(__clang__)
 typedef uint64_t FxRamWord __attribute__((__may_alias__));
 typedef uint32_t FxRamWord32 __attribute__((__may_alias__));
+#if !defined(FX_RAM_TINY)
 #define FX_RAM_WORDS 1
+#else
+#define FX_RAM_TINY_WORDS 1
+#endif
 #endif
 
 void *fx_memset(void *destination, int value, size_t bytes) {
@@ -79,6 +83,10 @@ void *fx_memcpy(void *destination, const void *source, size_t bytes) {
             q = ((const uint8_t *)s) - lead;
         }
 #endif
+    }
+#elif defined(FX_RAM_TINY_WORDS)
+    if (!(((uintptr_t)p | (uintptr_t)q) & 7u)) {
+        for (; bytes >= 8u; p += 8u, q += 8u, bytes -= 8u) *(FxRamWord *)p = *(const FxRamWord *)q;
     }
 #endif
     while (bytes != 0u) { *p++ = *q++; --bytes; }

@@ -38,6 +38,13 @@ static void op_clean(uintptr_t alias, uint32_t bytes) {
         __asm__ volatile("dc cvau,%0" :: "r"(p) : "memory");
 }
 static void op_sync_icache(void) { __asm__ volatile("dsb ish; ic ialluis; dsb ish; isb" ::: "memory"); }
+static void op_sync_icache_page(uintptr_t page) {
+    uint64_t ctr; __asm__ volatile("mrs %0,ctr_el0" : "=r"(ctr));
+    uintptr_t line = (uintptr_t)4u << (ctr & 15u), end = page + FX_BOOT_PAGE;
+    __asm__ volatile("dsb ish" ::: "memory");
+    for (uintptr_t p = page; p < end; p += line) __asm__ volatile("ic ivau,%0" :: "r"(p) : "memory");
+    __asm__ volatile("dsb ish; isb" ::: "memory");
+}
 static uint64_t op_clock_ms(const FxPortInstallSpec *spec) {
     (void)spec;
     uint64_t ticks, frequency;
@@ -50,26 +57,16 @@ static uint64_t inst_irq_save(void) { return 0u; }
 static void inst_irq_restore(uint64_t d) { (void)d; }
 static void op_clean(uintptr_t alias, uint32_t bytes) { (void)alias; (void)bytes; }
 static void op_sync_icache(void) {}
+static void op_sync_icache_page(uintptr_t page) { (void)page; }
 static uint64_t op_clock_ms(const FxPortInstallSpec *spec) { (void)spec; return 0u; }
 #endif
 
-static void *op_alloc(const FxPortInstallSpec *spec, uint32_t bytes) {
-    return (spec && spec->heap_allocate)
-        ? INST_FN(spec->heap_allocate, void *(*)(uint32_t, uint32_t))(bytes, 0u) : 0;
-}
-static void op_free(const FxPortInstallSpec *spec, void *ptr) {
-    if (ptr && spec && spec->heap_release) INST_FN(spec->heap_release, void (*)(void *))(ptr);
-}
-static FxResult op_wait_ms(const FxPortInstallSpec *spec, uint32_t ticks) {
-    if (!spec || !spec->task_delay) return FX_IO;
-    return INST_FN(spec->task_delay, int32_t (*)(uint32_t))(ticks) ? FX_IO : FX_OK;
-}
-static void op_invalidate_tlb(const FxPortInstallSpec *spec) {
-    if (spec && spec->invalidate_all) INST_FN(spec->invalidate_all, void (*)(void))();
-}
+static void *op_alloc(const FxPortInstallSpec *s, uint32_t n) { return (s && s->heap_allocate) ? INST_FN(s->heap_allocate, void *(*)(uint32_t, uint32_t))(n, 0u) : 0; }
+static void op_free(const FxPortInstallSpec *s, void *p) { if (p && s && s->heap_release) INST_FN(s->heap_release, void (*)(void *))(p); }
+static FxResult op_wait_ms(const FxPortInstallSpec *s, uint32_t t) { return (!s || !s->task_delay) ? FX_IO : (INST_FN(s->task_delay, int32_t (*)(uint32_t))(t) ? FX_IO : FX_OK); }
+static void op_invalidate_tlb(const FxPortInstallSpec *s) { if (s && s->invalidate_all) INST_FN(s->invalidate_all, void (*)(void))(); }
 static uint64_t inst_probe_ddr_pa(const FxPortInstallSpec *spec, uintptr_t va, uint64_t access) {
-    uint64_t r = fx_translation_probe(va, access);
-    uint64_t pa = r & PHYS_MASK;
+    uint64_t r = fx_translation_probe(va, access), pa = r & PHYS_MASK;
     return (!(r & 1u) && pa >= spec->ddr_min && pa < spec->ddr_max) ? pa : 0u;
 }
 static uintptr_t op_active_alias(const FxPortInstallSpec *spec) {
@@ -184,14 +181,8 @@ static FxResult op_map_alias_raw(const FxPortInstallSpec *spec, uintptr_t addres
     if (inst_mmu_op(spec, INST_MMU_ATTR, address, 0u, 0u, 0u, &attr)) return FX_CAPABILITY;
     return inst_mmu_op(spec, INST_MMU_MAP, alias, FX_BOOT_PAGE, physical, attr & ~3u, 0) ? FX_IO : FX_OK;
 }
-static FxResult op_unmap_alias_raw(const FxPortInstallSpec *spec, uintptr_t alias) {
-    return inst_mmu_op(spec, INST_MMU_UNMAP, alias, FX_BOOT_PAGE, 0u, 0u, 0) ? FX_CLOSE : FX_OK;
-}
-static FxResult op_unmap_alias(const FxPortInstallSpec *spec, uintptr_t alias) {
-    FxResult r = op_unmap_alias_raw(spec, alias);
-    op_invalidate_tlb(spec);
-    return r;
-}
+static FxResult op_unmap_alias_raw(const FxPortInstallSpec *spec, uintptr_t alias) { return inst_mmu_op(spec, INST_MMU_UNMAP, alias, FX_BOOT_PAGE, 0u, 0u, 0) ? FX_CLOSE : FX_OK; }
+static FxResult op_unmap_alias(const FxPortInstallSpec *spec, uintptr_t alias) { FxResult r = op_unmap_alias_raw(spec, alias); op_invalidate_tlb(spec); return r; }
 static FxResult op_map_alias(const FxPortInstallSpec *spec, uintptr_t address, uintptr_t alias) {
     FxResult r = op_map_alias_raw(spec, address, alias);
     if (r != FX_OK) return r;
@@ -205,43 +196,27 @@ static FxResult op_ensure_alias(const FxPortInstallSpec *spec, uintptr_t address
     FxResult r = op_map_alias(spec, address, alias);
     return (r == FX_BUSY && op_alias_live(spec, address, alias)) ? FX_OK : r;
 }
-static FxResult op_ensure_ddr_copy(const FxPortInstallSpec *spec, uintptr_t page) {
-    if (page & (FX_BOOT_PAGE - 1u)) return FX_ARGUMENT;
-    if (inst_probe_ddr_pa(spec, page, FX_TRANSLATE_EL1_READ)) return FX_OK;
-    const uintptr_t prims[6] = {spec->boot_unmap, spec->boot_map, spec->invalidate_all,
-                                spec->ctx_map, spec->ctx_unmap, spec->ctx_protect};
-    for (size_t g = 0u; g < 6u; ++g)
-        if (prims[g] && (prims[g] & ~(uintptr_t)(FX_BOOT_PAGE - 1u)) == page)
-            return fxi_card_port_xip_swap_mmu_page_spec(spec, page);
-    uint32_t orig_attr = 0u, ddr_attr = 0u;
-    if (inst_mmu_op(spec, INST_MMU_ATTR, page, 0u, 0u, 0u, &orig_attr)) return FX_CAPABILITY;
-    void *raw = op_alloc(spec, 2u * FX_BOOT_PAGE - 1u);
-    if (!raw) return FX_BUDGET;
-    uintptr_t ddr = ((uintptr_t)raw + (FX_BOOT_PAGE - 1u)) & ~(uintptr_t)(FX_BOOT_PAGE - 1u);
-    if (!inst_probe_ddr_pa(spec, ddr, FX_TRANSLATE_EL1_WRITE) ||
-        inst_mmu_op(spec, INST_MMU_ATTR, ddr, 0u, 0u, 0u, &ddr_attr)) {
-        op_free(spec, raw); return FX_CAPABILITY;
-    }
-    memcpy((void *)ddr, (const void *)page, FX_BOOT_PAGE);
-    op_clean(ddr, FX_BOOT_PAGE);
+static int op_is_mmu_prim_page(const FxPortInstallSpec *spec, uintptr_t page) {
+    const uintptr_t p[6] = {spec->boot_unmap, spec->boot_map, spec->invalidate_all,
+                            spec->ctx_map, spec->ctx_unmap, spec->ctx_protect};
+    for (size_t g = 0u; g < 6u; ++g) if (p[g] && (p[g] & ~(uintptr_t)(FX_BOOT_PAGE - 1u)) == page) return 1;
+    return 0;
+}
+static FxResult op_remap_xip_irq(const FxPortInstallSpec *spec, uintptr_t page, uint64_t pa, uint32_t attr,
+                                 uint64_t fb_pa, uint32_t fb_attr, int has_fb, int *release_safe) {
     uint64_t daif = inst_irq_save();
     FxResult res = FX_IO;
-    int release_raw = 1;
     if (!inst_mmu_op(spec, INST_MMU_UNMAP, page, FX_BOOT_PAGE, 0u, 0u, 0)) {
         op_invalidate_tlb(spec);
-        uint64_t run_pa = fx_translation_probe(ddr, FX_TRANSLATE_EL1_READ) & PHYS_MASK;
-        if (!inst_mmu_op(spec, INST_MMU_MAP, page, FX_BOOT_PAGE, run_pa, (ddr_attr & ~3u) | 3u, 0)) {
-            res = FX_OK;
-        } else {
-            release_raw = (inst_mmu_op(spec, INST_MMU_MAP, page, FX_BOOT_PAGE, (uint64_t)page, orig_attr, 0) == 0);
-        }
+        if (!inst_mmu_op(spec, INST_MMU_MAP, page, FX_BOOT_PAGE, pa, attr, 0)) res = FX_OK;
+        else if (has_fb && inst_mmu_op(spec, INST_MMU_MAP, page, FX_BOOT_PAGE, fb_pa, fb_attr, 0) != 0) *release_safe = 0;
         op_invalidate_tlb(spec);
-        op_sync_icache();
+        op_sync_icache_page(page);
     }
     inst_irq_restore(daif);
-    if (res != FX_OK && release_raw) op_free(spec, raw);
     return res;
 }
+#define OP_HAS_XIP_SLAB 1
 #define OP_ROUTE_SITE_PTR(site) ((uintptr_t)(site))
 #define OP_ROUTE_ALIAS_BASE(ctrl_al) ((ctrl_al) + UINT32_C(0x10000))
 #define OP_ROUTE_ALIAS_PTR(base, idx) ((base) + (idx) * FX_BOOT_PAGE)
@@ -254,20 +229,12 @@ static FxResult op_ensure_ddr_copy(const FxPortInstallSpec *spec, uintptr_t page
 typedef struct { uint64_t gate; uint32_t site, before, link, reserved; } FxPortRoute;
 #include "card_port_install_test_defs.h"
 #define FX_PORT_MAX_ROUTES 256u
-typedef struct {
-    const FxPortRoute *routes;
-    uint32_t route_count;
-    _Atomic uint32_t *phase_word;
-    uintptr_t control_address, progress_address;
-} FxPortInstallSpec;
+typedef struct { const FxPortRoute *routes; uint32_t route_count; _Atomic uint32_t *phase_word; uintptr_t control_address, progress_address; } FxPortInstallSpec;
 extern _Atomic uint32_t fx_card_port_phase;
 static const FxPortInstallSpec *active_install_spec(void) {
     static FxPortInstallSpec s;
-    s.routes = fx_card_port_routes;
-    s.route_count = ROUTE_COUNT;
-    s.phase_word = &fx_card_port_phase;
-    s.control_address = (uintptr_t)FX_BOOT_CONTROL_ADDRESS;
-    s.progress_address = (uintptr_t)FX_BOOT_PROGRESS_ADDRESS;
+    s = (FxPortInstallSpec){fx_card_port_routes, ROUTE_COUNT, &fx_card_port_phase,
+                            (uintptr_t)FX_BOOT_CONTROL_ADDRESS, (uintptr_t)FX_BOOT_PROGRESS_ADDRESS};
     return &s;
 }
 static uintptr_t op_active_alias(const FxPortInstallSpec *spec) {
@@ -278,20 +245,19 @@ static uintptr_t op_active_alias(const FxPortInstallSpec *spec) {
     return (uintptr_t)FX_BOOT_ALIAS_ADDRESS;
 #endif
 }
-static int op_alias_live(const FxPortInstallSpec *spec, uintptr_t a, uintptr_t b) { (void)spec; return fx_card_boot_alias_live(a, b); }
-static FxResult op_ensure_alias(const FxPortInstallSpec *spec, uintptr_t a, uintptr_t b) { (void)spec; return fx_card_boot_ensure_alias(a, b); }
-static FxResult op_map_alias(const FxPortInstallSpec *spec, uintptr_t a, uintptr_t b) { (void)spec; return fx_card_boot_map_alias(a, b); }
-static FxResult op_map_alias_raw(const FxPortInstallSpec *spec, uintptr_t a, uintptr_t b) { (void)spec; return fx_card_boot_map_alias(a, b); }
-static FxResult op_unmap_alias_raw(const FxPortInstallSpec *spec, uintptr_t a) { (void)spec; return fx_card_boot_unmap_alias(a); }
-static void op_invalidate_tlb(const FxPortInstallSpec *spec) { (void)spec; }
-static FxResult op_ensure_ddr_copy(const FxPortInstallSpec *spec, uintptr_t a) { (void)spec; (void)a; return FX_OK; }
+static int op_alias_live(const FxPortInstallSpec *s, uintptr_t a, uintptr_t b) { (void)s; return fx_card_boot_alias_live(a, b); }
+static FxResult op_ensure_alias(const FxPortInstallSpec *s, uintptr_t a, uintptr_t b) { (void)s; return fx_card_boot_ensure_alias(a, b); }
+static FxResult op_map_alias(const FxPortInstallSpec *s, uintptr_t a, uintptr_t b) { (void)s; return fx_card_boot_map_alias(a, b); }
+static FxResult op_map_alias_raw(const FxPortInstallSpec *s, uintptr_t a, uintptr_t b) { (void)s; return fx_card_boot_map_alias(a, b); }
+static FxResult op_unmap_alias_raw(const FxPortInstallSpec *s, uintptr_t a) { (void)s; return fx_card_boot_unmap_alias(a); }
+static void op_invalidate_tlb(const FxPortInstallSpec *s) { (void)s; }
+#define OP_HAS_XIP_SLAB 0
 static void op_clean(uintptr_t a, uint32_t n) { fx_card_boot_clean(a, n); }
 static void op_sync_icache(void) { fx_card_boot_sync_instructions(); }
-static uint64_t op_clock_ms(const FxPortInstallSpec *spec) { (void)spec; return fx_card_boot_clock_ms(0); }
-static FxResult op_wait_ms(const FxPortInstallSpec *spec, uint32_t ms) { (void)spec; return fx_card_boot_wait_ms(0, ms); }
-static int op_mount_state(const FxPortInstallSpec *spec) {
-    (void)spec;
-    FxCardMountState st = fx_card_boot_mount_state(0);
+static uint64_t op_clock_ms(const FxPortInstallSpec *s) { (void)s; return fx_card_boot_clock_ms(0); }
+static FxResult op_wait_ms(const FxPortInstallSpec *s, uint32_t ms) { (void)s; return fx_card_boot_wait_ms(0, ms); }
+static int op_mount_state(const FxPortInstallSpec *s) {
+    (void)s; FxCardMountState st = fx_card_boot_mount_state(0);
     return st == FX_CARD_MOUNT_READY ? INST_MOUNT_READY : (st == FX_CARD_MOUNT_FAILED ? INST_MOUNT_FAILED : INST_MOUNT_PENDING);
 }
 #define OP_ROUTE_SITE_PTR(site) FX_ROUTE_SITE_PTR(site)
@@ -314,22 +280,21 @@ extern FxResult fx_test_port_attach_hook(void);
 
 typedef struct {
     uintptr_t page_va[FX_PORT_MAX_ROUTES], page_alias[FX_PORT_MAX_ROUTES];
-    uint8_t page_open[FX_PORT_MAX_ROUTES];
-    uint16_t route_page[FX_PORT_MAX_ROUTES], route_off[FX_PORT_MAX_ROUTES];
+    uint64_t page_orig_pa[FX_PORT_MAX_ROUTES], slab_pas[FX_PORT_MAX_ROUTES];
+    uint32_t page_orig_attr[FX_PORT_MAX_ROUTES], slab_attrs[FX_PORT_MAX_ROUTES];
+    uint8_t page_open[FX_PORT_MAX_ROUTES], page_xip[FX_PORT_MAX_ROUTES];
+    uint16_t route_page[FX_PORT_MAX_ROUTES], route_off[FX_PORT_MAX_ROUTES], migrated_idx[FX_PORT_MAX_ROUTES];
     uint32_t branches[FX_PORT_MAX_ROUTES];
     uint32_t veneers[FX_PORT_MAX_ROUTES * FX_VENEER_WORDS];
 } FxInstallScratch;
 
 static FxInstallScratch *alloc_scratch(const FxPortInstallSpec *spec) {
 #ifdef FX_PORT_INSTALL_TEST
-    (void)spec;
-    static FxInstallScratch test_scratch;
-    return &test_scratch;
+    (void)spec; static FxInstallScratch test_scratch; return &test_scratch;
 #else
     return (FxInstallScratch *)op_alloc(spec, (uint32_t)sizeof(FxInstallScratch));
 #endif
 }
-
 static void free_scratch(const FxPortInstallSpec *spec, FxInstallScratch *sc) {
 #ifdef FX_PORT_INSTALL_TEST
     (void)spec; (void)sc;
@@ -393,11 +358,60 @@ static FxResult inst_collect_routes(const FxPortInstallSpec *spec, FxInstallScra
     return FX_OK;
 }
 
+#if OP_HAS_XIP_SLAB
+static FxResult inst_migrate_xip_pages(const FxPortInstallSpec *spec, FxInstallScratch *sc, size_t unique_pages) {
+    size_t xip_need = 0u;
+    for (size_t i = 0u; i < unique_pages; ++i) {
+        uintptr_t page = sc->page_va[i];
+        sc->page_xip[i] = 0u;
+        if (page & (FX_BOOT_PAGE - 1u)) return FX_ARGUMENT;
+        if (inst_probe_ddr_pa(spec, page, FX_TRANSLATE_EL1_READ)) continue;
+        sc->page_xip[i] = op_is_mmu_prim_page(spec, page) ? 2u : 1u;
+        if (sc->page_xip[i] == 1u) ++xip_need;
+    }
+    void *slab_raw = 0; uintptr_t slab_base = 0u;
+    if (xip_need > 0u) {
+        slab_raw = op_alloc(spec, (uint32_t)xip_need * FX_BOOT_PAGE + (FX_BOOT_PAGE - 1u));
+        if (!slab_raw) return FX_BUDGET;
+        slab_base = ((uintptr_t)slab_raw + (FX_BOOT_PAGE - 1u)) & ~(uintptr_t)(FX_BOOT_PAGE - 1u);
+        for (size_t s = 0u; s < xip_need; ++s) {
+            uintptr_t ddr = slab_base + s * FX_BOOT_PAGE;
+            sc->slab_pas[s] = inst_probe_ddr_pa(spec, ddr, FX_TRANSLATE_EL1_WRITE);
+            if (!sc->slab_pas[s] || inst_mmu_op(spec, INST_MMU_ATTR, ddr, 0u, 0u, 0u, &sc->slab_attrs[s])) {
+                op_free(spec, slab_raw); return FX_CAPABILITY;
+            }
+        }
+    }
+    FxResult result = FX_OK; size_t slot = 0u, migrated_cnt = 0u; int release_safe = 1;
+    for (size_t i = 0u; i < unique_pages && result == FX_OK; ++i) {
+        uintptr_t page = sc->page_va[i];
+        if (sc->page_xip[i] == 2u) { result = fxi_card_port_xip_swap_mmu_page_spec(spec, page); continue; }
+        if (sc->page_xip[i] != 1u) continue;
+        uint64_t orig_par = fx_translation_probe(page, FX_TRANSLATE_EL1_READ); uint32_t orig_attr = 0u;
+        if ((orig_par & 1u) || inst_mmu_op(spec, INST_MMU_ATTR, page, 0u, 0u, 0u, &orig_attr)) { result = FX_CAPABILITY; break; }
+        uint64_t orig_pa = orig_par & PHYS_MASK; uintptr_t ddr = slab_base + slot * FX_BOOT_PAGE;
+        memcpy((void *)ddr, (const void *)page, FX_BOOT_PAGE); op_clean(ddr, FX_BOOT_PAGE);
+        result = op_remap_xip_irq(spec, page, sc->slab_pas[slot], (sc->slab_attrs[slot] & ~3u) | 3u, orig_pa, orig_attr, 1, &release_safe);
+        ++slot;
+        if (result == FX_OK) { sc->page_orig_pa[i] = orig_pa; sc->page_orig_attr[i] = orig_attr; sc->migrated_idx[migrated_cnt++] = (uint16_t)i; }
+    }
+    if (result != FX_OK && slab_raw) {
+        for (size_t m = migrated_cnt; m > 0u; --m) {
+            size_t idx = sc->migrated_idx[m - 1u];
+            if (op_remap_xip_irq(spec, sc->page_va[idx], sc->page_orig_pa[idx], sc->page_orig_attr[idx], 0u, 0u, 0, &release_safe) != FX_OK) release_safe = 0;
+        }
+        if (release_safe) op_free(spec, slab_raw);
+    }
+    return result;
+}
+#endif
+
 static FxResult inst_map_and_verify(const FxPortInstallSpec *spec, FxInstallScratch *sc,
                                     size_t unique_pages, size_t *mapped_out) {
     FxResult result = FX_OK;
-    for (size_t i = 0u; i < unique_pages && result == FX_OK; ++i)
-        result = op_ensure_ddr_copy(spec, sc->page_va[i]);
+#if OP_HAS_XIP_SLAB
+    result = inst_migrate_xip_pages(spec, sc, unique_pages);
+#endif
     size_t mapped = 0u;
     for (size_t k = 0u; result == FX_OK && k < unique_pages; ++k) {
         result = op_map_alias_raw(spec, sc->page_va[k], sc->page_alias[k]);
@@ -512,61 +526,44 @@ FxResult fx_card_port_install(const FxCardPayloadBoot *boot) {
 
 uintptr_t fx_card_port_state_get(void) {
     const FxPortInstallSpec *spec = active_install_spec();
-    if (!spec || !spec->control_address) return 0u;
-    return atomic_load_explicit((const _Atomic uintptr_t *)(spec->control_address + 8u), memory_order_acquire);
+    return (spec && spec->control_address) ? atomic_load_explicit((const _Atomic uintptr_t *)(spec->control_address + 8u), memory_order_acquire) : 0u;
 }
-
 uintptr_t fx_card_port_state_publish(uintptr_t candidate) {
     const FxPortInstallSpec *spec = active_install_spec();
     if (!spec || !spec->control_address) return 0u;
     uintptr_t current = fx_card_port_state_get();
     if (current || !candidate) return current;
-    uintptr_t alias = op_active_alias(spec);
+    uintptr_t alias = op_active_alias(spec), expected = 0u;
     if (op_ensure_alias(spec, spec->control_address, alias) != FX_OK) return 0u;
-    uintptr_t expected = 0u;
-    return atomic_compare_exchange_strong_explicit((_Atomic uintptr_t *)(alias + 8u), &expected, candidate,
-        memory_order_acq_rel, memory_order_acquire) ? candidate : expected;
+    return atomic_compare_exchange_strong_explicit((_Atomic uintptr_t *)(alias + 8u), &expected, candidate, memory_order_acq_rel, memory_order_acquire) ? candidate : expected;
 }
-
-static _Atomic uint32_t g_shutdown_aborted;
-static _Atomic uint32_t g_shutdown_requested;
-
+static _Atomic uint32_t g_shutdown_aborted, g_shutdown_requested;
 void fx_card_port_notify_shutdown(void) {
     atomic_store_explicit(&g_shutdown_requested, 1u, memory_order_release);
     const FxPortInstallSpec *spec = active_install_spec();
     if (!spec || !spec->control_address) return;
     uintptr_t alias = op_active_alias(spec);
-    if (atomic_load_explicit((const _Atomic uint32_t *)spec->control_address, memory_order_acquire) != 0u &&
-        op_alias_live(spec, spec->control_address, alias)) {
-        uint32_t prev = atomic_fetch_or_explicit((_Atomic uint32_t *)(alias + 4u), FX_BOOT_GATE_ABORT, memory_order_acq_rel);
-        if (!(prev & FX_BOOT_GATE_ABORT)) atomic_store_explicit(&g_shutdown_aborted, 1u, memory_order_release);
+    if (atomic_load_explicit((const _Atomic uint32_t *)spec->control_address, memory_order_acquire) && op_alias_live(spec, spec->control_address, alias)) {
+        if (!(atomic_fetch_or_explicit((_Atomic uint32_t *)(alias + 4u), FX_BOOT_GATE_ABORT, memory_order_acq_rel) & FX_BOOT_GATE_ABORT))
+            atomic_store_explicit(&g_shutdown_aborted, 1u, memory_order_release);
     }
 }
-
 void fx_card_port_cancel_shutdown(void) {
     atomic_store_explicit(&g_shutdown_requested, 0u, memory_order_release);
     const FxPortInstallSpec *spec = active_install_spec();
-    if (!spec || !spec->control_address) return;
+    if (!spec || !spec->control_address || !atomic_exchange_explicit(&g_shutdown_aborted, 0u, memory_order_acq_rel)) return;
     uintptr_t alias = op_active_alias(spec);
-    if (!atomic_exchange_explicit(&g_shutdown_aborted, 0u, memory_order_acq_rel)) return;
-    if (atomic_load_explicit((const _Atomic uint32_t *)spec->control_address, memory_order_acquire) != 0u &&
-        op_alias_live(spec, spec->control_address, alias))
+    if (atomic_load_explicit((const _Atomic uint32_t *)spec->control_address, memory_order_acquire) && op_alias_live(spec, spec->control_address, alias))
         atomic_fetch_and_explicit((_Atomic uint32_t *)(alias + 4u), ~(uint32_t)FX_BOOT_GATE_ABORT, memory_order_release);
 }
-
 int fx_card_port_boot_aborted(void) {
-    if (atomic_load_explicit(&g_shutdown_requested, memory_order_acquire) != 0u) return 1;
+    if (atomic_load_explicit(&g_shutdown_requested, memory_order_acquire)) return 1;
     const FxPortInstallSpec *spec = active_install_spec();
     if (!spec || !spec->control_address) return 0;
-    if ((atomic_load_explicit((const _Atomic uint32_t *)(spec->control_address + 4u), memory_order_acquire) & FX_BOOT_GATE_ABORT) != 0u)
-        return 1;
+    if (atomic_load_explicit((const _Atomic uint32_t *)(spec->control_address + 4u), memory_order_acquire) & FX_BOOT_GATE_ABORT) return 1;
     return op_mount_state(spec) == INST_MOUNT_FAILED;
 }
-
-int fx_card_port_card_mounted(void) {
-    const FxPortInstallSpec *spec = active_install_spec();
-    return spec ? (op_mount_state(spec) == INST_MOUNT_READY) : 0;
-}
+int fx_card_port_card_mounted(void) { const FxPortInstallSpec *spec = active_install_spec(); return spec ? (op_mount_state(spec) == INST_MOUNT_READY) : 0; }
 
 void fx_card_port_wait_boot(void) {
     const FxPortInstallSpec *spec = active_install_spec();

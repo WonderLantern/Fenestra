@@ -1,11 +1,29 @@
 #include "fenestra_card_payload.h"
 #include "fenestra_memory.h"
 
-enum { POLL_MS=5u, READ_CHUNK=65536u, HARD_LOAD_CAP_MS=60000u, INITIAL_BUF_CAP=512u*1024u };
+enum { POLL_MS=5u, READ_CHUNK=524288u, HARD_LOAD_CAP_MS=60000u, INITIAL_BUF_CAP=512u*1024u };
+
+#if defined(__aarch64__) && defined(__clang__) && \
+    (!defined(__BYTE_ORDER__) || __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+#if __has_builtin(__builtin_arm_rsr64) && __has_builtin(__builtin_arm_crc32d) && __has_builtin(__builtin_arm_crc32b)
+#define FX_AARCH64_HW_CRC32 1
+typedef uint64_t FxCrcWord64 __attribute__((__may_alias__));
+
+__attribute__((target("crc")))
+static uint32_t crc32_hw_aarch64(uint32_t crc,const uint8_t *p,uint32_t bytes) {
+    if(!((uintptr_t)p & 7u)) {
+        const FxCrcWord64 *w=(const FxCrcWord64 *)(const void *)p;
+        while(bytes>=8u) { crc=__builtin_arm_crc32d(crc,*w++); bytes-=8u; }
+        p=(const uint8_t *)w;
+    }
+    while(bytes--)crc=__builtin_arm_crc32b(crc,*p++);
+    return crc;
+}
+#endif
+#endif
 
 #if defined(FX_RAM_TINY)
-static uint32_t crc32_step(uint32_t crc,const void *data,uint32_t bytes) {
-    const uint8_t *p=(const uint8_t *)data;
+static uint32_t crc32_sw(uint32_t crc,const uint8_t *p,uint32_t bytes) {
     for(uint32_t i=0u;i<bytes;++i) {
         crc^=p[i];
         for(uint32_t b=0u;b<8u;++b)
@@ -23,8 +41,7 @@ static const uint32_t crc32_nibble[16]={
     UINT32_C(0x9b64c2b0),UINT32_C(0x86d3d2d4),UINT32_C(0xa00ae278),UINT32_C(0xbdbdf21c)
 };
 
-static uint32_t crc32_step(uint32_t crc,const void *data,uint32_t bytes) {
-    const uint8_t *p=(const uint8_t *)data;
+static uint32_t crc32_sw(uint32_t crc,const uint8_t *p,uint32_t bytes) {
     for(uint32_t i=0u;i<bytes;++i) {
         crc^=p[i];
         crc=(crc>>4u)^crc32_nibble[crc&15u];
@@ -33,6 +50,16 @@ static uint32_t crc32_step(uint32_t crc,const void *data,uint32_t bytes) {
     return crc;
 }
 #endif
+
+static uint32_t crc32_step(uint32_t crc,const void *data,uint32_t bytes) {
+    if(!bytes)return crc;
+    const uint8_t *p=(const uint8_t *)data;
+#ifdef FX_AARCH64_HW_CRC32
+    if((__builtin_arm_rsr64("id_aa64isar0_el1") >> 16u) & 15u)
+        return crc32_hw_aarch64(crc,p,bytes);
+#endif
+    return crc32_sw(crc,p,bytes);
+}
 
 uint32_t fx_card_payload_crc32(const void *data,uint32_t bytes) {
     if(!data && bytes)return 0u;
@@ -161,6 +188,7 @@ static FxResult read_body(const FxCardBootIO *io,uint32_t minimum,uint32_t maxim
         if((i&7u)==0u && io->mount_state(io->context)!=FX_CARD_MOUNT_READY)return FX_IO;
         uint32_t requested=maximum+1u-loaded,actual=0u;
         if(requested>READ_CHUNK)requested=READ_CHUNK;
+        if(loaded<*cap_io && requested>*cap_io-loaded)requested=*cap_io-loaded;
         if(loaded+requested>*cap_io) {
             uint32_t next_cap=*cap_io;
             uint32_t limit=maximum+1u;

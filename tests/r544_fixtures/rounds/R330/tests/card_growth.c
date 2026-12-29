@@ -13,7 +13,7 @@ static void r(void*p,void*q){Fixture*f=p;assert(f->live);f->live--;f->frees++;fr
 static void progress(void*p){((Fixture*)p)->progress++;}
 static int32_t open_file(void*p,const char*name,uint32_t flags){Fixture*f=p;assert(!strcmp(name,FX_CARD_PAYLOAD_PATH)&&flags==FX_TEXT_READ);f->opened++;return 7;}
 static uint32_t read_file(void*p,int32_t fd,void*out,uint32_t n,uint32_t*actual){
- Fixture*f=p;assert(fd==7&&n<=65536&&f->at<=f->size);
+ Fixture*f=p;assert(fd==7&&n<=524288&&f->at<=f->size);
  unsigned x=f->size-f->at;if(x>n)x=n;if(x>f->chunk)x=f->chunk;
  for(unsigned i=0;i<x;i++)((unsigned char*)out)[i]=pattern(f->seed,f->at+i);
  f->at+=x;*actual=x;f->clock++;return 0;

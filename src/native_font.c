@@ -17,7 +17,7 @@ static FxResult text_bank(FxIndexMemory memory,const FxNativeTextBank *old,const
     for(uint32_t i=0;i<languages;++i)if(!attributes[i])return FX_ARGUMENT;
     uint32_t bytes=(uint32_t)bytes64;
     FxNativeTextBank *bank=memory.allocate(memory.context,bytes);if(!bank)return FX_BUDGET;
-    memset(bank,0,bytes);bank->previous=old;bank->stock=stock;bank->capacity=capacity;
+    memset(bank,0,(size_t)pointers);bank->previous=old;bank->stock=stock;bank->capacity=capacity;
     bank->languages=languages;bank->bytes=bytes;bank->retained_bytes=retained+bytes;
     bank->font_default=font;bank->attribute_default=attribute;
     bank->attributes=(uintptr_t *)((uint8_t *)bank+roots);
