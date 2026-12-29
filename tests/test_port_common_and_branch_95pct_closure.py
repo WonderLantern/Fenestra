@@ -1795,6 +1795,7 @@ uint32_t run_lmls_95pct_closure(void) {
 static FxPortState g_ps;
 static FxPtp g_ptp;
 static FxStartupFiles g_sf;
+static FxLoadTiming g_lt_ptp;
 static FxPortHal g_hal;
 static FxPortBoardProfile g_board;
 static FxNativePtpProfile g_ptp_prof;
@@ -1813,6 +1814,7 @@ const FxPortBoardProfile *fx_port_board(void) { return &g_board; }
 FxPortState *fx_port_state(void) { return &g_ps; }
 FxPtp *fx_port_core_ptp(FxPortState *s) { (void)s; return &g_ptp; }
 FxStartupFiles *fx_port_core_startup_files(FxPortState *s) { (void)s; return &g_sf; }
+FxLoadTiming *fx_port_core_load_timing(FxPortState *s) { (void)s; return &g_lt_ptp; }
 void *fx_port_allocate(uint32_t b) { return g_alloc_fail ? NULL : calloc(1u, b ? b : 16u); }
 void fx_port_release(void *p) { free(p); }
 int32_t fx_port_raw_card_open(const char *p, uint32_t f, uint32_t a) { (void)p;(void)f;(void)a; ++g_open_calls; return 7; }
@@ -1945,6 +1947,34 @@ static void test_port_ptp_shell_96pct(void) {
     assert(memcmp(resp + FX_PTP_HEADER, "FXR3", 4u) == 0);
     fx_ptp_put32(cur_in, 99u);
     send_ptp_cmd(&g_ptp, FX_PTP_REGIONS, 3u, cur_in, 4u, resp, &rlen);
+    assert(fx_ptp_get32(resp + 24u) == (UINT32_C(0x80000000) | FX_PTP_ARGUMENT));
+
+    /* Boot perf ("PERF" -> 200 B "FXP1") + malformed payload rejections (0 OOB) */
+    memset(&g_lt_ptp, 0, sizeof(g_lt_ptp));
+    g_lt_ptp.cntfrq_hz = 24000000ULL;
+    g_lt_ptp.dir_scan_ticks = 12000ULL;
+    g_lt_ptp.early_modules = 1u;
+    g_lt_ptp.deferred_modules = 3u;
+    g_lt_ptp.cache_hit = 1u;
+    g_lt_ptp.hw_crc32_used = 1u;
+    g_lt_ptp.blind_opens_skipped = 1u;
+    atomic_store(&g_sf.dir_hint.skipped, 2u);
+    send_ptp_cmd(&g_ptp, FX_PTP_DIAGNOSTICS, 4u, (const uint8_t *)"PERF", 4u, resp, &rlen);
+    assert(rlen == FX_PTP_HEADER + FX_PTP_BOOT_PERF_BYTES);
+    assert(memcmp(resp + FX_PTP_HEADER, "FXP1", 4u) == 0);
+    assert(fx_ptp_get32(resp + FX_PTP_HEADER + 4u) == FX_PTP_BOOT_PERF_VERSION);
+    assert(fx_ptp_get32(resp + FX_PTP_HEADER + 8u) == FX_PTP_BOOT_PERF_BYTES);
+    assert(fx_ptp_get64(resp + FX_PTP_HEADER + 16u) == 24000000ULL);
+    assert(fx_ptp_get64(resp + FX_PTP_HEADER + 40u) == 12000ULL);
+    assert(fx_ptp_get32(resp + FX_PTP_HEADER + 172u) == 1u);
+    assert(fx_ptp_get32(resp + FX_PTP_HEADER + 176u) == 3u);
+    assert(fx_ptp_get32(resp + FX_PTP_HEADER + 180u) == 1u);
+    assert(fx_ptp_get32(resp + FX_PTP_HEADER + 192u) == 3u); /* 1 + 2 skipped opens */
+    send_ptp_cmd(&g_ptp, FX_PTP_DIAGNOSTICS, 5u, (const uint8_t *)"XXXX", 4u, resp, &rlen);
+    assert(fx_ptp_get32(resp + 24u) == (UINT32_C(0x80000000) | FX_PTP_ARGUMENT));
+    send_ptp_cmd(&g_ptp, FX_PTP_DIAGNOSTICS, 6u, (const uint8_t *)"PER", 3u, resp, &rlen);
+    assert(fx_ptp_get32(resp + 24u) == (UINT32_C(0x80000000) | FX_PTP_ARGUMENT));
+    send_ptp_cmd(&g_ptp, FX_PTP_DIAGNOSTICS, 7u, (const uint8_t *)"PERFX", 5u, resp, &rlen);
     assert(fx_ptp_get32(resp + 24u) == (UINT32_C(0x80000000) | FX_PTP_ARGUMENT));
 
     /* Detach cleanly so ASan sees 0 leaked bytes */

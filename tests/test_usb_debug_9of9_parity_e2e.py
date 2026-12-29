@@ -1957,6 +1957,14 @@ class UsbDebug9Of9ParityE2eTests(unittest.TestCase):
                 self.assertEqual((diag['faults'], diag['outstanding'], diag['card_load_attempts']), (1, 2, 2))
                 self.assertEqual(diag['esr'], '0x96000004')
                 self.assertEqual(diag['module_bytes'], 98304 + 4096)
+                # 5b. Op 3 DIAGNOSTICS + b'PERF' -> FXP1 200 B boot-perf schema + malformed rejections
+                perf = client.boot_perf()
+                self.assertEqual((perf['version'], perf['bytes']), (1, 200))
+                self.assertIn('dir_scan', perf['ms'])
+                self.assertIn('deferred_load', perf['ms'])
+                for bad_p in (b'PER', b'XXXX', b'PERFX'):
+                    with self.assertRaises(BackendError):
+                        client.query(3, bad_p)
 
                 # 6. Op 4 REGIONS (0, 2, and 35 owners -> multi-page FXR3) + Op 5 READ_REGION (64 KiB!)
                 tr.set_owners(0)

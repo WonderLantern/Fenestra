@@ -167,6 +167,29 @@ class Client:
             'package_bytes','capabilities'],struct.unpack_from('<7I',raw,88)))
         return result
 
+    def boot_perf(self):
+        raw=self.query(3,b'PERF')
+        if len(raw)!=200 or raw[:4]!=b'FXP1' or struct.unpack_from('<3I',raw,4)!=(1,200,0):
+            raise ValueError('boot-perf schema differs')
+        t_names=['cntfrq_hz','port_read_ticks','port_install_ticks','dir_scan_ticks',
+                 'startup_inspect_ticks','startup_arm_ticks','cache_load_ticks','nvm_latch_ticks',
+                 'text_bank_ticks','discover_ticks','preflight_ticks','io_ticks','start_ticks',
+                 'wait_ticks','early_load_ticks','deferred_load_ticks','cache_save_ticks',
+                 'boot_settled_tick']
+        c_names=['modules_enumerated','modules_accepted','single_open_hits','early_modules',
+                 'deferred_modules','cache_hit','hw_crc32_used','single_read_hits',
+                 'blind_opens_skipped','reserved']
+        t_vals=struct.unpack_from('<18Q',raw,16)
+        c_vals=struct.unpack_from('<10I',raw,160)
+        if c_vals[-1]!=0:raise ValueError('boot-perf reserved field nonzero')
+        result=dict(version=1,bytes=200)
+        result.update(zip(t_names,t_vals))
+        result.update(zip(c_names[:-1],c_vals[:-1]))
+        hz=t_vals[0]
+        result['ms']={k[:-6]:(round(v*1000.0/hz,3) if hz else None)
+                      for k,v in zip(t_names[1:-1],t_vals[1:-1])}
+        return result
+
     def regions(self):
         # A completed old endpoint ARGUMENT is safe to retry with its legacy
         # read-only schema. Transport timeouts/uncertain jobs are never retried.
@@ -215,7 +238,7 @@ class Client:
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command',choices=['hello','identity','status','echo','diagnostics','regions','read-region'])
+    parser.add_argument('command',choices=['hello','identity','status','echo','diagnostics','boot-perf','regions','read-region'])
     parser.add_argument('--hex',default='',help='binary echo input, up to negotiated payload_limit (max 262144 bytes)')
     parser.add_argument('--region',type=int,help='region id returned by regions')
     parser.add_argument('--offset',type=lambda s:int(s,0),default=0)
@@ -236,6 +259,7 @@ def main():
             parser.error(f'echo payload exceeds negotiated payload_limit ({client.payload_limit})')
         if args.command=='identity':report['identity']=client.identity()
         elif args.command=='diagnostics':report['diagnostics']=client.diagnostics()
+        elif args.command=='boot-perf':report['boot_perf']=client.boot_perf()
         elif args.command=='regions':report['regions']=client.regions()
         elif args.command=='read-region':
             if args.length>client.payload_limit:

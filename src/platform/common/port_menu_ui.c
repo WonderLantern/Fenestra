@@ -5,6 +5,7 @@
 #include "fenestra_startup_ui.h"
 #include "fenestra_native_namespace.h"
 #include "fenestra_native_ui_callbacks.h"
+extern __attribute__((weak)) FxLoadTiming *fx_port_core_load_timing(FxPortState *s);
 
 #if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
 extern uint32_t fx_card_port_nvm_status(int clearing);
@@ -366,18 +367,15 @@ void fx_port_try_install_menu(void) {
     if (!atomic_compare_exchange_strong_explicit(&s->text_lock, &tlock, 1u, memory_order_acquire, memory_order_relaxed)) { rollback_menu_attach(s, created); return; }
     uint32_t initial_extra = fx_port_text_count();
     if (initial_extra < FX_PORT_TEXT_INITIAL_ROOM) initial_extra = FX_PORT_TEXT_INITIAL_ROOM;
-    if (b->stock_text_count <= FX_NATIVE_TEXT_LIMIT &&
-        initial_extra > FX_NATIVE_TEXT_LIMIT - b->stock_text_count)
+    if (b->stock_text_count <= FX_NATIVE_TEXT_LIMIT && initial_extra > FX_NATIVE_TEXT_LIMIT - b->stock_text_count)
         initial_extra = FX_NATIVE_TEXT_LIMIT - b->stock_text_count;
-    FxNativeTextBank *bank = 0;
-    if (fx_native_text_bank_create((FxIndexMemory){0, fx_port_map_allocate, fx_port_map_release},
-            font, attributes, b->stock_text_count, b->stock_language_count,
-            b->stock_text_count + initial_extra,
-            font[b->setup_template_text_id], ((const uint8_t *)attributes[1])[b->setup_first_text_id],
-            &bank) != FX_OK) {
-        atomic_store_explicit(&s->text_lock, 0u, memory_order_release);
-        rollback_menu_attach(s, created); return;
-    }
+    FxNativeTextBank *bank = 0; uint64_t t_tb = fx_load_ticks_now();
+    FxResult tbr = fx_native_text_bank_create((FxIndexMemory){0, fx_port_map_allocate, fx_port_map_release}, font, attributes,
+        b->stock_text_count, b->stock_language_count, b->stock_text_count + initial_extra,
+        font[b->setup_template_text_id], ((const uint8_t *)attributes[1])[b->setup_first_text_id], &bank);
+    FxLoadTiming *lt = fx_port_core_load_timing ? fx_port_core_load_timing(s) : 0;
+    if (lt) lt->text_bank_ticks += fx_load_ticks_now() - t_tb;
+    if (tbr != FX_OK) { atomic_store_explicit(&s->text_lock, 0u, memory_order_release); rollback_menu_attach(s, created); return; }
     uintptr_t prev_font_root = *(volatile uintptr_t *)b->font_map_root;
     uintptr_t prev_attr_root = *(volatile uintptr_t *)b->text_attr_root;
     __asm__ volatile("dmb ish" ::: "memory");

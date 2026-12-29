@@ -315,10 +315,12 @@ typedef struct {
     const FxCardPayloadBoot *boot;
     uintptr_t control_alias;
     uint8_t core_abi[32];
+    uint64_t read_start_tick;
 } CoreLoad;
 
 static FxResult publish(void *context, const void *data, uint32_t bytes) {
     const CoreLoad *load = context;
+    uint64_t port_read_ticks = fx_load_ticks_now() - load->read_start_tick;
     record_boot_status(load->control_alias, FX_BOOT_STAGE_PORT_VALIDATE, FX_OK);
     FxResult result = fx_core_port_validate(data, bytes, load->boot->application, load->core_abi);
     if (result != FX_OK) { record_boot_status(load->control_alias, FX_BOOT_STAGE_PORT_VALIDATE, result); return result; }
@@ -377,9 +379,17 @@ static FxResult publish(void *context, const void *data, uint32_t bytes) {
         record_boot_status(load->control_alias, FX_BOOT_STAGE_PORT_INSTALL, result);
         return result;
     }
+    FxLoadTiming *lt = fx_core_load_timing();
+    if (lt) {
+        lt->cntfrq_hz = fx_load_frq_hz();
+        lt->port_read_ticks = port_read_ticks;
+        lt->hw_crc32_used = fx_load_hw_crc32_present();
+    }
 
     record_boot_status(load->control_alias, FX_BOOT_STAGE_PORT_INSTALL, FX_OK);
+    uint64_t t_inst = fx_load_ticks_now();
     result = ((FxResult (*)(const FxCardPayloadBoot *))(uintptr_t)live->install)(load->boot);
+    if (lt) lt->port_install_ticks = fx_load_ticks_now() - t_inst;
     if (result != FX_OK) {
         clear_active_port();
         record_boot_status(load->control_alias, FX_BOOT_STAGE_PORT_INSTALL, result);
@@ -452,7 +462,7 @@ void fx_universal_core_start(const FxCardPayloadBoot *boot) {
         path[end++] = *p;
     }
     memcpy(path + end, ".BIN", sizeof(".BIN"));
-    CoreLoad load = {.boot = boot, .control_alias = control_alias};
+    CoreLoad load = {.boot = boot, .control_alias = control_alias, .read_start_tick = fx_load_ticks_now()};
     fx_core_port_abi_digest(load.core_abi);
     record_boot_status(control_alias, FX_BOOT_STAGE_PORT_READ, FX_OK);
     FxResult result = fx_card_boot_read(boot->io, path, sizeof(FxCorePort) + 8u, FX_CARD_READ_MAX,

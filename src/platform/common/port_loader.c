@@ -11,6 +11,7 @@ extern int fx_card_port_nvm_poll(uint64_t now_ms, int force_all);
 #endif
 __attribute__((weak)) void fx_port_dir_snapshot_capture_io(FxPortState *s, const FxModuleDirectory *io, const FxStartupIO *startup_io);
 __attribute__((weak)) int fx_port_dir_snapshot_bind_io(const FxPortState *s, const FxModuleDirectory *live_io, void *ctx_storage, uint32_t ctx_bytes, FxModuleDirectory *out_io);
+__attribute__((weak)) int fx_port_dir_snapshot_index_present(const FxPortState *s);
 __attribute__((weak)) void fx_port_dir_snapshot_free(FxPortState *s);
 __attribute__((weak)) int fx_port_lifecycle_cache_hydrate(const FxIndexCacheEntry *cache, uint32_t cache_cnt, FxDiscoveredModule *entry, uint32_t *tier, uint32_t *mask, uint32_t *boot_flags);
 
@@ -270,7 +271,7 @@ static int plan_entry_one(FxPortState *s, Directory *dir, const FxPlatform *plat
     if (it->entry.bytes <= FX_LOADER_SINGLE_READ_MAX) {
         pre_r = read_full_file(dir, it->entry.file, it->entry.bytes, &buf, &bcap);
         if (pre_r == FX_OK) {
-            ++lt->single_open_hits;
+            ++lt->single_open_hits; ++lt->single_read_hits;
             if (!preflight_in_memory(buf, it->entry.bytes, &it->entry, plat->module_identity, &it->tier, &it->trigger_mask, &it->boot_flags)) { loader_heap1_free(0, buf); buf = 0; pre_r = FX_INTEGRITY; }
         } else if (pre_r == FX_BUDGET) pre_r = preflight_header_only(dir, &it->entry, plat->module_identity, &it->tier, &it->trigger_mask, &it->boot_flags);
     } else pre_r = preflight_header_only(dir, &it->entry, plat->module_identity, &it->tier, &it->trigger_mask, &it->boot_flags);
@@ -296,7 +297,9 @@ static int launch_planned_item(FxPortState *s, FxPortBootPlan *plan, uint32_t i,
     if (!it->active || it->launched) return 0;
     it->launched = 1u;
     if (!plan->nvm_latched) {
+        uint64_t t_nvm = fx_load_ticks_now();
         int nvm_rc = fx_port_nvm_guard_latch();
+        fx_port_core_load_timing(s)->nvm_latch_ticks += fx_load_ticks_now() - t_nvm;
         if (nvm_rc != FX_OK) { loader_fail(s, (FxResult)nvm_rc); return 1; }
         plan->nvm_latched = 1u;
     }
@@ -324,10 +327,7 @@ static int launch_planned_item(FxPortState *s, FxPortBootPlan *plan, uint32_t i,
         if (it->tier == FX_MODULE_TIER_ONESHOT && mod_r == FX_OK) fx_port_lifecycle_try_reclaim_el1(s, i, it->entry.id);
         return 0;
     }
-    if (batch && batch->count >= FX_LOADER_MAX_INFLIGHT && drain_inflight(s, batch, FX_LOADER_MAX_INFLIGHT - 1u)) {
-        if (pre) loader_heap1_free(0, pre);
-        return 1;
-    }
+    if (batch && batch->count >= FX_LOADER_MAX_INFLIGHT && drain_inflight(s, batch, FX_LOADER_MAX_INFLIGHT - 1u)) { if (pre) loader_heap1_free(0, pre); return 1; }
     return start_worker_module(s, i, &it->entry, pre, pcap, batch);
 }
 void fx_port_boot_plan_abort(FxPortState *s, FxPortBootPlan *plan, int mark_phase_done) {
@@ -340,31 +340,29 @@ void fx_port_boot_plan_abort(FxPortState *s, FxPortBootPlan *plan, int mark_phas
         if (plan->scanned) fx_port_release(plan->scanned);
         fx_port_release(plan);
     }
-    if (s) {
-        if (s->boot_plan == plan) s->boot_plan = 0;
-        if (fx_port_dir_snapshot_free) fx_port_dir_snapshot_free(s);
-        if (mark_phase_done) { uint32_t loading = 1u; (void)atomic_compare_exchange_strong(&s->phase, &loading, 2u); }
-    }
+    if (!s) return;
+    if (s->boot_plan == plan) s->boot_plan = 0;
+    if (fx_port_dir_snapshot_free) fx_port_dir_snapshot_free(s);
+    if (mark_phase_done) { uint32_t loading = 1u; (void)atomic_compare_exchange_strong(&s->phase, &loading, 2u); }
 }
 void fx_port_dir_snapshot_capture(FxPortState *s) {
     if (!s || !fx_port_dir_snapshot_capture_io) return;
     Directory dir = {.fd = -1, .observer = fx_capacity_file_observer(fx_port_core_capacity(s))};
-    FxModuleDirectory io = {&dir, dir_open, dir_next, dir_close, module_read};
-    FxStartupService *st = fx_port_core_startup(s);
+    FxModuleDirectory io = {&dir, dir_open, dir_next, dir_close, module_read}; FxStartupService *st = fx_port_core_startup(s);
     fx_port_dir_snapshot_capture_io(s, &io, st ? &st->io : 0);
 }
 FxPortBootPlan *fx_port_boot_plan_begin(FxPortState *s, uint32_t *early_out, uint32_t *deferred_out) {
-    if (early_out) *early_out = 0u;
-    if (deferred_out) *deferred_out = 0u;
-    seed_accounting(s);
+    if (early_out) *early_out = 0u; if (deferred_out) *deferred_out = 0u; seed_accounting(s);
     FxSharedAccounts *acc = fx_port_core_accounts(s); FxLoadTiming *lt = fx_port_core_load_timing(s);
     FxModuleInventory inv = {0}; Directory dir = {.fd = -1, .observer = fx_capacity_file_observer(fx_port_core_capacity(s))};
     FxModuleDirectory io = {&dir, dir_open, dir_next, dir_close, module_read}, snap_io = {0};
-    uintptr_t snap_ctx[4]; const FxModuleDirectory *use_io = &io;
+    uintptr_t snap_ctx[4]; const FxModuleDirectory *use_io = &io; const FxPlatform *plat = fx_platform_target();
     if (fx_port_dir_snapshot_bind_io && fx_port_dir_snapshot_bind_io(s, &io, snap_ctx, (uint32_t)sizeof(snap_ctx), &snap_io)) use_io = &snap_io;
-    const FxPlatform *plat = fx_platform_target();
-    *lt = (FxLoadTiming){.cntfrq_hz = fx_load_frq_hz()}; uint64_t t_disc = fx_load_ticks_now();
-    FxIndexMemory mem = {0, fx_port_map_allocate, fx_port_map_release};
+    lt->cntfrq_hz = fx_load_frq_hz(); lt->hw_crc32_used = fx_load_hw_crc32_present();
+    lt->discover_ticks = lt->preflight_ticks = lt->io_ticks = lt->start_ticks = lt->wait_ticks = 0u;
+    lt->cache_load_ticks = lt->nvm_latch_ticks = lt->early_load_ticks = lt->deferred_load_ticks = lt->cache_save_ticks = 0u;
+    lt->modules_enumerated = lt->modules_accepted = lt->single_open_hits = lt->single_read_hits = lt->early_modules = lt->deferred_modules = lt->cache_hit = lt->blind_opens_skipped = 0u;
+    uint64_t t_disc = fx_load_ticks_now(); FxIndexMemory mem = {0, fx_port_map_allocate, fx_port_map_release};
     FxResult r = fx_modules_discover_accounted_ex(use_io, plat->module_identity, FX_SDK_CAPS, s->scratch, sizeof(s->scratch), &inv, mem, fx_account_observer(&acc->indexes), fx_account_observer(&acc->inspect), FX_DISCOVER_ENUMERATE_ONLY);
     lt->discover_ticks = fx_load_ticks_now() - t_disc; lt->modules_enumerated = inv.count;
     if (r == FX_OK && inv.count > FX_MODULE_OWNER_LIMIT) r = FX_BUDGET;
@@ -385,9 +383,11 @@ FxPortBootPlan *fx_port_boot_plan_begin(FxPortState *s, uint32_t *early_out, uin
     memset(plan, 0, sizeof(*plan)); plan->count = inv.count; memcpy(plan->target_sha, plat->module_identity, 32u);
     plan->dir_fp = fx_index_cache_fingerprint(inv.entries, inv.count);
     FxIndexCacheEntry *cached = 0; uint32_t cached_cnt = 0u, preload_used = 0u;
+    if (inv.count > 0u && fx_port_dir_snapshot_index_present && fx_port_dir_snapshot_index_present(s) == 0) ++lt->blind_opens_skipped;
+    uint64_t t_cl = fx_load_ticks_now();
     int hit = (inv.count > 0u && fx_port_lifecycle_cache_load(s, inv.entries, inv.count, plat->module_identity, &cached, &cached_cnt) == FX_OK);
+    lt->cache_load_ticks += fx_load_ticks_now() - t_cl; lt->cache_hit = hit ? 1u : 0u; plan->cache_hit = hit ? 1u : 0u;
     if (fx_port_dir_snapshot_free) fx_port_dir_snapshot_free(s);
-    plan->cache_hit = hit ? 1u : 0u;
     if (inv.count > 0u) {
         plan->items = fx_port_allocate(inv.count * (uint32_t)sizeof(BootPlanItem));
         if (!plan->items) { if (cached) fx_port_release(cached); fx_modules_destroy(&inv); fx_port_boot_plan_abort(s, plan, 0); loader_fail(s, FX_BUDGET); return 0; }
@@ -397,11 +397,10 @@ FxPortBootPlan *fx_port_boot_plan_begin(FxPortState *s, uint32_t *early_out, uin
     FxStartupService *startup = fx_port_core_startup(s); int failed = 0;
     for (uint32_t i = 0u; i < inv.count && !fx_startup_service_shutting_down(startup); ++i)
         if (plan_entry_one(s, &dir, plat, plan, cached, cached_cnt, i, &inv.entries[i], &preload_used)) { failed = 1; break; }
-    if (cached) fx_port_release(cached);
-    fx_modules_destroy(&inv);
+    if (cached) fx_port_release(cached); fx_modules_destroy(&inv);
     if (failed) { fx_port_boot_plan_abort(s, plan, 0); return 0; }
-    if (early_out) *early_out = plan->early_count;
-    if (deferred_out) *deferred_out = plan->deferred_count;
+    lt->early_modules = plan->early_count; lt->deferred_modules = plan->deferred_count;
+    if (early_out) *early_out = plan->early_count; if (deferred_out) *deferred_out = plan->deferred_count;
     return plan;
 }
 int fx_port_boot_plan_run_early(FxPortState *s, FxPortBootPlan *plan) {
@@ -424,8 +423,11 @@ int fx_port_boot_plan_step_deferred(FxPortState *s, FxPortBootPlan *plan) {
     if (plan->next_deferred < plan->count && !fx_startup_service_shutting_down(startup) && atomic_load(&s->phase) != 3u) return 1;
     (void)drain_inflight(s, &plan->deferred_batch, 0u);
     uint32_t loading = 1u; (void)atomic_compare_exchange_strong(&s->phase, &loading, 2u);
-    if (!fx_startup_service_shutting_down(startup) && atomic_load(&s->phase) == 2u && plan->scanned && plan->scanned_cnt)
+    if (!fx_startup_service_shutting_down(startup) && atomic_load(&s->phase) == 2u && plan->scanned && plan->scanned_cnt) {
+        uint64_t t_cs = fx_load_ticks_now();
         fx_port_lifecycle_cache_save(s, plan->scanned, plan->scanned_cnt, plan->target_sha, plan->dir_fp);
+        fx_port_core_load_timing(s)->cache_save_ticks += fx_load_ticks_now() - t_cs;
+    }
     fx_port_boot_plan_abort(s, plan, 0);
     if (!fx_startup_service_shutting_down(startup)) fx_port_refresh_core(s);
     return 0;

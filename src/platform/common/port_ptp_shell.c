@@ -1,5 +1,6 @@
 #include "port_state.h"
 #include "fenestra_memory.h"
+extern __attribute__((weak)) FxLoadTiming *fx_port_core_load_timing(FxPortState *s);
 
 #if defined(__aarch64__)
 static uint64_t ptp_now_ms(void) {
@@ -253,17 +254,39 @@ static int port_debug_region(FxPortState *s, uint32_t id, const uint8_t **start,
     return 0;
 }
 
-static uint32_t ptp_diagnostics(FxPortState *s, const FxPortHal *hal, uint32_t bytes,
+static uint32_t ptp_boot_perf(FxPortState *s, uint8_t *out, uint32_t out_cap, uint32_t *count) {
+    if (out_cap < FX_PTP_BOOT_PERF_BYTES) return FX_PTP_ARGUMENT;
+    if (!s) return FX_PTP_CLOSED;
+    FxLoadTiming z = {0};
+    const FxLoadTiming *lt = fx_port_core_load_timing ? fx_port_core_load_timing(s) : 0;
+    if (!lt) lt = &z;
+    FxStartupFiles *sf = fx_port_core_startup_files(s);
+    uint32_t skipped = lt->blind_opens_skipped + (sf ? atomic_load_explicit(&sf->dir_hint.skipped, memory_order_relaxed) : 0u);
+    uint64_t ticks[18] = {
+        lt->cntfrq_hz ? lt->cntfrq_hz : fx_load_frq_hz(), lt->port_read_ticks, lt->port_install_ticks, lt->dir_scan_ticks,
+        lt->startup_inspect_ticks, lt->startup_arm_ticks, lt->cache_load_ticks, lt->nvm_latch_ticks, lt->text_bank_ticks,
+        lt->discover_ticks, lt->preflight_ticks, lt->io_ticks, lt->start_ticks, lt->wait_ticks,
+        lt->early_load_ticks, lt->deferred_load_ticks, lt->cache_save_ticks, lt->boot_settled_tick};
+    uint32_t cnts[10] = {
+        lt->modules_enumerated, lt->modules_accepted, lt->single_open_hits, lt->early_modules, lt->deferred_modules,
+        lt->cache_hit, lt->hw_crc32_used ? lt->hw_crc32_used : fx_load_hw_crc32_present(), lt->single_read_hits, skipped, 0u};
+    memset(out, 0, FX_PTP_BOOT_PERF_BYTES); memcpy(out, "FXP1", 4u);
+    fx_ptp_put32(out + 4u, FX_PTP_BOOT_PERF_VERSION); fx_ptp_put32(out + 8u, FX_PTP_BOOT_PERF_BYTES);
+    for (uint32_t i = 0u; i < 18u; ++i) fx_ptp_put64(out + 16u + i * 8u, ticks[i]);
+    for (uint32_t i = 0u; i < 10u; ++i) fx_ptp_put32(out + 160u + i * 4u, cnts[i]);
+    *count = FX_PTP_BOOT_PERF_BYTES; return FX_PTP_OK;
+}
+
+static uint32_t ptp_diagnostics(FxPortState *s, const FxPortHal *hal, const uint8_t *in, uint32_t bytes,
                                 uint8_t *out, uint32_t *count) {
     uint32_t out_cap = *count;
     *count = 0u;
+    if (bytes == 4u && in && memcmp(in, "PERF", 4u) == 0) return ptp_boot_perf(s, out, out_cap, count);
     if (bytes || out_cap < 128u) return FX_PTP_ARGUMENT;
     if (!s) return FX_PTP_CLOSED;
     uint32_t mod_count = atomic_load_explicit(&s->modules, memory_order_acquire);
-    uint32_t invocations = 0u, ctx_checks = 0u, ctx_errors = 0u;
-    uint32_t el0_entries = 0u, el0_exits = 0u, faults = 0u, outstanding = 0u;
-    uint32_t mod_bytes = 0u, pkg_bytes = 0u, entry_offset = 0u;
-    uint64_t esr = 0u, elr = 0u, far = 0u;
+    uint32_t invocations = 0u, ctx_checks = 0u, ctx_errors = 0u, el0_entries = 0u, el0_exits = 0u, faults = 0u, outstanding = 0u;
+    uint32_t mod_bytes = 0u, pkg_bytes = 0u, entry_offset = 0u; uint64_t esr = 0u, elr = 0u, far = 0u;
     int fault_captured = 0, entry_captured = 0;
     fx_port_slot_read_enter(s);
     for (uint32_t i = 0u; i < mod_count; ++i) {
@@ -274,22 +297,14 @@ static uint32_t ptp_diagnostics(FxPortState *s, const FxPortHal *hal, uint32_t b
             const FxPortExecDiagnostics *d = fx_port_worker_diagnostics(w);
             if (d) {
                 const FxPortExecContext *ec = (const FxPortExecContext *)d;
-                invocations = sat_add_u32(invocations, d->invocations);
-                ctx_checks = sat_add_u32(ctx_checks, d->context_checks);
-                ctx_errors = sat_add_u32(ctx_errors, d->context_errors);
-                el0_entries = sat_add_u32(el0_entries, ec->user_entries);
-                el0_exits = sat_add_u32(el0_exits, ec->user_exits);
-                faults = sat_add_u32(faults, d->faults);
-                if (!fault_captured && (d->faults || d->esr || d->elr || d->far)) {
-                    esr = d->esr; elr = d->elr; far = d->far;
-                    fault_captured = 1;
-                }
+                invocations = sat_add_u32(invocations, d->invocations); ctx_checks = sat_add_u32(ctx_checks, d->context_checks);
+                ctx_errors = sat_add_u32(ctx_errors, d->context_errors); el0_entries = sat_add_u32(el0_entries, ec->user_entries);
+                el0_exits = sat_add_u32(el0_exits, ec->user_exits); faults = sat_add_u32(faults, d->faults);
+                if (!fault_captured && (d->faults || d->esr || d->elr || d->far)) { esr = d->esr; elr = d->elr; far = d->far; fault_captured = 1; }
             }
-            const uint8_t *st = 0;
-            uint32_t sz = 0u, eoff = 0u, pbytes = 0u;
+            const uint8_t *st = 0; uint32_t sz = 0u, eoff = 0u, pbytes = 0u;
             if (fx_port_worker_image_region(w, &st, &sz, &eoff, &pbytes)) {
-                mod_bytes = sat_add_u32(mod_bytes, sz);
-                pkg_bytes = sat_add_u32(pkg_bytes, pbytes);
+                mod_bytes = sat_add_u32(mod_bytes, sz); pkg_bytes = sat_add_u32(pkg_bytes, pbytes);
                 if (!entry_captured) { entry_offset = eoff; entry_captured = 1; }
             }
         } else {
@@ -299,23 +314,15 @@ static uint32_t ptp_diagnostics(FxPortState *s, const FxPortHal *hal, uint32_t b
                 if (rph == FX_RESIDENT_RUNNING || rph == FX_RESIDENT_LOADING) ++outstanding;
                 if (rph == FX_RESIDENT_FAULT) faults = sat_add_u32(faults, 1u);
                 FxPlatformOwner *owner = fx_resident_owner(res);
-                if (owner && owner->module_bytes)
-                    mod_bytes = sat_add_u32(mod_bytes, owner->module_bytes);
+                if (owner && owner->module_bytes) mod_bytes = sat_add_u32(mod_bytes, owner->module_bytes);
             } else if (s->finished && atomic_load_explicit(&s->finished[i].ready, memory_order_acquire) != 0u) {
                 const FxPortFinishedSlot *f = &s->finished[i];
-                invocations = sat_add_u32(invocations, f->invocations);
-                ctx_checks = sat_add_u32(ctx_checks, f->ctx_checks);
-                ctx_errors = sat_add_u32(ctx_errors, f->ctx_errors);
-                el0_entries = sat_add_u32(el0_entries, f->el0_entries);
-                el0_exits = sat_add_u32(el0_exits, f->el0_exits);
-                faults = sat_add_u32(faults, f->faults);
-                if (!fault_captured && (f->faults || f->esr || f->elr || f->far)) {
-                    esr = f->esr; elr = f->elr; far = f->far;
-                    fault_captured = 1;
-                }
+                invocations = sat_add_u32(invocations, f->invocations); ctx_checks = sat_add_u32(ctx_checks, f->ctx_checks);
+                ctx_errors = sat_add_u32(ctx_errors, f->ctx_errors); el0_entries = sat_add_u32(el0_entries, f->el0_entries);
+                el0_exits = sat_add_u32(el0_exits, f->el0_exits); faults = sat_add_u32(faults, f->faults);
+                if (!fault_captured && (f->faults || f->esr || f->elr || f->far)) { esr = f->esr; elr = f->elr; far = f->far; fault_captured = 1; }
                 if (f->mod_bytes) {
-                    mod_bytes = sat_add_u32(mod_bytes, f->mod_bytes);
-                    pkg_bytes = sat_add_u32(pkg_bytes, f->pkg_bytes);
+                    mod_bytes = sat_add_u32(mod_bytes, f->mod_bytes); pkg_bytes = sat_add_u32(pkg_bytes, f->pkg_bytes);
                     if (!entry_captured) { entry_offset = f->entry_offset; entry_captured = 1; }
                 }
             }
@@ -323,34 +330,21 @@ static uint32_t ptp_diagnostics(FxPortState *s, const FxPortHal *hal, uint32_t b
     }
     fx_port_slot_read_leave(s);
     FxPtp *p = fx_port_core_ptp(s);
-    memset(out, 0, 128u);
-    memcpy(out, "FXD1", 4u);
-    fx_ptp_put32(out + 4u, 1u);
-    fx_ptp_put32(out + 8u, 128u);
-    fx_ptp_put32(out + 12u, atomic_load_explicit(&s->phase, memory_order_acquire));
-    fx_ptp_put64(out + 16u, ptp_now_ms());
-    fx_ptp_put32(out + 24u, atomic_load_explicit(&s->error, memory_order_acquire));
-    fx_ptp_put32(out + 28u, (uint32_t)s->task.id);
-    fx_ptp_put32(out + 32u, atomic_load_explicit(&s->activation, memory_order_acquire));
-    fx_ptp_put32(out + 36u, invocations);
-    fx_ptp_put32(out + 40u, ctx_checks);
-    fx_ptp_put32(out + 44u, ctx_errors);
-    fx_ptp_put32(out + 48u, el0_entries);
-    fx_ptp_put32(out + 52u, el0_exits);
-    fx_ptp_put32(out + 56u, faults);
-    fx_ptp_put32(out + 60u, mod_count);
-    fx_ptp_put64(out + 64u, esr);
-    fx_ptp_put64(out + 72u, elr);
-    fx_ptp_put64(out + 80u, far);
+    memset(out, 0, 128u); memcpy(out, "FXD1", 4u);
+    fx_ptp_put32(out + 4u, 1u); fx_ptp_put32(out + 8u, 128u);
+    fx_ptp_put32(out + 12u, atomic_load_explicit(&s->phase, memory_order_acquire)); fx_ptp_put64(out + 16u, ptp_now_ms());
+    fx_ptp_put32(out + 24u, atomic_load_explicit(&s->error, memory_order_acquire)); fx_ptp_put32(out + 28u, (uint32_t)s->task.id);
+    fx_ptp_put32(out + 32u, atomic_load_explicit(&s->activation, memory_order_acquire)); fx_ptp_put32(out + 36u, invocations);
+    fx_ptp_put32(out + 40u, ctx_checks); fx_ptp_put32(out + 44u, ctx_errors);
+    fx_ptp_put32(out + 48u, el0_entries); fx_ptp_put32(out + 52u, el0_exits);
+    fx_ptp_put32(out + 56u, faults); fx_ptp_put32(out + 60u, mod_count);
+    fx_ptp_put64(out + 64u, esr); fx_ptp_put64(out + 72u, elr); fx_ptp_put64(out + 80u, far);
     fx_ptp_put32(out + 88u, atomic_load_explicit(&s->text_bank, memory_order_acquire) ? 1u : 0u);
     fx_ptp_put32(out + 92u, p ? atomic_load_explicit(&p->generation, memory_order_acquire) : 0u);
-    fx_ptp_put32(out + 96u, outstanding);
-    fx_ptp_put32(out + 100u, mod_bytes);
-    fx_ptp_put32(out + 104u, entry_offset);
-    fx_ptp_put32(out + 108u, pkg_bytes);
+    fx_ptp_put32(out + 96u, outstanding); fx_ptp_put32(out + 100u, mod_bytes);
+    fx_ptp_put32(out + 104u, entry_offset); fx_ptp_put32(out + 108u, pkg_bytes);
     fx_ptp_put32(out + 112u, hal ? hal->comm.ptp_capabilities : FX_PTP_CAPABILITIES);
-    *count = 128u;
-    return FX_PTP_OK;
+    *count = 128u; return FX_PTP_OK;
 }
 
 static uint32_t ptp_regions(FxPortState *s, const uint8_t *in, uint32_t bytes,
@@ -456,7 +450,7 @@ static uint32_t ptp_backend(void *context, uint16_t op, const uint8_t *in, uint3
         *count = bytes;
         return FX_PTP_OK;
     }
-    if (op == FX_PTP_DIAGNOSTICS) return ptp_diagnostics(s, hal, bytes, out, count);
+    if (op == FX_PTP_DIAGNOSTICS) return ptp_diagnostics(s, hal, in, bytes, out, count);
     if (op == FX_PTP_REGIONS) return ptp_regions(s, in, bytes, out, count);
     if (op == FX_PTP_READ_REGION) return ptp_read_region(s, in, bytes, out, count);
     if (op == FX_PTP_RTOS_MONITOR) return fx_rtos_debug(in, bytes, out, count);

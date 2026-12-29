@@ -38,13 +38,6 @@ static void op_clean(uintptr_t alias, uint32_t bytes) {
         __asm__ volatile("dc cvau,%0" :: "r"(p) : "memory");
 }
 static void op_sync_icache(void) { __asm__ volatile("dsb ish; ic ialluis; dsb ish; isb" ::: "memory"); }
-static void op_sync_icache_page(uintptr_t page) {
-    uint64_t ctr; __asm__ volatile("mrs %0,ctr_el0" : "=r"(ctr));
-    uintptr_t line = (uintptr_t)4u << (ctr & 15u), end = page + FX_BOOT_PAGE;
-    __asm__ volatile("dsb ish" ::: "memory");
-    for (uintptr_t p = page; p < end; p += line) __asm__ volatile("ic ivau,%0" :: "r"(p) : "memory");
-    __asm__ volatile("dsb ish; isb" ::: "memory");
-}
 static uint64_t op_clock_ms(const FxPortInstallSpec *spec) {
     (void)spec;
     uint64_t ticks, frequency;
@@ -57,7 +50,6 @@ static uint64_t inst_irq_save(void) { return 0u; }
 static void inst_irq_restore(uint64_t d) { (void)d; }
 static void op_clean(uintptr_t alias, uint32_t bytes) { (void)alias; (void)bytes; }
 static void op_sync_icache(void) {}
-static void op_sync_icache_page(uintptr_t page) { (void)page; }
 static uint64_t op_clock_ms(const FxPortInstallSpec *spec) { (void)spec; return 0u; }
 #endif
 
@@ -211,7 +203,7 @@ static FxResult op_remap_xip_irq(const FxPortInstallSpec *spec, uintptr_t page, 
         if (!inst_mmu_op(spec, INST_MMU_MAP, page, FX_BOOT_PAGE, pa, attr, 0)) res = FX_OK;
         else if (has_fb && inst_mmu_op(spec, INST_MMU_MAP, page, FX_BOOT_PAGE, fb_pa, fb_attr, 0) != 0) *release_safe = 0;
         op_invalidate_tlb(spec);
-        op_sync_icache_page(page);
+        op_sync_icache();
     }
     inst_irq_restore(daif);
     return res;
@@ -362,12 +354,20 @@ static FxResult inst_collect_routes(const FxPortInstallSpec *spec, FxInstallScra
 static FxResult inst_migrate_xip_pages(const FxPortInstallSpec *spec, FxInstallScratch *sc, size_t unique_pages) {
     size_t xip_need = 0u;
     for (size_t i = 0u; i < unique_pages; ++i) {
-        uintptr_t page = sc->page_va[i];
-        sc->page_xip[i] = 0u;
+        uintptr_t page = sc->page_va[i]; sc->page_xip[i] = 0u;
         if (page & (FX_BOOT_PAGE - 1u)) return FX_ARGUMENT;
         if (inst_probe_ddr_pa(spec, page, FX_TRANSLATE_EL1_READ)) continue;
         sc->page_xip[i] = op_is_mmu_prim_page(spec, page) ? 2u : 1u;
-        if (sc->page_xip[i] == 1u) ++xip_need;
+        if (sc->page_xip[i] == 1u) {
+            uint64_t par = fx_translation_probe(page, FX_TRANSLATE_EL1_READ); uint32_t attr = 0u;
+            if ((par & 1u) || inst_mmu_op(spec, INST_MMU_ATTR, page, 0u, 0u, 0u, &attr)) return FX_CAPABILITY;
+            sc->page_orig_pa[i] = par & PHYS_MASK; sc->page_orig_attr[i] = attr; ++xip_need;
+        }
+    }
+    for (size_t i = 0u; i < unique_pages; ++i) {
+        if (sc->page_xip[i] != 2u) continue;
+        FxResult pr = fxi_card_port_xip_swap_mmu_page_spec(spec, sc->page_va[i]);
+        if (pr != FX_OK) return pr;
     }
     void *slab_raw = 0; uintptr_t slab_base = 0u;
     if (xip_need > 0u) {
@@ -384,16 +384,13 @@ static FxResult inst_migrate_xip_pages(const FxPortInstallSpec *spec, FxInstallS
     }
     FxResult result = FX_OK; size_t slot = 0u, migrated_cnt = 0u; int release_safe = 1;
     for (size_t i = 0u; i < unique_pages && result == FX_OK; ++i) {
-        uintptr_t page = sc->page_va[i];
-        if (sc->page_xip[i] == 2u) { result = fxi_card_port_xip_swap_mmu_page_spec(spec, page); continue; }
         if (sc->page_xip[i] != 1u) continue;
-        uint64_t orig_par = fx_translation_probe(page, FX_TRANSLATE_EL1_READ); uint32_t orig_attr = 0u;
-        if ((orig_par & 1u) || inst_mmu_op(spec, INST_MMU_ATTR, page, 0u, 0u, 0u, &orig_attr)) { result = FX_CAPABILITY; break; }
-        uint64_t orig_pa = orig_par & PHYS_MASK; uintptr_t ddr = slab_base + slot * FX_BOOT_PAGE;
+        uintptr_t page = sc->page_va[i], ddr = slab_base + slot * FX_BOOT_PAGE;
         memcpy((void *)ddr, (const void *)page, FX_BOOT_PAGE); op_clean(ddr, FX_BOOT_PAGE);
-        result = op_remap_xip_irq(spec, page, sc->slab_pas[slot], (sc->slab_attrs[slot] & ~3u) | 3u, orig_pa, orig_attr, 1, &release_safe);
+        result = op_remap_xip_irq(spec, page, sc->slab_pas[slot], (sc->slab_attrs[slot] & ~3u) | 3u,
+                                  sc->page_orig_pa[i], sc->page_orig_attr[i], 1, &release_safe);
         ++slot;
-        if (result == FX_OK) { sc->page_orig_pa[i] = orig_pa; sc->page_orig_attr[i] = orig_attr; sc->migrated_idx[migrated_cnt++] = (uint16_t)i; }
+        if (result == FX_OK) sc->migrated_idx[migrated_cnt++] = (uint16_t)i;
     }
     if (result != FX_OK && slab_raw) {
         for (size_t m = migrated_cnt; m > 0u; --m) {
