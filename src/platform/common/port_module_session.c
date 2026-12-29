@@ -288,8 +288,8 @@ static FxResult map_rx_span(FxPortAddressSpace *space,uintptr_t begin,uintptr_t 
     return r;
 }
 static FxResult map_port_images(FxPortModuleSession *s,FxPortAddressSpace *space,uintptr_t trampoline) {
-    FxResult r=FX_OK;
 #if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
+    FxResult r=FX_OK;
     FxImageBounds b={0};
     fx_core_image_bounds(&b);
     if(b.core_rx_end<=b.core_rx_begin || b.port_rx_end<=b.port_rx_begin)return FX_CAPABILITY;

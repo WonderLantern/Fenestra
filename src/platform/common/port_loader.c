@@ -306,6 +306,12 @@ static int launch_planned_item(FxPortState *s, FxPortBootPlan *plan, uint32_t i,
     FxLoadTiming *lt = fx_port_core_load_timing(s); const FxPlatform *plat = fx_platform_target();
     Directory dir = {.fd = -1, .observer = fx_capacity_file_observer(fx_port_core_capacity(s))};
     uint8_t *pre = it->preloaded; uint32_t pcap = it->preloaded_cap; it->preloaded = 0; it->preloaded_cap = 0u;
+    if (plan->cache_hit && !pre && it->entry.bytes <= FX_LOADER_SINGLE_READ_MAX) {
+        FxResult rr = read_full_file(&dir, it->entry.file, it->entry.bytes, &pre, &pcap);
+        if (rr == FX_CLOSE) { loader_fail(s, FX_CLOSE); return 1; }
+        if (rr != FX_OK && rr != FX_BUDGET) { advance_modules(s, i); return 0; }
+        if (pre) { ++lt->single_open_hits; ++lt->single_read_hits; }
+    }
     ++lt->modules_accepted;
     if (it->entry.entry_abi == FX_MODULE_ENTRY_NATIVE) {
         FxResidentHost host = fx_native_resident_host(plat); host.context = s; host.prepare_owner = resident_owner_ready;
@@ -320,8 +326,7 @@ static int launch_planned_item(FxPortState *s, FxPortBootPlan *plan, uint32_t i,
         if (res) { __atomic_store_n(&s->residents[i], res, __ATOMIC_RELEASE); __atomic_store_n(&s->owners[i], ro, __ATOMIC_RELEASE); }
         advance_modules(s, i);
         if (res && (mod_r != FX_OK || atomic_load_explicit(&ro->phase, memory_order_acquire) == FX_OWNER_FAULT)) {
-            fx_resident_request_stop(res, 1u);
-            FxWorkerWait *lw = fx_port_core_loader_wait(s); if (lw->initialized) fx_worker_wait_signal(lw);
+            fx_resident_request_stop(res, 1u); FxWorkerWait *lw = fx_port_core_loader_wait(s); if (lw->initialized) fx_worker_wait_signal(lw);
         }
         if (mod_r == FX_CLOSE) { loader_fail(s, FX_CLOSE); return 1; }
         if (it->tier == FX_MODULE_TIER_ONESHOT && mod_r == FX_OK) fx_port_lifecycle_try_reclaim_el1(s, i, it->entry.id);

@@ -193,8 +193,13 @@ static int boot_inspect_step(FxPortState *s, FxStartupService *startup, int *ski
 static int loader_boot_orchestrate(FxPortState *s, FxStartupService *startup, int *skip_tick_out) {
     *skip_tick_out = 0;
     if (fx_startup_service_shutting_down(startup)) {
-        if (s->boot_plan && fx_port_boot_plan_abort)
+        if (s->boot_plan && fx_port_boot_plan_abort) {
             fx_port_boot_plan_abort(s, s->boot_plan, (int)s->boot_plan_armed);
+            if (!s->boot_plan_armed && atomic_load(&s->phase) == 1u) {
+                atomic_store(&s->phase, 0u);
+                atomic_store(&s->activation, 0u);
+            }
+        }
         if (s->dir_snapshot && fx_port_dir_snapshot_free) fx_port_dir_snapshot_free(s);
         return 0;
     }
@@ -230,12 +235,21 @@ static int loader_boot_orchestrate(FxPortState *s, FxStartupService *startup, in
     if (early_cnt == 0u) {
         /* Zero-Early Instant Release: unblock camera boot BEFORE arm/NVM/Phase B. */
         boot_settle_now(s, startup);
-        if (!boot_arm_journal(s, startup)) { fx_port_boot_plan_abort(s, plan, 0); return 0; }
+        if (!boot_arm_journal(s, startup)) {
+            fx_port_boot_plan_abort(s, plan, 0);
+            if (atomic_load(&s->phase) == 1u) { atomic_store(&s->phase, 0u); atomic_store(&s->activation, 0u); }
+            return 0;
+        }
         if (def_cnt == 0u) return fx_port_boot_plan_step_deferred(s, plan);
         return 1;
     }
     /* Early-Present Tiered Barrier: arm -> NVM -> Phase A -> boot_settled -> Phase B. */
-    if (!boot_arm_journal(s, startup)) { fx_port_boot_plan_abort(s, plan, 0); boot_settle_now(s, startup); return 0; }
+    if (!boot_arm_journal(s, startup)) {
+        fx_port_boot_plan_abort(s, plan, 0);
+        if (atomic_load(&s->phase) == 1u) { atomic_store(&s->phase, 0u); atomic_store(&s->activation, 0u); }
+        boot_settle_now(s, startup);
+        return 0;
+    }
     uint64_t t_ear = fx_load_ticks_now();
     (void)fx_port_boot_plan_run_early(s, plan);
     FxLoadTiming *lt = fx_port_core_load_timing ? fx_port_core_load_timing(s) : 0;

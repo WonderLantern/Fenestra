@@ -75,8 +75,8 @@
   "frozen_loader_c_sha256": {
     "src/card_boot_entry.c": "cd497cd86aa4f5e7589ad348301100861c951e6aa4a4a24f405ea328d0c07998",
     "src/card_boot_native.c": "52c3a84e59a9bbcd78a7cf272866b086d807e64647e61314f94e49209652ae9f",
-    "src/card_payload.c": "47a492cd740e02f15db876f439d653d8484d6d375e8079ba6ad52b8990432d74",
-    "src/memory.c": "e8ae35bb89821cf5472b8e095d75f75274c9cbcb4f6c8a20da00c9aff3b28b0c"
+    "src/card_payload.c": "6b9c051dd8d86581750aaf0f7a34a934d812a70f54e9064d216926c2588ad07a",
+    "src/memory.c": "8d711e234d3fd665987c25d174197bd00d4062d5715af0fe5a768d30aeb6aff7"
   },
   "frozen_loader_closure_headers": [
     "include/fenestra.h",

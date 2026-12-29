@@ -9,8 +9,6 @@ typedef uint64_t FxRamWord __attribute__((__may_alias__));
 typedef uint32_t FxRamWord32 __attribute__((__may_alias__));
 #if !defined(FX_RAM_TINY)
 #define FX_RAM_WORDS 1
-#else
-#define FX_RAM_TINY_WORDS 1
 #endif
 #endif
 
@@ -27,7 +25,7 @@ void *fx_memset(void *destination, int value, size_t bytes) {
         p = (uint8_t *)d;
     }
 #endif
-    while (bytes != 0u) { *p++ = byte; --bytes; }
+    while (bytes--) *p++ = byte;
     return destination;
 }
 
@@ -84,12 +82,8 @@ void *fx_memcpy(void *destination, const void *source, size_t bytes) {
         }
 #endif
     }
-#elif defined(FX_RAM_TINY_WORDS)
-    if (!(((uintptr_t)p | (uintptr_t)q) & 7u)) {
-        for (; bytes >= 8u; p += 8u, q += 8u, bytes -= 8u) *(FxRamWord *)p = *(const FxRamWord *)q;
-    }
 #endif
-    while (bytes != 0u) { *p++ = *q++; --bytes; }
+    while (bytes--) *p++ = *q++;
     return destination;
 }
 
@@ -160,11 +154,9 @@ int fx_memcmp(const void *left, const void *right, size_t bytes) {
         }
     }
 #endif
-    while (bytes != 0u) {
-        if (*p != *q) return (int)*p - (int)*q;
-        ++p; ++q; --bytes;
-    }
-    return 0;
+    int diff = 0;
+    while (bytes-- && !(diff = (int)*p++ - (int)*q++)) {}
+    return diff;
 }
 
 void *fx_ram_copy(void *destination, const void *source, size_t bytes) {
@@ -180,6 +172,12 @@ int fx_ram_equal(const void *left, const void *right, size_t bytes) {
 #ifdef FX_FREESTANDING
 /* Compilers may emit ABI memory calls for struct assignments even with
  * -ffreestanding. These symbols resolve to our implementation, not libc. */
+#if defined(FX_RAM_TINY) && (defined(__GNUC__) || defined(__clang__))
+void *memcpy(void *, const void *, size_t) __attribute__((alias("fx_memcpy")));
+void *memset(void *, int, size_t) __attribute__((alias("fx_memset")));
+void *memmove(void *, const void *, size_t) __attribute__((alias("fx_memmove")));
+int memcmp(const void *, const void *, size_t) __attribute__((alias("fx_memcmp")));
+#else
 void *memcpy(void *destination, const void *source, size_t bytes) {
     return fx_memcpy(destination, source, bytes);
 }
@@ -192,4 +190,5 @@ void *memmove(void *destination, const void *source, size_t bytes) {
 int memcmp(const void *left, const void *right, size_t bytes) {
     return fx_memcmp(left, right, bytes);
 }
+#endif
 #endif

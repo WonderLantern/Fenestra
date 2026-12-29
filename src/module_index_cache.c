@@ -3,16 +3,13 @@
 
 #if defined(__aarch64__) && defined(__clang__) && \
     (!defined(__BYTE_ORDER__) || __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
-#if __has_builtin(__builtin_arm_rsr64) && __has_builtin(__builtin_arm_crc32d) && __has_builtin(__builtin_arm_crc32b)
+#if __has_builtin(__builtin_arm_rsr64)
 #define FX_CACHE_HW_CRC32 1
 typedef uint64_t FxCacheWord64 __attribute__((__may_alias__));
-__attribute__((target("crc")))
+__attribute__((target("crc"), noinline))
 static uint32_t crc32_hw(uint32_t crc, const uint8_t *p, uint32_t len) {
-    if (!((uintptr_t)p & 7u)) {
-        const FxCacheWord64 *w = (const FxCacheWord64 *)(const void *)p;
-        while (len >= 8u) { crc = __builtin_arm_crc32d(crc, *w++); len -= 8u; }
-        p = (const uint8_t *)w;
-    }
+    while (len && ((uintptr_t)p & 7u)) { crc = __builtin_arm_crc32b(crc, *p++); --len; }
+    for (; len >= 8u; p += 8u, len -= 8u) crc = __builtin_arm_crc32d(crc, *(const FxCacheWord64 *)(const void *)p);
     while (len--) crc = __builtin_arm_crc32b(crc, *p++);
     return crc;
 }

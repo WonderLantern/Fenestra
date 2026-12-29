@@ -1035,14 +1035,18 @@ void kernel_main(void) {
     uint8_t *ptp_pay = (uint8_t *)(uintptr_t)RTOS_PTP_PAY_VA;
     uint8_t *ptp_inc = (uint8_t *)(uintptr_t)RTOS_PTP_HDR_VA;
 
-    rtos_ptp_reset_tx();
-    *(uint32_t *)(void *)(req_q + 0u) = 12u;
-    *(uint16_t *)(void *)(req_q + 4u) = 1u;
-    *(uint16_t *)(void *)(req_q + 6u) = FX_PTP_HELLO;
-    *(uint32_t *)(void *)(req_q + 8u) = 1u;
-    exec_hello(desc_hello, (uint64_t)(uintptr_t)req_q);
     const uint8_t *tx_data = NULL;
     uint32_t tx_len = 0u;
+    for (uint32_t hi = 0u; hi < 20u; ++hi) {
+        rtos_ptp_reset_tx();
+        *(uint32_t *)(void *)(req_q + 0u) = 12u;
+        *(uint16_t *)(void *)(req_q + 4u) = 1u;
+        *(uint16_t *)(void *)(req_q + 6u) = FX_PTP_HELLO;
+        *(uint32_t *)(void *)(req_q + 8u) = 1u + hi;
+        exec_hello(desc_hello, (uint64_t)(uintptr_t)req_q);
+        if (rtos_ptp_last_resp() != 0x2019u) break;
+        sleep_ms(2u);
+    }
     if (rtos_ptp_last_resp() != 0x2001u || !rtos_ptp_last_tx(&tx_data, &tx_len) || tx_len != 64u)
         rtos_fail("ptp_hello_failed", rtos_ptp_last_resp());
     uint64_t ptp_sid   = *(const uint64_t *)(const void *)(tx_data + 8u);
@@ -1069,15 +1073,20 @@ void kernel_main(void) {
         if (_plen && (IN_PTR)) memcpy(ptp_pay + 32u, (IN_PTR), _plen); \
         *(uint32_t *)(void *)(ptp_pay + 28u) = crc32_calc(0u, ptp_pay, 32u + _plen); \
         uint32_t _txid = 100u + _rid * 2u; \
-        *(uint32_t *)(void *)(req_q + 0u) = 12u; \
-        *(uint16_t *)(void *)(req_q + 4u) = 1u; \
-        *(uint16_t *)(void *)(req_q + 6u) = FX_PTP_SUBMIT; \
-        *(uint32_t *)(void *)(req_q + 8u) = _txid; \
-        *(uint32_t *)(void *)(ptp_inc + 0u) = 12u + 32u + _plen; \
-        *(uint16_t *)(void *)(ptp_inc + 4u) = 2u; \
-        *(uint16_t *)(void *)(ptp_inc + 6u) = FX_PTP_SUBMIT; \
-        *(uint32_t *)(void *)(ptp_inc + 8u) = _txid; \
-        exec_submit(desc_submit, (uint64_t)(uintptr_t)req_q); \
+        for (uint32_t _si = 0u; _si < 20u; ++_si) { \
+            rtos_ptp_reset_tx(); \
+            *(uint32_t *)(void *)(req_q + 0u) = 12u; \
+            *(uint16_t *)(void *)(req_q + 4u) = 1u; \
+            *(uint16_t *)(void *)(req_q + 6u) = FX_PTP_SUBMIT; \
+            *(uint32_t *)(void *)(req_q + 8u) = _txid; \
+            *(uint32_t *)(void *)(ptp_inc + 0u) = 12u + 32u + _plen; \
+            *(uint16_t *)(void *)(ptp_inc + 4u) = 2u; \
+            *(uint16_t *)(void *)(ptp_inc + 6u) = FX_PTP_SUBMIT; \
+            *(uint32_t *)(void *)(ptp_inc + 8u) = _txid; \
+            exec_submit(desc_submit, (uint64_t)(uintptr_t)req_q); \
+            if (rtos_ptp_last_resp() != 0x2019u) break; \
+            sleep_ms(2u); \
+        } \
         if (rtos_ptp_last_resp() != 0x2001u) rtos_fail("ptp_submit_failed", (OP_CODE)); \
         uint32_t _fetched = 0u; \
         for (uint32_t _pi = 0u; _pi < 40u; ++_pi) { \

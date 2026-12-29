@@ -182,34 +182,9 @@
       "sha256": "f63413e9f9f16675462649fb7ae09516e840e689853a732f10e809223211a8cf"
     },
     {
-      "path": "host/__pycache__/core_sources.cpython-311.pyc",
-      "bytes": 4341,
-      "sha256": "4074c580686f86b8c325e238a6d015fd00a53c3160b1bb6b5c32f37a390b410c"
-    },
-    {
-      "path": "host/__pycache__/platform_profiles.cpython-311.pyc",
-      "bytes": 43990,
-      "sha256": "00f6b124149ab9b6a67b1601d558c4c6e72509851dd63b7f735e99e8759ddc79"
-    },
-    {
-      "path": "host/__pycache__/profile_registry.cpython-311.pyc",
-      "bytes": 39158,
-      "sha256": "04174c2e184583f52ea642582a8153f4c31ab988ea716345d13216fc8d2bac24"
-    },
-    {
-      "path": "host/__pycache__/verify_architecture_boundaries.cpython-311.pyc",
-      "bytes": 67064,
-      "sha256": "ed3212a61b01d4917d240e4f21b6aa6617c94655318d64107e22ba4ba4d3494a"
-    },
-    {
-      "path": "host/__pycache__/verify_frozen_loader.cpython-311.pyc",
-      "bytes": 27107,
-      "sha256": "385f494064fa4bdb4279a56ada0726c4aa0fbaae2e36bade4e86ad7624c98c1b"
-    },
-    {
       "path": "host/architecture_baseline.json",
       "bytes": 7995,
-      "sha256": "51c2553078583031e651025d28addf43501ddb4cddfcdf4ddd24d7bb6e10567d"
+      "sha256": "861af6b5165fc305e8c0052485cf6b3451df89dad19ac86e75d064409ec2f015"
     },
     {
       "path": "host/build_c110_menu.py",
@@ -1373,8 +1348,8 @@
     },
     {
       "path": "src/card_payload.c",
-      "bytes": 11237,
-      "sha256": "47a492cd740e02f15db876f439d653d8484d6d375e8079ba6ad52b8990432d74"
+      "bytes": 11032,
+      "sha256": "6b9c051dd8d86581750aaf0f7a34a934d812a70f54e9064d216926c2588ad07a"
     },
     {
       "path": "src/card_port_install.c",
@@ -1393,8 +1368,8 @@
     },
     {
       "path": "src/core_port.c",
-      "bytes": 23723,
-      "sha256": "802ed1bd679e4cd1d82e900406e0d2c2d4dc98b2db1a03a0d0b00f3885620112"
+      "bytes": 24573,
+      "sha256": "efd26c2c46bd774e98747e13e7adc09af7d6ae514af92e444bdb8ed9e3e0725c"
     },
     {
       "path": "src/core_port_profiles.h",
@@ -1528,8 +1503,8 @@
     },
     {
       "path": "src/memory.c",
-      "bytes": 7683,
-      "sha256": "e8ae35bb89821cf5472b8e095d75f75274c9cbcb4f6c8a20da00c9aff3b28b0c"
+      "bytes": 7799,
+      "sha256": "8d711e234d3fd665987c25d174197bd00d4062d5715af0fe5a768d30aeb6aff7"
     },
     {
       "path": "src/mmu_geometry.c",
@@ -1548,8 +1523,8 @@
     },
     {
       "path": "src/module_index_cache.c",
-      "bytes": 8774,
-      "sha256": "ff064fdedd31688674d1c00c4490b503b508dccd0a78f90061384553bb7bc5cb"
+      "bytes": 8688,
+      "sha256": "9a152ff946fdfdc6ba87929837c48fa94e0600416a62f4de04a6d69c80bb4dc4"
     },
     {
       "path": "src/module_load_buffer.c",
@@ -1883,8 +1858,8 @@
     },
     {
       "path": "src/platform/common/port_lifecycle.c",
-      "bytes": 21561,
-      "sha256": "af2f2171d196b842cbf16c279ec9a811e5d72f51832d245b6a7648748e77dca8"
+      "bytes": 22035,
+      "sha256": "e6553354945f681a1437434b4557b0acbc807babff9526ccc3b290802c95667a"
     },
     {
       "path": "src/platform/common/port_lifecycle_tier.c",
@@ -1893,8 +1868,8 @@
     },
     {
       "path": "src/platform/common/port_loader.c",
-      "bytes": 36311,
-      "sha256": "3c90d5bfe1c1d831202740046b3735955fc076ae94678615768be65ebb359e38"
+      "bytes": 36696,
+      "sha256": "86738e906ec7a47b8efc91d3aaa0be93f89a74943dacfd5fc4baae62af573cae"
     },
     {
       "path": "src/platform/common/port_menu_ui.c",
@@ -1904,7 +1879,7 @@
     {
       "path": "src/platform/common/port_module_session.c",
       "bytes": 28597,
-      "sha256": "5e3413a547a1fb1415ec3cadf02e89371712f38f2a9a0d26c80f6522f4e9a305"
+      "sha256": "ea0621bfe52f60a9a1585cc7c4c36d990f6ad1b759cbb4a006ab1cc9b7bc8b05"
     },
     {
       "path": "src/platform/common/port_module_stage.c",
@@ -2353,8 +2328,8 @@
     },
     {
       "path": "tests/fixtures/qemu_virt_e2e/micro_rtos_main.c",
-      "bytes": 70776,
-      "sha256": "5bc1b331d3e85f46859210b91f2e6201c5ad47cc6de66973a19dd8df3ba12442"
+      "bytes": 71153,
+      "sha256": "33e3cf46aec21559972072d9b9fa7b4e8346fef267fa68c0bba2bc03acd97556"
     },
     {
       "path": "tests/fixtures/qemu_virt_e2e/micro_rtos_mmu.c",
