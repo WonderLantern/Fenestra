@@ -47,16 +47,16 @@ This specification accompanies `include/fenestra_module.h`, `include/fenestra_mo
 - **Segment table** (starts at `header_bytes`, `24 B` `<6I` per entry): `(image_offset, file_offset, file_bytes, mem_bytes, flags, align)`. Permissions: `R = 1`, `W = 2`, `X = 4`, optional `FX_SEG_NOR_DECL = 8` (marks an `FND1` external `.nor` declaration segment alongside `R`). Non-overlapping, readable, no W+X, distinct permissions cannot share a 4 KiB page, entry inside file-backed executable code.
 - **Relocation table** (follows segment table, `16 B` `<IIQ` per entry): `(dest_offset, type=1 R_AARCH64_RELATIVE, target_offset)`. Destinations must be **strictly ascending**, 8-byte aligned, inside readable non-executable data (RW or RELRO), targeting readable image memory.
 
-## Validated Card Catalog Cache (`A:\FENESTRA\INDEX.FXC`)
+## Validated Card Catalog Cache (`A:\FENESTRA\INDEX.FXC` v2)
 
-To avoid reopening `DORMANT` and `ON_DEMAND` `.wlm` headers on warm cold-boots (`N = 14..31`), Core maintains a pure Layer-2 validated cache file `A:\FENESTRA\INDEX.FXC` (`include/fenestra_module_lifecycle.h`, `src/module_index_cache.c`):
+To avoid reopening `DORMANT` and `ON_DEMAND` `.wlm` headers and to classify early-boot vs deferred modules in RAM on warm cold-boots (`N = 14..31`), Core maintains a pure Layer-2 validated cache file `A:\FENESTRA\INDEX.FXC` (`include/fenestra_module_lifecycle.h`, `src/module_index_cache.c`):
 
 | Record | Size | Little-Endian Fields |
 | --- | ---: | --- |
-| `FxIndexCacheHeader` | `64 B` | `magic = "FXIC"` (`0x43495846`), `version = 1`, `header_bytes = 64`, `entry_count` (`0..128`), `target_sha256[32]`, `dir_fingerprint` (`u64` FNV-1a over sorted `(filename, byte_size)` directory entries), `crc32` (IEEE CRC-32 over header with `crc32` zeroed + all entries), `reserved = 0` |
-| `FxIndexCacheEntry` × `entry_count` | `128 B` each | `id[32]`, `file[64]`, `bytes`, `image_bytes`, `entry_abi`, `required`, `lifecycle_tier`, `trigger_mask`, `period_ms`, `budget_ms` |
+| `FxIndexCacheHeader` | `64 B` | `magic = "FXIC"` (`0x43495846`), `version = 2`, `header_bytes = 64`, `entry_count` (`0..128`), `target_sha256[32]`, `dir_fingerprint` (`u64` FNV-1a over sorted `(filename, byte_size)` directory entries), `crc32` (IEEE CRC-32 over header with `crc32` zeroed + all entries; runtime-probed GPR-only AArch64 `crc32x`/`crc32b` with nibble fallback), `reserved = 0` |
+| `FxIndexCacheEntry` × `entry_count` | `152 B` each | `id[32]`, `file[64]`, `bytes`, `image_bytes`, `entry_abi`, `required`, `lifecycle_tier`, `trigger_mask`, `period_ms`, `budget_ms`, `optional(u64)`, `stacks.native_bytes`, `stacks.user_bytes`, `boot_flags` (`bit 0 = FX_INDEX_CACHE_FLAG_EARLY`), `reserved = 0` |
 
-Any single-bit corruption, size mismatch, firmware mismatch (`target_sha256`), or added/removed/resized `.wlm` (`dir_fingerprint` mismatch) invalidates `INDEX.FXC` fail-closed and triggers a clean full preflight scan (rewriting `INDEX.FXC` automatically).
+Any single-bit corruption, version mismatch (including legacy v1 files), unknown `boot_flags`, non-zero `reserved`, invalid stacks, size mismatch, firmware mismatch (`target_sha256`), or added/removed/resized `.wlm` (`dir_fingerprint` mismatch) invalidates `INDEX.FXC` fail-closed and triggers a clean full preflight scan (writing `INDEX.FXC` asynchronously after `boot_settled = 1`).
 
 ## Implementing a packer or validator
 

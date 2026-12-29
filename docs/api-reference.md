@@ -167,8 +167,8 @@ Source: [fenestra_module_lifecycle.h](../include/fenestra_module_lifecycle.h)
 - `FX_MODULE_HEADER_EXT_LIFECYCLE` (`168`), `FX_MODULE_HEADER_FLAG_LIFECYCLE` (`1u << 18`)
 - `FX_MODULE_TIER_RESIDENT` (`0`), `ONESHOT` (`1`), `ON_DEMAND` (`2`), `DORMANT` (`3`)
 - `FX_TRIGGER_MENU_OPEN`, `PHOTO_MODE`, `VIDEO_MODE`, `USB_CONNECTED`, `LIVE_VIEW` (`FX_TRIGGER_KNOWN_MASK = 0x1f`)
-- `fx_module_stacks_valid_v6`, `fx_module_header_lifecycle`
-- `FxIndexCacheHeader` (`64 B`, `"FXIC"`), `FxIndexCacheEntry` (`128 B`), `fx_index_cache_fingerprint`, `fx_index_cache_encode`, `fx_index_cache_decode`, `fx_index_cache_find`
+- `fx_module_stacks_valid_v6`, `fx_module_header_lifecycle`, `fx_module_classify_boot_flags` (`FX_INDEX_CACHE_FLAG_EARLY`)
+- `FxIndexCacheHeader` (`64 B`, `"FXIC"`, `FX_INDEX_CACHE_VERSION = 2`), `FxIndexCacheEntry` (`152 B`), `fx_index_cache_fingerprint`, `fx_index_cache_encode`, `fx_index_cache_decode`, `fx_index_cache_find`
 - `fx_resident_reclaim_eligible`, `fx_resident_reclaim`
 
 ### fenestra_mutex_sdk.h

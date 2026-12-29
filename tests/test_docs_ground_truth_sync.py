@@ -50,7 +50,11 @@ FORBIDDEN_STALE_PATTERNS = (
     (r'0x40f82db4', 'wrong ZR getter2_rom VA (actual 0x40f82cf8)'),
     (r'0x40d71990', 'wrong Z9 getter2_rom VA (actual 0x40d718d4)'),
     (r'\b330,372\b', 'stale v3 BOOT.BIN size'),
+    (r'\b458,988\b', 'stale pre-perf BOOT.BIN size (current 467,280 B)'),
     (r'\b124,280\b', 'stale v3 P_606D61.BIN size'),
+    (r'\b8,056\b', 'stale synthetic Frozen Loader size (current 8,048 B)'),
+    (r'\b8,104\b', 'stale ZR/Z6III Frozen Loader size (current 8,136 B)'),
+    (r'\b8,112\b', 'stale Z9 Frozen Loader size (current 8,144 B)'),
 )
 
 
@@ -226,6 +230,7 @@ class DocsGroundTruthSyncTests(unittest.TestCase):
             '#include "fenestra_ptp.h"\n'
             '#include "fenestra_about.h"\n'
             '#include "fenestra_module_lifecycle.h"\n'
+            '#include "fenestra_load_sequence.h"\n'
             '#include "fenestra_sdk.h"\n'
             '_Static_assert(FX_CORE_PORT_ABI == 4u, "FX_CORE_PORT_ABI");\n'
             '_Static_assert(sizeof(FxCorePort) == 144u, "FxCorePort");\n'
@@ -236,7 +241,8 @@ class DocsGroundTruthSyncTests(unittest.TestCase):
             '_Static_assert(sizeof(FxFrameBroker) == 25728u, "FxFrameBroker");\n'
             '_Static_assert(FX_UI_CONTROL_ABI == 2u && sizeof(FxUiControl) == 672u, "FxUiControl");\n'
             '_Static_assert(FX_PTP_CAPABILITIES == 511u && FX_PTP_MAX_PAYLOAD == 262144u, "PTP");\n'
-            '_Static_assert(sizeof(FxIndexCacheHeader) == 64u && sizeof(FxIndexCacheEntry) == 152u, "FXIC");\n'
+            '_Static_assert(FX_INDEX_CACHE_VERSION == 2u && sizeof(FxIndexCacheHeader) == 64u && sizeof(FxIndexCacheEntry) == 152u, "FXIC");\n'
+            '_Static_assert(FX_PTP_BOOT_PERF_VERSION == 1u && FX_PTP_BOOT_PERF_BYTES == 200u, "FXP1");\n'
             '_Static_assert(sizeof(FxAboutEasterEgg) == 56u && sizeof(FxPortAboutInfo) == 48u, "About");\n'
         )
         rc = subprocess.run([

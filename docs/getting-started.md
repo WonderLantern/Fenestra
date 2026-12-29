@@ -42,7 +42,7 @@ python fenestra.py dist \
   --output build/dist
 ```
 
-`build/dist` must not already exist (unless `--overwrite` is passed). The packager builds inside a sibling staging directory and publishes atomically only after every target and `manifest.json` succeed (deleting the staging directory on any failure). It verifies each stock input's complete SHA-256, checks 24-bit `<TAG6>` uniqueness across declarative `targets/*.json` profiles, compiles and verifies the Frozen Card Loaders (`<= 8,192 B`, `data_bss = 0`, `simd_fp = 0`), the single shared universal `FNB3+FPI1` `BOOT.BIN` Core (`458,988 B`, `853` exports), thin per-firmware `PORTS/P_<TAG6>.BIN` Ports (`21,308–21,328 B`, `22` imports, `52` routes), and standalone embedded cores, replay-verifies every `.zplugin` against its stock image, and writes:
+`build/dist` must not already exist (unless `--overwrite` is passed). The packager builds inside a sibling staging directory and publishes atomically only after every target and `manifest.json` succeed (deleting the staging directory on any failure). It verifies each stock input's complete SHA-256, checks 24-bit `<TAG6>` uniqueness across declarative `targets/*.json` profiles, compiles and verifies the Frozen Card Loaders (`<= 8,192 B`, `data_bss = 0`, `simd_fp = 0`), the single shared universal `FNB3+FPI1` `BOOT.BIN` Core (`467,280 B`, `866` exports), thin per-firmware `PORTS/P_<TAG6>.BIN` Ports (`21,308–21,328 B`, `22` imports, `52` routes), and standalone embedded cores, replay-verifies every `.zplugin` against its stock image, and writes:
 
 - `build/dist/plugins/zr-fenestra-c110-loader.zplugin`, `zr-fenestra-c200-loader.zplugin`, `z9-fenestra-c532-loader.zplugin`, `z9-fenestra-c533-loader.zplugin`, and `z6iii-fenestra-c201-loader.zplugin` (recommended card-boot hooks)
 - `build/dist/plugins/zr-fenestra-c110.zplugin`, `zr-fenestra-c200.zplugin`, `z9-fenestra-c532.zplugin`, `z9-fenestra-c533.zplugin`, and `z6iii-fenestra-c201.zplugin` (standalone embedded builds; omit with `--no-embedded`)
@@ -51,7 +51,7 @@ python fenestra.py dist \
 
 ## 4. Build individual targets
 
-All five targets build identically with zero model-specific capture or trace flags (`BOOT.BIN` is `458,988 B` and every thin Port is `21,308–21,328 B`; ad-hoc EL1 probes use `USB Debug` `op = 9`):
+All five targets build identically with zero model-specific capture or trace flags (`BOOT.BIN` is `467,280 B` and every thin Port is `21,308–21,328 B`; ad-hoc EL1 probes use `USB Debug` `op = 9`):
 
 ```sh
 # Lightweight Frozen Card Loader .zplugin for any single target

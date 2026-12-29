@@ -17,20 +17,20 @@ Running `python fenestra.py dist` produces two AnyZCam installation modes under 
   - `z9-fenestra-c533-loader.zplugin` (`Nikon Z9`, `C 5.33`)
   - `z6iii-fenestra-c201-loader.zplugin` (`Nikon Z6III`, `C 2.01`)
 - **Card runtime directory** (`card/FENESTRA/`):
-  - `FENESTRA/BOOT.BIN` — single shared byte-identical `FNB3+FPI1` PIE DDR universal Core (`458,988 B`, `853` dynamic exports, `0` dead exports, `<= 16 MiB` DDR ceiling, `FxCorePort v4` `core_abi_sha256 = 29107a6f00b285b5c412e02740a1e482e1f20909751a599a98a1414c836d1bba`)
+  - `FENESTRA/BOOT.BIN` — single shared byte-identical `FNB3+FPI1` PIE DDR universal Core (`467,280 B`, `866` dynamic exports, `0` dead exports, `<= 16 MiB` DDR ceiling, `FxCorePort v4` `core_abi_sha256 = 29107a6f00b285b5c412e02740a1e482e1f20909751a599a98a1414c836d1bba`)
   - `FENESTRA/PORTS/P_<TAG6>.BIN` — thin pure-data per-firmware PIE DDR Ports (`21,308–21,328 B`, `<= 24 KiB` ceiling, `22` Core IAT imports `<= 25`, `52` routes, `1,248 B` veneer island, `0` Core C functions)
-  - `FENESTRA/INDEX.FXC` — auto-generated validated module catalog cache (`"FXIC"` 64 B header + 128 B entries, IEEE CRC-32 + `target_sha256` + 64-bit directory fingerprint)
+  - `FENESTRA/INDEX.FXC` — auto-generated validated module catalog cache (`"FXIC"` v2, `64 B` header + `152 B` entries, IEEE CRC-32 + `target_sha256` + 64-bit directory fingerprint + `boot_flags`)
   - Optional `.wlm` modules (target-pinned or `--portable` EL0 modules; keep stems `<= 8` chars for FAT32; supports `--lifecycle-tier {resident,oneshot,on-demand,dormant}`) and `.nor` overlays
 
 #### 5-Target Identity, Binary Size, and Headroom Summary
 
 | Target | Stock `MAIN`/`EG` | `<TAG6>` | `record_identity` | `module_identity` | Frozen Loader (`<= 8,192 B`) | Thin Port (`P_<TAG6>.BIN`) |
 | --- | ---: | --- | --- | --- | --- | --- |
-| `zr-c110` | `88,157,349 B` | `606D61` | `0x6e` | `43bf4f5f...84e546` *(legacy C1.10 pin)* | `8,104 B` (`+88 B`, `data_bss=0`, `simd_fp=0`) | `21,328 B` (`22` imports, `52` routes) |
-| `zr-c200` | `89,067,221 B` | `3816AE` | `0xc8` | `= application_sha256` | `8,104 B` (`+88 B`, `data_bss=0`, `simd_fp=0`) | `21,328 B` (`22` imports, `52` routes) |
-| `z9-c532` | `81,823,629 B` | `6380DE` | `0x90532` | `= application_sha256` | `8,112 B` (`+80 B`, `data_bss=0`, `simd_fp=0`) | `21,308 B` (`22` imports, `52` routes) |
-| `z9-c533` | `81,823,629 B` | `21EE53` | `0x90533` | `= application_sha256` | `8,112 B` (`+80 B`, `data_bss=0`, `simd_fp=0`) | `21,308 B` (`22` imports, `52` routes) |
-| `z63-c201` | `88,830,367 B` | `D78E4D` | `0x99db9` | `= application_sha256` | `8,104 B` (`+88 B`, `data_bss=0`, `simd_fp=0`) | `21,328 B` (`22` imports, `52` routes) |
+| `zr-c110` | `88,157,349 B` | `606D61` | `0x6e` | `43bf4f5f...84e546` *(legacy C1.10 pin)* | `8,136 B` (`+56 B`, `data_bss=0`, `simd_fp=0`) | `21,328 B` (`22` imports, `52` routes) |
+| `zr-c200` | `89,067,221 B` | `3816AE` | `0xc8` | `= application_sha256` | `8,136 B` (`+56 B`, `data_bss=0`, `simd_fp=0`) | `21,328 B` (`22` imports, `52` routes) |
+| `z9-c532` | `81,823,629 B` | `6380DE` | `0x90532` | `= application_sha256` | `8,144 B` (`+48 B`, `data_bss=0`, `simd_fp=0`) | `21,308 B` (`22` imports, `52` routes) |
+| `z9-c533` | `81,823,629 B` | `21EE53` | `0x90533` | `= application_sha256` | `8,144 B` (`+48 B`, `data_bss=0`, `simd_fp=0`) | `21,308 B` (`22` imports, `52` routes) |
+| `z63-c201` | `88,830,367 B` | `D78E4D` | `0x99db9` | `= application_sha256` | `8,136 B` (`+56 B`, `data_bss=0`, `simd_fp=0`) | `21,328 B` (`22` imports, `52` routes) |
 
 Why card-boot mode is recommended:
 
