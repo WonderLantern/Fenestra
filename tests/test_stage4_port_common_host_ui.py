@@ -795,6 +795,14 @@ int main(void) {
 
     FxNativePage *ap = fx_port_apps_page(&g_state, 0u);
     assert(ap != NULL);
+    /* Phase 0 (idle) and phase 3 (loader error) hide apps; phase 1 (tiered Phase B streaming) and phase 2 (done) expose published modules */
+    atomic_store(&g_state.phase, 0u);
+    assert(g_apps_storage.count(&g_state) == 0u);
+    atomic_store(&g_state.phase, 3u);
+    assert(g_apps_storage.count(&g_state) == 0u);
+    atomic_store(&g_state.phase, 1u);
+    assert(g_apps_storage.count(&g_state) == 1u);
+    atomic_store(&g_state.phase, 2u);
     assert(g_apps_storage.count(&g_state) == 1u);
     FxNativeAppEntry ent = {0};
     assert(g_apps_storage.entry(&g_state, 0u, &g_stock_setup_page, 1, &ent) == FX_OK);

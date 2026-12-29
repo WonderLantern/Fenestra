@@ -1888,8 +1888,8 @@
     },
     {
       "path": "src/platform/common/port_module_ui.c",
-      "bytes": 19064,
-      "sha256": "302fad03c7f3b55f49132d3d662ef022a7c6ec78809177d6a492122331393255"
+      "bytes": 19131,
+      "sha256": "39c8c6576ac5eb611cbcf80fff8019da0af8f906458b39d67aeb94b28426d429"
     },
     {
       "path": "src/platform/common/port_module_worker.c",
@@ -4323,8 +4323,8 @@
     },
     {
       "path": "tests/test_stage4_port_common_host_ui.py",
-      "bytes": 40581,
-      "sha256": "dc582a2aec9e2613d66b0b00882ea418290547f53f28422163cd8448301d9e13"
+      "bytes": 41025,
+      "sha256": "44a831d480a2e36ac7fe132f63f36e858b2af09718105ba7a4b097c2e4ab78e5"
     },
     {
       "path": "tests/test_startup_journal.py",

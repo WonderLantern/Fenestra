@@ -257,7 +257,8 @@ static FxNativeUi *instance_ui(FxPortState *s, uint32_t index, const FxNativePag
 
 static uint32_t apps_count(void *context) {
     FxPortState *s = context;
-    return atomic_load(&s->phase) == 2u ? atomic_load_explicit(&s->modules, memory_order_acquire) : 0u;
+    uint32_t ph = atomic_load_explicit(&s->phase, memory_order_acquire);
+    return (ph == 1u || ph == 2u) ? atomic_load_explicit(&s->modules, memory_order_acquire) : 0u;
 }
 
 static FxResult apps_entry(void *context, uint32_t index, const FxNativePage *parent,
