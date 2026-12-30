@@ -43,11 +43,11 @@ python fenestra.py dist \
   --output build/dist
 ```
 
-Developing standalone `.wlm` modules requires neither original firmware nor keys: export the standalone C/C++17 SDK with `python fenestra.py export-sdk --output build/sdk`, or build directly with `python fenestra.py module ...` (including `--portable`, `--native`, `--lifecycle-tier {resident,oneshot,on-demand,dormant}`, and `--trigger-mask`).
+Developing standalone `.wlm` modules requires neither original firmware nor keys: export the standalone C/C++17 SDK (`64` headers + `10` standalone libraries + `build_module.py`) with `python fenestra.py export-sdk --output build/sdk`, or build directly in-tree with `python fenestra.py module ...` (which dispatches directly to `host/build_sdk_module.py`, including `--portable`, `--native`, `--lifecycle-tier {resident,oneshot,on-demand,dormant}`, and `--trigger-mask`).
 
 ### CLI subcommands (`python fenestra.py <command>`)
 
-`fenestra.py` provides 17 subcommands: `dist`, `build`, `card-loader`, `card-payload`, `card-core`, `card-port`, `export-sdk`, `module`, `manifest`, `zplugin`, `zplugin-inspect`, `nor-diff`, `nor-inspect`, `nor-module`, `range-substitution`, `locate-profile`, and `verify`. See [Getting started](docs/getting-started.md) and [AnyZCam deliverables](docs/anyzcam.md) for complete usage.
+`fenestra.py` provides **17** subcommands: `build`, `card-loader`, `card-payload`, `card-core`, `card-port`, `export-sdk`, `dist`, `module` (forwards to `host/build_sdk_module.py`), `zplugin`, `zplugin-inspect`, `range-substitution`, `nor-diff`, `nor-inspect`, `nor-module`, `locate-profile`, `manifest`, and `verify`. See [Getting started](docs/getting-started.md), [Module development](docs/module-development.md), and [AnyZCam deliverables](docs/anyzcam.md) for complete usage and all flags.
 
 ## Porting quick start
 

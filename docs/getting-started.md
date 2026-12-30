@@ -124,7 +124,31 @@ If an abnormal shutdown leaves `A:\FENESTRA\B_<TAG6>.FLG` on the card, Fenestra 
 
 Place `.wlm` modules (keep stems `<= 8` chars for FAT32; SFN-mangled `~` `.wlm` names are skipped) and `.nor` overlays in `A:\FENESTRA\`. On a shared multi-camera card, each camera loads matching target-pinned `.wlm` files and `--portable` EL0 `.wlm` files while marking foreign-target `.wlm` packages `Incompatible`. Duplicate `<id>.wlm` / `<id>.wlm.disabled` (or `.off`) conflicts are isolated per identity without aborting unrelated valid modules.
 
-## 7. Troubleshooting
+## 7. Complete `fenestra.py` CLI Reference (17 Subcommands & All Flags)
+
+Top-level options: `-V` / `--version` (prints Fenestra version `1.0.0`). `fenestra.py module` dispatches directly to `host/build_sdk_module.py` (identical to `build_module.py` in an exported SDK; see [Module development](module-development.md) for all 36 module builder flags).
+
+| Subcommand | Purpose | Complete CLI Flags |
+| --- | --- | --- |
+| `build` | Compile, verify, and emit a standalone embedded AnyZCam `.zplugin` | `--target`, `--firmware`, `--output`, `--overwrite`, `--timeout` (default `120`) |
+| `card-loader` | Build a lightweight Frozen Card Loader `.zplugin` (`<= 8,192 B`) | `--target`, `--firmware`, `--output`, `--overwrite`, `--timeout` (default `120`), `--emit-main` (also emit patched `MAIN` image for offline inspection) |
+| `card-payload` | Wrap a raw AArch64 binary into an `FNB3` `BOOT.BIN` card payload | `--image`, `--entry-offset`, `--output` |
+| `card-core` | Build the universal shared `FNB3+FPI1` PIE `BOOT.BIN` Core | `--output`, `--overwrite`, `--timeout` (default `180`) |
+| `card-port` | Build a thin `FxCorePort v4` `P_<TAG6>.BIN` Port against `--core` | `--target`, `--firmware`, `--core`, `--output`, `--overwrite`, `--timeout` (default `180`) |
+| `export-sdk` | Export a standalone 64-header module SDK (no firmware required) | `--output`, `--overwrite` |
+| `dist` | Build complete multi-target `.zplugin` + shared `card/FENESTRA/` bundle | `--firmware TARGET=PATH` (repeatable), `--no-embedded` (omit embedded `.zplugin`s), `--output`, `--overwrite`, `--timeout` (default `180`) |
+| `module` | Compile and pack a `.wlm` SDK or native module (forwards to `host/build_sdk_module.py`) | Positional `source`, `--id`, `--target` / `--portable`, `--output-dir`, `--overwrite`, `--native`, `--source`, `--simd`, `--simd-source`, `--library`, `--include-dir`, `--required`, `--optional`, `--optimize`, `--debug`, `--no-werror`, `--clang`, `--lld`, `--timeout`, `--native-stack-bytes`, `--user-stack-bytes`, `--period-ms`, `--budget-ms`, `--lifecycle-tier`, `--trigger-mask`, `--nor`, `--nor-pin`, `--nor-optional`, `--emit-manifest`, `--feature-id`, `--version`, `--provides`, `--requires`, `--conflicts`, `--sdk-min`, `--sdk-max` |
+| `zplugin` | Pack an AnyZCam SAPLUGIN v6 patch or combine 1..64 v6 files into a v7 bundle | `--target`, `--original`, `--patched`, `--bundle BUNDLE [...]`, `--output` |
+| `zplugin-inspect` | Inspect and optionally replay-verify a `.zplugin` against stock ROM | Positional `file`, `--original`, `--target` |
+| `range-substitution` | Pack a manifest-driven file/range substitution payload | `--manifest`, `--output` |
+| `nor-diff` | Diff original vs patched firmware/slice into an `FNOR` `.nor` overlay | `--original`, `--patched`, `--target`, `--base-offset` (default `0x160000` for `EG`/`MAIN`), `--merge-gap`, `--no-orig-sha` (omit per-span readback SHA-256 for large `SNOR_USER` overlays), `--output` |
+| `nor-inspect` | Inspect headers, spans, and digests of an `FNOR` `.nor` file | Positional `file` |
+| `nor-module` | Build a declarative `.wlm` module carrying `FND1` `.nor` declarations | `--target`, `--nor` (repeatable), `--pin` (repeatable local `.nor` for SHA-256 pin), `--optional`, `--lifecycle-tier {resident,oneshot,on-demand,dormant}`, `--trigger-mask`, `--output` |
+| `locate-profile` | Structurally locate candidate hook/table offsets in a stock firmware | `--firmware`, `--compare-target`, `--output` |
+| `manifest` | Validate `.manifest.json` files and optional on-card `.wlm`/`.nor` references | Positional `inputs [...]`, `--target`, `--card-dir`, `--sdk-version` |
+| `verify` | Run Tier-0 static gates, parallel unit tests, and optional Tier-2 suites | `--strict`, `--with-mutants`, `--with-auto-mutants`, `--with-chaos`, `--chaos-seeds` (default `20`), `--jobs`, `--firmware TARGET=PATH` (repeatable), `--firmware-dir`, `--tmp-dir`, `--json-out`, `--pattern` (default `test_*.py`), `--skip-tier0`, `--timeout` (default `900`) |
+
+## 8. Troubleshooting
 
 | Failure | Action |
 | --- | --- |

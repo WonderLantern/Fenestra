@@ -17,15 +17,15 @@ On startup, the loader advertises `loader_abi = 3` and its `FX_CARD_BOOT_FLAG_*`
 | Offset | Field | Semantics |
 | ---: | --- | --- |
 | `+0` | `phase` (`u32`) | `0` idle, `1` `STARTED`, `2` `SKIPPED`, `3` `HANDED_OFF`, `4` `READY` (payload `entry()` returned; does **not** by itself guarantee Fenestra Port installation or attach success) |
-| `+4` | `gate` (`u32`) | Bitmask: `1` `AFTER`, `2` `ATTACHED`, `4` `ABORT`, `8` `READY` (early attach returned `FX_OK`), `16` `COMMITTING` (route patch critical section), `32` `COMMITTED` (`fx_card_port_phase == 1`; inspect `READY` / `core_stage` for early-attach completion), `64` `ROLLBACK_FAILED` (post-write cleanup/abort failed and at least one route could not be reverted), `128` `COMMIT_UNCERTAIN` (`request_abort()` wait exhausted its 400-poll bound or delay failed while `COMMITTING` was still held) |
+| `+4` | `gate` (`u32`) | Bitmask (`include/fenestra_boot_control.h`, page size `FX_BOOT_PAGE = 4096`): `1` `FX_BOOT_GATE_AFTER`, `2` `FX_BOOT_GATE_ATTACHED`, `4` `FX_BOOT_GATE_ABORT`, `8` `FX_BOOT_GATE_READY` (early attach returned `FX_OK`), `16` `FX_BOOT_GATE_COMMITTING` (route patch critical section), `32` `FX_BOOT_GATE_COMMITTED` (`fx_card_port_phase == 1`; inspect `READY` / `core_stage` for early-attach completion), `64` `FX_BOOT_GATE_ROLLBACK_FAILED` (post-write cleanup/abort failed and at least one route could not be reverted), `128` `FX_BOOT_GATE_COMMIT_UNCERTAIN` (`request_abort()` wait exhausted its 400-poll bound or delay failed while `COMMITTING` was still held), `256` `FX_BOOT_GATE_BARRIER_EXPIRED` (Step-4/barrier wait expired while worker remained active) |
 | `+8` | `port_state` (`u64`) | Early zero-`.bss` heap `FxPortState *` published by Port |
-| `+16` | `boot_drive` (`u32`) | Fixed slot 0 compatibility marker (`0x46584400 \| 'A'`) once `BOOT.BIN` loads; `0` before |
-| `+20` | `core_stage` (`u32`) | `0` `NONE` (standalone non-Fenestra payload), `1` `LOADER_READ`, `2` `CORE_ENTERED`, `3` `PORT_READ`, `4` `PORT_VALIDATE`, `5` `PORT_COPY`, `6` `PORT_INSTALL`, `7` `PORT_ATTACH`, `8` `COMPLETE` (routes committed **and** essential early attach returned `FX_OK`), `9` `ATTACH_DEFERRED` (`attach()` returned `FX_TIMEOUT` or `FX_INTERRUPTED`) |
-| `+24` | `core_result` (`u32`) | `FxResult` recorded at `core_stage` (`0` = `FX_OK`, or `FX_EMPTY`, `FX_INTEGRITY`, `FX_BOUNDS`, `FX_INTERRUPTED`, `FX_CLOSE`, `FX_IO`, `FX_TIMEOUT`, `FX_ARGUMENT`, `FX_BUDGET`, `FX_BUSY`, `FX_CAPABILITY`, `FX_STATE`) |
-| `+28` | `loader_abi` (`u32`) | Loader runtime ABI version (`FX_BOOT_LOADER_ABI = 3`) |
-| `+32` | `loader_flags` (`u32`) | Loader capability bitmask: bit 0 `EARLY_BARRIER`, bit 1 `COMMIT_LINEAR`, bit 2 `FNB3_EXT_HDR`, bit 3 `CONTROL_VER`, bit 4 `PIE_DDR`, bit 5 `MULTI_ROOT`, bit 6 `PROGRESS_LEASE` (`0x0000007f` on v1.0) |
-| `+36` | `progress_seq` (`u32`) | Monotonic progress counter bumped during card reads and Core/Port staging to renew barrier stall leases (`10 s` idle / `30 s` hard cap) |
-| `+40` | `alias_address` (`u64`) | Dynamically probed writable alias VA window (`0x70000000 + i*0x02000000`) selected by `fx_card_boot_select_alias()` |
+| `+16` | `boot_drive` (`u32`) | `FX_BOOT_DRIVE_ADDRESS`: fixed slot 0 compatibility marker (`FX_BOOT_DRIVE_MAGIC = 0x46584400 \| 'A'`) once `BOOT.BIN` loads; `0` before |
+| `+20` | `core_stage` (`u32`) | `FX_BOOT_STAGE_ADDRESS`: `0` `FX_BOOT_STAGE_NONE` (standalone non-Fenestra payload), `1` `FX_BOOT_STAGE_LOADER_READ`, `2` `FX_BOOT_STAGE_CORE_ENTERED`, `3` `FX_BOOT_STAGE_PORT_READ`, `4` `FX_BOOT_STAGE_PORT_VALIDATE`, `5` `FX_BOOT_STAGE_PORT_COPY`, `6` `FX_BOOT_STAGE_PORT_INSTALL`, `7` `FX_BOOT_STAGE_PORT_ATTACH`, `8` `FX_BOOT_STAGE_COMPLETE` (routes committed **and** essential early attach returned `FX_OK`), `9` `FX_BOOT_STAGE_ATTACH_DEFERRED` (`attach()` returned `FX_TIMEOUT` or `FX_INTERRUPTED`) |
+| `+24` | `core_result` (`u32`) | `FX_BOOT_RESULT_ADDRESS`: `FxResult` recorded at `core_stage` (`0` = `FX_OK`, or `FX_EMPTY`, `FX_INTEGRITY`, `FX_BOUNDS`, `FX_INTERRUPTED`, `FX_CLOSE`, `FX_IO`, `FX_TIMEOUT`, `FX_ARGUMENT`, `FX_BUDGET`, `FX_BUSY`, `FX_CAPABILITY`, `FX_STATE`) |
+| `+28` | `loader_abi` (`u32`) | `FX_BOOT_LOADER_ABI_ADDRESS`: loader runtime ABI version (`FX_BOOT_LOADER_ABI = 3`) |
+| `+32` | `loader_flags` (`u32`) | `FX_BOOT_LOADER_FLAGS_ADDRESS`: loader capability bitmask: bit 0 `EARLY_BARRIER`, bit 1 `COMMIT_LINEAR`, bit 2 `FNB3_EXT_HDR`, bit 3 `CONTROL_VER`, bit 4 `PIE_DDR`, bit 5 `MULTI_ROOT`, bit 6 `PROGRESS_LEASE` (`0x0000007f` on v1.0) |
+| `+36` | `progress_seq` (`u32`) | `FX_BOOT_PROGRESS_ADDRESS`: monotonic progress counter bumped during card reads and Core/Port staging to renew barrier stall leases (`10 s` idle / `30 s` hard cap) |
+| `+40` | `alias_address` (`u64`) | `FX_BOOT_ALIAS_SLOT_ADDRESS`: dynamically probed writable alias VA window (`FX_BOOT_ALIAS_ADDRESS = 0x70000000` + `i*0x02000000`) selected by `fx_card_boot_select_alias()` |
 | `+48` | `power_on_ms` (`u64`) | First `PowerOnBoot` timestamp (`clock_ms() \| 1`, `0` before `PowerOnBoot`); enforces `POWER_WINDOW_MS = 10000` and rejects mid-session hot-insertions |
 
 **Diagnostic temporal semantics:** `phase`, `core_stage`, `core_result`, and `FX_BOOT_GATE_READY` are **latched early-boot attempt diagnostics** describing the single early-boot handoff and attach pass — not a continuously updated runtime health heartbeat. Inspect live runtime state inside the Fenestra menu or via decoupled PTP `FX_PTP_DIAGNOSTICS`.
@@ -60,7 +60,7 @@ Rejection behavior:
 - Unknown mandatory flag bit (`flags & 0x0000fffe != 0`) with valid CRC-32 -> `FX_CAPABILITY`.
 - Wrong magic (including legacy `FNB1` / draft `FNB2`), `header_bytes < 24`, `header_bytes > 256`, or unaligned `header_bytes` -> `FX_INTEGRITY`.
 
-The entry uses AAPCS64 with signature `void entry(const FxCardPayloadBoot *boot)` (`include/fenestra_card_payload.h`). The `144 B` argument (`loader_abi = 3`, prefix-compatible with `48 B` v1 and `104 B` v2 via `boot->bytes`) carries read-only slot 0 `io` (with `progress`), `target`, `application` SHA-256, `image_bytes`, `capacity`, synchronous veneer/arena `copy`, runtime negotiation fields (`loader_abi`, `loader_flags`, `arena_address`, `control_address`, `alias_address`, `boot_drive`, `payload_flags`), extension-header passthrough, and v3 PIE DDR bounds (`image_base`, `image_rx_bytes`, `image_mem_bytes`, `protect_rx`, `ddr_min`, `ddr_max`).
+The entry uses AAPCS64 with signature `void entry(const FxCardPayloadBoot *boot)` (`include/fenestra_card_payload.h`). The `144 B` argument (`loader_abi = 3`, prefix-compatible with `48 B` v1 and `88 B` minimal v2 / `104 B` v2-with-`header_extra` via `boot->bytes`) carries read-only slot 0 `io` (with `progress`), `target`, `application` SHA-256, `image_bytes`, `capacity`, synchronous veneer/arena `copy`, runtime negotiation fields (`loader_abi`, `loader_flags`, `arena_address`, `control_address`, `alias_address`, `boot_drive`, `payload_flags`), extension-header passthrough, and v3 PIE DDR bounds (`image_base`, `image_rx_bytes`, `image_mem_bytes`, `protect_rx`, `ddr_min`, `ddr_max`).
 
 ## Local builds and AnyZCam `.zplugin` output
 
@@ -129,7 +129,7 @@ Safe Format is a **Fenestra-preserving media-cleanup mode** — **not** a filesy
 
 ## Latched `DataService` NVM Guard & Card-Backed Virtual NVM
 
-To prevent module-driven writes to Nikon's persistent `DataService` groups from flushing into internal camera Flash and looping the next boot — while preserving settings across Fenestra-enabled reboots — all five Card Ports hook all **five** low-level internal-NVM primitives (preimage-pinned and cross-checked against each firmware's block table in `host/inspect_nvm_guard.py`, and protected in `fx_card_nor_cpu_protected`):
+To prevent module-driven writes to Nikon's persistent `DataService` groups from flushing into internal camera Flash and looping the next boot — while preserving settings across Fenestra-enabled reboots — all five Card Ports hook all **five** low-level internal-NVM primitives (preimage-pinned and cross-checked against each firmware's block table in `host/inspect_nvm_guard.py`, and protected in `FxNorCpuNativeProfile.protected_ranges`):
 
 | Target | `write_schema` / `read_schema` | `write_block` / `read_block` | `erase_block` | Block table (`count`) | Guarded `DataService` block IDs |
 | --- | --- | --- | --- | --- | --- |
@@ -145,6 +145,60 @@ To prevent module-driven writes to Nikon's persistent `DataService` groups from 
 
 ## `FxCorePort v4` (`144 B`) semantic ABI decoupling
 
-**`FxCorePort v4`** (`sizeof(FxCorePort) == 144`, `FX_CORE_PORT_ABI = 4`) combines a thin pure-data PIE DDR Port binary (`<= 24 KiB`, `<= 25` Core IAT imports, `0` Core C functions), an immutable `FxPortServicesV4` (`264 B`) bundle (`FxPortHal`, `FxPortBoardProfile`, `FxPortAboutInfo`, `FxPortInstallSpec`, `FxPortSafeFormatSpec`, `FxPortNvmSpec`, `FxPortNorBoardSpec`, `FxPortObservationProfile`), a canonical 25-word (`100 B`) semantic `"FXPORT-ABI-v4:"` SHA-256 digest (`fx_core_port_abi_digest()`, `29107a6f00b285b5c412e02740a1e482e1f20909751a599a98a1414c836d1bba`), whole-image IEEE CRC-32 validation (`fx_core_port_validate()`), and a runtime-resolved 64-bit truncated `SHA-256("FXSYM:" + name)[0..8)` Core IAT (`fx_core_port_resolve_iat()`), while all mutable Core runtime structures live inside Core-allocated opaque `FxCoreRuntime`.
+**`FxCorePort v4`** (`sizeof(FxCorePort) == FX_CORE_PORT_HEADER_BYTES == 144`, `FX_CORE_PORT_MAGIC = 0x31504e46` ASCII `"FNP1"`, `FX_CORE_PORT_ABI = 4`, `include/fenestra_core_port.h`) combines a thin pure-data PIE DDR Port binary (`<= 24 KiB`, `<= 25` Core IAT imports, `0` Core C functions), an immutable `FxPortServicesV4` (`264 B`) bundle (`FxPortHal`, `FxPortBoardProfile`, `FxPortAboutInfo`, `FxPortInstallSpec`, `FxPortSafeFormatSpec`, `FxPortNvmSpec`, `FxPortNorBoardSpec`, `FxPortObservationProfile`), a canonical 25-word (`100 B`) semantic `"FXPORT-ABI-v4:"` SHA-256 digest (`fx_core_port_abi_digest()`, `29107a6f00b285b5c412e02740a1e482e1f20909751a599a98a1414c836d1bba`), whole-image IEEE CRC-32 validation (`fx_core_port_validate()`), and a runtime-resolved 64-bit truncated `SHA-256("FXSYM:" + name)[0..8)` Core IAT (`fx_core_port_resolve_iat()`), while all mutable Core runtime structures live inside Core-allocated opaque `FxCoreRuntime`.
 
-Updating `BOOT.BIN` for Core bugfixes, performance improvements, 4-tier lifecycle upgrades, or additive exports requires **zero Port rebuilds** and **zero NOR re-flashes** as long as `core_abi_sha256` and required exports match; Port-only updates likewise require no `BOOT.BIN` change. Device boot, normal shutdown, Safe Format, decoupled `USB Debug`, `DataService` NVM guard, and multicore publication remain **`physical_qualified: false`** pending physical camera qualification.
+### `FNP1` (`FxCorePort`) Binary Header Layout (`144 B`, little-endian)
+
+| Offset | Bytes | Type | Field | Semantics |
+| ---: | ---: | --- | --- | --- |
+| `+0` | `4` | `uint32_t` | `magic` | `FX_CORE_PORT_MAGIC` (`0x31504e46`, ASCII `"FNP1"`) |
+| `+4` | `4` | `uint32_t` | `abi` | `FX_CORE_PORT_ABI` (`4`) |
+| `+8` | `4` | `uint32_t` | `header_bytes` | `FX_CORE_PORT_HEADER_BYTES` (`144`) |
+| `+12` | `4` | `uint32_t` | `crc32` | IEEE 802.3 CRC-32 over `[0, 12)` + `[16, file_bytes)` (`fx_core_port_crc32()`) |
+| `+16` | `32` | `uint8_t[32]` | `application` | Exact stock `MAIN`/`EG` SHA-256 required by this Port |
+| `+48` | `32` | `uint8_t[32]` | `core_abi` | Canonical `"FXPORT-ABI-v4:"` SHA-256 digest (`fx_core_port_abi_digest()`) |
+| `+80` | `4` | `uint32_t` | `rx_bytes` | Read-only executable prefix length `[0, rx_bytes)` (4 KiB-aligned) |
+| `+84` | `4` | `uint32_t` | `rw_file_bytes` | Initialized `.data` length `[rx_bytes, rx_bytes + rw_file_bytes)` |
+| `+88` | `4` | `uint32_t` | `rw_mem_bytes` | Total `.data + .bss` RW length in DDR |
+| `+92` | `4` | `uint32_t` | `reloc_offset` | File offset of compact 32-bit `R_AARCH64_RELATIVE` table |
+| `+96` | `4` | `uint32_t` | `reloc_count` | Number of 32-bit relative relocation offsets |
+| `+100` | `4` | `uint32_t` | `core_import_count` | Number of sorted 64-bit Core IAT imports (`<= 25` ratified) |
+| `+104` | `4` | `uint32_t` | `core_import_hashes_offset` | File offset of sorted `uint64_t[core_import_count]` `SHA-256("FXSYM:"+name)[0..8)` table |
+| `+108` | `4` | `uint32_t` | `core_iat_offset` | RW offset of runtime-populated `const void *[core_import_count]` IAT slots |
+| `+112` | `8` | `uint64_t` | `install` | PIE-relocated Port `install()` entry pointer |
+| `+120` | `8` | `uint64_t` | `attach` | PIE-relocated Port `attach()` entry pointer |
+| `+128` | `8` | `uint64_t` | `dispatch` | PIE-relocated Port `dispatch()` entry pointer |
+| `+136` | `8` | `uint64_t` | `services` | PIE-relocated pointer to immutable `const FxPortServicesV4` locked inside `[144, rx_bytes)` |
+
+Updating `BOOT.BIN` for Core bugfixes, performance improvements, 4-tier lifecycle upgrades, or additive exports requires **zero Port rebuilds** and **zero NOR re-flashes** as long as `core_abi_sha256` and required exports match; Port-only updates likewise require no `BOOT.BIN` change.
+
+## About Menu & Optional Easter Egg ABI (`include/fenestra_about.h`)
+
+All five targets render an identical 7-row `About` menu (`FX_NATIVE_ABOUT_PAGE = 0x7002`, reader `FX_NATIVE_ABOUT_READER_PAGE = 0x7003`) driven by Core from `include/fenestra_about.h` and each Port's immutable `FxPortBoardProfile.about` (`FxPortAboutInfo`):
+
+- **Identity & Limits:** `FX_ABOUT_VERSION_STRING = "1.0.0"`, `FX_ABOUT_FENESTRA_AUTHOR = "Xizhe Wang"`, `FX_ABOUT_FENESTRA_AUTHOR_FULL = "Xizhe Wang & Fenestra Contributors"`, `FX_ABOUT_FENESTRA_COPYRIGHT = "Copyright (c) 2026 Xizhe Wang and the Fenestra contributors"`, `FX_ABOUT_TEXT_COUNT = 12`, `FX_ABOUT_ROW_COUNT = 7`, `FX_ABOUT_HISTORY_MAX = 16`, `FX_ABOUT_DOC_BYTES = 1792`, `FX_ABOUT_LOGO_SIZE = 16`, `FX_ABOUT_LOGO_DATA_BYTES = sizeof(FxSceneImage) + 16 * 16 * 4` (`1,048 B`).
+- **Widget & Display Object IDs:** `FX_ABOUT_ROW_FENESTRA` (`0x7fe0`, alias `FX_ABOUT_ROW_OVERVIEW`), `FX_ABOUT_ROW_FENESTRA_AUTHOR` (`0x7fe1`), `FX_ABOUT_ROW_PORT` (`0x7fe2`, alias `FX_ABOUT_ROW_VERSION`), `FX_ABOUT_ROW_PORT_AUTHOR` (`0x7fe3`), `FX_ABOUT_ROW_LICENSE` (`0x7fe4`), `FX_ABOUT_ROW_CREDITS` (`0x7fe5`), `FX_ABOUT_ROW_BACK` (`0x7fe6`), `FX_ABOUT_READER_PREV` (`0x7fe7`), `FX_ABOUT_READER_NEXT` (`0x7fe8`), `FX_ABOUT_LOGO_OBJ` (`0x7fd0`), `FX_ABOUT_EGG_OBJ` (`0x7fd1`).
+- **Document Kinds:** `FX_ABOUT_DOC_FENESTRA` (`0`, alias `FX_ABOUT_DOC_OVERVIEW`), `FX_ABOUT_DOC_PORT` (`1`, alias `FX_ABOUT_DOC_VERSION`), `FX_ABOUT_DOC_LICENSE` (`2`), `FX_ABOUT_DOC_CREDITS` (`3`), `FX_ABOUT_DOC_EASTER_EGG` (`4`, alias `FX_ABOUT_DOC_MORE`), `FX_ABOUT_DOC_COUNT` (`5`).
+- **Optional Easter Egg Activation (`fx_about_easter_egg_active()`):** Both `Fenestra Author` (`0x7fe1`) and `Port Author` (`0x7fe3`) default to `NULL` (`easter_egg = NULL`), rendering as non-enterable read-only rows (`stay`). An author row becomes enterable **only** when a non-NULL `FxAboutEasterEgg` has a non-empty `body` (`body_bytes > 0 || body[0] != '\0'`), a non-NULL `on_open` callback, or a non-NULL `scene`.
+
+### `FxAboutEasterEgg` (`56 B`) and `FxPortAboutInfo` (`48 B`) Binary Layouts
+
+| Struct | Offset | Bytes | Type | Field |
+| --- | ---: | ---: | --- | --- |
+| `FxAboutEasterEgg` (`56 B`) | `+0` | `8` | `const char *` | `title` |
+| `FxAboutEasterEgg` | `+8` | `8` | `const char *` | `body` |
+| `FxAboutEasterEgg` | `+16` | `4` | `uint32_t` | `body_bytes` |
+| `FxAboutEasterEgg` | `+20` | `4` | `uint32_t` | `reserved` (`0`) |
+| `FxAboutEasterEgg` | `+24` | `8` | `void (*)(void *)` | `on_open` |
+| `FxAboutEasterEgg` | `+32` | `8` | `void (*)(void *)` | `on_close` |
+| `FxAboutEasterEgg` | `+40` | `8` | `void *` | `ctx` |
+| `FxAboutEasterEgg` | `+48` | `8` | `const FxDemoScene *` | `scene` |
+| `FxPortAboutInfo` (`48 B`) | `+0` | `8` | `const char *` | `port_version` |
+| `FxPortAboutInfo` | `+8` | `8` | `const char *` | `port_author` |
+| `FxPortAboutInfo` | `+16` | `8` | `const char *` | `port_copyright` |
+| `FxPortAboutInfo` | `+24` | `8` | `const char *` | `port_tag` |
+| `FxPortAboutInfo` | `+32` | `4` | `uint32_t` | `route_count` |
+| `FxPortAboutInfo` | `+36` | `4` | `uint32_t` | `reserved` (`0`) |
+| `FxPortAboutInfo` | `+40` | `8` | `const FxAboutEasterEgg *` | `easter_egg` (`NULL` by default) |
+
+Device boot, normal shutdown, Safe Format, decoupled `USB Debug`, `DataService` NVM guard, and multicore publication remain **`physical_qualified: false`** pending physical camera qualification.

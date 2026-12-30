@@ -116,7 +116,7 @@ Pass `--no-embedded` to emit only the lightweight `*-loader.zplugin` files plus 
 
 ### Pack custom SAPLUGIN v6 or v7 multi-region bundles
 
-`host/zplugin.py` implements the AnyZCam [SAPLUGIN v6 / v7 specification](https://github.com/AnyZcam/zplugin-examples/blob/main/docs/SAPLUGIN-SCHEMA.md) (v6: 256 B `ZPLUGIN\0` header + `count × 32 B` CRC-32 diff records over `128 KiB` units + body SHA-256, rejecting empty 0-record plugins by default; v7: 128 B bundle envelope combining 1–3 v6 members):
+`host/zplugin.py` implements the AnyZCam [SAPLUGIN v6 / v7 specification](https://github.com/AnyZcam/zplugin-examples/blob/main/docs/SAPLUGIN-SCHEMA.md) (v6: 256 B `ZPLUGIN\0` header + `count × 32 B` CRC-32 diff records over `128 KiB` units + body SHA-256, rejecting empty 0-record plugins by default; v7: 128 B bundle envelope combining `1..64` v6 members):
 
 ```sh
 python fenestra.py zplugin --target zr-c200 --original inputs/zr-c200-main.bin --patched build/custom-main.bin --output build/zr-custom-c200.zplugin

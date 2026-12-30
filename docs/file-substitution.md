@@ -23,7 +23,7 @@ Global transparent NOR substitution uses self-describing external `.nor` files o
   - `python fenestra.py nor-diff --original <orig.bin> --patched <patched.bin> [--target zr-c200] [--base-offset 0x7e80000] [--no-orig-sha] --output patch.nor` (`nor-diff` auto-defaults `--base-offset` to `0x160000` for stock `MAIN`/`EG` images and splits spans automatically at the `SOLID`/`SNOR_USER` boundary; `host/nor_file.py` also supports `pack_nor_multi_target()` and `FX_NOR_ENTRY_LIVE_DATA` for FNOR v2)
   - `python fenestra.py nor-inspect patch.nor`
   - `python fenestra.py nor-module --target zr-c200 --nor patch.nor [--lifecycle-tier oneshot] --output patch.wlm`
-  - `python fenestra.py module my_mod.c --target zr-c200 --id my_mod --native --nor patch.nor --output-dir build/my_mod`
+  - `python fenestra.py module my_mod.c --target zr-c200 --id my_mod --native --nor patch.nor --output-dir build/my_mod` *(or `python host/build_sdk_module.py ...`)*
 
 ### Unified `SOLID` + `SNOR_USER` + Live DDR `.data` overlay coverage (all 5 targets)
 
@@ -69,6 +69,8 @@ fenestra-file-overlay /card/FENESTRA/OVERLAY/settings.conf /etc/settings.conf SH
 fenestra-file-overlay --ranges APPLICATION_SHA256 /card/patch.fnr /path/to/resource.bin RECIPE_SHA256 /run
 fenestra-file-overlay --unmount /etc/settings.conf
 ```
+
+`host/build_linux_overlay.py` accepts `--cc`, `--output-dir`, `--overwrite`, and `--timeout`.
 
 The helper verifies tmpfs/ramfs staging (rejecting active swap; treating missing `/proc/swaps` on `CONFIG_SWAP=n` kernels as zero swap), copies and hashes the source with `O_NOATIME` (`EPERM` fallback), omits `MS_NOEXEC` whenever the original file carries execute bits (`st_mode & 0111u`) while keeping `MS_NOEXEC` on data files, preserves ownership and mode (`0777u`), supports live hot-replacement of already-overlaid targets (validating the new source or `FNR1`/`FNR2` recipe *before* detaching the prior mount and mounting onto `/proc/self/fd/<fd>` opened with `O_NOFOLLOW`), and reports distinct exit codes: `0` = published & cleaned, `1` = failed before modifying target, `2` = failed after detaching prior overlay (target reverted), `3` = published but staging cleanup failed.
 

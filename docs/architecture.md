@@ -39,8 +39,8 @@ Mutable Core subsystem state is encapsulated inside the Core-allocated opaque `F
 | --- | ---: | --- |
 | `FxCorePort` | `144` | Top-level Core <-> Port handoff descriptor (`abi = 4`, IAT, routes, services bundle) |
 | `FxCardPayloadBoot` | `144` | Frozen Card Loader (`loader_abi = 3`) -> Core boot handoff descriptor |
-| `FxPortServicesV4` | `264` | Immutable Port service table (`hal`, `board`, `about`, `install`, `safe_format`, `nvm`, `nor`, `obs`) |
-| `FxPortHal` | `264` | Firmware HAL callbacks (`menu`, `ui`, `comm`, `card`, `task`, `mmu`; NULL entries fall back to Core) |
+| `FxPortServicesV4` | `264` | Immutable Port service table (`callbacks`, `hal`, `board` [embedding `about`], `install`, `safe_format`, `nvm`, `nor_board`, `observation`, `rom_bindings`, `display_ui`, `comm`, `nor`) |
+| `FxPortHal` | `264` | Pure-data firmware HAL sub-bundles (`menu`, `ui`, `comm`; optional callbacks left `NULL` fall back to Core) |
 | `FxPortBoardProfile` | `584` | Camera menu IDs, navigation table, Setup template index (`+2`), PTP version code |
 | `FxPortAboutInfo` | `48` | Port version, author, copyright, `<TAG6>`, and optional `FxAboutEasterEgg *` (default `NULL`) |
 | `FxAboutEasterEgg` | `56` | Optional read-only easter-egg descriptor (`56 B`); inactive/NULL keeps author rows non-enterable |
