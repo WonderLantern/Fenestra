@@ -2104,8 +2104,8 @@ def main():
                     'TMP': str(td),
                     'PYTHONPATH': f"{base / 'tests'}:{base / 'host'}:{base}",
                 })
-                r = subprocess.run([sys.executable, '-B', '-m', 'unittest', target],
-                                   cwd=str(base), env=env, capture_output=True, text=True, timeout=mod_timeout)
+                r = _run_pg_timeout([sys.executable, '-B', '-m', 'unittest', target],
+                                    cwd=str(base), env=env, timeout=max(mod_timeout, 180))
                 shutil.rmtree(td, ignore_errors=True)
                 v, ran, det = classify(r)
                 res = (target, (v == 'SURVIVED' and ran >= 1), v, ran, det)

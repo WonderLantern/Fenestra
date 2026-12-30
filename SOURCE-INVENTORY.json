@@ -8,8 +8,8 @@
     },
     {
       "path": ".github/workflows/source-tests.yml",
-      "bytes": 3334,
-      "sha256": "fbb69831189ba098bd1758f77eceb50c68b8086c73393aa8c48895dc6825d977"
+      "bytes": 3348,
+      "sha256": "c40a7bbee29004d5a7eb8c0b0f7ac88db1cf72723a300e9661450e7a8234366f"
     },
     {
       "path": ".gitignore",
@@ -438,8 +438,8 @@
     },
     {
       "path": "host/run_auto_mutation_sweep.py",
-      "bytes": 142984,
-      "sha256": "4146c44ab323991bf95ba14cfdb1bb0dc6151e4ce311e094003f0809484a0636"
+      "bytes": 142964,
+      "sha256": "581640e2e185da52c1633c840f5e3fb8c9372c81f9ec3a94230520a82e3513bb"
     },
     {
       "path": "host/run_binary_chaos_preempt.py",

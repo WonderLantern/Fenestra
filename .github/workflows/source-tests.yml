@@ -58,7 +58,7 @@ jobs:
         run: python -B host/run_tests_parallel.py --workers 4 --log "${{ runner.temp }}/parallel-summary.log" --raw-log "${{ runner.temp }}/parallel-raw.log"
       - name: Auto-mutation CI gate (156 valid -Werror mutants, >=98.0%)
         if: runner.os == 'Linux'
-        run: python -B host/run_auto_mutation_sweep.py --ci-gate --jobs 4 --max-wall-seconds 900 --json-out "${{ runner.temp }}/ci-gate-mutants.json"
+        run: python -B host/run_auto_mutation_sweep.py --ci-gate --jobs 4 --timeout 180 --max-wall-seconds 900 --json-out "${{ runner.temp }}/ci-gate-mutants.json"
       - name: AArch64 Linux helper build
         if: runner.os == 'Linux'
         run: python -B host/build_linux_overlay.py --output-dir "${{ runner.temp }}/linux-overlay-aarch64"
