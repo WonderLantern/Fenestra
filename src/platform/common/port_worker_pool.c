@@ -89,7 +89,8 @@ static void pool_thread_main(void *arg) {
             while (atomic_load_explicit(&pool->shutdown_readers, memory_order_seq_cst) != 0u)
                 (void)fx_port_task_delay_ticks(1u);
             if (job.on_reclaim)
-                job.on_reclaim(job.on_reclaim_ctx, job.slot_id, id_copy, final_phase, final_err);
+                job.on_reclaim(job.on_reclaim_ctx, job.slot_id, id_copy, final_phase, final_err,
+                               retain_svc, job.services);
             if (job.auto_reclaim) {
                 reclaim_job_memory(&job, !retain_svc);
                 atomic_fetch_add_explicit(&pool->jobs_reclaimed, 1u, memory_order_relaxed);

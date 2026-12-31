@@ -96,7 +96,8 @@ typedef struct {
     uint32_t ui_registered;
     uint32_t slot_id;
     FxIndexMemory alloc_mem;
-    void (*on_reclaim)(void *ctx,uint32_t slot_id,const char *id,uint32_t final_phase,uint32_t final_err);
+    void (*on_reclaim)(void *ctx,uint32_t slot_id,const char *id,uint32_t final_phase,uint32_t final_err,
+                       int retain_svc,FxPortServices *services);
     void *on_reclaim_ctx;
 } FxPortPoolJob;
 typedef struct {

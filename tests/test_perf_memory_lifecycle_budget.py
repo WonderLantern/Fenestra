@@ -2962,8 +2962,9 @@ void fx_port_worker_run_inline(FxPortModuleWorker *w, uint32_t auto_reclaim) {
         memory_order_release);
 }
 
-static void on_reclaim_cb(void *ctx, uint32_t slot_id, const char *id, uint32_t ph, uint32_t err) {
-    (void)ctx; (void)slot_id; (void)err;
+static void on_reclaim_cb(void *ctx, uint32_t slot_id, const char *id, uint32_t ph, uint32_t err,
+                          int retain_svc, FxPortServices *svc) {
+    (void)ctx; (void)slot_id; (void)err; (void)retain_svc; (void)svc;
     assert(ph == FX_PORT_WORKER_FINISHED || ph == FX_PORT_WORKER_QUIESCED);
     assert(id != NULL && id[0] != '\0');
     atomic_fetch_add(&g_reclaim_cbs, 1u);

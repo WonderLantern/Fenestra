@@ -52,13 +52,13 @@ static FxPortLifecycleCtrl *lifecycle_ensure(FxPortState *s) {
     return fresh;
 }
 
-static void ondemand_on_reclaim(void *ctx, uint32_t slot_id, const char *id, uint32_t ph, uint32_t err) {
+static void ondemand_on_reclaim(void *ctx, uint32_t slot_id, const char *id,
+                                uint32_t ph, uint32_t err, int retain_svc, FxPortServices *svc) {
     FxPortLifecycleCtrl *c = ctx; (void)id; (void)ph; (void)err;
     if (!c || slot_id >= FX_PORT_ON_DEMAND_MAX) return;
     FxPortOnDemandSlot *sl = &c->slots[slot_id];
-    FxPortServices *svc = atomic_load_explicit(&sl->retained_svc, memory_order_acquire);
-    int keep = svc && fx_port_owner_has_persistent_state(&svc->platform);
-    if (!keep) atomic_store_explicit(&sl->retained_svc, 0, memory_order_seq_cst);
+    int keep = retain_svc && svc != 0;
+    if (keep) atomic_store_explicit(&sl->retained_svc, svc, memory_order_release);
     atomic_store_explicit(&sl->active_worker, 0, memory_order_seq_cst);
     while (atomic_load_explicit(&c->slot_readers, memory_order_seq_cst) != 0u)
         (void)fx_port_task_delay_ticks(1u);
@@ -146,8 +146,8 @@ static int launch_ondemand_slot(FxPortState *s, FxPortLifecycleCtrl *c, uint32_t
     }
     if (r == FX_OK) {
         /* Publish ACTIVE before submit so a fast worker completing ondemand_on_reclaim()
-         * cannot have its INACTIVE reset overwritten after submit returns. */
-        atomic_store_explicit(&sl->retained_svc, svc, memory_order_release);
+         * cannot have its terminal state overwritten after submit returns. retained_svc
+         * stays NULL until ondemand_on_reclaim() commits FX_ONDEMAND_RETAINED. */
         atomic_store_explicit(&sl->state, FX_ONDEMAND_ACTIVE, memory_order_release);
         atomic_store_explicit(&sl->active_worker, pw, memory_order_seq_cst);
         FxPortPoolJob job = {pw, sess, sbytes, svc, 1u, 0u, idx, mem, ondemand_on_reclaim, c};
@@ -156,7 +156,6 @@ static int launch_ondemand_slot(FxPortState *s, FxPortLifecycleCtrl *c, uint32_t
             atomic_fetch_add_explicit(&c->loads, 1u, memory_order_relaxed);
             return 1;
         }
-        atomic_store_explicit(&sl->retained_svc, 0, memory_order_seq_cst);
         atomic_store_explicit(&sl->active_worker, 0, memory_order_seq_cst);
         while (atomic_load_explicit(&c->slot_readers, memory_order_seq_cst) != 0u)
             (void)fx_port_task_delay_ticks(1u);
@@ -228,9 +227,10 @@ int fx_port_lifecycle_stop_retained(FxPortState *s) {
     int pending = 0;
     for (uint32_t i = 0u; i < n; ++i) {
         FxPortOnDemandSlot *sl = &c->slots[i];
+        if (atomic_load_explicit(&sl->state, memory_order_acquire) != FX_ONDEMAND_RETAINED)
+            continue;
         FxPortServices *svc = atomic_load_explicit(&sl->retained_svc, memory_order_acquire);
-        if (svc && !atomic_load_explicit(&sl->active_worker, memory_order_acquire) &&
-            fx_port_stop_retained_service(svc))
+        if (svc && fx_port_stop_retained_service(svc))
             pending = 1;
     }
     return pending;

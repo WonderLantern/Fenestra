@@ -491,8 +491,9 @@ void fx_port_worker_run_inline(FxPortModuleWorker *w, uint32_t auto_reclaim) {
     atomic_store_explicit(&w->phase, FX_PORT_WORKER_FINISHED, memory_order_release);
 }
 
-static void on_reclaim_cb(void *ctx, uint32_t slot_id, const char *id, uint32_t ph, uint32_t err) {
-    (void)ctx; (void)slot_id;
+static void on_reclaim_cb(void *ctx, uint32_t slot_id, const char *id, uint32_t ph, uint32_t err,
+                          int retain_svc, FxPortServices *svc) {
+    (void)ctx; (void)slot_id; (void)retain_svc; (void)svc;
     assert(ph == FX_PORT_WORKER_FINISHED && err == 0u);
     assert(strncmp(id, "oneshot_", 8u) == 0);
     atomic_fetch_add(&g_reclaim_cbs, 1u);
@@ -711,8 +712,9 @@ void fx_port_worker_run_inline(FxPortModuleWorker *w, uint32_t auto_reclaim) {
     atomic_store_explicit(&w->phase, FX_PORT_WORKER_FINISHED, memory_order_release);
 }
 
-static void dekker_reclaim(void *ctx, uint32_t slot_id, const char *id, uint32_t ph, uint32_t err) {
-    FxPortState *s = ctx; (void)err;
+static void dekker_reclaim(void *ctx, uint32_t slot_id, const char *id, uint32_t ph, uint32_t err,
+                           int retain_svc, FxPortServices *svc) {
+    FxPortState *s = ctx; (void)err; (void)retain_svc; (void)svc;
     if (ph == FX_PORT_WORKER_FINISHED) {
         memcpy(s->finished[slot_id].id, id, FX_MODULE_ID_BYTES);
         atomic_store_explicit(&s->finished[slot_id].ready, 1u, memory_order_release);
@@ -1472,11 +1474,8 @@ int main(void) {
     assert(fx_port_lifecycle_stop_retained(&st) == 0);
     assert(atomic_load(&g_retained_stop_calls) == 2u);
     assert(g_last_retained_svc != NULL);
-    /* Release retained service allocation in test teardown so LSan proves 0 leaks */
-    (void)fx_account_release(&g_last_retained_svc->accounting.allocation, sizeof(*g_last_retained_svc), 1u, 1u);
-    fx_platform_destroy(&g_last_retained_svc->platform);
-    assert(fx_account_destroy(&g_last_retained_svc->accounting.state) == FX_OK);
-    fx_port_release(g_last_retained_svc);
+    /* Wait for clean shutdown BEFORE releasing retained_svc so no later stop_retained sees a freed pointer */
+    FxPortServices *teardown_retained = g_last_retained_svc;
     g_last_retained_svc = NULL;
 
     /* 5. #320 Bug 3 regression: submit-fail concurrent with fx_port_lifecycle_leave() (Dekker drain, 0 UAF/leak) */
@@ -1494,6 +1493,11 @@ int main(void) {
     fx_port_lifecycle_shutdown(&st);
     fx_port_pool_destroy(pool);
     fx_port_release(atomic_load(&st.lifecycle_ctrl));
+    /* Release retained service allocation AFTER lifecycle_ctrl is released so no dangling slot pointer ever exists */
+    (void)fx_account_release(&teardown_retained->accounting.allocation, sizeof(*teardown_retained), 1u, 1u);
+    fx_platform_destroy(&teardown_retained->platform);
+    assert(fx_account_destroy(&teardown_retained->accounting.state) == FX_OK);
+    fx_port_release(teardown_retained);
     assert(atomic_load(&g_live_allocs) == 0u);
     puts("SLICE_63A2_INDEX_FXC_AND_ONDEMAND_20_PASS");
     return 0;

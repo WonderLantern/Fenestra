@@ -147,12 +147,13 @@ FxPortWorkerPool *fx_port_ensure_worker_pool(FxPortState *s) {
     if (!atomic_compare_exchange_strong_explicit(&s->worker_pool, &exp, fresh, memory_order_acq_rel, memory_order_acquire)) { fx_port_pool_destroy(fresh); return exp; }
     return fresh;
 }
-static void port_on_pool_reclaim(void *ctx, uint32_t slot_id, const char *id, uint32_t final_phase, uint32_t final_err) {
-    FxPortState *s = ctx; if (!s || slot_id >= s->capacity) return;
-    FxPortModuleWorker *w = fx_port_slot_worker(s, slot_id); FxPortServices *svc = fx_port_slot_service(s, slot_id);
+static void port_on_pool_reclaim(void *ctx, uint32_t slot_id, const char *id, uint32_t final_phase,
+                                 uint32_t final_err, int retain_svc, FxPortServices *svc) {
+    FxPortState *s = ctx; (void)svc; if (!s || slot_id >= s->capacity) return;
+    FxPortModuleWorker *w = fx_port_slot_worker(s, slot_id);
     fx_port_finished_record(s, slot_id, w, id, final_phase, final_err);
     if (s->workers) __atomic_store_n(&s->workers[slot_id], (FxPortModuleWorker *)0, __ATOMIC_SEQ_CST);
-    if (!svc || !fx_port_owner_has_persistent_state(&svc->platform)) {
+    if (!retain_svc) {
         if (s->owners) __atomic_store_n(&s->owners[slot_id], (FxPlatformOwner *)0, __ATOMIC_SEQ_CST);
         if (s->services) __atomic_store_n(&s->services[slot_id], (FxPortServices *)0, __ATOMIC_SEQ_CST);
     }
