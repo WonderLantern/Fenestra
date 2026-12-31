@@ -93,7 +93,7 @@ extern const FxPortBoardProfile *fx_port_board(void);
 #define FX_TARGET_PORT_AUTHOR FX_ABOUT_FENESTRA_AUTHOR
 #endif
 #ifndef FX_TARGET_PORT_COPYRIGHT
-#define FX_TARGET_PORT_COPYRIGHT "Copyright (c) 2026 Xizhe Wang"
+#define FX_TARGET_PORT_COPYRIGHT FX_ABOUT_PORT_DEFAULT_COPYRIGHT
 #endif
 
 /* Pure-data FxPortBoardProfile initializer macro from generated platform_port_profile.h. */

@@ -66,10 +66,10 @@ Fenestra registers its own management menu under Setup (`0x7ff0` `Fenestra`, `0x
 
 Selecting `About` opens page **`0x7002`** (`include/fenestra_about.h`, `src/platform/common/port_about_ui.c`), displaying the 4-pane luminous window logo (`0x7fd0`, `16×16` RGBA8 scaled to `96×96` at `(1136, 48)`) and seven rows:
 
-1. `0x7fe0` `Fenestra` -> opens reader **`0x7003`** (`Prev` `0x7fe7` / `Next` `0x7fe8`, `FX_ABOUT_DOC_BYTES = 1792`) with version (`1.0.0`), `FxCorePort v4`, author, copyright, license, and active camera/firmware.
-2. `0x7fe1` `Fenestra Author` -> read-only attribution row; **non-enterable** (`RIGHT`/`OK` stays on `0x7002`) when Core's `FxAboutEasterEgg *` is `NULL` (default) or inactive; opens the easter-egg reader/scene only when a valid active `FxAboutEasterEgg` (`56 B`) is registered.
-3. `0x7fe2` `Port` -> opens reader `0x7003` with model, firmware, Port version, `<TAG6>`, `record_identity`, route count (`52`), Port author/copyright, and `FxCorePort v4 verified`.
-4. `0x7fe3` `Port Author` -> read-only attribution row; **non-enterable** when `FxPortAboutInfo.easter_egg == NULL` (default); enters only when populated with an active `FxAboutEasterEgg`.
+1. `0x7fe0` `Fenestra` -> opens reader **`0x7003`** (`Prev` `0x7fe7` / `Next` `0x7fe8`, `FX_ABOUT_DOC_BYTES = 1792`) with version (`1.0.0`), `FxCorePort v4`, contributors, copyright, license, and active camera/firmware.
+2. `0x7fe1` `Fenestra Contributors` -> displays single contributor verbatim or `<first> et al.` when multiple contributors are listed; always enters reader `0x7003` — opens the easter-egg reader/scene when Core's `FxAboutEasterEgg *` (`56 B`) is active, or the paged Fenestra Contributors list when `NULL`/empty (default).
+3. `0x7fe2` `Port` -> opens reader `0x7003` with model, firmware, Port version, `<TAG6>`, `record_identity`, route count (`52`), Port contributors/copyright, and `FxCorePort v4 verified`.
+4. `0x7fe3` `Port Contributors` -> displays single contributor verbatim or `<first> et al.` for multi-contributor Ports; always enters reader `0x7003` — opens the Port's active `FxAboutEasterEgg` when populated, or the paged Port Contributors list when `FxPortAboutInfo.easter_egg == NULL` (default).
 5. `0x7fe4` `License` -> `PolyForm Noncommercial License 1.0.0` + `EXCEPTIONS.md` summary.
 6. `0x7fe5` `Credits & Notice` -> `NOTICE` attribution and third-party notices.
 7. `0x7fe6` `Back` -> returns to the Fenestra menu.
@@ -82,7 +82,7 @@ To scale cleanly from `N = 1` to `N = 31` installed modules without exhausting c
 | --- | ---: | --- | --- | --- |
 | `RESIDENT` *(default)* | `0` | `resident` | Loaded & started at boot (exact backward compatibility for all v1–v4 `.wlm` packages without bit 18) | EL0: `<= 64 KiB` exact live-image page tables + `32 KiB` default (`16 KiB` min) EL1 stack; reclaims 100% RAM if `FX_LIFE_FINISH` is sent |
 | `ONESHOT` | `1` | `oneshot` | Loaded & run once at boot (e.g., `.nor` patch / one-time setup), then stopped and reclaimed | EL0: `0 B` module RAM & `0` dedicated tasks after completion via worker pool. EL1: 100% reclaimed **only** if mechanical fail-closed gate passes |
-| `ON_DEMAND` | `2` | `on-demand` | Registered as a compact `<= 256 B` `FxPortOnDemandSlot` stub; **not** loaded at boot (`0 B` module image/PT/stack RAM) | Launched onto the reusable EL0 worker pool when any bit in `trigger_mask` (`FX_TRIGGER_MENU_OPEN`, `PHOTO_MODE`, `VIDEO_MODE`, `USB_CONNECTED`, `LIVE_VIEW`) fires; reclaimed back to `0 B` module RAM on trigger leave |
+| `ON_DEMAND` | `2` | `on-demand` | Registered as a compact `<= 256 B` `FxPortOnDemandSlot` stub; **not** loaded at boot (`0 B` module image/PT/stack RAM) | Launched onto the reusable EL0 worker pool when any bit in `trigger_mask` fires (`FX_TRIGGER_MENU_OPEN` and `FX_TRIGGER_USB_CONNECTED` are emitted by Core; `PHOTO_MODE`, `VIDEO_MODE`, and `LIVE_VIEW` are reserved extensible trigger bits for future/module emitters); reclaimed back to `0 B` module RAM on `FX_TRIGGER_USB_CONNECTED` disconnect, module `FX_LIFE_FINISH`, or shutdown |
 | `DORMANT` | `3` | `dormant` | Skipped at boot (`0` image reads, `0` RAM, `0` tasks); `.off` / `.wlm.disabled` files also skip with `0` file reads during discovery | `0 B` RAM, `0` tasks |
 
 ### Key Scaling & Reclamation Mechanisms

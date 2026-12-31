@@ -60,20 +60,13 @@ int fx_port_text_ensure(FxPortState *s, uint32_t required) {
 }
 
 static uint32_t resolve_row_value(FxPortState *s, const FxNativePage *page, uint32_t row, int *enabled) {
-    const FxPortBoardProfile *b = fx_port_board();
     FxStartupService *startup = fx_port_core_startup(s);
     if (row >= 0x7b00u && row <= 0x7b14u)
         return fx_native_apps_value(atomic_load_explicit(&s->apps, memory_order_acquire), page, row, enabled);
     if (row == FX_ABOUT_ROW_FENESTRA) return fx_port_about_text_base() + 8u;
-    if (row == FX_ABOUT_ROW_FENESTRA_AUTHOR) {
-        *enabled = fx_about_easter_egg_active(fx_about_get_fenestra_easter_egg());
-        return fx_port_about_text_base() + 9u;
-    }
+    if (row == FX_ABOUT_ROW_FENESTRA_AUTHOR) return fx_port_about_text_base() + 9u;
     if (row == FX_ABOUT_ROW_PORT) return fx_port_about_text_base() + 10u;
-    if (row == FX_ABOUT_ROW_PORT_AUTHOR) {
-        *enabled = fx_about_easter_egg_active(b ? b->about.easter_egg : 0);
-        return fx_port_about_text_base() + 11u;
-    }
+    if (row == FX_ABOUT_ROW_PORT_AUTHOR) return fx_port_about_text_base() + 11u;
     if (row == FX_ABOUT_READER_PREV) {
         *enabled = fx_about_reader_enabled(atomic_load_explicit(&s->about, memory_order_acquire), 0u);
         return 0u;
@@ -145,8 +138,6 @@ uint32_t fx_port_page_opened(void *context) {
             value = value_id;
         } else {
             value = resolve_row_value(s, page, row, &enabled);
-            if (row == FX_ABOUT_ROW_FENESTRA_AUTHOR || row == FX_ABOUT_ROW_PORT_AUTHOR)
-                (void)fx_native_row_arrow(hal->ui.visibility, page, row, enabled);
         }
         (void)fx_native_text_prepare(hal->ui.text, page, row, rows[i].word[0], value, enabled, u);
     }

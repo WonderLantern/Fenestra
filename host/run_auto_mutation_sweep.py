@@ -988,26 +988,6 @@ EQUIVALENT_PROOFS: dict[tuple[str, str, str, str], str] = {
         'and !ab == 0 at every call site.'
     ),
     (
-        'src/platform/common/port_about_ui.c',
-        'REL',
-        'for (uint32_t i = 0u; i < ab->menu.descriptor.count && i < FX_NATIVE_ROWS; ++i) {',
-        'for (uint32_t i = 0u; i <= ab->menu.descriptor.count && i < FX_NATIVE_ROWS; ++i) {',
-    ): (
-        'src/platform/common/port_about_ui.c:33-53,65,102,160-161: static sync_easter_egg_row '
-        'is only invoked after fx_about_build_pages_v4 populates descriptor.count == 7u (< FX_NATIVE_ROWS) '
-        'with rows[1]=FX_ABOUT_ROW_FENESTRA_AUTHOR and rows[3]=FX_ABOUT_ROW_PORT_AUTHOR, and every call '
-        'passes one of those two row_ids, so L52 break always exits at i == 1 or i == 3 before i == count.'
-    ),
-    (
-        'src/platform/common/port_about_ui.c',
-        'REL',
-        'for (uint32_t i = 0u; i < ab->menu.descriptor.count && i < FX_NATIVE_ROWS; ++i) {',
-        'for (uint32_t i = 0u; i < ab->menu.descriptor.count && i <= FX_NATIVE_ROWS; ++i) {',
-    ): (
-        'src/platform/common/port_about_ui.c:33-53,65,102,160-161: descriptor.count == 7u < FX_NATIVE_ROWS (18u) '
-        'and L52 break exits at i == 1 or i == 3, so i == FX_NATIVE_ROWS is unreachable.'
-    ),
-    (
         'src/module_manager.c',
         'REL',
         'uint32_t i=0;for(;i+1u<cap && in[i];++i)out[i]=in[i];',
@@ -1368,21 +1348,7 @@ EQUIVALENT_PROOFS: dict[tuple[str, str, str, str], str] = {
 
 # Context-scoped equivalent proofs keyed by (rel_path, family, prev_line, orig_line, mut_line)
 # so identical defensive guards in different functions never cross-match.
-SCOPED_EQUIVALENT_PROOFS: dict[tuple[str, str, str, str, str], str] = {
-    (
-        'src/platform/common/port_about_ui.c',
-        'LOG',
-        'static void sync_easter_egg_row(FxAboutState *ab, uint32_t row_id, const FxAboutEasterEgg *egg) {',
-        'if (!ab || !atomic_load_explicit(&ab->initialized, memory_order_acquire)) return;',
-        'if (!ab && !atomic_load_explicit(&ab->initialized, memory_order_acquire)) return;',
-    ): (
-        'src/platform/common/port_about_ui.c:33-34,57,61,166,170 & include/fenestra_about.h:543: '
-        'static sync_easter_egg_row is called solely from sync_fenestra_egg (dominated by L57 '
-        '!ab || !initialized return) and about_page_opened (dominated by L166 ab && initialized); '
-        'ab->initialized is monotonically 0->1 and never cleared, so !ab == 0 and !initialized == 0 '
-        'at every call site (scoped via prev_line so sync_fenestra_egg L57 remains strictly tested).'
-    ),
-}
+SCOPED_EQUIVALENT_PROOFS: dict[tuple[str, str, str, str, str], str] = {}
 
 FAMILIES = ('REL', 'EQ', 'LOG', 'OBO', 'RET', 'SKIP')
 RAN_RE = re.compile(r'Ran\s+(\d+)\s+tests?\s+in\s+[0-9.]+s')

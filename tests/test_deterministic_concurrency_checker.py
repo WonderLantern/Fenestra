@@ -2443,14 +2443,27 @@ static void check_b_cartesian_tuples(void) {
         atomic_store(&g_cur_page, &ab->reader.page);
         assert(invoke_page_cb(&ab->menu.page, 0u) == 1u);
         uint32_t f_rc = invoke_row_cb(ab, FX_ABOUT_ROW_FENESTRA_AUTHOR);
-        assert(f_rc == (uint32_t)fx_about_easter_egg_active(eggs[fe]));
-        if (f_rc) {
-            assert(invoke_page_cb(&ab->reader.page, 0u) == 1u);
-            if (bzero || mfail) assert(ab->retry == 1u && ab->ready == 0u);
-            else assert(ab->ready == 1u);
-            assert(invoke_page_cb(&ab->reader.page, 1u) == 1u);
-            assert(ab->active_egg == NULL);
+        assert(f_rc == 1u);
+        if (fx_about_easter_egg_active(eggs[fe])) {
+            assert(ab->doc_kind == FX_ABOUT_DOC_EASTER_EGG && ab->active_egg == eggs[fe]);
+        } else {
+            assert(ab->doc_kind == FX_ABOUT_DOC_FENESTRA_CONTRIBUTORS && ab->active_egg == NULL);
         }
+        assert(invoke_page_cb(&ab->reader.page, 0u) == 1u);
+        if (bzero || mfail) assert(ab->retry == 1u && ab->ready == 0u);
+        else assert(ab->ready == 1u);
+        assert(invoke_page_cb(&ab->reader.page, 1u) == 1u);
+        assert(ab->active_egg == NULL);
+        uint32_t p_rc = invoke_row_cb(ab, FX_ABOUT_ROW_PORT_AUTHOR);
+        assert(p_rc == 1u);
+        if (fx_about_easter_egg_active(eggs[pe])) {
+            assert(ab->doc_kind == FX_ABOUT_DOC_EASTER_EGG && ab->active_egg == eggs[pe]);
+        } else {
+            assert(ab->doc_kind == FX_ABOUT_DOC_PORT_CONTRIBUTORS && ab->active_egg == NULL);
+        }
+        assert(invoke_page_cb(&ab->reader.page, 0u) == 1u);
+        assert(invoke_page_cb(&ab->reader.page, 1u) == 1u);
+        assert(ab->active_egg == NULL);
         assert(invoke_page_cb(&ab->menu.page, 1u) == 1u);
         ++tuples;
     }

@@ -9,9 +9,11 @@
 #include <stdatomic.h>
 
 #define FX_ABOUT_VERSION_STRING "1.0.0"
-#define FX_ABOUT_FENESTRA_AUTHOR "Xizhe Wang"
-#define FX_ABOUT_FENESTRA_AUTHOR_FULL "Xizhe Wang & Fenestra Contributors"
-#define FX_ABOUT_FENESTRA_COPYRIGHT "Copyright (c) 2026 Xizhe Wang and the Fenestra contributors"
+#define FX_ABOUT_FENESTRA_AUTHOR "R3tr0ooo"
+#define FX_ABOUT_FENESTRA_CONTRIBUTORS FX_ABOUT_FENESTRA_AUTHOR
+#define FX_ABOUT_FENESTRA_AUTHOR_FULL "R3tr0ooo & Fenestra Contributors"
+#define FX_ABOUT_FENESTRA_COPYRIGHT "Copyright (c) 2026 R3tr0ooo and the Fenestra contributors"
+#define FX_ABOUT_PORT_DEFAULT_COPYRIGHT "Copyright (c) 2026 " FX_ABOUT_FENESTRA_AUTHOR
 #define FX_ABOUT_TEXT_COUNT 12u
 #define FX_ABOUT_ROW_COUNT 7u
 #define FX_ABOUT_HISTORY_MAX 16u
@@ -26,9 +28,11 @@ enum {
     FX_ABOUT_ROW_FENESTRA = 0x7fe0u,
     FX_ABOUT_ROW_OVERVIEW = FX_ABOUT_ROW_FENESTRA,
     FX_ABOUT_ROW_FENESTRA_AUTHOR = 0x7fe1u,
+    FX_ABOUT_ROW_FENESTRA_CONTRIBUTORS = FX_ABOUT_ROW_FENESTRA_AUTHOR,
     FX_ABOUT_ROW_PORT = 0x7fe2u,
     FX_ABOUT_ROW_VERSION = FX_ABOUT_ROW_PORT,
     FX_ABOUT_ROW_PORT_AUTHOR = 0x7fe3u,
+    FX_ABOUT_ROW_PORT_CONTRIBUTORS = FX_ABOUT_ROW_PORT_AUTHOR,
     FX_ABOUT_ROW_LICENSE = 0x7fe4u,
     FX_ABOUT_ROW_CREDITS = 0x7fe5u,
     FX_ABOUT_ROW_BACK = 0x7fe6u,
@@ -45,13 +49,16 @@ enum {
     FX_ABOUT_DOC_VERSION = FX_ABOUT_DOC_PORT,
     FX_ABOUT_DOC_LICENSE = 2u,
     FX_ABOUT_DOC_CREDITS = 3u,
-    FX_ABOUT_DOC_EASTER_EGG = 4u,
+    FX_ABOUT_DOC_FENESTRA_CONTRIBUTORS = 4u,
+    FX_ABOUT_DOC_PORT_CONTRIBUTORS = 5u,
+    FX_ABOUT_DOC_EASTER_EGG = 6u,
     FX_ABOUT_DOC_MORE = FX_ABOUT_DOC_EASTER_EGG,
-    FX_ABOUT_DOC_COUNT = 5u
+    FX_ABOUT_DOC_COUNT = 7u
 };
 
 /* Optional immutable easter-egg descriptor for Fenestra Core or a camera Port.
- * NULL (or empty body + NULL on_open + NULL scene) means non-enterable. */
+ * When NULL (or empty body + NULL on_open + NULL scene), entering the
+ * Contributors row opens the Contributors list reader page instead. */
 typedef struct FxAboutEasterEgg {
     const char *title;
     const char *body;
@@ -105,19 +112,113 @@ typedef struct FxAboutState {
     const FxAboutEasterEgg *port_egg;
     const FxAboutEasterEgg *active_egg;
     uint32_t egg_scene_attached;
+    uint16_t fenestra_author_text[48];
     _Atomic uint32_t initialized;
 } FxAboutState;
 
-static inline void fx_about_copy_ascii_u16(uint16_t *dst, uint32_t cap, const char *src) {
-    if (!dst || !cap) return;
-    uint32_t i = 0u;
-    if (src) {
-        while (i + 1u < cap && src[i]) {
-            dst[i] = (uint16_t)(uint8_t)src[i];
-            ++i;
+static inline uint32_t fx_about_utf8_to_u16(uint16_t *dst, uint32_t cap,
+                                            const char *src, uint32_t src_bytes) {
+    if (!dst || !cap) return 0u;
+    uint32_t out = 0u, i = 0u;
+    while (src && i < src_bytes && src[i] != '\0' && out + 1u < cap) {
+        uint32_t c = (uint8_t)src[i++];
+        uint32_t cp = c;
+        if (c >= 0x80u) {
+            uint32_t extra = 0u, min_cp = 0u;
+            if (c >= 0xc2u && c <= 0xdfu) { extra = 1u; min_cp = 0x80u; cp = c & 0x1fu; }
+            else if (c >= 0xe0u && c <= 0xefu) { extra = 2u; min_cp = 0x800u; cp = c & 0x0fu; }
+            else if (c >= 0xf0u && c <= 0xf4u) { extra = 3u; min_cp = 0x10000u; cp = c & 0x07u; }
+            else { cp = (uint32_t)'?'; }
+            if (extra > 0u) {
+                if (extra > src_bytes - i) {
+                    cp = (uint32_t)'?';
+                } else {
+                    uint32_t ok = 1u;
+                    for (uint32_t k = 0u; k < extra; ++k) {
+                        uint32_t b = (uint8_t)src[i + k];
+                        if ((b & 0xc0u) != 0x80u) { ok = 0u; break; }
+                        cp = (cp << 6u) | (b & 0x3fu);
+                    }
+                    if (ok && cp >= min_cp && cp <= 0x10ffffu &&
+                        !(cp >= 0xd800u && cp <= 0xdfffu)) {
+                        i += extra;
+                    } else {
+                        cp = (uint32_t)'?';
+                    }
+                }
+            }
+        }
+        if (cp >= 0x10000u) {
+            if (out + 2u >= cap) break;
+            cp -= 0x10000u;
+            dst[out++] = (uint16_t)(0xd800u + (cp >> 10u));
+            dst[out++] = (uint16_t)(0xdc00u + (cp & 0x3ffu));
+        } else {
+            dst[out++] = (uint16_t)cp;
         }
     }
-    dst[i] = 0u;
+    dst[out] = 0u;
+    return out;
+}
+
+static inline void fx_about_copy_ascii_u16(uint16_t *dst, uint32_t cap, const char *src) {
+    (void)fx_about_utf8_to_u16(dst, cap, src, UINT32_MAX);
+}
+
+static inline int fx_about_is_contrib_sep(char ch) {
+    return ch == ',' || ch == ';' || ch == '\n' || ch == '\r';
+}
+
+static inline int fx_about_is_space(char ch) {
+    return ch == ' ' || ch == '\t';
+}
+
+static inline int fx_about_next_contributor(const char **cursor, const char **start, uint32_t *len) {
+    if (!cursor || !*cursor || !start || !len) return 0;
+    const char *p = *cursor;
+    while (*p) {
+        while (*p && (fx_about_is_contrib_sep(*p) || fx_about_is_space(*p))) ++p;
+        if (!*p) break;
+        const char *s = p;
+        while (*p && !fx_about_is_contrib_sep(*p)) ++p;
+        const char *e = p;
+        while (e > s && fx_about_is_space(e[-1])) --e;
+        if (e > s) {
+            *start = s;
+            *len = (uint32_t)(e - s);
+            *cursor = p;
+            return 1;
+        }
+    }
+    *cursor = p;
+    return 0;
+}
+
+static inline void fx_about_format_contributors_summary(uint16_t *dst, uint32_t cap,
+                                                        const char *contributors) {
+    if (!dst || !cap) return;
+    const char *cur = contributors;
+    const char *first = 0, *second = 0;
+    uint32_t first_len = 0u, second_len = 0u;
+    if (!fx_about_next_contributor(&cur, &first, &first_len)) {
+        cur = FX_ABOUT_FENESTRA_AUTHOR;
+        if (!fx_about_next_contributor(&cur, &first, &first_len)) {
+            dst[0] = 0u;
+            return;
+        }
+    }
+    int has_more = fx_about_next_contributor(&cur, &second, &second_len);
+    static const char suffix[] = " et al.";
+    const uint32_t suffix_len = (uint32_t)(sizeof(suffix) - 1u);
+    if (has_more && cap > suffix_len + 1u) {
+        uint32_t n = fx_about_utf8_to_u16(dst, cap - suffix_len, first, first_len);
+        for (uint32_t k = 0u; k < suffix_len && n + 1u < cap; ++k) {
+            dst[n++] = (uint16_t)(uint8_t)suffix[k];
+        }
+        dst[n] = 0u;
+    } else {
+        (void)fx_about_utf8_to_u16(dst, cap, first, first_len);
+    }
 }
 
 static inline void fx_about_render_logo_rgba8(uint32_t out[FX_ABOUT_LOGO_SIZE * FX_ABOUT_LOGO_SIZE]) {
@@ -197,7 +298,7 @@ static inline void fx_about_format_fenestra(const char *model, const char *versi
     fx_about_append(out, cap, pos,
         "Fenestra v" FX_ABOUT_VERSION_STRING "\n"
         "Core ABI: FxCorePort v4\n"
-        "Author: " FX_ABOUT_FENESTRA_AUTHOR_FULL "\n"
+        "Contributors: " FX_ABOUT_FENESTRA_AUTHOR_FULL "\n"
         FX_ABOUT_FENESTRA_COPYRIGHT "\n"
         "License: PolyForm-Noncommercial-1.0.0 + EXCEPTIONS.md\n\n"
         "Modular camera extension platform running on ");
@@ -226,11 +327,38 @@ static inline void fx_about_format_port(const char *model, const char *version,
         fx_about_append(out, cap, pos, "\nHook Routes: ");
         fx_about_append_u32(out, cap, pos, pa->route_count);
     }
-    fx_about_append(out, cap, pos, "\nPort Author: ");
+    fx_about_append(out, cap, pos, "\nPort Contributors: ");
     fx_about_append(out, cap, pos, (pa && pa->port_author) ? pa->port_author : FX_ABOUT_FENESTRA_AUTHOR);
     fx_about_append(out, cap, pos, "\nPort Copyright: ");
-    fx_about_append(out, cap, pos, (pa && pa->port_copyright) ? pa->port_copyright : "Copyright (c) 2026 Xizhe Wang");
+    fx_about_append(out, cap, pos, (pa && pa->port_copyright) ? pa->port_copyright : FX_ABOUT_PORT_DEFAULT_COPYRIGHT);
     fx_about_append(out, cap, pos, "\nCore ABI: FxCorePort v4 verified.");
+}
+
+static inline void fx_about_format_contributors_doc(const char *heading, const char *subtitle,
+                                                    const char *contributors, const char *footer,
+                                                    char *out, uint32_t cap, uint32_t *pos) {
+    fx_about_append(out, cap, pos, heading ? heading : "Contributors");
+    if (subtitle && subtitle[0]) {
+        fx_about_append(out, cap, pos, "\n");
+        fx_about_append(out, cap, pos, subtitle);
+    }
+    fx_about_append(out, cap, pos, "\n\n");
+    const char *cur = contributors;
+    const char *item = 0;
+    uint32_t item_len = 0u, count = 0u;
+    while (fx_about_next_contributor(&cur, &item, &item_len)) {
+        fx_about_append(out, cap, pos, "- ");
+        fx_about_append_n(out, cap, pos, item, item_len);
+        fx_about_append(out, cap, pos, "\n");
+        ++count;
+    }
+    if (!count) {
+        fx_about_append(out, cap, pos, "- " FX_ABOUT_FENESTRA_AUTHOR "\n");
+    }
+    if (footer && footer[0]) {
+        fx_about_append(out, cap, pos, "\n");
+        fx_about_append(out, cap, pos, footer);
+    }
 }
 
 static inline void fx_about_format_document_v4(uint32_t kind, const char *model, const char *version,
@@ -262,10 +390,33 @@ static inline void fx_about_format_document_v4(uint32_t kind, const char *model,
         fx_about_append(out, cap, &pos,
             "Required Notice: Fenestra (" FX_ABOUT_FENESTRA_COPYRIGHT "). "
             "Not affiliated with or endorsed by Nikon or RED.\n\n"
-            "Author: " FX_ABOUT_FENESTRA_AUTHOR_FULL "\n"
+            "Contributors: " FX_ABOUT_FENESTRA_AUTHOR_FULL "\n"
             "No rights to Nikon or RED firmware, trademarks, or third-party materials are granted.\n\n"
             "PolyForm Noncommercial License 1.0.0 text is published by the PolyForm Project. "
             "The commercial photography permission is a separate grant in EXCEPTIONS.md.");
+    } else if (kind == FX_ABOUT_DOC_FENESTRA_CONTRIBUTORS) {
+        fx_about_format_contributors_doc(
+            "Fenestra Contributors",
+            "Fenestra v" FX_ABOUT_VERSION_STRING,
+            FX_ABOUT_FENESTRA_CONTRIBUTORS,
+            FX_ABOUT_FENESTRA_COPYRIGHT,
+            out, cap, &pos);
+    } else if (kind == FX_ABOUT_DOC_PORT_CONTRIBUTORS) {
+        char sub[96];
+        uint32_t spos = 0u;
+        sub[0] = 0;
+        fx_about_append(sub, sizeof(sub), &spos, model ? model : "Unknown");
+        fx_about_append(sub, sizeof(sub), &spos, " ");
+        fx_about_append(sub, sizeof(sub), &spos, version ? version : "Unknown");
+        fx_about_append(sub, sizeof(sub), &spos, " (Port v");
+        fx_about_append(sub, sizeof(sub), &spos, (port_about && port_about->port_version) ? port_about->port_version : FX_ABOUT_VERSION_STRING);
+        fx_about_append(sub, sizeof(sub), &spos, ")");
+        fx_about_format_contributors_doc(
+            "Port Contributors",
+            sub,
+            (port_about && port_about->port_author) ? port_about->port_author : FX_ABOUT_FENESTRA_AUTHOR,
+            (port_about && port_about->port_copyright) ? port_about->port_copyright : FX_ABOUT_PORT_DEFAULT_COPYRIGHT,
+            out, cap, &pos);
     }
     if (out_bytes) *out_bytes = pos;
 }
@@ -276,12 +427,7 @@ static inline void fx_about_format_document(uint32_t kind, const char *model, co
 }
 
 static inline void fx_about_sync_display_preview(FxAboutState *ab) {
-    uint32_t n = 0u;
-    while (n < ab->doc_bytes && n < FX_TEXT_PAGE_UNITS - 1u) {
-        ab->display_text[n] = (uint16_t)(uint8_t)ab->doc_buf[n];
-        ++n;
-    }
-    ab->display_text[n] = 0u;
+    (void)fx_about_utf8_to_u16(ab->display_text, FX_TEXT_PAGE_UNITS, ab->doc_buf, ab->doc_bytes);
 }
 
 static inline void fx_about_select_doc_v4(FxAboutState *ab, uint32_t kind, const char *model,
@@ -459,9 +605,9 @@ static inline int fx_about_menu_text(const FxAboutState *ab, uint32_t offset, co
     switch (offset) {
     case 0u: FX_AB_TXT("About"); break;
     case 1u: FX_AB_TXT("Fenestra"); break;
-    case 2u: FX_AB_TXT("Fenestra Author"); break;
+    case 2u: FX_AB_TXT("Fenestra Contributors"); break;
     case 3u: FX_AB_TXT("Port"); break;
-    case 4u: FX_AB_TXT("Port Author"); break;
+    case 4u: FX_AB_TXT("Port Contributors"); break;
     case 5u: FX_AB_TXT("License"); break;
     case 6u: FX_AB_TXT("Credits & Notice"); break;
     case 7u:
@@ -469,7 +615,10 @@ static inline int fx_about_menu_text(const FxAboutState *ab, uint32_t offset, co
         FX_AB_TXT(" ");
         break;
     case 8u: FX_AB_TXT("v" FX_ABOUT_VERSION_STRING); break;
-    case 9u: FX_AB_TXT(FX_ABOUT_FENESTRA_AUTHOR); break;
+    case 9u:
+        if (ab && ab->fenestra_author_text[0]) return fx_about_u16_result(ab->fenestra_author_text, 48u, text, bytes);
+        FX_AB_TXT(FX_ABOUT_FENESTRA_AUTHOR);
+        break;
     case 10u:
         if (ab && ab->port_label_text[0]) return fx_about_u16_result(ab->port_label_text, 48u, text, bytes);
         FX_AB_TXT("v" FX_ABOUT_VERSION_STRING);
@@ -502,20 +651,19 @@ static inline FxResult fx_about_build_pages_v4(FxAboutState *ab, const FxNativeM
     ab->active_egg = 0;
     ab->egg_scene_attached = 0u;
     fx_about_copy_ascii_u16(ab->port_label_text, 48u, model ? model : "Port");
-    fx_about_copy_ascii_u16(ab->port_author_text, 48u,
+    fx_about_format_contributors_summary(ab->fenestra_author_text, 48u, FX_ABOUT_FENESTRA_CONTRIBUTORS);
+    fx_about_format_contributors_summary(ab->port_author_text, 48u,
         (port_about && port_about->port_author) ? port_about->port_author : FX_ABOUT_FENESTRA_AUTHOR);
-    int fe = fx_about_easter_egg_active(fenestra_egg);
-    int pe = fx_about_easter_egg_active(port_egg);
     FxNativeMenuProfile about_prof = *list_profile;
     about_prof.back = FX_NATIVE_FENESTRA_PAGE;
     FxNativeEntry rows[FX_ABOUT_ROW_COUNT] = {
-        {about_text_base + 1u, FX_ABOUT_ROW_FENESTRA,        1u,           1u, row_actions[0], FX_NATIVE_ABOUT_READER_PAGE},
-        {about_text_base + 2u, FX_ABOUT_ROW_FENESTRA_AUTHOR, (uint32_t)fe, 1u, row_actions[1], fe ? FX_NATIVE_ABOUT_READER_PAGE : list_profile->stay},
-        {about_text_base + 3u, FX_ABOUT_ROW_PORT,            1u,           1u, row_actions[2], FX_NATIVE_ABOUT_READER_PAGE},
-        {about_text_base + 4u, FX_ABOUT_ROW_PORT_AUTHOR,     (uint32_t)pe, 1u, row_actions[3], pe ? FX_NATIVE_ABOUT_READER_PAGE : list_profile->stay},
-        {about_text_base + 5u, FX_ABOUT_ROW_LICENSE,         1u,           0u, row_actions[4], FX_NATIVE_ABOUT_READER_PAGE},
-        {about_text_base + 6u, FX_ABOUT_ROW_CREDITS,         1u,           0u, row_actions[5], FX_NATIVE_ABOUT_READER_PAGE},
-        {back_text_id,         FX_ABOUT_ROW_BACK,            0u,           0u, row_actions[6], FX_NATIVE_FENESTRA_PAGE}
+        {about_text_base + 1u, FX_ABOUT_ROW_FENESTRA,        1u, 1u, row_actions[0], FX_NATIVE_ABOUT_READER_PAGE},
+        {about_text_base + 2u, FX_ABOUT_ROW_FENESTRA_AUTHOR, 1u, 1u, row_actions[1], FX_NATIVE_ABOUT_READER_PAGE},
+        {about_text_base + 3u, FX_ABOUT_ROW_PORT,            1u, 1u, row_actions[2], FX_NATIVE_ABOUT_READER_PAGE},
+        {about_text_base + 4u, FX_ABOUT_ROW_PORT_AUTHOR,     1u, 1u, row_actions[3], FX_NATIVE_ABOUT_READER_PAGE},
+        {about_text_base + 5u, FX_ABOUT_ROW_LICENSE,         1u, 0u, row_actions[4], FX_NATIVE_ABOUT_READER_PAGE},
+        {about_text_base + 6u, FX_ABOUT_ROW_CREDITS,         1u, 0u, row_actions[5], FX_NATIVE_ABOUT_READER_PAGE},
+        {back_text_id,         FX_ABOUT_ROW_BACK,            0u, 0u, row_actions[6], FX_NATIVE_FENESTRA_PAGE}
     };
     FxResult r = fx_native_menu_build(&ab->menu, &about_prof, FX_NATIVE_ABOUT_PAGE, about_text_base, rows, FX_ABOUT_ROW_COUNT, list_callbacks);
     if (r != FX_OK) return r;

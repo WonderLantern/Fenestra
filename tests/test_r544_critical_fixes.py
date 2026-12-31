@@ -185,9 +185,9 @@ uint32_t run_v4_about_suite(uint32_t *out_allocs) {
     g_board.setup_stock_row_count = 45u;
     g_board.setup_template_row_index = 42u;
     g_board.menu_stay_selector = 0x749u;
-    g_board.about.port_author = "Xizhe Wang";
+    g_board.about.port_author = "R3tr0ooo";
     g_board.about.port_version = "1.0.0";
-    g_board.about.port_copyright = "Copyright (c) 2026 Xizhe Wang";
+    g_board.about.port_copyright = "Copyright (c) 2026 R3tr0ooo";
     g_board.about.port_tag = "ZR-C110";
 
     g_svc.abi = FX_PORT_SERVICES_ABI;
@@ -206,21 +206,24 @@ uint32_t run_v4_about_suite(uint32_t *out_allocs) {
     if (!ab) return 10u;
     if (ab->menu.descriptor.count != FX_ABOUT_ROW_COUNT || FX_ABOUT_ROW_COUNT != 7u) return 11u;
 
-    /* Default: Fenestra Author (row 1) and Port Author (row 3) stay on menu_stay_selector (non-enterable). */
+    /* All 6 info/contributors rows enter reader (0x7003); Back returns to Fenestra. */
     if (row_select_next(ab, 0u) != FX_NATIVE_ABOUT_READER_PAGE) return 20u;
-    if (row_select_next(ab, 1u) != 0x749u) return 21u;
+    if (row_select_next(ab, 1u) != FX_NATIVE_ABOUT_READER_PAGE) return 21u;
     if (row_select_next(ab, 2u) != FX_NATIVE_ABOUT_READER_PAGE) return 22u;
-    if (row_select_next(ab, 3u) != 0x749u) return 23u;
+    if (row_select_next(ab, 3u) != FX_NATIVE_ABOUT_READER_PAGE) return 23u;
     if (row_select_next(ab, 4u) != FX_NATIVE_ABOUT_READER_PAGE) return 24u;
     if (row_select_next(ab, 5u) != FX_NATIVE_ABOUT_READER_PAGE) return 25u;
     if (row_select_next(ab, 6u) != FX_PORT_FENESTRA_ID) return 26u;
 
-    /* Credits (row 5) must carry exact FX_ABOUT_FENESTRA_COPYRIGHT ("Copyright (c) 2026 Xizhe Wang"). */
+    /* Credits (row 5) must carry exact FX_ABOUT_FENESTRA_COPYRIGHT ("Copyright (c) 2026 R3tr0ooo"). */
     if (invoke_about_row(ab, 5u) != 1u) return 30u;
-    if (!buf_contains(ab->doc_buf, ab->doc_bytes, "Copyright (c) 2026 Xizhe Wang")) return 31u;
+    if (!buf_contains(ab->doc_buf, ab->doc_bytes, "Copyright (c) 2026 R3tr0ooo")) return 31u;
 
-    /* Author row 1 returns 0 when easter egg is NULL; activates dynamically when registered! */
-    if (invoke_about_row(ab, 1u) != 0u) return 40u;
+    /* Fenestra Contributors row 1 opens Contributors list when easter egg is NULL; switches to easter egg when registered! */
+    if (invoke_about_row(ab, 1u) != 1u) return 40u;
+    if (ab->doc_kind != FX_ABOUT_DOC_FENESTRA_CONTRIBUTORS || ab->active_egg != 0) return 48u;
+    if (!buf_contains(ab->doc_buf, ab->doc_bytes, "Fenestra Contributors") ||
+        !buf_contains(ab->doc_buf, ab->doc_bytes, "- R3tr0ooo")) return 49u;
     fx_about_set_fenestra_easter_egg(&g_fen_egg);
     if (row_select_next(ab, 1u) != FX_NATIVE_ABOUT_READER_PAGE) return 41u;
     if (invoke_about_row(ab, 1u) != 1u) return 42u;
@@ -230,13 +233,15 @@ uint32_t run_v4_about_suite(uint32_t *out_allocs) {
     ((uint32_t (*)(void *))(uintptr_t)ab->reader.callbacks[1])(&ab->reader.page);
     if (g_fen_egg_closes != 1u || g_last_fen_ctx != &g_fen_cookie) return 47u;
 
-    /* Clearing easter egg reverts row 1 to non-enterable stay selector. */
+    /* Clearing easter egg reverts row 1 back to Contributors list while remaining enterable. */
     fx_about_set_fenestra_easter_egg(0);
-    if (row_select_next(ab, 1u) != 0x749u) return 44u;
-    if (invoke_about_row(ab, 1u) != 0u) return 45u;
+    if (row_select_next(ab, 1u) != FX_NATIVE_ABOUT_READER_PAGE) return 44u;
+    if (invoke_about_row(ab, 1u) != 1u || ab->doc_kind != FX_ABOUT_DOC_FENESTRA_CONTRIBUTORS) return 45u;
 
-    /* Port Author row 3 returns 0 when NULL; activates via board.about.easter_egg + about_page_opened! */
-    if (invoke_about_row(ab, 3u) != 0u) return 50u;
+    /* Port Contributors row 3 opens Contributors list when NULL; activates easter egg via board.about.easter_egg! */
+    if (invoke_about_row(ab, 3u) != 1u || ab->doc_kind != FX_ABOUT_DOC_PORT_CONTRIBUTORS) return 50u;
+    if (!buf_contains(ab->doc_buf, ab->doc_bytes, "Port Contributors") ||
+        !buf_contains(ab->doc_buf, ab->doc_bytes, "- R3tr0ooo")) return 58u;
     g_board.about.easter_egg = &g_port_egg;
     ((uint32_t (*)(void *))(uintptr_t)ab->menu.callbacks[0])(&ab->menu.page);
     if (row_select_next(ab, 3u) != FX_NATIVE_ABOUT_READER_PAGE) return 51u;
@@ -248,8 +253,8 @@ uint32_t run_v4_about_suite(uint32_t *out_allocs) {
     if (g_port_egg_closes != 1u || g_last_port_ctx != &g_port_cookie) return 55u;
     g_board.about.easter_egg = 0;
     ((uint32_t (*)(void *))(uintptr_t)ab->menu.callbacks[0])(&ab->menu.page);
-    if (row_select_next(ab, 3u) != 0x749u) return 56u;
-    if (invoke_about_row(ab, 3u) != 0u) return 57u;
+    if (row_select_next(ab, 3u) != FX_NATIVE_ABOUT_READER_PAGE) return 56u;
+    if (invoke_about_row(ab, 3u) != 1u || ab->doc_kind != FX_ABOUT_DOC_PORT_CONTRIBUTORS) return 57u;
 
     *out_allocs = g_alloc_calls;
     return 0u;
@@ -1342,7 +1347,7 @@ static void assert_fenestra_row_converged(FxAboutState *ab) {
     const FxAboutEasterEgg *truth = fx_about_get_fenestra_easter_egg();
     const FxAboutEasterEgg *cached = __atomic_load_n(&ab->fenestra_egg, __ATOMIC_ACQUIRE);
     assert(cached == truth);
-    uint64_t expected = fx_about_easter_egg_active(truth) ? (uint64_t)FX_NATIVE_ABOUT_READER_PAGE : 0x749u;
+    uint64_t expected = (uint64_t)FX_NATIVE_ABOUT_READER_PAGE;
     uint32_t matched = 0u;
     for (uint32_t j = 0u; j < FX_NATIVE_EVENTS; ++j) {
         uint32_t ev = (uint32_t)(ab->menu.handlers[1][j].event & 65535u);
@@ -1434,9 +1439,9 @@ int main(void) {
     g_board.setup_stock_row_count = 45u;
     g_board.setup_template_row_index = 42u;
     g_board.menu_stay_selector = 0x749u;
-    g_board.about.port_author = "Xizhe Wang";
+    g_board.about.port_author = "R3tr0ooo";
     g_board.about.port_version = "1.0.0";
-    g_board.about.port_copyright = "Copyright (c) 2026 Xizhe Wang";
+    g_board.about.port_copyright = "Copyright (c) 2026 R3tr0ooo";
     g_board.about.port_tag = "ZR-C110";
 
     g_svc.abi = FX_PORT_SERVICES_ABI;

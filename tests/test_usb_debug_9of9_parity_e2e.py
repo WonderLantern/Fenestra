@@ -1566,23 +1566,67 @@ int main(void) {
     assert(ab->menu.rows[5].word[6] == FX_ABOUT_ROW_CREDITS);
     assert(ab->menu.rows[6].word[6] == FX_ABOUT_ROW_BACK);
 
-    /* Non-author info rows enter reader; Back returns to Fenestra; BOTH Author rows STAY (non-enterable!) */
+    /* All 6 info/contributors rows enter reader; Back returns to Fenestra! */
     assert(row_select_next(ab, FX_ABOUT_ROW_FENESTRA) == FX_NATIVE_ABOUT_READER_PAGE);
-    assert(row_select_next(ab, FX_ABOUT_ROW_FENESTRA_AUTHOR) == g_board.menu_stay_selector);
+    assert(row_select_next(ab, FX_ABOUT_ROW_FENESTRA_CONTRIBUTORS) == FX_NATIVE_ABOUT_READER_PAGE);
     assert(row_select_next(ab, FX_ABOUT_ROW_PORT) == FX_NATIVE_ABOUT_READER_PAGE);
-    assert(row_select_next(ab, FX_ABOUT_ROW_PORT_AUTHOR) == g_board.menu_stay_selector);
+    assert(row_select_next(ab, FX_ABOUT_ROW_PORT_CONTRIBUTORS) == FX_NATIVE_ABOUT_READER_PAGE);
     assert(row_select_next(ab, FX_ABOUT_ROW_LICENSE) == FX_NATIVE_ABOUT_READER_PAGE);
     assert(row_select_next(ab, FX_ABOUT_ROW_CREDITS) == FX_NATIVE_ABOUT_READER_PAGE);
     assert(row_select_next(ab, FX_ABOUT_ROW_BACK) == FX_NATIVE_FENESTRA_PAGE);
-    assert(invoke_row_action(ab, FX_ABOUT_ROW_FENESTRA_AUTHOR) == 0u);
-    assert(invoke_row_action(ab, FX_ABOUT_ROW_PORT_AUTHOR) == 0u);
+    assert(invoke_row_action(ab, FX_ABOUT_ROW_FENESTRA_CONTRIBUTORS) == 1u);
+    assert(ab->doc_kind == FX_ABOUT_DOC_FENESTRA_CONTRIBUTORS && ab->active_egg == NULL);
+    assert(strstr(ab->doc_buf, "Fenestra Contributors") != NULL);
+    assert(strstr(ab->doc_buf, "- R3tr0ooo") != NULL);
+    assert(invoke_row_action(ab, FX_ABOUT_ROW_PORT_CONTRIBUTORS) == 1u);
+    assert(ab->doc_kind == FX_ABOUT_DOC_PORT_CONTRIBUTORS && ab->active_egg == NULL);
+    assert(strstr(ab->doc_buf, "Port Contributors") != NULL);
+    assert(strstr(ab->doc_buf, "- Port Maintainer") != NULL);
+
+    /* 1b. Multi-contributor summary & UTF-8 decoding checks (single vs multi " et al." + list) */
+    {
+        uint16_t u16[48];
+        fx_about_format_contributors_summary(u16, 48u, "R3tr0ooo");
+        assert(memcmp(u16, u"R3tr0ooo", sizeof(u"R3tr0ooo")) == 0);
+        fx_about_format_contributors_summary(u16, 48u, "  R3tr0ooo ,  ");
+        assert(memcmp(u16, u"R3tr0ooo", sizeof(u"R3tr0ooo")) == 0);
+        fx_about_format_contributors_summary(u16, 48u, "R3tr0ooo, Alice, Bob");
+        assert(memcmp(u16, u"R3tr0ooo et al.", sizeof(u"R3tr0ooo et al.")) == 0);
+        fx_about_format_contributors_summary(u16, 48u, "R3tr0ooo\nAlice\r\nBob");
+        assert(memcmp(u16, u"R3tr0ooo et al.", sizeof(u"R3tr0ooo et al.")) == 0);
+        fx_about_format_contributors_summary(u16, 48u, "R3tr0ooo; Alice");
+        assert(memcmp(u16, u"R3tr0ooo et al.", sizeof(u"R3tr0ooo et al.")) == 0);
+        fx_about_format_contributors_summary(u16, 48u, ", ; ");
+        assert(memcmp(u16, u"R3tr0ooo", sizeof(u"R3tr0ooo")) == 0);
+        fx_about_format_contributors_summary(u16, 48u, NULL);
+        assert(memcmp(u16, u"R3tr0ooo", sizeof(u"R3tr0ooo")) == 0);
+        /* Long first contributor + 2nd contributor preserves " et al." without overflow */
+        fx_about_format_contributors_summary(u16, 48u,
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklm, SecondPerson");
+        uint32_t ulen = 0u;
+        while (ulen < 48u && u16[ulen]) ++ulen;
+        assert(ulen == 47u);
+        assert(memcmp(u16 + 40u, u" et al.", sizeof(u" et al.")) == 0);
+        /* Valid UTF-8 multi-byte + malformed UTF-8 fallback */
+        uint16_t uutf[16];
+        uint32_t nu = fx_about_utf8_to_u16(uutf, 16u, "A\xc3\xa9\xe4\xb8\xad\xf0\x9f\x93\xb7\xff", UINT32_MAX);
+        assert(nu == 6u && uutf[0] == 'A' && uutf[1] == 0x00e9u && uutf[2] == 0x4e2du &&
+               uutf[3] == 0xd83du && uutf[4] == 0xdcf7u && uutf[5] == '?' && uutf[6] == 0u);
+        /* Multi-contributor document renders bullet list for every contributor */
+        FxPortAboutInfo multi_pa = g_board.about;
+        multi_pa.port_author = "R3tr0ooo, Alice, Bob";
+        char mdoc[512]; uint32_t mbytes = 0u;
+        fx_about_format_document_v4(FX_ABOUT_DOC_PORT_CONTRIBUTORS, "Z9", "C 5.33", 0x90533u,
+                                    &multi_pa, mdoc, sizeof(mdoc), &mbytes);
+        assert(mbytes > 0u && strstr(mdoc, "- R3tr0ooo\n- Alice\n- Bob\n") != NULL);
+    }
 
     /* 2. Verify all 4 About documents (exact copy, PolyForm Noncommercial, NOT GPL) */
     assert(invoke_row_action(ab, FX_ABOUT_ROW_FENESTRA) == 1u);
     assert(strstr(ab->doc_buf, "Fenestra v1.0.0") != NULL);
     assert(strstr(ab->doc_buf, "FxCorePort v4") != NULL);
-    assert(strstr(ab->doc_buf, "Xizhe Wang & Fenestra Contributors") != NULL);
-    assert(strstr(ab->doc_buf, "Copyright (c) 2026 Xizhe Wang and the Fenestra contributors") != NULL);
+    assert(strstr(ab->doc_buf, "R3tr0ooo & Fenestra Contributors") != NULL);
+    assert(strstr(ab->doc_buf, "Copyright (c) 2026 R3tr0ooo and the Fenestra contributors") != NULL);
     assert(strstr(ab->doc_buf, "PolyForm-Noncommercial-1.0.0") != NULL);
 
     assert(invoke_row_action(ab, FX_ABOUT_ROW_PORT) == 1u);
@@ -1590,7 +1634,7 @@ int main(void) {
     assert(strstr(ab->doc_buf, "Firmware: C 5.33") != NULL);
     assert(strstr(ab->doc_buf, "Port Image: P_21EE53.BIN") != NULL);
     assert(strstr(ab->doc_buf, "Hook Routes: 22") != NULL);
-    assert(strstr(ab->doc_buf, "Port Author: Port Maintainer") != NULL);
+    assert(strstr(ab->doc_buf, "Port Contributors: Port Maintainer") != NULL);
     assert(strstr(ab->doc_buf, "FxCorePort v4 verified.") != NULL);
 
     assert(invoke_row_action(ab, FX_ABOUT_ROW_LICENSE) == 1u);
@@ -1599,7 +1643,7 @@ int main(void) {
     assert(strstr(ab->doc_buf, "GPL") == NULL);
 
     assert(invoke_row_action(ab, FX_ABOUT_ROW_CREDITS) == 1u);
-    assert(strstr(ab->doc_buf, "Copyright (c) 2026 Xizhe Wang and the Fenestra contributors") != NULL);
+    assert(strstr(ab->doc_buf, "Copyright (c) 2026 R3tr0ooo and the Fenestra contributors") != NULL);
     assert(strstr(ab->doc_buf, "Not affiliated with or endorsed by Nikon or RED") != NULL);
 
     /* Open & close About page (verifies logo attach/detach) */
@@ -1607,7 +1651,7 @@ int main(void) {
     assert(g_disp_attach_calls == 1u && g_last_attached_obj_id == FX_ABOUT_LOGO_OBJ);
     assert(invoke_page_cb(&ab->menu.page, 1u) == 1u && g_disp_detach_calls == 1u);
 
-    /* 3. Non-NULL EMPTY easter egg struct MUST remain strictly non-enterable! */
+    /* 3. Non-NULL EMPTY easter egg struct MUST fall back to Contributors list (not easter egg)! */
     static const FxAboutEasterEgg empty_egg = {
         .title = "Empty Title Ignored", .body = "", .body_bytes = 0u, .on_open = NULL, .scene = NULL,
     };
@@ -1616,13 +1660,13 @@ int main(void) {
     fx_about_set_fenestra_easter_egg(&empty_egg);
     g_board.about.easter_egg = &empty_egg;
     assert(invoke_page_cb(&ab->menu.page, 0u) == 1u);
-    assert(row_select_next(ab, FX_ABOUT_ROW_FENESTRA_AUTHOR) == g_board.menu_stay_selector);
-    assert(row_select_next(ab, FX_ABOUT_ROW_PORT_AUTHOR) == g_board.menu_stay_selector);
-    assert(invoke_row_action(ab, FX_ABOUT_ROW_FENESTRA_AUTHOR) == 0u);
-    assert(invoke_row_action(ab, FX_ABOUT_ROW_PORT_AUTHOR) == 0u);
+    assert(row_select_next(ab, FX_ABOUT_ROW_FENESTRA_AUTHOR) == FX_NATIVE_ABOUT_READER_PAGE);
+    assert(row_select_next(ab, FX_ABOUT_ROW_PORT_AUTHOR) == FX_NATIVE_ABOUT_READER_PAGE);
+    assert(invoke_row_action(ab, FX_ABOUT_ROW_FENESTRA_AUTHOR) == 1u && ab->doc_kind == FX_ABOUT_DOC_FENESTRA_CONTRIBUTORS && ab->active_egg == NULL);
+    assert(invoke_row_action(ab, FX_ABOUT_ROW_PORT_AUTHOR) == 1u && ab->doc_kind == FX_ABOUT_DOC_PORT_CONTRIBUTORS && ab->active_egg == NULL);
     assert(invoke_page_cb(&ab->menu.page, 1u) == 1u);
 
-    /* 4. Fenestra easter egg populated ONLY -> Fenestra Author enterable, Port Author stays non-enterable */
+    /* 4. Fenestra easter egg populated ONLY -> Fenestra opens easter egg, Port opens Contributors list */
     EggTrack f_track = {0, 0}, p_track = {0, 0};
     FxAboutEasterEgg f_egg = {
         .title = "Fenestra Secret", .body = "Hello from Fenestra Core!",
@@ -1632,8 +1676,8 @@ int main(void) {
     g_board.about.easter_egg = NULL;
     assert(invoke_page_cb(&ab->menu.page, 0u) == 1u);
     assert(row_select_next(ab, FX_ABOUT_ROW_FENESTRA_AUTHOR) == FX_NATIVE_ABOUT_READER_PAGE);
-    assert(row_select_next(ab, FX_ABOUT_ROW_PORT_AUTHOR) == g_board.menu_stay_selector);
-    assert(invoke_row_action(ab, FX_ABOUT_ROW_PORT_AUTHOR) == 0u);
+    assert(row_select_next(ab, FX_ABOUT_ROW_PORT_AUTHOR) == FX_NATIVE_ABOUT_READER_PAGE);
+    assert(invoke_row_action(ab, FX_ABOUT_ROW_PORT_AUTHOR) == 1u && ab->doc_kind == FX_ABOUT_DOC_PORT_CONTRIBUTORS && ab->active_egg == NULL);
     assert(invoke_row_action(ab, FX_ABOUT_ROW_FENESTRA_AUTHOR) == 1u);
     assert(ab->doc_kind == FX_ABOUT_DOC_EASTER_EGG && ab->active_egg == &f_egg);
     assert(strstr(ab->doc_buf, "Fenestra Secret") != NULL && strstr(ab->doc_buf, "Hello from Fenestra Core!") != NULL);
@@ -1644,7 +1688,7 @@ int main(void) {
     assert(invoke_page_cb(&ab->reader.page, 1u) == 1u);
     assert(f_track.closed == 1u && ab->active_egg == NULL && g_backdrop_closes == 1u);
 
-    /* 5. Port easter egg populated ONLY (with custom scene!) -> Fenestra reverts to non-enterable, Port enterable */
+    /* 5. Port easter egg populated ONLY (with custom scene!) -> Fenestra opens Contributors list, Port opens easter egg */
     FxDemoScene port_scene = { .width = 320u, .height = 240u };
     FxAboutEasterEgg p_egg = {
         .title = "Z9 Port Easter Egg", .body = "Long-exposure secret", .body_bytes = 20u,
@@ -1653,9 +1697,9 @@ int main(void) {
     fx_about_set_fenestra_easter_egg(NULL);
     g_board.about.easter_egg = &p_egg;
     assert(invoke_page_cb(&ab->menu.page, 0u) == 1u);
-    assert(row_select_next(ab, FX_ABOUT_ROW_FENESTRA_AUTHOR) == g_board.menu_stay_selector);
+    assert(row_select_next(ab, FX_ABOUT_ROW_FENESTRA_AUTHOR) == FX_NATIVE_ABOUT_READER_PAGE);
     assert(row_select_next(ab, FX_ABOUT_ROW_PORT_AUTHOR) == FX_NATIVE_ABOUT_READER_PAGE);
-    assert(invoke_row_action(ab, FX_ABOUT_ROW_FENESTRA_AUTHOR) == 0u);
+    assert(invoke_row_action(ab, FX_ABOUT_ROW_FENESTRA_AUTHOR) == 1u && ab->doc_kind == FX_ABOUT_DOC_FENESTRA_CONTRIBUTORS && ab->active_egg == NULL);
     assert(invoke_row_action(ab, FX_ABOUT_ROW_PORT_AUTHOR) == 1u);
     assert(ab->active_egg == &p_egg && strstr(ab->doc_buf, "Z9 Port Easter Egg") != NULL);
     uint32_t att_before = g_disp_attach_calls, det_before = g_disp_detach_calls;
@@ -1705,11 +1749,20 @@ int main(void) {
     assert(invoke_row_action(ab, FX_ABOUT_ROW_FENESTRA) == 0u);
     g_svc.board = &g_board;
 
-    /* 7. Font hooks & menu text lookup (including NULL font profile guard killing port_about_ui.c:274 0u->1u!) */
+    /* 7. Font hooks & menu text lookup (including Contributors labels & NULL font profile guard!) */
     const uint16_t *tptr = NULL; uint32_t tbytes = 0u;
     for (uint32_t off = 0u; off < FX_ABOUT_TEXT_COUNT; ++off) {
         assert(fx_about_menu_text(ab, off, &tptr, &tbytes) == 1 && tptr != NULL && tbytes > 0u);
     }
+    assert(fx_about_menu_text(ab, 2u, &tptr, &tbytes) == 1 &&
+           tbytes == sizeof(u"Fenestra Contributors") - 2u &&
+           memcmp(tptr, u"Fenestra Contributors", tbytes) == 0);
+    assert(fx_about_menu_text(ab, 4u, &tptr, &tbytes) == 1 &&
+           tbytes == sizeof(u"Port Contributors") - 2u &&
+           memcmp(tptr, u"Port Contributors", tbytes) == 0);
+    assert(fx_about_menu_text(ab, 9u, &tptr, &tbytes) == 1 &&
+           tbytes == sizeof(u"R3tr0ooo") - 2u &&
+           memcmp(tptr, u"R3tr0ooo", tbytes) == 0);
     assert(fx_about_menu_text(ab, FX_ABOUT_TEXT_COUNT, &tptr, &tbytes) == 0);
     atomic_store_explicit(&g_state.menu_attached, 1u, memory_order_release);
     int32_t dims[2] = {0, 0};

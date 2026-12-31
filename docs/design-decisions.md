@@ -64,15 +64,15 @@ This document records behaviors of Fenestra v1.0 that are **deliberate design ch
 - **Behavior:** `phase`, `core_stage`, `core_result`, and `FX_BOOT_GATE_READY` at `0x401ff000` record only the single early-boot handoff and attach pass and are not rewritten by later lazy GUI attachment.
 - **Why:** Preserves root-cause telemetry for slow card mounts, barrier timeouts, or mid-`COMMITTING` aborts (`COMMIT_UNCERTAIN`, `ROLLBACK_FAILED`).
 
-## 13. Bounded Shutdown Window, Sticky `B_<TAG6>.FLG`, and Strict `Reset settings` Gating
+## 13. Bounded Shutdown Window, Sticky `B_<TAG6>.FLG`, Shutdown Cancel Safety, and Strict `Reset settings` Gating
 
-- **Behavior:** Shutdown waits a bounded ~2 s window (`60 × 33` ticks across all five targets) before forwarding Nikon's shutdown event; failure to quiesce leaves `B_<TAG6>.FLG` on disk to force `Safe mode` on next boot. `Reset settings` (`FX_START_RESET`) is enabled **only** when all present `S_<TAG6>.0/1` slots report `FX_INTEGRITY`, preserving `B_<TAG6>.FLG` and any valid foreign-identity records.
-- **Why:** Prevents a hung module from trapping power-off and ensures transient `FX_IO` glitches never erase valid settings or another camera's journal.
+- **Behavior:** Shutdown waits a bounded ~2 s window (`60 × 33` ticks across all five targets) before forwarding Nikon's shutdown event; failure to quiesce leaves `B_<TAG6>.FLG` on disk to force `Safe mode` on next boot. If `EVT_SHUTDOWN_CANCEL` arrives after `fx_port_startup_stop()` has already initiated worker-pool/on-demand shutdown, Core restores `startup->shutdown_epoch` and resumes `Module Manager` while deliberately keeping the stopped worker pool and `ON_DEMAND` controller latched off until reboot (never racing against half-torn-down worker threads). `Reset settings` (`FX_START_RESET`) is enabled **only** when all present `S_<TAG6>.0/1` slots report `FX_INTEGRITY`, preserving `B_<TAG6>.FLG` and any valid foreign-identity records.
+- **Why:** Prevents a hung module from trapping power-off, avoids unsafe pool resurrection on cancelled shutdowns, and ensures transient `FX_IO` glitches never erase valid settings or another camera's journal.
 
-## 14. 7-Row `About` Page and Default-Empty Non-Enterable Author Easter Eggs
+## 14. 7-Row `About` Page, Contributors List Fallback, and Optional Easter Eggs
 
-- **Behavior:** `About` (`0x7ffc` -> page `0x7002`) renders 7 rows (`Fenestra`, `Fenestra Author`, `Port`, `Port Author`, `License`, `Credits & Notice`, `Back`). `Fenestra Author` (`0x7fe1`) and `Port Author` (`0x7fe3`) remain read-only and non-enterable unless Core or the Port explicitly attaches an active `FxAboutEasterEgg` (`56 B`, default `NULL`).
-- **Why:** Gives users clear attribution, Port/ABI diagnostics, and license text directly on-camera while keeping optional author easter eggs strictly opt-in with zero dead-page traps.
+- **Behavior:** `About` (`0x7ffc` -> page `0x7002`) renders 7 rows (`Fenestra`, `Fenestra Contributors`, `Port`, `Port Contributors`, `License`, `Credits & Notice`, `Back`). Multi-contributor strings condense to `<first> et al.` on the menu row while single-contributor entries show verbatim. Both `Fenestra Contributors` (`0x7fe1`) and `Port Contributors` (`0x7fe3`) are always enterable: when Core or the Port explicitly attaches an active `FxAboutEasterEgg` (`56 B`), entering opens the easter egg; when `NULL` or empty (default), entering opens the full paged Contributors list (`FX_ABOUT_DOC_FENESTRA_CONTRIBUTORS` / `FX_ABOUT_DOC_PORT_CONTRIBUTORS`).
+- **Why:** Gives users clear attribution, complete multi-contributor visibility, Port/ABI diagnostics, and license text directly on-camera while keeping optional easter eggs opt-in without dead-end rows.
 
 ## 15. 5-ROM PTP Buffer Contract (`PTP_LEN_FN` vs `PTP_BUF_FN`)
 

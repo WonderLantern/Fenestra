@@ -874,11 +874,11 @@ void kernel_main(void) {
     /* Verify default-empty Author rows (0x7fe1 & 0x7fe3) stay on About and return 0! */
     const uint32_t author_rids[2] = { 0x7fe1u, 0x7fe3u };
     for (uint32_t ai = 0u; ai < 2u; ++ai) {
-        if (find_menu_row_next(p_about, author_rids[ai]) != cfg->menu_stay_selector)
-            rtos_fail("about_empty_author_enterable", author_rids[ai]);
+        if (find_menu_row_next(p_about, author_rids[ai]) != 0x7003u)
+            rtos_fail("about_contrib_row_not_reader", author_rids[ai]);
         uint64_t acb = find_menu_row_cb(p_about, author_rids[ai]);
-        if ((((uint32_t (*)(uint64_t))(uintptr_t)acb)(0u)) != 0u)
-            rtos_fail("about_empty_author_action_nonzero", author_rids[ai]);
+        if ((((uint32_t (*)(uint64_t))(uintptr_t)acb)(0u)) != 1u)
+            rtos_fail("about_contrib_action_failed", author_rids[ai]);
     }
 
     *(uint64_t *)(uintptr_t)(p_reader + 24u) = RTOS_WORK_RAM_BASE + UINT64_C(0x00171000);
@@ -977,8 +977,22 @@ void kernel_main(void) {
         rtos_fail("about_easter_egg_text_missing", egg_u16_len);
     ((void (*)(uint64_t))(uintptr_t)rdr_close)(p_reader);
     fn_set_easter_egg(NULL);
-    if (find_menu_row_next(p_about, 0x7fe1u) != cfg->menu_stay_selector)
-        rtos_fail("about_easter_egg_reset_failed", find_menu_row_next(p_about, 0x7fe1u));
+    if (find_menu_row_next(p_about, 0x7fe1u) != 0x7003u)
+        rtos_fail("about_easter_egg_reset_not_reader", find_menu_row_next(p_about, 0x7fe1u));
+    if ((((uint32_t (*)(uint64_t))(uintptr_t)egg_cb)(0u)) != 1u)
+        rtos_fail("about_contrib_fallback_action_failed", 0u);
+    menu_text_fn(0u, rdr_tid, out_tp, out_tl);
+    const uint8_t *fb_u16 = (const uint8_t *)(uintptr_t)(*out_tp);
+    uint32_t fb_u16_len = *out_tl;
+    int has_r3 = 0;
+    for (uint32_t i = 0u; i + 16u <= fb_u16_len; i += 2u) {
+        if (fb_u16[i] == 'R' && fb_u16[i + 2u] == '3' && fb_u16[i + 4u] == 't' && fb_u16[i + 6u] == 'r') {
+            has_r3 = 1;
+            break;
+        }
+    }
+    if (!has_r3)
+        rtos_fail("about_contrib_fallback_missing_r3tr0ooo", fb_u16_len);
     rtos_set_current_gui_page(0u);
 
     /* 11. Phase 5B: Safe Format + Toggle-Off Passthrough */

@@ -359,7 +359,7 @@ def build_synthetic_artifacts(target: str, core_dir: Path, out_dir: Path) -> dic
 
     # 2. Generate declarative platform_port_profile.h + platform_bindings.h + debug_identity + displaced .inc
     port_version = prof.get('port_version', '1.0.0')
-    port_author = prof.get('port_author', 'Xizhe Wang')
+    port_author = prof.get('port_author', 'R3tr0ooo')
     port_copyright = prof.get('port_copyright', f'Copyright (c) 2026 {port_author}')
     port_hdr = [
         '#ifndef FX_PLATFORM_PORT_PROFILE_H',
@@ -2816,17 +2816,26 @@ def run_full_lifecycle_target(artifacts: dict, work_dir: Path) -> dict:
                         return nxt
         raise AssertionError(f'{target}: row_id {row_id:#x} handler not found on {page_va:#x}')
 
-    stay_sel = vm.port['MENU_STAY_SELECTOR']
-    # Verify default-empty Fenestra Author (0x7fe1) & Port Author (0x7fe3) rows are non-enterable!
-    for author_rid in (0x7FE1, 0x7FE3):
-        if _find_row_select_next(vm, p_about, author_rid) != stay_sel:
-            raise AssertionError(f'{target}: default-empty author row {author_rid:#x} should stay on About page')
-        author_cb = _find_menu_row_callback(p_about, author_rid)
-        if (vm.call_va(author_cb, 0) & 0xFFFFFFFF) != 0:
-            raise AssertionError(f'{target}: default-empty author row {author_rid:#x} action should return 0')
-
-    # Attach dummy surface to modal reader page & select multi-page License document (row 0x7fe4)
+    # Verify default-empty Fenestra Contributors (0x7fe1) & Port Contributors (0x7fe3) rows
+    # ALWAYS navigate to reader (0x7003) and open the Contributors list when no easter egg is active!
     vm._w64(p_reader + 24, vm.modal_surface_va)
+    rdr_desc = vm._r64(p_reader + 80)
+    rdr_hdr = vm._r64(rdr_desc + 8)
+    rdr_text_id = vm._r32(rdr_hdr + 0x44)
+    out_txt_ptr = WORK_RAM_BASE + 0x00184000
+    out_txt_len = WORK_RAM_BASE + 0x00184008
+    for author_rid, expected_hdr in ((0x7FE1, 'Fenestra Contributors'), (0x7FE3, 'Port Contributors')):
+        if _find_row_select_next(vm, p_about, author_rid) != 0x7003:
+            raise AssertionError(f'{target}: contributors row {author_rid:#x} should route to reader 0x7003')
+        author_cb = _find_menu_row_callback(p_about, author_rid)
+        if (vm.call_va(author_cb, 0) & 0xFFFFFFFF) != 1:
+            raise AssertionError(f'{target}: contributors row {author_rid:#x} action should return 1')
+        vm.call_va(menu_text_site, 0, rdr_text_id, out_txt_ptr, out_txt_len)
+        contrib_utf16 = bytes(vm.uc.mem_read(vm._r64(out_txt_ptr), vm._r32(out_txt_len))).decode('utf-16-le', errors='replace')
+        if expected_hdr not in contrib_utf16 or '- R3tr0ooo' not in contrib_utf16:
+            raise AssertionError(f'{target}: contributors list {author_rid:#x} mismatch: {contrib_utf16!r}')
+
+    # Select multi-page License document (row 0x7fe4)
     license_cb = _find_menu_row_callback(p_about, 0x7FE4)
     vm.call_va(license_cb, 0)
     # Locate FxAboutState.work (8392 bytes before doc_buf "PolyForm Noncommercial") for accurate shaper metrics
@@ -2848,11 +2857,6 @@ def run_full_lifecycle_target(artifacts: dict, work_dir: Path) -> dict:
     vm.call_va(next_btn_cb, 0)  # retries initial pagination and lands on page 1 (offset 0)
 
     # Read UTF-16 body text via live patched stock ROM menu_text veneer!
-    rdr_desc = vm._r64(p_reader + 80)
-    rdr_hdr = vm._r64(rdr_desc + 8)
-    rdr_text_id = vm._r32(rdr_hdr + 0x44)
-    out_txt_ptr = WORK_RAM_BASE + 0x00184000
-    out_txt_len = WORK_RAM_BASE + 0x00184008
     vm.call_va(menu_text_site, 0, rdr_text_id, out_txt_ptr, out_txt_len)
     p1_utf16 = bytes(vm.uc.mem_read(vm._r64(out_txt_ptr), vm._r32(out_txt_len))).decode('utf-16-le', errors='replace')
     if 'PolyForm' not in p1_utf16:
@@ -2911,8 +2915,14 @@ def run_full_lifecycle_target(artifacts: dict, work_dir: Path) -> dict:
     if vm._r32(egg_ctx_va + 4) != 1 or vm._r64(egg_ctx_va + 16) != egg_ctx_va:
         raise AssertionError(f'{target}: Fenestra easter egg on_close(ctx) did not fire properly')
     vm.call_va(fn_set_easter_egg, 0)
-    if _find_row_select_next(vm, p_about, 0x7FE1) != stay_sel:
-        raise AssertionError(f'{target}: resetting FxAboutEasterEgg to NULL did not restore stay_sel')
+    if _find_row_select_next(vm, p_about, 0x7FE1) != 0x7003:
+        raise AssertionError(f'{target}: resetting FxAboutEasterEgg to NULL broke 0x7fe1 -> 0x7003')
+    if (vm.call_va(egg_row_cb, 0) & 0xFFFFFFFF) != 1:
+        raise AssertionError(f'{target}: resetting FxAboutEasterEgg to NULL did not fall back to list')
+    vm.call_va(menu_text_site, 0, rdr_text_id, out_txt_ptr, out_txt_len)
+    fallback_utf16 = bytes(vm.uc.mem_read(vm._r64(out_txt_ptr), vm._r32(out_txt_len))).decode('utf-16-le', errors='replace')
+    if 'Fenestra Contributors' not in fallback_utf16 or '- R3tr0ooo' not in fallback_utf16:
+        raise AssertionError(f'{target}: resetting FxAboutEasterEgg to NULL did not restore Contributors list: {fallback_utf16!r}')
 
     # Positive Port Author Easter Egg (0x7fe3): populate board->about.easter_egg, sync via about_page_opened, open/close, restore!
     fn_port_board = relocated_core_base + core_table['fx_port_board'][0]
@@ -2959,8 +2969,15 @@ def run_full_lifecycle_target(artifacts: dict, work_dir: Path) -> dict:
         vm._w64(port_egg_slot_va, saved_port_egg)
         vm.call_va(about_open_cb, p_about)
         vm.call_va(about_close_cb, p_about)
-    if _find_row_select_next(vm, p_about, 0x7FE3) != stay_sel:
-        raise AssertionError(f'{target}: resetting Port Author easter egg to NULL did not restore stay_sel')
+    if _find_row_select_next(vm, p_about, 0x7FE3) != 0x7003:
+        raise AssertionError(f'{target}: resetting Port Contributors easter egg to NULL broke 0x7fe3 -> 0x7003')
+    port_row_cb = _find_menu_row_callback(p_about, 0x7FE3)
+    if (vm.call_va(port_row_cb, 0) & 0xFFFFFFFF) != 1:
+        raise AssertionError(f'{target}: resetting Port Contributors easter egg to NULL did not fall back to list')
+    vm.call_va(menu_text_site, 0, rdr_text_id, out_txt_ptr, out_txt_len)
+    pfallback_utf16 = bytes(vm.uc.mem_read(vm._r64(out_txt_ptr), vm._r32(out_txt_len))).decode('utf-16-le', errors='replace')
+    if 'Port Contributors' not in pfallback_utf16 or '- R3tr0ooo' not in pfallback_utf16:
+        raise AssertionError(f'{target}: resetting Port Contributors easter egg to NULL did not restore list: {pfallback_utf16!r}')
     vm.current_gui_page = 0
 
     # Phase 5B: Safe Format (0x18 / 0x1e) via live patched stock ROM veneers

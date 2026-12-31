@@ -82,7 +82,7 @@ Create `src/platform/<target>/` containing strictly the pure-data profile tables
 
 | File | Responsibility |
 | --- | --- |
-| `hal_profile.c` | Exports immutable `FxPortServicesV4` (`264 B`), `FxPortHal` (`264 B`), `FxPortBoardProfile` (`584 B`), `FxPortAboutInfo` (`48 B`, optional `FxAboutEasterEgg *` `56 B`, default `NULL` so `Port Author` `0x7fe3` stays read-only/non-enterable), `FxPortInstallSpec` (`192 B`), `FxPortSafeFormatSpec` (`88 B`), `FxPortNvmSpec` (`160 B`), `FxPortNorBoardSpec` (`80 B`), optional pure-data `FxPortObservationProfile` (`80 B`), `FX_PORT_DEFINE_PTP_IDENTITY(...)`, and `FX_PORT_DEFINE_METADATA(...)`. |
+| `hal_profile.c` | Exports immutable `FxPortServicesV4` (`264 B`), `FxPortHal` (`264 B`), `FxPortBoardProfile` (`584 B`), `FxPortAboutInfo` (`48 B`, contributor string & optional `FxAboutEasterEgg *` `56 B`, default `NULL` so `Port Contributors` `0x7fe3` opens the Contributors list), `FxPortInstallSpec` (`192 B`), `FxPortSafeFormatSpec` (`88 B`), `FxPortNvmSpec` (`160 B`), `FxPortNorBoardSpec` (`80 B`), optional pure-data `FxPortObservationProfile` (`80 B`), `FX_PORT_DEFINE_PTP_IDENTITY(...)`, and `FX_PORT_DEFINE_METADATA(...)`. |
 | `display_profile.c` | Immutable `FxNativeDisplayProfile` / OpenVG framebuffer descriptor tables (zero Core display logic). |
 | `ui_dispatch_profile.c` | Immutable UI/event/navigation descriptors and Setup template row index (`+2`). |
 | `rtos.c` | Minimal RTOS monitor profile table (no duplicated Core RTOS/Linux code). |
@@ -97,7 +97,7 @@ Thin Ports leave optional HAL pointers `NULL` (`0`) whenever Core's generic impl
 - `FX_PORT_PTP_STATE_FN = 0`: Core drives PTP polling and buffer negotiation (`fx_port_ptp_ensure_buffers()` / `fx_port_ptp_try_detach_buffers()`) directly. Never call stock `PTP_BUF_FN()` outside active USB callbacks (pre-USB returns `0x0c` across all 5 EXPEED 7 ROMs); supply only verified `PTP_LEN_FN` (`0x1FFFF8`) and USB-callback-safe payload hooks.
 - `FxNativeRtosProfile.mmu_attributes = NULL` / `mmu_protect = NULL`: Core falls back automatically to `fx_native_mmu_query_attr_locked()` and `fx_native_mmu_protect_all_roots()`.
 - `FxPortServicesV4.observation = NULL`: Core automatically provides generic Template 2 (`FX_OBS_TEMPLATE_CUSTOM`, 1..16 segments) read-only observation with full 9/9 PTP parity (`FX_PTP_CAPABILITIES = 511`).
-- `about.easter_egg = NULL`: Core renders `Port Author` (`0x7fe3`) as a non-enterable read-only row on About page `0x7002`.
+- `about.easter_egg = NULL`: Core renders `Port Contributors` (`0x7fe3`) on About page `0x7002` as enterable and opens the paged Port Contributors list (`FX_ABOUT_DOC_PORT_CONTRIBUTORS`); supplying an active `FxAboutEasterEgg` replaces the list view with the easter egg page/scene.
 
 Never add camera-specific capture, sensor-trace, or event-trace hooks to a Port; report unsupported capabilities as unavailable (`0`) rather than stubbing success.
 

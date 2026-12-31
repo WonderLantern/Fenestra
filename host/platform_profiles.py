@@ -249,7 +249,7 @@ def _thin_bindings_prefix(p,data,origin,length,solid_end,nor_access,nor_resource
 
 def _port_about_defines(p):
     port_version=p.get('port_version',FENESTRA_VERSION)
-    port_author=p.get('port_author','Xizhe Wang')
+    port_author=p.get('port_author','R3tr0ooo')
     port_copyright=p.get('port_copyright',f'Copyright (c) 2026 {port_author}')
     return [
         '#define FX_TARGET_PORT_VERSION '+json.dumps(port_version),

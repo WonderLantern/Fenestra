@@ -323,19 +323,19 @@ int main(void) {
     g_race_inject = 1;
     assert(fx_port_about_ensure(&g_state) == ab); /* allocates loser, loses CAS, frees loser, returns ab */
 
-    /* 3. Invoke all 4 doc selector rows (Fenestra=0, Port=2, License=4, Credits=5) and verify author rows (1,3) return 0 without easter egg */
-    const uint32_t doc_rows[4][2] = {
+    /* 3. Invoke all 6 info/contributors rows (Fenestra=0, Fenestra Contributors=1, Port=2, Port Contributors=3, License=4, Credits=5) */
+    const uint32_t doc_rows[6][2] = {
         {0u, FX_ABOUT_DOC_FENESTRA},
+        {1u, FX_ABOUT_DOC_FENESTRA_CONTRIBUTORS},
         {2u, FX_ABOUT_DOC_PORT},
+        {3u, FX_ABOUT_DOC_PORT_CONTRIBUTORS},
         {4u, FX_ABOUT_DOC_LICENSE},
         {5u, FX_ABOUT_DOC_CREDITS},
     };
-    for (uint32_t i = 0u; i < 4u; ++i) {
+    for (uint32_t i = 0u; i < 6u; ++i) {
         assert(invoke_row_cb(&ab->menu, doc_rows[i][0]) == 1u);
         assert(ab->doc_kind == doc_rows[i][1] && ab->pending == 1u);
     }
-    assert(invoke_row_cb(&ab->menu, 1u) == 0u);
-    assert(invoke_row_cb(&ab->menu, 3u) == 0u);
     /* Select LICENSE (long multi-page text so reader next/prev step succeeds!) */
     assert(invoke_row_cb(&ab->menu, 4u) == 1u);
     assert(ab->doc_bytes > 0u);
