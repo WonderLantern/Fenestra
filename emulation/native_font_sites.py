@@ -4,23 +4,16 @@ Request IDs 0x420d0032..0x420d003a all carry a font configuration in x0.
 The global engine-init request (0x31) and other graphics requests are excluded.
 """
 import hashlib
+from pathlib import Path
+import sys
+_HOST_DIR = str(Path(__file__).resolve().parents[1] / 'host')
+if _HOST_DIR not in sys.path:
+    sys.path.insert(0, _HOST_DIR)
 from native_ui_dispatch_sites import call
+from profile_registry import font_site_profiles
 
 BASE = 0x40160000
-PROFILES = {
-    'zr-c110': dict(
-        sha256='606d6116dc8e1560fb1608743a18840e0f7ab2617d11bcf02af025405aca1542',
-        prefix='fx_c110_font_', lock=0x402f08f8, unlock=0x402f090c,
-        line_probe=0x402f9f00,measure=0x408e2050,set_layout=0x408e17dc,
-        enter=[0x402f91f0, 0x402f953c, 0x402f9654, 0x402fa504, 0x402fa64c,
-               0x402fa7a8, 0x402fa960, 0x402fabac, 0x402fac68]),
-    'z9-c532': dict(
-        sha256='6380ded18395ce11cb327c766721274c85127d2cf1a1e887ee60e3d156810bdd',
-        prefix='fx_z9_font_', lock=0x402e4364, unlock=0x402e4378,
-        line_probe=0x402ed94c,measure=0x4088f2a0,set_layout=0x4088ea2c,
-        enter=[0x402ecc3c, 0x402ecf88, 0x402ed0a0, 0x402edf50, 0x402ee098,
-               0x402ee1f4, 0x402ee3ac, 0x402ee5f8, 0x402ee6b4]),
-}
+PROFILES = font_site_profiles()
 
 
 def sites(target, version=2):
@@ -42,8 +35,9 @@ def verify_original(target, data):
         if data[leave - BASE:leave - BASE + 4] != call(leave, p['unlock']):
             raise ValueError('native font request unlock differs')
         # The request waits for event bit 2 before releasing the same mutex.
-        if data[at - BASE + 4:at - BASE + 8] != bytes.fromhex('e0031f32') or \
-                data[at - BASE + 20:at - BASE + 24] != bytes.fromhex('e0031f32'):
+        ev2 = (bytes.fromhex('e0031f32'), bytes.fromhex('40008052'))
+        if data[at - BASE + 4:at - BASE + 8] not in ev2 or \
+                data[at - BASE + 20:at - BASE + 24] not in ev2:
             raise ValueError('native font request completion event differs')
     at=p['line_probe']
     if data[at-BASE:at-BASE+4]!=call(at,p['measure']) or data[at-BASE-16:at-BASE-12]!=call(at-16,p['set_layout']):

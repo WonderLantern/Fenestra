@@ -9,6 +9,7 @@ import base64
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -27,6 +28,7 @@ class LinuxBridge:
         self.pending=None
         self.call_pending=None
         self.owns_allocation=False
+        self._version=3
 
     def call(self, op, data=b''):
         identity=(op,bytes(data))
@@ -53,10 +55,15 @@ class LinuxBridge:
         raw=self.call(0)
         if len(raw)!=48 or raw[:4]!=b'FXB1':raise ValueError('bridge schema')
         version=struct.unpack_from('<I',raw,4)[0]
-        if version not in (1,2):raise ValueError('bridge version')
+        if version not in (1,2,3):raise ValueError('bridge version')
+        self._version=version
         hook,ready,address,nonce,running,completions,dropped,sequence=struct.unpack_from('<IIQQ4I',raw,8)
         return dict(version=version,hooked=hook,ready=ready,address=address,nonce=nonce,running=running,
                     completions=completions,dropped=dropped,sequence=sequence)
+
+    def max_request_bytes(self,version=3):
+        limit=max(1020,getattr(self.client,'payload_limit',1024)-4)
+        return min(limit,61432) if version>=3 else 1020
 
     def command(self, command, timeout=10, *, stage=None, chunk=b''):
         # The marker correlates our command across the original untagged text
@@ -64,7 +71,7 @@ class LinuxBridge:
         self.serial+=1
         marker=f'FXB{self.nonce:016x}{self.serial:08x}='
         wrapped='{\n'+command+'\n}; r=$?; printf "'+marker+'%d\\n" "$r"'
-        if len(wrapped.encode('ascii'))>900:raise ValueError('bootstrap command too long')
+        if stage is None and len(wrapped.encode('ascii'))>900:raise ValueError('bootstrap command too long')
         if stage is None:self.call(2,wrapped.encode('ascii'))
         else:self.call(7,struct.pack('<II',stage,self.serial)+chunk)
         output=b'';offset=0;end=time.monotonic()+timeout
@@ -74,7 +81,7 @@ class LinuxBridge:
             base,last,running,dropped,count=struct.unpack_from('<QQIII',raw)
             if dropped or base>offset or len(raw)!=32+count:raise ValueError('bootstrap output lost')
             output+=raw[32:];offset+=count
-            if len(output)>8192:raise ValueError('bootstrap output too large')
+            if len(output)>65536:raise ValueError('bootstrap output too large')
             # The camera's normal text IPC strips line endings. Accept an
             # end-of-output marker only once completion and all bytes arrived;
             # the echoed command contains %d and cannot satisfy this pattern.
@@ -85,47 +92,74 @@ class LinuxBridge:
                 code=int(match[1])
                 if code:raise RuntimeError(f'bootstrap stage {self.serial} failed: {code}; {output!r}')
                 return output[:match.start()]
-            time.sleep(.025)
+            time.sleep(.01)
         raise TimeoutError('bootstrap completion marker missing; do not replay the command')
 
     def bootstrap(self, executable, progress=None):
         raw=Path(executable).read_bytes()
-        if not 4096<=len(raw)<=2000000 or raw[:6]!=b'\x7fELF\x02\x01' or struct.unpack_from('<H',raw,18)[0]!=183:
-            raise ValueError('bounded little-endian AArch64 ELF required')
+        if not 4096<=len(raw)<=16*1024*1024 or raw[:6]!=b'\x7fELF\x02\x01' or struct.unpack_from('<H',raw,18)[0]!=183:
+            raise ValueError('bounded little-endian AArch64 ELF (<= 16 MiB) required')
         self.call(1,struct.pack('<Q',self.nonce));status=self.status()
         if status['nonce']!=self.nonce or not status['address']:raise ValueError('shared allocation differs')
         self.owns_allocation=True
-        typed=status.get('version',1)>=2
+        version=status.get('version',1)
+        typed=version>=2
         directory=f'/tmp/fenestra-{self.nonce:016x}'
-        # Refuse rootfs-backed /tmp, symlink, existing directory, absent applets.
-        self.command('ok=0; while read a b c d; do '
-            '[ "$b:$c" = /tmp:tmpfs ] && ok=1; done < /proc/mounts; '
-            '[ "$ok" = 1 ] && [ ! -L /tmp ] && base64 -d </dev/null >/dev/null && '
-            '(gzip -c </dev/null | gzip -dc >/dev/null) && (umask 077; mkdir '+directory+')',stage=0 if typed else None)
-        encoded=base64.b64encode(gzip.compress(raw,mtime=0)).decode('ascii')
-        stride=512 if typed else 640
-        for offset in range(0,len(encoded),stride):
-            chunk=encoded[offset:offset+stride]
-            self.command("printf '%s' '"+chunk+"' >> "+directory+'/agent.b64',
-                         stage=1 if typed else None,chunk=chunk.encode('ascii'))
-            if progress:progress(min(offset+stride,len(encoded)),len(encoded))
-        # gzip validates the uploaded stream's length and CRC before launching.
-        # SHA256 below identifies the host ELF; it is not a remote SHA assertion.
-        self.command('base64 -d '+directory+'/agent.b64 | gzip -dc > '+directory+'/agent',stage=2 if typed else None)
-        self.command('chmod 700 '+directory+'/agent && '+directory+
-            f'/agent {status["address"]:x} {self.nonce:x} C1.10 </dev/null >/dev/null 2>&1 &',stage=3 if typed else None)
+        gz=gzip.compress(raw,mtime=0)
+        fast_used=False
+        if version>=3:
+            # Prefer fast binary shared-memory staging (op=8 + stage=4) over slow 512B base64 shell chunks.
+            stage_ready=False
+            try:
+                import zlib
+                alloc_raw=self.call(8,struct.pack('<II',0,len(gz)))
+                if len(alloc_raw)==12:
+                    chunk_sz=max(1,getattr(self.client,'payload_limit',1024)-12)
+                    for off in range(0,len(gz),chunk_sz):
+                        part=gz[off:off+chunk_sz]
+                        self.call(8,struct.pack('<II',1,off)+part)
+                        if progress:progress(min(off+len(part),len(gz)),len(gz))
+                    fin=self.call(8,struct.pack('<I',2))
+                    if len(fin)!=16 or struct.unpack_from('<I',fin,12)[0]!=(zlib.crc32(gz)&0xffffffff):
+                        raise ValueError('binary staging CRC32 mismatch')
+                    stage_ready=True
+            except (BackendError,RuntimeError,ValueError):
+                stage_ready=False
+            if stage_ready:
+                # Never fall back to stage=0 once stage=4 has been dispatched:
+                # launch_possible may already be latched and mkdir would collide.
+                self.command('',stage=4)
+                fast_used=True
+        if not fast_used:
+            # Refuse rootfs-backed /tmp, symlink, existing directory, absent applets.
+            self.command('ok=0; while read a b c d; do '
+                '[ "$b:$c" = /tmp:tmpfs ] && ok=1; done < /proc/mounts; '
+                '[ "$ok" = 1 ] && [ ! -L /tmp ] && base64 -d </dev/null >/dev/null && '
+                '(gzip -c </dev/null | gzip -dc >/dev/null) && (umask 077; mkdir '+directory+')',stage=0 if typed else None)
+            encoded=base64.b64encode(gz).decode('ascii')
+            stride=512 if typed else 640
+            for offset in range(0,len(encoded),stride):
+                chunk=encoded[offset:offset+stride]
+                self.command("printf '%s' '"+chunk+"' >> "+directory+'/agent.b64',
+                             stage=1 if typed else None,chunk=chunk.encode('ascii'))
+                if progress:progress(min(offset+stride,len(encoded)),len(encoded))
+            self.command('base64 -d '+directory+'/agent.b64 | gzip -dc > '+directory+'/agent',stage=2 if typed else None)
+            self.command('chmod 700 '+directory+'/agent && '+directory+
+                f'/agent {status["address"]:x} {self.nonce:x} FXL3 </dev/null >/dev/null 2>&1 &',stage=3 if typed else None)
         end=time.monotonic()+10
         while time.monotonic()<end:
             if self.status()['ready']:
-                info=LinuxDebug(self.exchange).info()
+                info=LinuxDebug(self.exchange,max_request=self.max_request_bytes(version)).info()
                 return dict(agent_sha256=hashlib.sha256(raw).hexdigest(),agent_bytes=len(raw),
-                            directory=directory,remote_upload_check='gzip CRC32 and length',linux=info)
-            time.sleep(.1)
+                            directory=directory,transport='binary-shm' if fast_used else 'base64-sh',
+                            remote_upload_check='gzip CRC32 and length',linux=info)
+            time.sleep(.05)
         raise TimeoutError('Linux agent did not complete shared-memory handshake')
 
     def exchange(self, request):
         if self.pending is not None:raise RuntimeError('resolve retained Linux request first')
-        if len(request)>1020:raise ValueError('PTP Linux request limit is1020 bytes')
+        limit=self.max_request_bytes(self._version)
+        if len(request)>limit:raise ValueError(f'PTP Linux request limit is {limit} bytes')
         sequence=struct.unpack('<I',self.call(4,request))[0]
         self.pending=sequence
         return self.fetch()
@@ -133,12 +167,13 @@ class LinuxBridge:
     def fetch(self, timeout=5):
         if self.pending is None:raise RuntimeError('no retained Linux request')
         end=time.monotonic()+timeout
+        delay=0.002
         while True:
             try:result=self.call(5,struct.pack('<I',self.pending))
             except BackendError as exc:
                 if exc.code!=4:raise
                 if time.monotonic()>=end:raise TimeoutError('Linux request retained; use fetch, never replay') from exc
-                time.sleep(.025);continue
+                time.sleep(delay);delay=min(0.02,delay*1.5);continue
             self.pending=None
             return result
 
@@ -150,14 +185,19 @@ class LinuxBridge:
         if not self.owns_allocation:return
         if self.status()['nonce']!=self.nonce:
             self.owns_allocation=False
+            self._version=3
             raise RuntimeError('bridge ownership changed; foreign agent was not stopped')
         self.call(6)
         self.owns_allocation=False
+        self._version=3
 
 
 def argument_parser():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--agent',type=Path,required=True)
+    p.add_argument('--serial',help='select Nikon camera by USB/WPD serial number')
+    p.add_argument('--device-index',type=int,help='select Nikon camera by 0-based device index')
+    p.add_argument('--detach-kernel-driver',action='store_true',help='explicitly detach Linux kernel USB driver')
     sub=p.add_subparsers(dest='command',required=True)
     sub.add_parser('info')
     execute=sub.add_parser('exec',help='stream stdout/stderr and propagate exit status')
@@ -171,7 +211,7 @@ def argument_parser():
     get.add_argument('remote');get.add_argument('output',type=Path)
     put=sub.add_parser('put',help='exclusive remote create, fdatasync and SHA-256 readback')
     put.add_argument('input',type=Path);put.add_argument('remote')
-    for cmd in (get,put):cmd.add_argument('--max-bytes',type=int,default=64*1024*1024)
+    for cmd in (get,put):cmd.add_argument('--max-bytes',type=int,default=512*1024*1024)
     maps=sub.add_parser('maps');maps.add_argument('pid',type=int)
     maps.add_argument('--output',type=Path)
     read=sub.add_parser('memory-read',help='bounded process memory dump, not an atomic snapshot')
@@ -185,31 +225,31 @@ def argument_parser():
 
 
 def parse_arguments(argv=None):
-    from linux_debug import _path, _timeout, _uint, MAX_REQUEST
-    from linux_session import transfer_limit
+    from linux_debug import _path, _timeout, _uint, MAX_REQUEST_V3, MAX_ARGV
+    from linux_session import transfer_limit, MAX_TRANSFER
     p=argument_parser();a=p.parse_args(argv)
     try:
         if not a.agent.is_file():raise ValueError('agent file does not exist')
         if hasattr(a,'remote'):_path(a.remote)
-        if hasattr(a,'remote') and len(a.remote.encode('utf-8'))>MAX_REQUEST-8:
+        if hasattr(a,'remote') and len(a.remote.encode('utf-8'))>MAX_REQUEST_V3-8:
             raise ValueError('remote path exceeds bridge request limit')
         if hasattr(a,'timeout_ms'):_timeout(a.timeout_ms)
         if hasattr(a,'pid'):_uint(a.pid,31,1)
         if hasattr(a,'max_bytes'):transfer_limit(a.max_bytes)
         output=getattr(a,'output',None)
         if output is not None:
-            if output.exists() or output.is_symlink():raise ValueError('output already exists')
+            if os.path.lexists(output):raise ValueError('output already exists')
             if not output.parent.is_dir():raise ValueError('output parent does not exist')
         for name in ('input','stdin'):
             source=getattr(a,name,None)
             if source is not None:
                 if not source.is_file():raise ValueError(name+' must be a regular input file')
-                transfer_limit(source.stat().st_size,getattr(a,'max_bytes',64*1024*1024))
+                transfer_limit(source.stat().st_size,getattr(a,'max_bytes',MAX_TRANSFER))
         if a.command=='exec':
             if a.argv and a.argv[0]=='--':a.argv=a.argv[1:]
-            if not 1<=len(a.argv)<=32 or not a.argv[0].startswith('/') or any('\0' in v for v in a.argv):
-                raise ValueError('exec requires an absolute executable and 1..32 NUL-free arguments')
-            if 12+sum(len(v.encode('utf-8'))+1 for v in a.argv)>MAX_REQUEST:
+            if not 1<=len(a.argv)<=MAX_ARGV or not a.argv[0].startswith('/') or any('\0' in v for v in a.argv):
+                raise ValueError(f'exec requires an absolute executable and 1..{MAX_ARGV} NUL-free arguments')
+            if 12+sum(len(v.encode('utf-8'))+1 for v in a.argv)>MAX_REQUEST_V3:
                 raise ValueError('argv exceeds bridge request limit')
         if a.command=='shell':
             from debug_terminal import DebugTerminal
@@ -263,12 +303,14 @@ def execute_command(a,debug,info):
 def main(argv=None):
     a=parse_arguments(argv)
     from ptp_transport import open_transport
-    with open_transport() as transport:
+    with open_transport(serial=a.serial,device_index=a.device_index,
+                        detach_kernel_driver=a.detach_kernel_driver) as transport:
         client=Client(transport);client.hello();bridge=LinuxBridge(client)
         error=None
         try:
             report=bridge.bootstrap(a.agent);print(json.dumps(report,indent=2),file=sys.stderr)
-            debug=LinuxDebug(bridge.exchange)
+            st=bridge.status()
+            debug=LinuxDebug(bridge.exchange,max_request=bridge.max_request_bytes(st.get('version',1)))
             result,code=execute_command(a,debug,report['linux'])
             print(json.dumps(result,indent=2),file=sys.stderr)
             return code

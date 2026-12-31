@@ -1,18 +1,13 @@
 """Original main UI loops only; never replace nested timer helper calls."""
-import hashlib,struct
+import hashlib,struct,sys
+from pathlib import Path
+_HOST_DIR = str(Path(__file__).resolve().parents[1] / 'host')
+if _HOST_DIR not in sys.path:
+    sys.path.insert(0, _HOST_DIR)
+from profile_registry import ui_dispatch_profiles
+
 BASE=0x40160000
-PROFILES={
- 'zr-c110':dict(sha256='606d6116dc8e1560fb1608743a18840e0f7ab2617d11bcf02af025405aca1542',
-  poll=0x403e429c,wait=0x403e4418,event_wait=0x403e8b48,event_group=0x403e8a5c,current_task=0x401865f0,
-  event_set=0x403e8b28,event_set_native=0x40f40908,wake_reference=0x403e9dd0,wake_mask=0x200000,
-  loops=[(0x4040f9e4,0x4040fa38),(0x40412e14,0x40412e5c),(0x40528234,0x40528274),
-         (0x40649720,0x406497e0),(0x4064bc60,0x4064bcb8)]),
- 'z9-c532':dict(sha256='6380ded18395ce11cb327c766721274c85127d2cf1a1e887ee60e3d156810bdd',
-  poll=0x403d2158,wait=0x403d22d4,event_wait=0x403d69f4,event_group=0x403d6908,current_task=0x401865d8,
-  event_set=0x403d69d4,event_set_native=0x40d2fcdc,wake_reference=0x403d7c50,wake_mask=0x200000,
-  argument_setups={0x403fc7b4:0x403fc794,0x405009b4:0x40500998},
-  loops=[(0x403f97ec,0x403f9844),(0x403fc768,0x403fc7b4),(0x40500970,0x405009b4),
-         (0x406120e0,0x406121a4),(0x406143cc,0x40614428)])}
+PROFILES=ui_dispatch_profiles()
 def call(address,target):
  delta=target-address
  if delta%4 or not -(1<<27)<=delta<(1<<27):raise ValueError('UI call out of range')
@@ -33,11 +28,13 @@ def verify_original(target,data):
   # zero stores to SP with no writeback/call/register mutation in that gap.
   for at in range(start+4,poll,4):
    word=struct.unpack('<I',block(at,4))[0]
-   if word&0xffc003ff not in (0x390003ff,0x790003ff,0xf90003ff) and word&0xffc07fff!=0xa9007fff:
+   if (word&0xffc003ff not in (0x390003ff,0x790003ff,0xb90003ff,0xf90003ff,0x3d8003e0) and
+       word&0xffc07fff not in (0xa9007fff,0xad0003e0)):
     raise ValueError('original flags pointer clobbered before pump')
  if hashlib.sha256(block(p['current_task'],8)).hexdigest()!='42810809c1288bee7e5f0b8743a134e2486a4b93ea7041006c6c220d13d02298':raise ValueError('original TPIDR task ABI differs')
  a=p['wake_reference'];setter=p['event_set']
- if block(a,12)!=call(a,p['event_group'])+bytes.fromhex('e1030b32')+call(a+8,setter):
+ wake_imm=p.get('wake_imm_word',bytes.fromhex('e1030b32'))
+ if block(a,12)!=call(a,p['event_group'])+wake_imm+call(a+8,setter):
   raise ValueError('original UI coalescing wake producer differs')
  branch=struct.pack('<I',0x14000000|(((p['event_set_native']-(setter+8))//4)&0x3ffffff))
  if hashlib.sha256(block(setter,8)).hexdigest()!='22755fbc7b9ff15cbf25d362629d4fac4657bb7440248e22574b914627c4506d' or block(setter+8,4)!=branch or struct.unpack('<I',block(setter+12,4))[0]!=0xd65f03c0:

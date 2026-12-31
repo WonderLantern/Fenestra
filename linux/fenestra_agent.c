@@ -22,11 +22,14 @@
 #include <unistd.h>
 #include <stdatomic.h>
 
-#define LIMIT 1024u
-#define JOBS 4u
-#define FILES 8u
-#define RING 16384u
-#define SHARED 8192u
+#define LIMIT 65536u
+#define JOBS 16u
+#define FILES 32u
+#define RING 131072u
+#define MAX_ARGV 128u
+#define SHARED_LEGACY 8192u
+#define SHARED_MAX (1024u * 1024u)
+#define DEFAULT_HEARTBEAT_MS 5000u
 enum { INFO=1, EXEC_ARGV, SHELL_OPEN, JOB_STATUS, JOB_CANCEL, JOB_CLOSE,
        STREAM_READ, STREAM_WRITE, SHELL_RESIZE, FILE_OPEN, FILE_READ,
        FILE_WRITE, FILE_CLOSE, FILE_STAT, MEMORY_READ, MEMORY_WRITE, MAPS_READ,
@@ -59,8 +62,8 @@ static void signal_job(Job *j,int sig) {
 }
 static void drain(int *fd,Ring *r) {
     if(*fd<0)return;
-    uint8_t b[1024];
-    for(unsigned round=0;round<4;++round) {
+    uint8_t b[4096];
+    for(unsigned round=0;round<8;++round) {
         ssize_t n=read(*fd,b,sizeof(b));
         if(n>0) { for(ssize_t i=0;i<n;++i)r->data[(r->end++)%RING]=b[i]; }
         else if(n==0 || (errno!=EAGAIN && errno!=EWOULDBLOCK && errno!=EINTR)) { close_fd(fd);break; }
@@ -96,7 +99,7 @@ static void shutdown_owned(void) {
     for(unsigned i=0;i<FILES;++i)if(files[i].id)close_fd(&files[i].fd);
 }
 static int make_job(char *const argv[],int pty,uint32_t timeout,Job **created) {
-    if(timeout<100u || timeout>300000u || !argv[0] || argv[0][0]!='/')return EINVAL;
+    if(timeout<100u || timeout>3600000u || !argv[0] || argv[0][0]!='/')return EINVAL;
     Job *j=NULL;for(unsigned i=0;i<JOBS;++i)if(!jobs[i].id){j=&jobs[i];break;}
     if(!j)return EBUSY;
     int in[2]={-1,-1},out[2]={-1,-1},err[2]={-1,-1};int master=-1,slave=-1,result=0;
@@ -131,15 +134,18 @@ fail:
     for(unsigned i=0;i<2;++i){close_fd(&in[i]);close_fd(&out[i]);close_fd(&err[i]);}
     close_fd(&master);close_fd(&slave);return result;
 }
-static int path_arg(const uint8_t *in,uint32_t n,char out[LIMIT+1]) {
-    if(!n || n>LIMIT || in[0]!='/' || memchr(in,0,n))return EINVAL;
+static int path_arg(const uint8_t *in,uint32_t n,char *out,uint32_t cap) {
+    if(!n || n>=cap || in[0]!='/' || memchr(in,0,n))return EINVAL;
     memcpy(out,in,n);out[n]=0;return 0;
 }
-static int range_ok(uint64_t address,uint32_t n) { return n && n<=LIMIT-32 && address<=UINT64_MAX-n && address<INT64_MAX && address+n<=INT64_MAX; }
+static int range_ok(uint64_t address,uint32_t n,uint32_t limit) {
+    return n && limit>32u && n<=limit-32u && address<=UINT64_MAX-n && address<INT64_MAX && address+n<=INT64_MAX;
+}
 /* Request: op:u32 followed by operation-specific fields. Response starts with
  * errno:u32 and echoes op:u32. All errors are terminal request results. */
-static uint32_t dispatch(const uint8_t *in,uint32_t bytes,uint8_t out[LIMIT]) {
-    memset(out,0,LIMIT);uint32_t op=bytes>=4?get32(in):0,n=8;int e=0;
+static uint32_t dispatch(const uint8_t *in,uint32_t bytes,uint8_t *out,uint32_t limit) {
+    if(limit<64u || limit>LIMIT)limit=LIMIT;
+    memset(out,0,limit);uint32_t op=bytes>=4?get32(in):0,n=8;int e=0;
     put32(out+4,op);if(bytes<4){e=EINVAL;goto done;}
     in+=4;bytes-=4;
     if(op==INFO) {
@@ -148,25 +154,28 @@ static uint32_t dispatch(const uint8_t *in,uint32_t bytes,uint8_t out[LIMIT]) {
         put32(out+20,(uint32_t)getuid());put32(out+24,(uint32_t)getgid());
         put32(out+28,JOBS);put32(out+32,FILES);put32(out+36,RING);
         put32(out+40,0x7ffffu);put32(out+44,0); /* privileged; Flash prevention unverified */
-        if(!getcwd((char *)out+48,LIMIT-48)){e=errno;goto done;}
+        if(!getcwd((char *)out+48,limit-48u)){e=errno;goto done;}
         n=48u+(uint32_t)strlen((char *)out+48)+1u;
     } else if(op==EXEC_ARGV || op==SHELL_OPEN) {
         if(bytes<4){e=EINVAL;goto done;}uint32_t timeout=get32(in);Job *j=NULL;
-        char storage[LIMIT+1],*argv[34];
+        char *storage=NULL,*argv[MAX_ARGV+2u];
         if(op==SHELL_OPEN) {
             if(bytes!=4){e=EINVAL;goto done;}
             argv[0]="/bin/sh";argv[1]="-i";argv[2]=NULL;
         } else {
             if(bytes<8){e=EINVAL;goto done;}uint32_t count=get32(in+4);
-            if(!count || count>32 || bytes==8 || in[bytes-1]){e=EINVAL;goto done;}
-            memcpy(storage,in+8,bytes-8);uint32_t offset=0;
+            if(!count || count>MAX_ARGV || bytes==8 || in[bytes-1]){e=EINVAL;goto done;}
+            storage=malloc(bytes-7u);
+            if(!storage){e=ENOMEM;goto done;}
+            memcpy(storage,in+8,bytes-8);storage[bytes-8]=0;uint32_t offset=0;
             for(uint32_t i=0;i<count;++i) {
-                if(offset>=bytes-8){e=EINVAL;goto done;}argv[i]=storage+offset;
+                if(offset>=bytes-8){free(storage);e=EINVAL;goto done;}argv[i]=storage+offset;
                 offset+=(uint32_t)strlen(storage+offset)+1u;
             }
-            if(offset!=bytes-8){e=EINVAL;goto done;}argv[count]=NULL;
+            if(offset!=bytes-8){free(storage);e=EINVAL;goto done;}argv[count]=NULL;
         }
         e=make_job(argv,op==SHELL_OPEN,timeout,&j);
+        free(storage);
         if(!e){put32(out+8,j->id);put32(out+12,(uint32_t)j->pid);put32(out+16,j->pty);n=20;}
     } else if(op>=JOB_STATUS && op<=SHELL_RESIZE) {
         if(bytes<4){e=EINVAL;goto done;}Job *j=job(get32(in));if(!j){e=ESTALE;goto done;}
@@ -180,11 +189,14 @@ static uint32_t dispatch(const uint8_t *in,uint32_t bytes,uint8_t out[LIMIT]) {
             if(bytes!=4){e=EINVAL;goto done;}
             if(!j->done){if(!j->cancel_at)j->cancel_at=milliseconds();signal_job(j,SIGTERM);}
         } else if(op==JOB_CLOSE) {
-            if(bytes!=4){e=EINVAL;goto done;}if(!j->done || j->output>=0 || j->error>=0){e=EBUSY;goto done;}
+            if(bytes!=4){e=EINVAL;goto done;}if(!j->done){e=EBUSY;goto done;}
+            /* Once the direct child has exited and been reaped, close any
+             * inherited pipe descriptors (e.g. held by a background grandchild)
+             * so a completed job can never wedge the JOBS table permanently. */
             close_fd(&j->input);close_fd(&j->output);close_fd(&j->error);memset(j,0,sizeof(*j));
         } else if(op==STREAM_READ) {
             if(bytes!=20){e=EINVAL;goto done;}uint32_t which=get32(in+4),count=get32(in+16);uint64_t offset=get64(in+8);
-            if(which>1 || !count || count>LIMIT-32){e=EINVAL;goto done;}
+            if(which>1 || !count || count>limit-32u){e=EINVAL;goto done;}
             Ring *r=&j->streams[which];uint64_t base=r->end>RING?r->end-RING:0;
             put64(out+8,base);put64(out+16,r->end);put32(out+24,(which?j->error:j->output)<0);n=32;
             if(offset<base){e=ESTALE;goto done;}if(offset>r->end){e=EINVAL;goto done;}
@@ -214,9 +226,9 @@ static uint32_t dispatch(const uint8_t *in,uint32_t bytes,uint8_t out[LIMIT]) {
         if(bytes!=4){e=EINVAL;goto done;}File *f=file(get32(in));if(!f){e=ESTALE;goto done;}
         if(fdatasync(f->fd)<0)e=errno;
     } else if(op==FILE_OPEN || op==FILE_STAT) {
-        uint32_t flags=0;char path[LIMIT+1];
+        uint32_t flags=0;char path[4096];
         if(op==FILE_OPEN){if(bytes<8){e=EINVAL;goto done;}flags=get32(in);in+=4;bytes-=4;}
-        if((e=path_arg(in,bytes,path)))goto done;
+        if((e=path_arg(in,bytes,path,(uint32_t)sizeof(path))))goto done;
         if(op==FILE_STAT) {
             struct stat st;if(lstat(path,&st)<0){e=errno;goto done;}
             put32(out+8,(uint32_t)st.st_mode);put32(out+12,(uint32_t)st.st_uid);put32(out+16,(uint32_t)st.st_gid);
@@ -238,13 +250,13 @@ static uint32_t dispatch(const uint8_t *in,uint32_t bytes,uint8_t out[LIMIT]) {
         if(op==FILE_CLOSE) { if(bytes!=4){e=EINVAL;goto done;}int fd=f->fd;f->id=0;f->fd=-1;if(close(fd)<0)e=errno; }
         else {
             if(bytes<16){e=EINVAL;goto done;}uint64_t offset=get64(in+4);uint32_t count=get32(in+12);
-            if(!range_ok(offset,count) || (op==FILE_READ?bytes!=16:bytes!=16+count)){e=EINVAL;goto done;}
+            if(!range_ok(offset,count,limit) || (op==FILE_READ?bytes!=16:bytes!=16+count)){e=EINVAL;goto done;}
             ssize_t got=op==FILE_READ?pread(f->fd,out+12,count,(off_t)offset):pwrite(f->fd,in+16,count,(off_t)offset);
             if(got<0)e=errno;else {put32(out+8,(uint32_t)got);n=12u+(op==FILE_READ?(uint32_t)got:0u);}
         }
     } else if(op==MEMORY_READ || op==MEMORY_WRITE || op==MAPS_READ) {
         if(bytes<16){e=EINVAL;goto done;}uint32_t pid=get32(in),count=get32(in+12);uint64_t address=get64(in+4);
-        if(!pid || pid>INT32_MAX || !range_ok(address,count) || (op==MEMORY_WRITE?bytes!=16+count:bytes!=16)){e=EINVAL;goto done;}
+        if(!pid || pid>INT32_MAX || !range_ok(address,count,limit) || (op==MEMORY_WRITE?bytes!=16+count:bytes!=16)){e=EINVAL;goto done;}
         ssize_t got;
         if(op==MAPS_READ) {
             char path[64];snprintf(path,sizeof(path),"/proc/%u/maps",pid);int fd=open(path,O_RDONLY|O_CLOEXEC);
@@ -266,26 +278,35 @@ static int exact(int fd,void *buffer,size_t count) {
 }
 int main(void) {
     signal(SIGPIPE,SIG_IGN);
+    uint8_t *b=malloc(LIMIT),*o=malloc(LIMIT);
+    if(!b || !o){free(b);free(o);return 70;}
     for(;;) {
-        pump();struct pollfd p={0,POLLIN,0};int ready=poll(&p,1,10);
+        pump();struct pollfd p={0,POLLIN,0};int ready=poll(&p,1,5);
         if(ready<0 && errno==EINTR)continue;
         if(ready<=0)continue;
         if(!(p.revents&POLLIN))break;
-        uint8_t b[LIMIT],o[LIMIT],size[4];if(exact(0,size,4))break;
+        uint8_t size[4];if(exact(0,size,4))break;
         uint32_t n=get32(size);if(n>LIMIT || exact(0,b,n))break;
-        uint32_t length=dispatch(b,n,o);put32(size,length);
+        uint32_t length=dispatch(b,n,o,LIMIT);put32(size,length);
         if(write(1,size,4)!=4 || write(1,o,length)!=(ssize_t)length)break;
     }
-    shutdown_owned();return 0;
+    free(b);free(o);shutdown_owned();return 0;
 }
 #else
+static uint64_t heartbeat_timeout_ms(void) {
+    const char *env=getenv("FX_AGENT_HEARTBEAT_MS");
+    if(!env || !*env)return DEFAULT_HEARTBEAT_MS;
+    char *end=NULL;errno=0;unsigned long long v=strtoull(env,&end,10);
+    if(errno || *end || v<1000ull || v>60000ull)return DEFAULT_HEARTBEAT_MS;
+    return (uint64_t)v;
+}
 int main(int argc,char **argv) {
 #ifdef FX_LINUX_SHARED_FIXTURE
     if(argc!=5)return 64;
 #else
     if(argc!=4)return 64;
 #endif
-    char *end;errno=0;uint64_t physical=strtoull(argv[1],&end,16);if(errno || *end || (physical&4095u) || physical>INT64_MAX-SHARED)return 64;
+    char *end;errno=0;uint64_t physical=strtoull(argv[1],&end,16);if(errno || *end || (physical&4095u) || physical>INT64_MAX-SHARED_MAX)return 64;
     errno=0;uint64_t nonce=strtoull(argv[2],&end,16);if(errno || *end || !nonce)return 64;
     /* This selects the shared-memory ABI, not the camera model. The historical
      * C1.10 token remains accepted for existing ZR firmware and clients. */
@@ -298,30 +319,63 @@ int main(int argc,char **argv) {
     int fd=open("/dev/oscom_memhelper",O_RDWR|O_CLOEXEC);
 #endif
     if(fd<0)return 65;
-    uint8_t *shared=mmap(NULL,SHARED,PROT_READ|PROT_WRITE,MAP_SHARED,fd,(off_t)physical);close(fd);
+    uint8_t *hdr=mmap(NULL,4096u,PROT_READ|PROT_WRITE,MAP_SHARED,fd,(off_t)physical);
+    if(hdr==MAP_FAILED){close(fd);return 65;}
+    if(memcmp(hdr,"FXL3",4) || get64(hdr+8)!=nonce){munmap(hdr,4096u);close(fd);return 66;}
+    uint32_t shared_bytes=get32(hdr+4);
+    uint32_t req_off=128u,res_off=2048u,status_off=4096u,slot_cap=1024u;
+    if(shared_bytes!=SHARED_LEGACY) {
+        if(shared_bytes<SHARED_LEGACY || shared_bytes>SHARED_MAX || (shared_bytes&4095u)) {
+            munmap(hdr,4096u);close(fd);return 66;
+        }
+        req_off=get32(hdr+16);res_off=get32(hdr+20);status_off=get32(hdr+24);slot_cap=get32(hdr+28);
+        uint64_t st_end=(uint64_t)status_off+64u;
+        uint64_t req_end=(uint64_t)req_off+8u+(uint64_t)slot_cap;
+        uint64_t res_end=(uint64_t)res_off+8u+(uint64_t)slot_cap;
+        int overlap=!(st_end<=req_off || req_end<=status_off) ||
+                    !(st_end<=res_off || res_end<=status_off) ||
+                    !(req_end<=res_off || res_end<=req_off);
+        if(slot_cap<1024u || slot_cap>LIMIT ||
+           req_off<128u || res_off<128u || status_off<128u ||
+           (req_off&7u) || (res_off&7u) || (status_off&7u) ||
+           st_end>shared_bytes || req_end>shared_bytes || res_end>shared_bytes || overlap) {
+            munmap(hdr,4096u);close(fd);return 66;
+        }
+    }
+    munmap(hdr,4096u);
+    uint8_t *shared=mmap(NULL,shared_bytes,PROT_READ|PROT_WRITE,MAP_SHARED,fd,(off_t)physical);close(fd);
     if(shared==MAP_FAILED)return 65;
-    if(memcmp(shared,"FXL3",4) || get32(shared+4)!=SHARED || get64(shared+8)!=nonce){munmap(shared,SHARED);return 66;}
+    uint8_t *input=malloc(slot_cap),*output=malloc(slot_cap);
+    if(!input || !output){free(input);free(output);munmap(shared,shared_bytes);return 67;}
     signal(SIGPIPE,SIG_IGN);
-    _Atomic uint32_t *req=(_Atomic uint32_t *)(shared+128),*res=(_Atomic uint32_t *)(shared+2048);
-    _Atomic uint32_t *stop=(_Atomic uint32_t *)(shared+72),*state=(_Atomic uint32_t *)(shared+4128);
-    _Atomic uint64_t *host=(_Atomic uint64_t *)(shared+64),*alive=(_Atomic uint64_t *)(shared+4096);
+    _Atomic uint32_t *req=(_Atomic uint32_t *)(shared+req_off),*res=(_Atomic uint32_t *)(shared+res_off);
+    _Atomic uint32_t *stop=(_Atomic uint32_t *)(shared+72),*state=(_Atomic uint32_t *)(shared+status_off+32u);
+    _Atomic uint64_t *host=(_Atomic uint64_t *)(shared+64),*alive=(_Atomic uint64_t *)(shared+status_off);
     uint64_t heartbeat=atomic_load_explicit(host,memory_order_acquire),seen=milliseconds();uint32_t sequence=0;
-    put32(shared+4104,(uint32_t)getpid());put32(shared+4108,(uint32_t)getuid());put32(shared+4112,(uint32_t)getgid());
+    uint64_t hb_limit=heartbeat_timeout_ms();
+    long sleep_ns=50000L; /* Adaptive backoff: 50 us burst -> 2 ms idle (SL-31). */
+    put32(shared+status_off+8u,(uint32_t)getpid());
+    put32(shared+status_off+12u,(uint32_t)getuid());
+    put32(shared+status_off+16u,(uint32_t)getgid());
     atomic_store_explicit(state,1,memory_order_release);
     while(!atomic_load_explicit(stop,memory_order_acquire)) {
         uint64_t now=milliseconds(),value=atomic_load_explicit(host,memory_order_acquire);
-        if(value!=heartbeat){heartbeat=value;seen=now;}if(now-seen>2000u)break;
+        if(value!=heartbeat){heartbeat=value;seen=now;}if(now-seen>hb_limit)break;
         atomic_store_explicit(alive,now,memory_order_release);pump();
         uint32_t current=atomic_load_explicit(req,memory_order_acquire);
         if(current && current!=sequence) {
-            uint32_t n=get32(shared+132);uint8_t input[LIMIT],output[LIMIT];
-            if(n>LIMIT){put32(output,EINVAL);put32(output+4,0);n=8;}
-            else{memcpy(input,shared+136,n);n=dispatch(input,n,output);}
-            memcpy(shared+2056,output,n);put32(shared+2052,n);sequence=current;
+            uint32_t n=get32(shared+req_off+4u);
+            if(n>slot_cap){put32(output,EINVAL);put32(output+4,0);n=8;}
+            else{memcpy(input,shared+req_off+8u,n);n=dispatch(input,n,output,slot_cap);}
+            memcpy(shared+res_off+8u,output,n);put32(shared+res_off+4u,n);sequence=current;
             atomic_store_explicit(res,sequence,memory_order_release);
+            sleep_ns=50000L;
+        } else {
+            struct timespec pause={0,sleep_ns};nanosleep(&pause,NULL);
+            if(sleep_ns<2000000L)sleep_ns*=2L;
         }
-        struct timespec pause={0,10000000};nanosleep(&pause,NULL);
     }
-    shutdown_owned();atomic_store_explicit(state,2,memory_order_release);munmap(shared,SHARED);return 0;
+    free(input);free(output);
+    shutdown_owned();atomic_store_explicit(state,2,memory_order_release);munmap(shared,shared_bytes);return 0;
 }
 #endif

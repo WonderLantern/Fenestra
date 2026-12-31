@@ -13,8 +13,8 @@ def parse_identity(raw):
     version,size,protocol,service,platform,kind,caps,firmware,module,flags=struct.unpack_from('<10I',raw,4)
     if (version,size,protocol,kind)!=(1,256,2,1) or not service or not platform or not module or not firmware:
         raise ValueError('endpoint identity schema/ABI')
-    if not caps&(1<<(IDENTITY_OPERATION-1)) or any(raw[44:64]) or any(raw[240:256]):
-        raise ValueError('endpoint identity capabilities/reserved')
+    if not caps&(1<<(IDENTITY_OPERATION-1)):
+        raise ValueError('endpoint identity capabilities')
     def text(offset,size):
         field=raw[offset:offset+size];end=field.find(b'\0')
         if end<=0 or any(field[end:]):raise ValueError('endpoint identity text/padding')

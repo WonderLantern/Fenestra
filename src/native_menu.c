@@ -97,7 +97,7 @@ FxResult fx_native_menu_build_style(FxNativeMenu *out, const FxNativeMenuProfile
 }
 
 FxResult fx_native_menu_reader_layout(FxNativeMenu *menu,uint16_t width,uint16_t height) {
-    if(!menu || width<360u || height<360u || width>32767u || height>32767u ||
+    if(!menu || width<240u || height<240u || width>32767u || height>32767u ||
        menu->page.surface || menu->page.content || menu->descriptor.header!=(uintptr_t)menu->header ||
        menu->descriptor.rows!=(uintptr_t)menu->rows || menu->descriptor.count!=2u ||
        (menu->descriptor.flags&UINT32_C(0x800000ff))!=UINT32_C(0x80000008))return FX_ARGUMENT;
@@ -105,20 +105,26 @@ FxResult fx_native_menu_reader_layout(FxNativeMenu *menu,uint16_t width,uint16_t
     memcpy(&background,menu->header+4u,4u);memcpy(&text,menu->header+72u,4u);
     if(background!=30u || text!=31u)return FX_INTEGRITY;
     /* Both original parsers use 68-byte records and two orientation rectangles.
-     * Keep colours/fonts/resources; omit the compact warning icon/decorations. */
+     * Keep colours/fonts/resources; omit the compact warning icon/decorations.
+     * Proportional margins/footer below 360px preserve compact EVF/LCD support (SL-32). */
+    uint16_t margin_x = width >= 360u ? 24u : (uint16_t)(width / 16u);
+    uint16_t margin_y = height >= 360u ? 24u : (uint16_t)(height / 16u);
+    uint16_t footer_h = height >= 360u ? 140u : (uint16_t)((uint32_t)height * 35u / 100u);
+    uint16_t btn_base = height >= 360u ? (uint16_t)(height - 118u) : (uint16_t)(height - footer_h + 6u);
+    uint16_t btn_step = height >= 360u ? 58u : (uint16_t)((footer_h - 10u) / 2u);
     const uint16_t outer[4]={0u,0u,width,height};
-    const uint16_t body[4]={24u,24u,(uint16_t)(width-24u),(uint16_t)(height-140u)};
+    const uint16_t body[4]={margin_x,margin_y,(uint16_t)(width-margin_x),(uint16_t)(height-footer_h)};
     for(uint32_t orientation=0;orientation<2u;++orientation) {
         memcpy(menu->header+24u+orientation*8u,outer,sizeof(outer));
         memcpy(menu->header+92u+orientation*8u,body,sizeof(body));
     }
     memset(menu->header+136u,0,sizeof(menu->header)-136u);
     /* Button row records encode x/y origins for each orientation. Preserve
-     * the native x and widget style; reserve the bottom 118 pixels for both. */
+     * the native x and widget style; reserve the bottom footer for both. */
     for(uint32_t row=0;row<2u;++row)
         for(uint32_t orientation=0;orientation<2u;++orientation) {
             uint32_t *xy=&menu->rows[row].word[8u+orientation];
-            *xy=(*xy&65535u)|((uint32_t)(height-118u+row*58u)<<16);
+            *xy=(*xy&65535u)|((uint32_t)(btn_base+row*btn_step)<<16);
         }
     return FX_OK;
 }
@@ -148,9 +154,9 @@ FxResult fx_native_menu_draw(const FxNativeMenuDrawProfile *p,const FxNativePage
         /* A keyboard shares the menu root's target. Returning to a retained
          * leaf must also restore its surface ancestors (sidebar/background).
          * previous is native surface ancestry, not the logical Back route. */
-        const FxNativePage *chain[32];uint32_t count=0u;
+        const FxNativePage *chain[64];uint32_t count=0u;
         for(const FxNativePage *at=page;at;at=(const FxNativePage *)at->previous) {
-            if(count==32u)return FX_INTEGRITY;
+            if(count==64u)return FX_INTEGRITY;
             for(uint32_t i=0u;i<count;++i)if(chain[i]==at)return FX_INTEGRITY;
             chain[count++]=at;
         }

@@ -7,6 +7,7 @@
  * SIMD requires the original task's FP/SIMD context contract; core never
  * changes CPACR or invents that task contract. No variadic signature inference. */
 #define FX_NATIVE_STACK_BYTES 256u
+#define FX_NATIVE_EXT_STACK_MAX 4096u
 enum {FX_NATIVE_CALL_SIMD=1u};
 typedef struct {
     uint32_t abi,bytes,flags,stack_bytes;
@@ -17,5 +18,9 @@ typedef struct {
     uint8_t vector_result[4][16];
 } FxNativeCallFrame;
 FxResult fx_native_call_frame_check(const FxNativeCallFrame *);
+FxResult fx_native_call_ext_check(const FxNativeCallFrame *,const void *extra_stack,uint32_t extra_bytes);
 void fx_native_aapcs64(FxNativeCallFrame *,uintptr_t function);
+/* Extended AAPCS64 trampoline supporting up to FX_NATIVE_EXT_STACK_MAX (4 KiB)
+ * stack arguments while keeping FxNativeCallFrame ABI 1 (560 B) intact (SL-37). */
+void fx_native_aapcs64_ext(FxNativeCallFrame *,uintptr_t function,const void *extra_stack,uint32_t extra_bytes);
 #endif

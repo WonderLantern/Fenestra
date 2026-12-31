@@ -21,9 +21,13 @@ class RegionTests(unittest.TestCase):
         self.assertEqual([r['name'] for r in self.client(raw).regions()],['package','module-image'])
     def test_malformed_descriptors_are_rejected(self):
         good=list(self.row(2,1,131072))
-        for at,value in ((0,2),(1,0),(2,4194305),(3,0),(6,2|(2<<32))):
+        for at,value in ((0,2),(1,0),(2,128*1024*1024+1),(3,0),(6,2|(2<<32))):
             row=good.copy();row[at]=value
             with self.subTest(at=at),self.assertRaises(ValueError):self.client(self.frame([row])).regions()
+        # Package (kind=0) limit is 64 MiB; resident image (kind=1) limit is 128 MiB.
+        self.assertEqual(self.client(self.frame([self.row(1,0,64*1024*1024)])).regions()[0]['size'],64*1024*1024)
+        self.assertEqual(self.client(self.frame([self.row(1,1,128*1024*1024)])).regions()[0]['size'],128*1024*1024)
+        with self.assertRaises(ValueError):self.client(self.frame([self.row(1,0,64*1024*1024+1)])).regions()
         raw=self.frame([good,good])
         with self.assertRaises(ValueError):self.client(raw).regions()
         with self.assertRaises(ValueError):self.client(raw[:-1]).regions()

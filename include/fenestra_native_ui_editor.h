@@ -16,7 +16,7 @@ typedef struct FxNativeUiEditor {
     FxNativePickerView observed;
     FxNativeEditorConfig config;
     uint32_t opened,completed;
-    char initial[55],result[55];
+    char initial[FX_UI_INPUT_TEXT],result[FX_UI_INPUT_TEXT];
 } FxNativeUiEditor;
 /* Original UI task only. Storage remains retained while native references
  * exist; a closed session can be rebuilt on the next explicit row selection. */

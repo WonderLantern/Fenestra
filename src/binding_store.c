@@ -183,7 +183,7 @@ FxResult fx_binding_store_declare(FxBindingStore *s,const FxNamedBinding *value,
         if(part!=old_part){fx_allocation_observe(s->observer,(uint32_t)sizeof(*part),FX_ALLOC_PUBLISHED);atomic_store_explicit(&dir->leaf[chunk/FX_BINDING_DIRECTORY],part,memory_order_release);}
         if(dir!=old_dir){fx_allocation_observe(s->observer,(uint32_t)sizeof(*dir),FX_ALLOC_PUBLISHED);atomic_store_explicit(&s->directory,dir,memory_order_release);}
     }
-    publish_name(s,p);atomic_store_explicit(&s->declarations,index+1u,memory_order_release);*out=index;return FX_OK;
+    atomic_store_explicit(&s->declarations,index+1u,memory_order_release);publish_name(s,p);*out=index;return FX_OK;
 failed:
     if(part && part!=old_part)release(s,part,(uint32_t)sizeof(*part),0u);
     if(dir && dir!=old_dir)release(s,dir,(uint32_t)sizeof(*dir),0u);

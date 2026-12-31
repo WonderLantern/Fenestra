@@ -17,7 +17,21 @@ typedef struct {
     FxCaptureRect preview_source;
     uint32_t sensor_mode,sensor_profile,flags,reserved;
 } FxCaptureProfile;
-enum { FX_CAPTURE_ABI=1,FX_CAPTURE_CODEC_R3D=1 };
+enum {
+    FX_CAPTURE_ABI = 1,
+    FX_CAPTURE_CODEC_R3D = 1,
+    FX_CAPTURE_CODEC_NRAW = 2,
+    FX_CAPTURE_CODEC_PRORES_RAW = 3,
+    FX_CAPTURE_CODEC_PRORES = 4,
+    FX_CAPTURE_CODEC_H265_10 = 5,
+    FX_CAPTURE_CODEC_H265_8 = 6,
+    FX_CAPTURE_CODEC_H264 = 7,
+    FX_CAPTURE_CODEC_MAX = FX_CAPTURE_CODEC_H264
+};
+static inline int fx_capture_codec_is_raw(uint32_t codec) {
+    return codec == FX_CAPTURE_CODEC_R3D || codec == FX_CAPTURE_CODEC_NRAW ||
+           codec == FX_CAPTURE_CODEC_PRORES_RAW;
+}
 enum {
     FX_CAPTURE_SENSOR=1u, FX_CAPTURE_GEOMETRY=2u, FX_CAPTURE_CPC=4u,
     FX_CAPTURE_RAW_POOL=8u, FX_CAPTURE_R3D=16u, FX_CAPTURE_PREVIEW=32u,

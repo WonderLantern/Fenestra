@@ -5,9 +5,9 @@
 #define FX_MANAGER_PREVIOUS 14u
 #define FX_MANAGER_NEXT 15u
 #define FX_MANAGER_SEARCH 16u
-#define FX_MANAGER_FILTER_BYTES 37u /* Native ASCII editor: 36 characters + NUL. */
+#define FX_MANAGER_FILTER_BYTES 128u /* UTF-8 search filter (127 bytes + NUL; SL-32). */
 typedef struct {
-    char id[16],file[32];
+    char id[FX_MODULE_ID_BYTES],file[FX_MODULE_FILE_BYTES];
     uint32_t present,enabled,current,valid,error,bytes,required,image_bytes;
     uint8_t digest[32];
 } FxManagedModule;
@@ -26,7 +26,7 @@ typedef struct {
     _Atomic uint32_t lock,scan_requested,shutdown;
     uint8_t scratch[16385];
     uint32_t page,view_start,view_count;
-    struct {char id[16];uint32_t revision;uint64_t serial_floor;} rows[FX_MANAGED_ROWS];
+    struct {char id[FX_MODULE_ID_BYTES];uint32_t revision;uint64_t serial_floor;} rows[FX_MANAGED_ROWS];
     uint32_t last_ui_revision;uint64_t last_ui_serial;
     FxServiceRequest ui_request;FxServiceReply ui_reply;
     uint32_t ui_pending; /* manager.lock; retry copied UI publication, not card IO */
@@ -55,4 +55,8 @@ FxResult fx_module_manager_freeze(FxModuleManager *);
 void fx_module_manager_ready(FxModuleManager *);
 void fx_module_manager_tick(FxModuleManager *);
 void fx_module_manager_shutdown(FxModuleManager *);
+/* Clear shutdown gate after a cancelled shutdown so an opened manager resumes (R96-97). */
+void fx_module_manager_resume(FxModuleManager *);
+void fx_module_manager_destroy(FxModuleManager *);
+void fx_platform_destroy(FxPlatformOwner *);
 #endif

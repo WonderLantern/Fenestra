@@ -8,9 +8,12 @@
  * Releasing a slot asserts that every external reference has quiesced. */
 #define FX_SLOT_POOL_CHUNK 16u
 #define FX_SLOT_POOL_LIMIT 65534u
-#define FX_NATIVE_RESOURCE_BUDGET (1024u * 1024u)
-#define FX_NATIVE_BUFFER_MAX_BYTES (128u * 1024u * 1024u)
-#define FX_NATIVE_BUFFER_BUDGET (512u * 1024u * 1024u)
+#define FX_SLOT_POOL_MAX_ITEM (1024u * 1024u)
+#ifndef FX_NATIVE_RESOURCE_BUDGET
+#define FX_NATIVE_RESOURCE_BUDGET (4u * 1024u * 1024u)
+#endif
+#define FX_NATIVE_BUFFER_MAX_BYTES (512u * 1024u * 1024u)
+#define FX_NATIVE_BUFFER_BUDGET (1024u * 1024u * 1024u)
 typedef struct {uint32_t limit,used,peak;} FxSlotBudget;
 typedef struct {
     FxIndexMemory memory;FxAllocationObserver observer;FxSlotBudget *budget;

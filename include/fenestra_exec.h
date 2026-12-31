@@ -1,14 +1,15 @@
 #ifndef FENESTRA_EXEC_H
 #define FENESTRA_EXEC_H
-#include "fenestra_module.h"
+#include "fenestra_module_lifecycle.h"
 
 #define FX_EXEC_PAGE 4096u
-#define FX_EXEC_PAGES 1024u
-#define FX_EXEC_LEAF_TABLES 3u
+#define FX_EXEC_PAGES 65536u
+#define FX_EXEC_LEAF_TABLES 129u
 #define FX_EXEC_PA_MASK UINT64_C(0x0000fffffffff000)
+#define FX_EXEC_NG (UINT64_C(1) << 11)
 #define FX_EXEC_PXN (UINT64_C(1) << 53)
 #define FX_EXEC_UXN (UINT64_C(1) << 54)
-#define FX_EXEC_RW_XN (UINT64_C(3) | (UINT64_C(3) << 8) | (UINT64_C(1) << 10) | FX_EXEC_PXN | FX_EXEC_UXN)
+#define FX_EXEC_RW_XN (UINT64_C(3) | (UINT64_C(3) << 8) | (UINT64_C(1) << 10) | FX_EXEC_NG | FX_EXEC_PXN | FX_EXEC_UXN)
 
 /* Single owner of a private arena, with identity-readable WBWA page tables.
  * This is a constrained EL1 backend, not a Nikon allocator/permission bypass.
@@ -39,7 +40,11 @@ typedef struct {
     /* package/file are zero: load scratch has a separate temporary allocation. */
     uint32_t user_stack,package,file,expected,staging,image,image_bytes,package_bytes;
     uint32_t native_stack_bytes,user_stack_bytes;
+    uint32_t private_table_count,user_table_count;
 } FxExecLayout;
+FxResult fx_exec_layout_images(uint32_t metadata_bytes,uint32_t package_bytes,uint32_t image_bytes,
+                        uint32_t exchange_bytes,uint32_t extra_bytes,FxModuleStacks,
+                        uint32_t image_tables,FxExecLayout *);
 FxResult fx_exec_layout_stacks(uint32_t metadata_bytes,uint32_t package_bytes,uint32_t image_bytes,
                         uint32_t exchange_bytes,uint32_t extra_bytes,FxModuleStacks,FxExecLayout *);
 FxResult fx_exec_layout(uint32_t metadata_bytes,uint32_t package_bytes,uint32_t image_bytes,

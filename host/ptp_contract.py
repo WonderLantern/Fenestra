@@ -1,15 +1,24 @@
 """Shared host identities and existing FXP2 transaction bounds; no device access."""
+from pathlib import Path
 import re
+import sys
+
+_HOST_DIR = str(Path(__file__).resolve().parent)
+if _HOST_DIR not in sys.path:
+    sys.path.insert(0, _HOST_DIR)
+from platform_profiles import PROFILES as _TARGET_PROFILES
 
 PROFILES = {
-    'zr-c110': (('ZR',), ('1.10', 'V1.10')),
-    'z9-c532': (('Z 9', 'Z9'), ('5.32', 'V5.32')),
+    name: cfg['ptp_identity']
+    for name, cfg in _TARGET_PROFILES.items()
+    if 'ptp_identity' in cfg
 }
 
 
 def check_profile(profile):
     if profile not in ('auto', *PROFILES):
-        raise ValueError('PTP profile must be auto, zr-c110 or z9-c532')
+        allowed = ', '.join(('auto', *PROFILES))
+        raise ValueError(f'PTP profile must be one of: {allowed}')
     return profile
 
 
@@ -27,15 +36,19 @@ def nikon_interface(path):
     return bool(re.search(r'VID_04B0&PID_[0-9A-F]{4}(?:[&#\\]|$)', path.upper()))
 
 
+MAX_PAYLOAD_UPPER = 262144
+MAX_FRAME = MAX_PAYLOAD_UPPER + 32
+
+
 def validate_transfer(opcode, params, payload, maximum):
     params = tuple(params)
     if (not isinstance(opcode, int) or len(params) > 5 or
             any(type(n) is not int or not 0 <= n < 1 << 32 for n in params)):
         raise ValueError('PTP parameters')
     if payload is not None:
-        if opcode != 0x95e1 or maximum != 0 or not 32 <= len(payload) <= 1056:
+        if opcode != 0x95e1 or maximum != 0 or not 32 <= len(payload) <= MAX_FRAME:
             raise ValueError('invalid Fenestra submit')
     elif (opcode not in (0x95e0, 0x95e2, 0x95e3) or
-          type(maximum) is not int or not 1 <= maximum <= 1056):
+          type(maximum) is not int or not 1 <= maximum <= MAX_FRAME):
         raise ValueError('invalid Fenestra read')
     return params

@@ -3,9 +3,14 @@
 #include "fenestra.h"
 #include "fenestra_allocation_observer.h"
 /* Transient RAM index, never an on-card catalogue. Records begin with an
- * ASCII module identity[16]. Addresses may move on growth; callers serialize
- * access and must not publish pointers into this store to native consumers. */
-#define FX_MODULE_INDEX_BUDGET (1024u * 1024u)
+ * ASCII module identity[FX_MODULE_ID_BYTES]. Addresses may move on growth;
+ * callers serialize access and must not publish pointers into this store to
+ * native consumers. */
+#define FX_MODULE_ID_BYTES 32u
+#define FX_MODULE_FILE_BYTES 64u
+#ifndef FX_MODULE_INDEX_BUDGET
+#define FX_MODULE_INDEX_BUDGET (4u * 1024u * 1024u)
+#endif
 typedef struct {
     void *context;
     void *(*allocate)(void *,uint32_t);

@@ -4,7 +4,7 @@
 #include "fenestra_file_observer.h"
 
 #define FX_TEXT_PATH "A:\\FENESTRA\\fenestra.txt"
-#define FX_TEXT_CONTENT "Fenestra / WonderLantern\r\nTarget: Nikon ZR C1.10\r\nLoader: Active\r\n"
+#define FX_TEXT_CONTENT "Fenestra / WonderLantern\r\nVersion: v1.0\r\nLoader: Active\r\n"
 enum { FX_TEXT_IDLE,FX_TEXT_WRITING,FX_TEXT_SAVED,FX_TEXT_FAILED };
 enum { FX_TEXT_CREATE=1,FX_TEXT_READ=2 };
 typedef struct {

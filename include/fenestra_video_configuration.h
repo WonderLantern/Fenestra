@@ -10,7 +10,7 @@
 #define FX_VIDEO_BINDING_VERSION 3u
 #define FX_VIDEO_LEGACY_ABI 3u
 /* Budget of the current adapter, not an asserted sensor/hardware limit. */
-#define FX_VIDEO_MAX_MODES 16u
+#define FX_VIDEO_MAX_MODES 64u
 #define FX_VIDEO_MODES 2u /* Legacy/pair convenience container only. */
 #define FX_VIDEO_RECORDS 12u
 enum { FX_VIDEO_QUERY,FX_VIDEO_BEGIN,FX_VIDEO_APPEND,FX_VIDEO_COMMIT,FX_VIDEO_STATUS };

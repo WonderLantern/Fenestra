@@ -1,0 +1,252 @@
+{
+  "schema_version": 1,
+  "complexity_limits": {
+    "core_sloc": 600,
+    "port_sloc": 500,
+    "linux_sloc": 500,
+    "max_fn_lines": 100,
+    "max_fn_cc": 40,
+    "max_ifdefs": 15,
+    "max_fan_out": 20,
+    "port_overlap_pct": 10.0,
+    "make_port_source_target_lines": 80
+  },
+  "layer2_pure_files": [
+    "src/audio.c",
+    "src/binding_store.c",
+    "src/capacity.c",
+    "src/capture_profile.c",
+    "src/card.c",
+    "src/card_payload.c",
+    "src/card_safe_format.c",
+    "src/debug.c",
+    "src/extensions.c",
+    "src/extensions_providers.c",
+    "src/extensions_streams.c",
+    "src/file_card.c",
+    "src/frame_broker.c",
+    "src/hook_vm.c",
+    "src/hud.c",
+    "src/machine.c",
+    "src/memory.c",
+    "src/mmu_geometry.c",
+    "src/module.c",
+    "src/module_bus.c",
+    "src/module_load_buffer.c",
+    "src/module_manager.c",
+    "src/nor.c",
+    "src/nor_cpu.c",
+    "src/nor_redirect.c",
+    "src/nor_redirect_dma.c",
+    "src/nor_redirect_file.c",
+    "src/nor_redirect_spans.c",
+    "src/nvm_guard.c",
+    "src/nvm_virtual_codec.c",
+    "src/observation.c",
+    "src/overlay.c",
+    "src/overlay_bulk.c",
+    "src/overlay_file.c",
+    "src/overlay_ranges.c",
+    "src/overlay_service.c",
+    "src/ptp.c",
+    "src/ptp_device_info.c",
+    "src/records.c",
+    "src/runtime.c",
+    "src/scene.c",
+    "src/services.c",
+    "src/settings.c",
+    "src/sha256.c",
+    "src/slot_pool.c",
+    "src/startup.c",
+    "src/startup_files.c",
+    "src/startup_service.c",
+    "src/stream.c",
+    "src/tasks.c",
+    "src/text.c",
+    "src/text_fit.c",
+    "src/text_page.c",
+    "src/transfers.c",
+    "src/ui_document.c",
+    "src/video_configuration.c",
+    "src/worker_wait.c"
+  ],
+  "allowed_core_loader_includes": [],
+  "grandfathered_camera_headers": [],
+  "frozen_loader_c_sha256": {
+    "src/card_boot_entry.c": "cd497cd86aa4f5e7589ad348301100861c951e6aa4a4a24f405ea328d0c07998",
+    "src/card_boot_native.c": "52c3a84e59a9bbcd78a7cf272866b086d807e64647e61314f94e49209652ae9f",
+    "src/card_payload.c": "6b9c051dd8d86581750aaf0f7a34a934d812a70f54e9064d216926c2588ad07a",
+    "src/memory.c": "8d711e234d3fd665987c25d174197bd00d4062d5715af0fe5a768d30aeb6aff7"
+  },
+  "frozen_loader_closure_headers": [
+    "include/fenestra.h",
+    "include/fenestra_accounting.h",
+    "include/fenestra_allocation_observer.h",
+    "include/fenestra_api.h",
+    "include/fenestra_binding_store.h",
+    "include/fenestra_capacity.h",
+    "include/fenestra_card_payload.h",
+    "include/fenestra_file_observer.h",
+    "include/fenestra_memory.h",
+    "include/fenestra_mmu_context.h",
+    "include/fenestra_module.h",
+    "include/fenestra_module_index.h",
+    "include/fenestra_native_call.h",
+    "include/fenestra_platform.h",
+    "include/fenestra_services.h",
+    "include/fenestra_text.h",
+    "include/fenestra_translation.h",
+    "include/fenestra_version.h",
+    "src/card_boot_native.h",
+    "src/native_translation_impl.h"
+  ],
+  "frozen_loader_closure_sha256": {
+    "include/fenestra.h": "f0fe9cc4d3784313e21dfc4224b226aa7bf8736d2104c8bff3663dca2563e22c",
+    "include/fenestra_accounting.h": "58c0fa88f5a44af8b1095acfeae229cfde11cdf70ef94034d6a8cba491a04669",
+    "include/fenestra_allocation_observer.h": "f2c29b5ecf654820e3495bbfefdc54ad86c5e18b59be5e76432cb23fb95b0812",
+    "include/fenestra_api.h": "1f596e167cd446ecec20e4571814db7806e9448d60d07a647e72ae615c1fc0a7",
+    "include/fenestra_binding_store.h": "3e3c6671cb890ac89eded6b34dfb5df402cfbbab5436f817839844f96eb28667",
+    "include/fenestra_capacity.h": "7e1dd1e090ebf5c00961293ff3b24486e0e7d0bc2ba870311687d4261b992fe1",
+    "include/fenestra_card_payload.h": "355d1d41fd256e40717443d263135ab9bc88f81c518306a24fc4c6f6fc7e4bc6",
+    "include/fenestra_file_observer.h": "656c048148258806254e0b89149e6e62d90047c89ebce23234d3533898110ba4",
+    "include/fenestra_memory.h": "88d25accb11aa9830da59fb55d2a5e9e2052aee570bdb445ee213d61dcb23910",
+    "include/fenestra_mmu_context.h": "25e31442353418fa5a37317682455b0620c5e9be0f6cf54c2f9d4b8aaedfe4fe",
+    "include/fenestra_module.h": "a2064aaee666b86b5a4262705346fea233d22926c76e9b616039b7f4123de6c8",
+    "include/fenestra_module_index.h": "2e6ce6a88aa7f757176b5f462c356baed9dfbeb02bedcefbc18c4bf57e980c5e",
+    "include/fenestra_native_call.h": "fba42eb1f9c34fda891bb99e934afc5264ddc1682c5ca2dca750697fc48fa4ef",
+    "include/fenestra_platform.h": "f70698d2fca2203eb316d238d8d5272fc53b1ae98bebbe2c0d0c2b9b2604af23",
+    "include/fenestra_services.h": "4d41b8841495411ffcd28bf85e01ef21f1e30b73429803514d0f8b6df05a561c",
+    "include/fenestra_text.h": "16276c64d7d813025cdc9dbe6c1d100a085aa58426c4778e72daa7f865550151",
+    "include/fenestra_translation.h": "2e185da44eabfb118f3e9c367f4ab9b517d8b328a328fea6aaa59679d31a0bd4",
+    "include/fenestra_version.h": "19845948dfc63d95ee233f1841504fc5abefab0e1c6f18e77917d37d154a3227",
+    "src/card_boot_native.h": "8bc427dfb6a8cf487e311272f11e1aa69966735998f36438a2312ee31e7f1387",
+    "src/native_translation_impl.h": "ff8e2c3cfd1cdf5ec77de495731ebc986d17ad9c8b653ff3ca9737bbc9ed3346"
+  },
+  "grandfathered_c_inc_merges": [],
+  "grandfathered_complexity": {
+    "linux/fenestra_agent.c": {
+      "max_fn_lines": 128,
+      "max_fn_cc": 123
+    },
+    "src/audio.c": {
+      "max_fn_lines": 166,
+      "max_fn_cc": 82
+    },
+    "src/capacity.c": {
+      "max_fn_cc": 44
+    },
+    "src/capture_profile.c": {
+      "max_fn_cc": 53
+    },
+    "src/card_boot_native.c": {
+      "ifdefs": 16
+    },
+    "src/card_safe_format.c": {
+      "max_fn_lines": 158,
+      "max_fn_cc": 82
+    },
+    "src/hud.c": {
+      "sloc": 672,
+      "max_fn_lines": 130,
+      "max_fn_cc": 84
+    },
+    "src/machine.c": {
+      "max_fn_cc": 42
+    },
+    "src/module.c": {
+      "max_fn_lines": 167,
+      "max_fn_cc": 96
+    },
+    "src/module_bus.c": {
+      "max_fn_lines": 110,
+      "max_fn_cc": 74
+    },
+    "src/module_manager.c": {
+      "max_fn_cc": 47
+    },
+    "src/native_hook_pages.c": {
+      "max_fn_lines": 130,
+      "max_fn_cc": 75
+    },
+    "src/native_linux.c": {
+      "max_fn_lines": 165,
+      "max_fn_cc": 88
+    },
+    "src/native_rtos.c": {
+      "max_fn_lines": 129,
+      "max_fn_cc": 68
+    },
+    "src/native_rtos_monitor.c": {
+      "max_fn_cc": 42
+    },
+    "src/native_scene.c": {
+      "max_fn_lines": 127,
+      "max_fn_cc": 85
+    },
+    "src/nor_cpu.c": {
+      "max_fn_cc": 46
+    },
+    "src/overlay_file.c": {
+      "max_fn_cc": 57
+    },
+    "src/overlay_service.c": {
+      "max_fn_cc": 42
+    },
+    "src/resident.c": {
+      "max_fn_lines": 133,
+      "max_fn_cc": 66
+    },
+    "src/resident_native.c": {
+      "max_fn_lines": 149,
+      "max_fn_cc": 68
+    },
+    "src/scene.c": {
+      "max_fn_cc": 72
+    },
+    "src/services.c": {
+      "sloc": 661,
+      "max_fn_lines": 135,
+      "max_fn_cc": 78
+    },
+    "src/tasks.c": {
+      "max_fn_cc": 45
+    },
+    "src/text_page.c": {
+      "max_fn_cc": 48
+    },
+    "src/ui_document.c": {
+      "max_fn_cc": 90
+    }
+  },
+  "grandfathered_port_overlaps": {
+    "z63_c201__z9_c532": 7.96,
+    "z63_c201__zr_c110": 0.0,
+    "z9_c532__zr_c110": 0.0
+  },
+  "grandfathered_target_dict_files": [
+    "host/verify_architecture_boundaries.py"
+  ],
+  "grandfathered_core_source_list_files": [
+    "host/core_sources.py",
+    "host/platform_profiles.py",
+    "host/verify_architecture_boundaries.py"
+  ],
+  "core_abi_lock": {
+    "abi": 4,
+    "import_count": null,
+    "descriptor_word_count": 25,
+    "descriptor_tokens_sha256": "76b1789e6af964ae9faf5f51622b99e373abe9ccbc2a2000962de2a5154c72d2"
+  },
+  "enforce_fxi_filter": true,
+  "grandfathered_port_raw_addrs": {
+    "src/platform/z63_c201/rtos.c": 13,
+    "src/platform/z9_c532/rtos.c": 13
+  },
+  "make_port_source_max_lines": 51,
+  "grandfathered_host_codegen_funcs": {
+    "host/build_card_fenestra.py::_write_core_exports_asm": 16,
+    "host/build_card_fenestra.py::build_port_iat_source": 35,
+    "host/build_card_fenestra.py::original_flow_pie": 32,
+    "host/platform_profiles.py::generate": 206
+  }
+}

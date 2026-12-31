@@ -1,12 +1,32 @@
 """Materialize local-only assembly includes from an already pinned original image."""
 from pathlib import Path
-SITES = {'zr-c110': {'fx_c110_system_original': 1089954020, 'fx_c110_navigate_original': 1077656184, 'fx_c110_ptp_original_lookup': 1082362848, 'fx_c110_ptp_original_session': 1082357264, 'fx_c110_ptp_original_operations': 1077295332, 'fx_c110_rtos_original_printf': 1088444176, 'fx_c110_original_text': 1077126764}, 'z9-c532': {'fx_z9_system_original': 1087789720, 'fx_z9_navigate_original': 1077606980, 'fx_z9_ptp_original_lookup': 1082011148, 'fx_z9_ptp_original_session': 1082005556, 'fx_z9_ptp_original_operations': 1077243996, 'fx_z9_rtos_original_printf': 1086347028}}
-def prepare(target,original,out):
-    generated=[]
-    for label,address in SITES[target].items():
-        data=original[address-0x40160000:address-0x40160000+16]
-        if len(data)!=16:raise ValueError('displaced window out of bounds')
-        path=Path(out)/(label+'.inc')
-        path.write_text('.byte '+','.join(str(b) for b in data)+'\n',encoding='ascii')
+import struct
+from profile_registry import displaced_sites
+
+SITES = displaced_sites()
+
+
+def _is_pc_relative_aarch64(word: int) -> bool:
+    return (
+        (word & 0x1F000000) == 0x10000000      # ADR / ADRP
+        or (word & 0x3B000000) == 0x18000000   # LDR / LDRSW / PRFM (literal)
+        or (word & 0x7C000000) == 0x14000000   # B / BL
+        or (word & 0x7E000000) == 0x34000000   # CBZ / CBNZ
+        or (word & 0x7E000000) == 0x36000000   # TBZ / TBNZ
+        or (word & 0xFF000000) == 0x54000000   # B.cond / BC.cond
+    )
+
+
+def prepare(target, original, out):
+    generated = []
+    for label, address in SITES[target].items():
+        data = original[address - 0x40160000:address - 0x40160000 + 16]
+        if len(data) != 16:
+            raise ValueError('displaced window out of bounds')
+        for word in struct.unpack('<4I', data):
+            if _is_pc_relative_aarch64(word):
+                raise ValueError(f'PC-relative displaced instruction {word:#010x} at {label} ({address:#x})')
+        path = Path(out) / (label + '.inc')
+        path.write_text('.byte ' + ','.join(str(b) for b in data) + '\n', encoding='ascii')
         generated.append(path)
     return generated

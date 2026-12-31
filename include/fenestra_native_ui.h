@@ -6,13 +6,15 @@
 #define FX_NATIVE_UI_TITLE UINT32_C(0x40000000)
 #define FX_NATIVE_UI_NOTICE UINT32_C(0x20000000)
 #define FX_NATIVE_UI_PAGES (FX_UI_CONTROLS+2u)
-#define FX_NATIVE_UI_ROW_LABELS (FX_UI_CONTROLS*2u+FX_UI_OPTIONS)
+#define FX_NATIVE_UI_BACK_ROW 56u
+#define FX_NATIVE_UI_NOTICE_ROW 57u
+#define FX_NATIVE_UI_ROW_LABELS (FX_UI_CONTROLS*2u+FX_UI_MAX_OPTIONS)
 #define FX_NATIVE_UI_ROW_VALUES (FX_NATIVE_UI_ROW_LABELS+FX_UI_CONTROLS)
 #define FX_NATIVE_UI_BACK_TEXT (FX_NATIVE_UI_ROW_VALUES+FX_UI_CONTROLS)
 #define FX_NATIVE_UI_NOTICE_TEXT (FX_NATIVE_UI_BACK_TEXT+1u)
 #define FX_NATIVE_UI_TEXTS (FX_NATIVE_UI_NOTICE_TEXT+1u)
 #define FX_EACH_UI_SLOT(M) M(0) M(1) M(2) M(3) M(4) M(5) M(6) M(7) M(8) M(9) M(10) M(11) M(12) M(13) M(14) M(15)
-#define FX_EACH_UI_OPTION(M) M(0) M(1) M(2) M(3) M(4) M(5) M(6) M(7)
+#define FX_EACH_UI_OPTION(M) M(0) M(1) M(2) M(3) M(4) M(5) M(6) M(7) M(8) M(9) M(10) M(11) M(12) M(13) M(14) M(15) M(16) M(17) M(18) M(19) M(20) M(21) M(22) M(23) M(24) M(25) M(26) M(27) M(28) M(29) M(30) M(31)
 typedef struct { FxUiControl control;uint32_t revision; } FxNativePickerView;
 struct FxNativeAppLink;
 /* Core-owned, immutable after publication. A view may own disjoint spans;
@@ -41,7 +43,7 @@ typedef struct {
 typedef struct FxNativeUi {
     FxPlatformOwner *owner;FxNativeMenuProfile profile;
     void *(*allocate)(uint32_t);uint32_t page_base,text_base,row_base,editing,picker_completed;
-    uintptr_t actions[FX_UI_CONTROLS],options[FX_UI_OPTIONS],callbacks[5];
+    uintptr_t actions[FX_UI_CONTROLS],options[FX_UI_MAX_OPTIONS],callbacks[5];
     _Atomic(FxNativeMenu *) pages[FX_NATIVE_UI_PAGES];uint8_t pinned[FX_NATIVE_UI_PAGES];
     uint32_t layout_revisions[FX_NATIVE_UI_PAGES];
     FxUiControl controls[FX_UI_CONTROLS];uint32_t count,revision,structure_pending,title_pending;
@@ -52,12 +54,12 @@ typedef struct FxNativeUi {
     FxUiControl pending[FX_UI_CONTROLS];
     uint8_t order[FX_UI_CONTROLS],pending_order[FX_UI_CONTROLS];
     _Atomic uint32_t presented_revision;
-    uint16_t labels[FX_UI_CONTROLS][FX_UI_TEXT],values[FX_UI_CONTROLS][FX_UI_TEXT];
-    uint16_t option_text[FX_UI_OPTIONS][FX_UI_TEXT];
-    uint16_t contribution_title[FX_UI_TEXT]; /* Copied immutable loader identity. */
+    uint16_t labels[FX_UI_CONTROLS][FX_UI_TEXT_V2],values[FX_UI_CONTROLS][FX_UI_TEXT_V2];
+    uint16_t option_text[FX_UI_MAX_OPTIONS][FX_UI_TEXT_V2];
+    uint16_t contribution_title[FX_UI_TEXT_V2]; /* Copied immutable loader identity. */
     /* Row-only presentation. Full labels/values remain available to titles,
      * dialogs and module inspection even when a narrow row needs ellipsis. */
-    uint16_t row_labels[FX_UI_CONTROLS][FX_UI_TEXT],row_values[FX_UI_CONTROLS][FX_UI_TEXT];
+    uint16_t row_labels[FX_UI_CONTROLS][FX_UI_TEXT_V2],row_values[FX_UI_CONTROLS][FX_UI_TEXT_V2];
     /* Two bounded, core-owned presentation banks. A native input pins its
      * observed bank while copying; the worker never overwrites a pinned one. */
     FxNativePickerView picker_views[2];
