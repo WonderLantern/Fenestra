@@ -303,7 +303,7 @@ void fx_port_module_fault(FxPlatformOwner *owner, FxResult error) {
         if (cb && owner->wake_context == wait) {
             fx_platform_wake(owner);
         } else {
-            if (wait && wait->initialized) fx_worker_wait_signal(wait);
+            if (wait && atomic_load_explicit(&wait->initialized, memory_order_acquire) == 1u) fx_worker_wait_signal(wait);
             if (cb) fx_platform_wake(owner);
         }
     }

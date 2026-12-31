@@ -4879,6 +4879,37 @@ static void *t9_usb_ptp_client(void *arg) {
     return NULL;
 }
 
+typedef struct {
+    FxWorkerWait *w;
+    _Atomic uint32_t go;
+    _Atomic uint32_t ok_cnt;
+    _Atomic uint32_t busy_cnt;
+    _Atomic uint32_t stop;
+} S9WwRaceCtx;
+
+static void *t9_ww_init(void *arg) {
+    S9WwRaceCtx *c = (S9WwRaceCtx *)arg;
+    while (!atomic_load_explicit(&c->go, memory_order_acquire)) {}
+    FxResult r = fx_worker_wait_init(c->w, &g_s9_plat, 10u);
+    if (r == FX_OK) atomic_fetch_add_explicit(&c->ok_cnt, 1u, memory_order_relaxed);
+    else if (r == FX_BUSY) atomic_fetch_add_explicit(&c->busy_cnt, 1u, memory_order_relaxed);
+    else assert(0);
+    return NULL;
+}
+
+static void *t9_ww_signal(void *arg) {
+    S9WwRaceCtx *c = (S9WwRaceCtx *)arg;
+    while (!atomic_load_explicit(&c->go, memory_order_acquire)) {}
+    for (uint32_t k = 0u; k < 200u && !atomic_load_explicit(&c->stop, memory_order_acquire); ++k) {
+        if (atomic_load_explicit(&c->w->initialized, memory_order_acquire) == 1u) {
+            assert(c->w->is_irq != 0u && c->w->set != 0u && c->w->create != 0u);
+        }
+        fx_worker_wait_signal(c->w);
+        sched_yield();
+    }
+    return NULL;
+}
+
 int main(void) {
     alarm(45);
     s9_init_all();
@@ -4903,6 +4934,32 @@ int main(void) {
     assert(atomic_load(&g_ts9_perf_ok) > 0u);
     assert(atomic_load(&g_ts9_fxd_ok) > 0u);
     assert(atomic_load(&g_ts9_settled_obs) > 0u);
+
+    /* Concurrent FxWorkerWait init vs signal TSan stress (64 rounds, 2 init + 2 signal threads):
+     * proves _Atomic initialized release-acquire publishes create..is_irq with zero C11 data race! */
+    for (uint32_t wr = 0u; wr < 64u; ++wr) {
+        FxWorkerWait ww;
+        memset(&ww, 0, sizeof(ww));
+        S9WwRaceCtx ctx;
+        ctx.w = &ww;
+        atomic_init(&ctx.go, 0u);
+        atomic_init(&ctx.ok_cnt, 0u);
+        atomic_init(&ctx.busy_cnt, 0u);
+        atomic_init(&ctx.stop, 0u);
+        pthread_t wth[4];
+        assert(pthread_create(&wth[0], NULL, t9_ww_init, &ctx) == 0);
+        assert(pthread_create(&wth[1], NULL, t9_ww_init, &ctx) == 0);
+        assert(pthread_create(&wth[2], NULL, t9_ww_signal, &ctx) == 0);
+        assert(pthread_create(&wth[3], NULL, t9_ww_signal, &ctx) == 0);
+        atomic_store_explicit(&ctx.go, 1u, memory_order_release);
+        assert(pthread_join(wth[0], NULL) == 0);
+        assert(pthread_join(wth[1], NULL) == 0);
+        atomic_store_explicit(&ctx.stop, 1u, memory_order_release);
+        assert(pthread_join(wth[2], NULL) == 0);
+        assert(pthread_join(wth[3], NULL) == 0);
+        assert(atomic_load(&ctx.ok_cnt) == 1u && atomic_load(&ctx.busy_cnt) == 1u);
+        assert(atomic_load_explicit(&ww.initialized, memory_order_acquire) == 1u);
+    }
     printf("SUB9_TSAN_OK cycles=%u perf=%u fxd=%u settled=%u reclaimed=%u\n",
            atomic_load(&g_ts9_cycles), atomic_load(&g_ts9_perf_ok),
            atomic_load(&g_ts9_fxd_ok), atomic_load(&g_ts9_settled_obs),

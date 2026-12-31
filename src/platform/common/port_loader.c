@@ -111,12 +111,13 @@ typedef struct { FxPortState *state; LoaderBatch *batch; uint32_t target_max; ui
 static int load_cancelled(void *c) { return fx_startup_service_shutting_down(fx_port_core_startup(((BatchWait *)c)->state)); }
 static FxResult load_yield(void *c) {
     BatchWait *w = c; FxWorkerWait *lw = fx_port_core_loader_wait(w->state); uint32_t ex = 0u;
-    if (lw->initialized && fx_worker_wait_step(lw, w->ticket, 10u, &ex) == FX_OK) return FX_OK;
+    if (atomic_load_explicit(&lw->initialized, memory_order_acquire) == 1u &&
+        fx_worker_wait_step(lw, w->ticket, 10u, &ex) == FX_OK) return FX_OK;
     return fx_port_task_delay_ticks(1u);
 }
 static FxResult load_poll(void *c) {
     BatchWait *wait = c; FxPortState *s = wait->state; FxWorkerWait *lw = fx_port_core_loader_wait(s);
-    if (lw->initialized) wait->ticket = fx_worker_wait_ticket(lw);
+    if (atomic_load_explicit(&lw->initialized, memory_order_acquire) == 1u) wait->ticket = fx_worker_wait_ticket(lw);
     uint32_t dst = 0u; fx_port_slot_read_enter(s);
     for (uint32_t k = 0u; k < wait->batch->count; ++k) {
         LoaderInflight item = wait->batch->items[k]; FxPortModuleWorker *w = fx_port_slot_worker(s, item.slot_id);
@@ -158,12 +159,12 @@ static void port_on_pool_reclaim(void *ctx, uint32_t slot_id, const char *id, ui
         if (s->services) __atomic_store_n(&s->services[slot_id], (FxPortServices *)0, __ATOMIC_SEQ_CST);
     }
     while (atomic_load_explicit(&s->slot_readers, memory_order_seq_cst) != 0u) (void)fx_port_task_delay_ticks(1u);
-    FxWorkerWait *lw = fx_port_core_loader_wait(s); if (lw && lw->initialized) fx_worker_wait_signal(lw);
+    FxWorkerWait *lw = fx_port_core_loader_wait(s); if (lw && atomic_load_explicit(&lw->initialized, memory_order_acquire) == 1u) fx_worker_wait_signal(lw);
 }
 static void resident_wake(void *c) { fx_worker_wait_signal(c); }
 static FxResult resident_owner_ready(void *c, FxPlatformOwner *owner) {
     FxPortState *s = c; FxWorkerWait *lw = fx_port_core_loader_wait(s); owner->capacity = fx_port_core_capacity(s);
-    if (lw->initialized) { owner->wake_context = lw; atomic_store_explicit(&owner->wake_callback, (uintptr_t)resident_wake, memory_order_release); }
+    if (atomic_load_explicit(&lw->initialized, memory_order_acquire) == 1u) { owner->wake_context = lw; atomic_store_explicit(&owner->wake_callback, (uintptr_t)resident_wake, memory_order_release); }
     return fx_ui_dispatch_register(fx_port_core_ui_dispatch(s), owner);
 }
 static void seed_accounting(FxPortState *s) {
@@ -175,7 +176,8 @@ static void seed_accounting(FxPortState *s) {
     fx_linux_account(fx_port_core_linux(s), fx_account_observer(fx_shared_account_row(&acc->state, "debug.linux")));
     fx_linux_account_packets(fx_port_core_linux(s), mem, fx_account_observer(fx_shared_account_row(&acc->state, "debug.linux.packets")), fx_account_observer(fx_shared_account_row(&acc->state, "debug.linux.metadata")));
     if (fx_port_ui_space_ready(s) == FX_OK) (void)fx_platform_capacity_init(cap, fx_port_core_capacity_domains(s), mem, fx_account_observer(fx_shared_account_row(&acc->state, "capacity.metadata")), fx_port_core_ui_space(s));
-    if (!lw->initialized) { (void)fx_worker_wait_init(lw, fx_platform_target(), 10u); lw->event_capacity = fx_capacity_find(cap, "rtos.events"); }
+    if (!atomic_load_explicit(&lw->initialized, memory_order_acquire)) (void)fx_worker_wait_init(lw, fx_platform_target(), 10u);
+    lw->event_capacity = fx_capacity_find(cap, "rtos.events");
     fx_port_core_hooks(s)->page_observer = fx_account_observer(&acc->pages);
     fx_port_core_hooks(s)->owner_account = fx_account_hook_storage; uid->tasks.owner_account = fx_account_task_storage;
     for (const FxNativeTextBank *b = atomic_load_explicit(&s->text_bank, memory_order_seq_cst); b; b = b->previous)
@@ -328,7 +330,8 @@ static int launch_planned_item(FxPortState *s, FxPortBootPlan *plan, uint32_t i,
         if (res) { __atomic_store_n(&s->residents[i], res, __ATOMIC_RELEASE); __atomic_store_n(&s->owners[i], ro, __ATOMIC_RELEASE); }
         advance_modules(s, i);
         if (res && (mod_r != FX_OK || atomic_load_explicit(&ro->phase, memory_order_acquire) == FX_OWNER_FAULT)) {
-            fx_resident_request_stop(res, 1u); FxWorkerWait *lw = fx_port_core_loader_wait(s); if (lw->initialized) fx_worker_wait_signal(lw);
+            fx_resident_request_stop(res, 1u); FxWorkerWait *lw = fx_port_core_loader_wait(s);
+            if (atomic_load_explicit(&lw->initialized, memory_order_acquire) == 1u) fx_worker_wait_signal(lw);
         }
         if (mod_r == FX_CLOSE) { loader_fail(s, FX_CLOSE); return 1; }
         if (it->tier == FX_MODULE_TIER_ONESHOT && mod_r == FX_OK) fx_port_lifecycle_try_reclaim_el1(s, i, it->entry.id);

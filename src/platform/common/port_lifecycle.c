@@ -30,7 +30,7 @@ static FxWorkerWait *boot_ready_wait(FxPortState *s) {
 
 static void signal_boot_ready(FxPortState *s) {
     FxWorkerWait *bw = boot_ready_wait(s);
-    if (bw && bw->initialized) fx_worker_wait_signal(bw);
+    if (bw && atomic_load_explicit(&bw->initialized, memory_order_acquire) == 1u) fx_worker_wait_signal(bw);
 }
 
 static uint32_t current_nvm_status(FxPortState *s) {
@@ -305,7 +305,7 @@ static void loader(void *context) {
         uint32_t delay = loader_delay(s, &last_ptp_exec, &ptp_hot);
         if (loop_yield) {
             (void)fx_port_task_delay_ticks(1u);
-        } else if (lw->initialized) {
+        } else if (atomic_load_explicit(&lw->initialized, memory_order_acquire) == 1u) {
             uint32_t expired = 0u;
             if (fx_worker_wait_step(lw, loop_ticket, delay, &expired) != FX_OK)
                 (void)fx_port_task_delay_ticks(delay);
@@ -322,7 +322,9 @@ void fx_port_ensure_loader_started(FxPortState *s) {
             memory_order_acq_rel, memory_order_acquire))
         return;
     FxWorkerWait *bw = boot_ready_wait(s);
-    if (bw && !bw->initialized) (void)fx_worker_wait_init(bw, fx_platform_target(), 5u);
+    if (bw && !atomic_load_explicit(&bw->initialized, memory_order_acquire)) (void)fx_worker_wait_init(bw, fx_platform_target(), 5u);
+    FxWorkerWait *lw = fx_port_core_loader_wait(s);
+    if (lw && !atomic_load_explicit(&lw->initialized, memory_order_acquire)) (void)fx_worker_wait_init(lw, fx_platform_target(), 10u);
     void *stack = fx_port_allocate(65536u + 16u);
     FxResult started = stack
         ? fx_port_task_start(&s->task, loader, s, (void *)(((uintptr_t)stack + 15u) & ~(uintptr_t)15u), 65536u)
@@ -357,7 +359,7 @@ static FxResult wait_boot_ready(void) {
     __asm__ volatile("mrs %0,cntpct_el0; mrs %1,cntfrq_el0" : "=r"(start), "=r"(hz));
     uint64_t budget = hz ? (hz * 8u) : 0u;
     for (uint32_t step = 0u; step < 1600u; ++step) {
-        uint64_t ticket = (bw && bw->initialized) ? fx_worker_wait_ticket(bw) : 0u;
+        uint64_t ticket = (bw && atomic_load_explicit(&bw->initialized, memory_order_acquire) == 1u) ? fx_worker_wait_ticket(bw) : 0u;
         /* R95: Cancel/abort takes strict precedence over boot_settled. */
         if (fx_startup_service_shutting_down(startup) || fx_card_port_boot_aborted())
             return FX_INTERRUPTED;
@@ -370,7 +372,7 @@ static FxResult wait_boot_ready(void) {
             __asm__ volatile("mrs %0,cntpct_el0" : "=r"(cur));
             if (cur - start >= budget) return FX_TIMEOUT;
         }
-        if (bw && bw->initialized) {
+        if (bw && atomic_load_explicit(&bw->initialized, memory_order_acquire) == 1u) {
             uint32_t expired = 0u;
             if (fx_worker_wait_step(bw, ticket, 5u, &expired) == FX_OK) continue;
         }
@@ -400,7 +402,7 @@ static void handle_shutdown_event(void) {
     uint32_t ep = fx_startup_service_begin_shutdown(startup);
     signal_boot_ready(s);
     FxWorkerWait *lw = fx_port_core_loader_wait(s);
-    if (lw && lw->initialized) fx_worker_wait_signal(lw);
+    if (lw && atomic_load_explicit(&lw->initialized, memory_order_acquire) == 1u) fx_worker_wait_signal(lw);
     if (atomic_load_explicit(&s->loader_started, memory_order_acquire) &&
         !atomic_load_explicit(&s->task_start_error, memory_order_acquire)) {
         for (uint32_t i = 0u; i < 60u && !fx_startup_service_shutdown_completed(startup, ep); ++i) {

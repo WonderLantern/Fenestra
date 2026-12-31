@@ -7,7 +7,8 @@
  * until reboot. Initialize/bind before publishing the owner. Only its worker
  * creates/clears/waits; task/IRQ producers only advance ticket and SET. */
 typedef struct {
-    uint32_t initialized,period_ms;
+    _Atomic uint32_t initialized;
+    uint32_t period_ms;
     uintptr_t create,set,set_irq,clear,wait,is_irq;
     _Atomic int32_t event;
     _Atomic uint64_t epoch;

@@ -8,14 +8,26 @@ static uintptr_t function(const FxPlatform *p,const char *name) {
     }
     return 0;
 }
+_Static_assert(offsetof(FxWorkerWait,initialized)==0u,"initialized at offset 0");
 FxResult fx_worker_wait_init(FxWorkerWait *s,const FxPlatform *p,uint32_t period) {
     if(!s || !period || (p && !p->bindings))return FX_ARGUMENT;
-    if(s->initialized)return FX_BUSY;
-    memset(s,0,sizeof(*s));s->period_ms=period;atomic_store(&s->epoch,1u);s->initialized=1u;
-    return p?fx_worker_wait_profile(s,p):FX_CAPABILITY;
+    uint32_t exp=0u;
+    if(!atomic_compare_exchange_strong_explicit(&s->initialized,&exp,2u,memory_order_acq_rel,memory_order_acquire))
+        return FX_BUSY;
+    memset((uint8_t *)s+sizeof(s->initialized),0,sizeof(*s)-sizeof(s->initialized));
+    s->period_ms=period;atomic_store_explicit(&s->epoch,1u,memory_order_relaxed);
+    FxResult r=FX_CAPABILITY;
+    if(p) {
+        s->create=function(p,"rtos.event.create");s->set=function(p,"rtos.event.set");
+        s->set_irq=function(p,"rtos.event.set-irq");s->clear=function(p,"rtos.event.clear-keep");
+        s->wait=function(p,"rtos.event.wait");s->is_irq=function(p,"rtos.context.is-irq");
+        r=s->create && s->set && s->set_irq && s->clear && s->wait && s->is_irq?FX_OK:FX_CAPABILITY;
+    }
+    atomic_store_explicit(&s->initialized,1u,memory_order_release);
+    return r;
 }
 FxResult fx_worker_wait_profile(FxWorkerWait *s,const FxPlatform *p) {
-    if(!s || !s->initialized || !p || !p->bindings)return FX_ARGUMENT;
+    if(!s || atomic_load_explicit(&s->initialized,memory_order_acquire)!=1u || !p || !p->bindings)return FX_ARGUMENT;
     if(atomic_load_explicit(&s->event,memory_order_acquire))return FX_BUSY;
     s->create=function(p,"rtos.event.create");s->set=function(p,"rtos.event.set");
     s->set_irq=function(p,"rtos.event.set-irq");s->clear=function(p,"rtos.event.clear-keep");
@@ -23,7 +35,7 @@ FxResult fx_worker_wait_profile(FxWorkerWait *s,const FxPlatform *p) {
     return s->create && s->set && s->set_irq && s->clear && s->wait && s->is_irq?FX_OK:FX_CAPABILITY;
 }
 FxResult fx_worker_wait_bind(FxPlatformOwner *o,FxWorkerWait *s) {
-    if(!o || !s || !s->initialized)return FX_ARGUMENT;
+    if(!o || !s || atomic_load_explicit(&s->initialized,memory_order_acquire)!=1u)return FX_ARGUMENT;
     if(atomic_load_explicit(&o->wake_callback,memory_order_acquire))return FX_BUSY;
     o->wake_context=s;
     s->event_capacity=fx_capacity_find(o->capacity,"rtos.events");
@@ -35,7 +47,7 @@ static FxResult error(FxWorkerWait *s,int32_t code) {
     atomic_store_explicit(&s->error,FX_IO,memory_order_release);return FX_IO;
 }
 void fx_worker_wait_signal(void *context) {
-    FxWorkerWait *s=context;if(!s || !s->initialized)return;
+    FxWorkerWait *s=context;if(!s || atomic_load_explicit(&s->initialized,memory_order_acquire)!=1u)return;
     uint64_t ticket=atomic_load_explicit(&s->epoch,memory_order_acquire);
     for(;;) {
         if(ticket==UINT64_MAX){atomic_store_explicit(&s->error,FX_BUDGET,memory_order_release);break;}
@@ -49,7 +61,7 @@ void fx_worker_wait_signal(void *context) {
     int32_t code=((int32_t (*)(int32_t,uint32_t))fn)(id,1u);if(code)(void)error(s,code);
 }
 FxResult fx_worker_wait_step(FxWorkerWait *s,uint64_t ticket,uint32_t ticks,uint32_t *expired) {
-    if(!s || !s->initialized || !expired || (ticks>INT32_MAX && ticks!=UINT32_MAX))return FX_ARGUMENT;
+    if(!s || atomic_load_explicit(&s->initialized,memory_order_acquire)!=1u || !expired || (ticks>INT32_MAX && ticks!=UINT32_MAX))return FX_ARGUMENT;
     *expired=0u;
     if(!ticks || !ticket || fx_worker_wait_ticket(s)!=ticket)return FX_OK;
     uint32_t failed=atomic_load_explicit(&s->error,memory_order_acquire);if(failed)return (FxResult)failed;
@@ -89,7 +101,7 @@ FxResult fx_worker_wait_continue(FxWorkerWait *s,uint32_t quantum,FxServiceReply
 FxResult fx_schedule_resource(uint32_t op,FxPlatformOwner *o,uint64_t *cookie,const FxServiceRequest *q,FxServiceReply *a) {
     if(!o || !cookie)return FX_ARGUMENT;
     if(atomic_load_explicit(&o->wake_callback,memory_order_acquire)!=(uintptr_t)fx_worker_wait_signal)return FX_CAPABILITY;
-    FxWorkerWait *s=o->wake_context;if(!s || !s->initialized)return FX_CAPABILITY;
+    FxWorkerWait *s=o->wake_context;if(!s || atomic_load_explicit(&s->initialized,memory_order_acquire)!=1u)return FX_CAPABILITY;
     if(op==FX_RESOURCE_ATTACH){*cookie=(uintptr_t)s;return FX_OK;}
     if(*cookie!=(uintptr_t)s)return FX_STALE;
     if(op==FX_RESOURCE_DETACH){*cookie=0u;return FX_OK;}

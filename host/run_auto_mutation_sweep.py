@@ -1317,21 +1317,20 @@ EQUIVALENT_PROOFS: dict[tuple[str, str, str, str], str] = {
         'if (!c || slot_id >= FX_PORT_ON_DEMAND_MAX) return;',
         'if (!c && slot_id >= FX_PORT_ON_DEMAND_MAX) return;',
     ): (
-        'src/platform/common/port_lifecycle_tier.c:52-55,68,140,159-168: static ondemand_on_reclaim '
+        'src/platform/common/port_lifecycle_tier.c:55-58,74,151: static ondemand_on_reclaim '
         'is only passed to fx_port_pool_submit by launch_ondemand_slot(s, c, idx) where c != NULL and '
         '0 <= idx < FX_PORT_ON_DEMAND_MAX unconditionally; both disjuncts are always false.'
     ),
     (
         'src/platform/common/port_lifecycle.c',
         'LOG',
-        'if (bw && bw->initialized) fx_worker_wait_signal(bw);',
-        'if (bw || bw->initialized) fx_worker_wait_signal(bw);',
+        'if (bw && atomic_load_explicit(&bw->initialized, memory_order_acquire) == 1u) fx_worker_wait_signal(bw);',
+        'if (bw || atomic_load_explicit(&bw->initialized, memory_order_acquire) == 1u) fx_worker_wait_signal(bw);',
     ): (
-        'src/platform/common/port_lifecycle.c:19-26,61,115,129 & src/worker_wait.c:37-38: '
-        'static signal_boot_ready(s) has sole caller loader_step_nvm_and_settle(s, ...) from loader(s) '
-        'where s != NULL and fx_port_core_boot_wait(s) returns non-NULL &s->runtime->boot_wait; '
-        'when bw != NULL and bw->initialized == 0, fx_worker_wait_signal(bw) immediately returns at '
-        'worker_wait.c:38 (if (!s || !s->initialized) return;) with zero side effects.'
+        'src/platform/common/port_lifecycle.c:27-34,115,401 & src/worker_wait.c:42-43: '
+        'static signal_boot_ready(s) is called only with non-NULL s where fx_port_core_boot_wait(s) '
+        'returns non-NULL &s->runtime->boot_wait; when bw != NULL and bw->initialized != 1u, '
+        'fx_worker_wait_signal(bw) immediately returns at worker_wait.c:43 with zero side effects.'
     ),
     (
         'src/module.c',
