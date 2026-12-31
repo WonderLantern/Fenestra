@@ -351,6 +351,7 @@ void fx_port_try_install_menu(void) {
     int created = (s == 0);
     if (!s) s = fx_port_ensure_early_state();
     if (!s) return;
+    if (created) atomic_store_explicit(&s->nvm_replay_closed, 1u, memory_order_release);
     uint32_t claim = 0u;
     if (!atomic_compare_exchange_strong_explicit(&s->menu_claiming, &claim, 1u, memory_order_acq_rel, memory_order_acquire)) { fx_port_release_unanchored_state(s, created); return; }
     if (!build_core_and_setup(s, hal, b, p, d, rows)) { rollback_menu_attach(s, created); return; }

@@ -316,7 +316,7 @@ static inline void fx_about_format_port(const char *model, const char *version,
     fx_about_append(out, cap, pos, "\nFirmware: ");
     fx_about_append(out, cap, pos, version ? version : "Unknown");
     fx_about_append(out, cap, pos, "\nPort Version: ");
-    fx_about_append(out, cap, pos, (pa && pa->port_version) ? pa->port_version : FX_ABOUT_VERSION_STRING);
+    fx_about_append(out, cap, pos, (pa && pa->port_version && pa->port_version[0]) ? pa->port_version : FX_ABOUT_VERSION_STRING);
     if (pa && pa->port_tag && pa->port_tag[0]) {
         fx_about_append(out, cap, pos, "\nPort Image: ");
         fx_about_append(out, cap, pos, pa->port_tag);
@@ -411,13 +411,13 @@ static inline void fx_about_format_document_v4(uint32_t kind, const char *model,
         fx_about_append(sub, sizeof(sub), &spos, " ");
         fx_about_append(sub, sizeof(sub), &spos, version ? version : "Unknown");
         fx_about_append(sub, sizeof(sub), &spos, " (Port v");
-        fx_about_append(sub, sizeof(sub), &spos, (port_about && port_about->port_version) ? port_about->port_version : FX_ABOUT_VERSION_STRING);
+        fx_about_append(sub, sizeof(sub), &spos, (port_about && port_about->port_version && port_about->port_version[0]) ? port_about->port_version : FX_ABOUT_VERSION_STRING);
         fx_about_append(sub, sizeof(sub), &spos, ")");
         fx_about_format_contributors_doc(
             "Port Contributors",
             sub,
             (port_about && port_about->port_author) ? port_about->port_author : FX_ABOUT_FENESTRA_AUTHOR,
-            (port_about && port_about->port_copyright) ? port_about->port_copyright : FX_ABOUT_PORT_DEFAULT_COPYRIGHT,
+            (port_about && port_about->port_copyright && port_about->port_copyright[0]) ? port_about->port_copyright : FX_ABOUT_PORT_DEFAULT_COPYRIGHT,
             out, cap, &pos);
     }
     if (out_bytes) *out_bytes = pos;

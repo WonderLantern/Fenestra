@@ -103,8 +103,8 @@
     },
     {
       "path": "docs/validation.md",
-      "bytes": 21728,
-      "sha256": "ef29f2f5645993fec0a19b182ad2255f8382061dc406b246ea842877a428dabd"
+      "bytes": 22544,
+      "sha256": "c2bf564003d6388c059561175f8ece85a8abc1571df97fb449dade89f41a427d"
     },
     {
       "path": "emulation/c110_menu.ld",
@@ -523,8 +523,8 @@
     },
     {
       "path": "include/fenestra_about.h",
-      "bytes": 31933,
-      "sha256": "654922c1341adfeb84d101cd1115bcc0c31306bb86aac422a63220b65d8c3736"
+      "bytes": 32020,
+      "sha256": "cdbd8bce953152aa1aee67c6b3bc381d76636d8abc7130898cbe5b38d8418a0a"
     },
     {
       "path": "include/fenestra_accounting.h",
@@ -1853,8 +1853,8 @@
     },
     {
       "path": "src/platform/common/port_lifecycle.c",
-      "bytes": 22997,
-      "sha256": "996765f0e22e8044688b78fcdcf64fe2831d3afe8819b4059da8ebd746d59f44"
+      "bytes": 23243,
+      "sha256": "de4e9cd9fcbc8c6b1b7af705cbcd6cf74116f469f1b7bcc189ca0aa53b163afa"
     },
     {
       "path": "src/platform/common/port_lifecycle_tier.c",
@@ -1868,8 +1868,8 @@
     },
     {
       "path": "src/platform/common/port_menu_ui.c",
-      "bytes": 27777,
-      "sha256": "16df303f93d185e9bce63c0977b83b6429e1bcbc8016a4c5da3be0dc43d93560"
+      "bytes": 27866,
+      "sha256": "be903aef9f1034dc91eb7d2340cfeccfe84bdda25c1a129d010b9b5746cbbb2c"
     },
     {
       "path": "src/platform/common/port_module_session.c",
@@ -4033,8 +4033,8 @@
     },
     {
       "path": "tests/test_loader_lifecycle.py",
-      "bytes": 59918,
-      "sha256": "339f4371cd75a6b3c504907538aed8c630edea3575ad0e1c8559594ec92107e9"
+      "bytes": 60394,
+      "sha256": "4f333c9076ce3cf04f317131654969ea5fd0e7fbc970d8787c445bb023411600"
     },
     {
       "path": "tests/test_locate_profile.py",
@@ -4353,8 +4353,8 @@
     },
     {
       "path": "tests/test_usb_debug_9of9_parity_e2e.py",
-      "bytes": 135207,
-      "sha256": "cb4d5d4462866b44655f4b0e7fcf5e80a84e6b8e962a08766d00f30ef53a7e28"
+      "bytes": 135679,
+      "sha256": "84ed561b26804c4223eec7e1ae2b573706ecf5f5bcea8fef9711739d3c35fabe"
     },
     {
       "path": "tests/test_v10_r3_hardening.py",

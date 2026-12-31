@@ -451,6 +451,10 @@ uint64_t fx_port_system_dispatch(void *message, uint32_t sync) {
     if (b && event == b->evt_app_ready)
         fx_port_try_install_menu();
 #endif
+    if (b && (event == b->evt_all_app_ready || event == b->evt_app_ready_sync || event == b->evt_app_ready)) {
+        FxPortState *s = fx_port_state();
+        if (s) atomic_store_explicit(&s->nvm_replay_closed, 1u, memory_order_release);
+    }
     if (b && event == b->evt_card_mount) {
         FxPortState *s = fx_port_state();
         if (s) {

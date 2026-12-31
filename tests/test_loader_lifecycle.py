@@ -791,6 +791,12 @@ class LoaderLifecycleTests(unittest.TestCase):
                 '    atomic_store(&g_s.nvm_replay_closed, 0u);\n'
                 '    if (wait_boot_ready() != FX_TIMEOUT) return 12u;\n'
                 '    if (atomic_load(&g_s.nvm_replay_closed) != 1u || atomic_load(&g_s.boot_settled) != 0u) return 13u;\n'
+                '    /* Post-Create2nd EVT_APP_READY dispatch MUST also close nvm_replay_closed even if wait_boot_ready was bypassed. */\n'
+                '    atomic_store(&g_s.nvm_replay_closed, 0u);\n'
+                '    ev = FX_PORT_EVT_APP_READY;\n'
+                '    memcpy(msg + 32u, &ev, 4u);\n'
+                '    if (fx_port_system_dispatch(msg, 0u) != 0x42u) return 14u;\n'
+                '    if (atomic_load(&g_s.nvm_replay_closed) != 1u) return 15u;\n'
                 '    return 0u;\n'
                 '}\n',
                 encoding='ascii',
