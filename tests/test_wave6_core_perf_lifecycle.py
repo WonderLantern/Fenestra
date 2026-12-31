@@ -1836,9 +1836,13 @@ int main(void) {
     def test_10_nvm_post_boot_replay_gate_shutdown_abort_and_stop_state_tsan(self) -> None:
         """High-1 & Medium-1 regression: post-boot_settled NVM RAM replay suppression,
         immediate shutdown abort on FX_BUSY latch spin, and TSan stop_state ordering."""
-        from _native_runner import asan_exec_prefix, default_tmp_root, ensure_gcc_ready, run_cmd, to_runner_path
+        from _native_runner import (
+            asan_exec_prefix, default_tmp_root, ensure_gcc_ready, ensure_tsan_ready,
+            run_cmd, to_runner_path, tsan_exec_prefix,
+        )
 
         ensure_gcc_ready(self)
+        ensure_tsan_ready(self)
         nvm_harness = r"""
 #include <assert.h>
 #include <stdint.h>
@@ -1851,6 +1855,8 @@ int main(void) {
 #include "fenestra_nvm_virtual.h"
 #include "internal/nvm_virtual_codec.h"
 #include "fenestra_startup_service.h"
+#include "fenestra_worker_wait.h"
+#include "fenestra_capacity.h"
 
 static FxPortState g_state;
 static FxCoreRuntime g_rt;
@@ -1910,7 +1916,7 @@ void *fx_core_subsys(FxCoreRuntime *rt, uint32_t kind) {
 }
 void fx_core_port_state_set(FxPortState *s) { (void)s; }
 const FxPlatform *fx_platform_target(void) { return NULL; }
-void fx_worker_wait_signal(void *w) { (void)w; }
+/* fx_worker_wait_signal provided by linked src/worker_wait.c */
 int fx_resident_request_stop_edge(FxResident *r, uint32_t p) { (void)r;(void)p; return 0; }
 void fx_port_worker_shutdown(FxPortModuleWorker *w) { (void)w; }
 uint32_t fx_port_worker_phase(const FxPortModuleWorker *w) { (void)w; return 0u; }
@@ -1927,6 +1933,14 @@ static int test_ram_writable(uintptr_t addr, uint32_t bytes) {
     (void)addr; (void)bytes;
     return fx_port_nvm_allow_ram_replay();
 }
+
+static int32_t ww_ev_create(const uint32_t *cfg) { (void)cfg; return 77; }
+static int32_t ww_ev_set(int32_t id, uint32_t bits) { (void)id; (void)bits; return 0; }
+static int32_t ww_ev_clear(int32_t id, uint32_t mask) { (void)id; (void)mask; return 0; }
+static int32_t ww_ev_wait(int32_t id, uint32_t pat, uint32_t mode, uint32_t *out, int32_t to) {
+    (void)id; (void)pat; (void)mode; (void)to; if (out) *out = 1u; return -50;
+}
+static int32_t ww_is_irq(void) { return 0; }
 
 int main(void) {
     memset(&g_state, 0, sizeof(g_state));
@@ -1994,10 +2008,23 @@ int main(void) {
     assert(g_store.slot_count == 1u && (g_store.slots[0].replayed & 1u) == 1u);
     free(g_store.slots[0].data);
 
-    /* 3. Shutdown abort in BOTH fx_card_port_nvm_on_latch() and fx_port_nvm_guard_latch():
-     *    active == FX_NVM_INIT_BIT (2u) returns FX_BUSY, shutdown aborts with 0 delay ticks burned! */
+    /* 2b. Timeout/error exit from wait_boot_ready() sets nvm_replay_closed==1 even while boot_settled==0:
+     *     live PreparePhase RAM replay MUST still be suppressed! */
     memset(&g_store, 0, sizeof(g_store));
-    atomic_store_explicit(&g_store.active, 2u, memory_order_release); /* FX_NVM_INIT_BIT */
+    atomic_store_explicit(&g_state.boot_settled, 0u, memory_order_release);
+    atomic_store_explicit(&g_state.nvm_replay_closed, 1u, memory_order_release);
+    assert(fx_port_nvm_allow_ram_replay() == 0);
+    memset(g_ram_buf, 0x99, sizeof(g_ram_buf));
+    assert(fx_nvm_virtual_activate_scanned(&g_store, &io, &dscan, rspec, 1u) == FX_OK);
+    for (uint32_t i = 0u; i < 64u; ++i) assert(g_ram_buf[i] == 0x99u);
+    assert(g_store.slot_count == 1u && (g_store.slots[0].replayed & 1u) == 0u);
+    free(g_store.slots[0].data);
+    atomic_store_explicit(&g_state.nvm_replay_closed, 0u, memory_order_release);
+
+    /* 3. Shutdown abort in BOTH fx_card_port_nvm_on_latch() and fx_port_nvm_guard_latch():
+     *    active == FX_NVM_INIT_BIT (4u) returns FX_BUSY, shutdown aborts with 0 delay ticks burned! */
+    memset(&g_store, 0, sizeof(g_store));
+    atomic_store_explicit(&g_store.active, 4u, memory_order_release); /* FX_NVM_INIT_BIT */
     atomic_store_explicit(&g_rt.startup.shutdown_epoch, (1u << 2u) | 1u, memory_order_release);
     assert(fx_port_nvm_shutting_down() == 1);
     g_delay_calls = 0u;
@@ -2009,6 +2036,35 @@ int main(void) {
     /* Already latched (1u) still succeeds even during shutdown */
     atomic_store_explicit(&g_state.nvm_guard_latched, 1u, memory_order_release);
     assert(fx_port_nvm_guard_latch() == FX_OK);
+
+    /* 4. FxWorkerWait retroactive rtos.events capacity claim when event_capacity is bound after event creation: */
+    static FxWorkerWait ww;
+    memset(&ww, 0, sizeof(ww));
+    const FxNamedBinding ww_binds[] = {
+        { .name = "rtos.event.create", .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .address = (uint64_t)(uintptr_t)ww_ev_create },
+        { .name = "rtos.event.set", .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .address = (uint64_t)(uintptr_t)ww_ev_set },
+        { .name = "rtos.event.set-irq", .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .address = (uint64_t)(uintptr_t)ww_ev_set },
+        { .name = "rtos.event.clear-keep", .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .address = (uint64_t)(uintptr_t)ww_ev_clear },
+        { .name = "rtos.event.wait", .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .address = (uint64_t)(uintptr_t)ww_ev_wait },
+        { .name = "rtos.context.is-irq", .kind = FX_BIND_FUNCTION, .abi = FX_CALL_U64_8, .address = (uint64_t)(uintptr_t)ww_is_irq },
+    };
+    FxPlatform ww_plat = { .bindings = ww_binds, .count = (uint32_t)(sizeof(ww_binds) / sizeof(ww_binds[0])) };
+    assert(fx_worker_wait_init(&ww, &ww_plat, 10u) == FX_OK);
+    uint32_t ww_exp = 0u;
+    assert(fx_worker_wait_step(&ww, fx_worker_wait_ticket(&ww), 5u, &ww_exp) == FX_OK && ww_exp == 1u);
+    assert(atomic_load_explicit(&ww.event, memory_order_acquire) == 77 && ww.event_claim.domain == NULL);
+    static FxCapacityRegistry ev_reg;
+    static FxCapacityDomain ev_dom;
+    memset(&ev_reg, 0, sizeof(ev_reg));
+    memset(&ev_dom, 0, sizeof(ev_dom));
+    atomic_store_explicit(&ev_reg.ready, 1u, memory_order_release);
+    ev_dom.registry = &ev_reg;
+    ev_dom.limit = 64u;
+    ww.event_capacity = &ev_dom;
+    assert(fx_worker_wait_step(&ww, fx_worker_wait_ticket(&ww), 5u, &ww_exp) == FX_OK && ww_exp == 1u);
+    assert(ww.event_claim.domain == &ev_dom && atomic_load(&ev_dom.used) == 1u && atomic_load(&ev_dom.retained) == 1u);
+    assert(fx_worker_wait_step(&ww, fx_worker_wait_ticket(&ww), 5u, &ww_exp) == FX_OK);
+    assert(atomic_load(&ev_dom.used) == 1u && atomic_load(&ev_dom.retained) == 1u);
 
     puts("NVM_REPLAY_GATE_AND_SD_ABORT_PASS");
     return 0;
@@ -2112,6 +2168,8 @@ int main(void) {
                 to_runner_path(ROOT / 'src/nvm_guard.c'),
                 to_runner_path(ROOT / 'src/nvm_virtual.c'),
                 to_runner_path(ROOT / 'src/nvm_virtual_codec.c'),
+                to_runner_path(ROOT / 'src/worker_wait.c'),
+                to_runner_path(ROOT / 'src/capacity.c'),
                 to_runner_path(ROOT / 'src/memory.c'),
                 '-o', to_runner_path(nexe),
             ], capture_output=True, text=True, timeout=60)
@@ -2135,7 +2193,7 @@ int main(void) {
                 '-o', to_runner_path(texe),
             ], capture_output=True, text=True, timeout=60)
             self.assertEqual(comp2.returncode, 0, f'tsan compile failed:\n{comp2.stdout}\n{comp2.stderr}')
-            ran2 = run_cmd([to_runner_path(texe)], capture_output=True, text=True, timeout=60)
+            ran2 = run_cmd([*tsan_exec_prefix(), to_runner_path(texe)], capture_output=True, text=True, timeout=60)
             self.assertEqual(ran2.returncode, 0, f'tsan run failed:\n{ran2.stdout}\n{ran2.stderr}')
             self.assertIn('STOP_STATE_TSAN_PASS', ran2.stdout)
 

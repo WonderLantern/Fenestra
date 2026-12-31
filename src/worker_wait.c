@@ -72,6 +72,8 @@ FxResult fx_worker_wait_step(FxWorkerWait *s,uint64_t ticket,uint32_t ticks,uint
         if(id<=0){fx_capacity_failed(s->event_capacity,(uint32_t)id);return error(s,id?id:-42);}
         s->event_claim=fx_capacity_acquire(s->event_capacity,1u);fx_capacity_retain(&s->event_claim);
         atomic_store_explicit(&s->event,id,memory_order_release);
+    } else if(s->event_capacity && !s->event_claim.domain) {
+        s->event_claim=fx_capacity_acquire(s->event_capacity,1u);fx_capacity_retain(&s->event_claim);
     }
     /* Clear BEFORE checking the ticket. A producer before clear changes the
      * ticket; a producer after check leaves the native flag/wait sticky. */

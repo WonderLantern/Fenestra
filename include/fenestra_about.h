@@ -327,10 +327,12 @@ static inline void fx_about_format_port(const char *model, const char *version,
         fx_about_append(out, cap, pos, "\nHook Routes: ");
         fx_about_append_u32(out, cap, pos, pa->route_count);
     }
+    const char *pa_cur = pa ? pa->port_author : 0, *pa_item = 0; uint32_t pa_len = 0u;
+    int has_pa = fx_about_next_contributor(&pa_cur, &pa_item, &pa_len);
     fx_about_append(out, cap, pos, "\nPort Contributors: ");
-    fx_about_append(out, cap, pos, (pa && pa->port_author) ? pa->port_author : FX_ABOUT_FENESTRA_AUTHOR);
+    fx_about_append(out, cap, pos, has_pa ? pa->port_author : FX_ABOUT_FENESTRA_AUTHOR);
     fx_about_append(out, cap, pos, "\nPort Copyright: ");
-    fx_about_append(out, cap, pos, (pa && pa->port_copyright) ? pa->port_copyright : FX_ABOUT_PORT_DEFAULT_COPYRIGHT);
+    fx_about_append(out, cap, pos, (pa && pa->port_copyright && pa->port_copyright[0]) ? pa->port_copyright : FX_ABOUT_PORT_DEFAULT_COPYRIGHT);
     fx_about_append(out, cap, pos, "\nCore ABI: FxCorePort v4 verified.");
 }
 

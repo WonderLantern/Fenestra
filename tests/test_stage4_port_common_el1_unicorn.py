@@ -296,8 +296,8 @@ static uint32_t drv_dir_open(const char *path, int32_t *fd) {
 static uint32_t drv_dir_next(int32_t fd, void *data) {
     if (fd != 7 || !data) return UINT32_C(0x80000001);
     uint32_t step = drv_dir_calls++;
-    if (step == 0u) {
-        static const char fname[] = "B_01.0";
+    if (step == 0u || step == 1u) {
+        const char *fname = (step == 0u) ? "B_01.0" : "B_01.1";
         uint8_t *d = (uint8_t *)data;
         memset(d, 0, 0x220u);
         for (uint32_t i = 0u; fname[i]; ++i) {
@@ -324,6 +324,8 @@ const FxPortServicesV4 *fx_core_services(void) { return &drv_svc; }
 
 volatile uint32_t drv_guard_active = 1u;
 int fx_port_nvm_guard_active(void) { return (int)drv_guard_active; }
+volatile uint32_t drv_allow_ram_replay = 1u;
+int fx_port_nvm_allow_ram_replay(void) { return (int)drv_allow_ram_replay; }
 static FxNvmVirtualStore drv_nvm_store;
 FxNvmVirtualStore *fx_core_nvm_store(void) { return &drv_nvm_store; }
 
@@ -359,7 +361,7 @@ typedef struct {
 uint32_t drv_run_all(void) {
     /* --- Part A: port_nvm_guard_glue.c (all 11 entrypoints + PrFILE2 dir pre-scan) --- */
     if (fx_card_port_nvm_on_latch() != FX_OK) return 10u;
-    if (fx_card_port_nvm_status(0) != FX_NVM_STATUS_VIRTUAL || drv_dir_calls != 2u) return 11u;
+    if (fx_card_port_nvm_status(0) != FX_NVM_STATUS_VIRTUAL || drv_dir_calls != 3u) return 11u;
     if (fx_card_port_nvm_status(1) != FX_NVM_STATUS_CLEARING) return 12u;
     if (fx_card_port_nvm_should_block(1u) != 1) return 13u;
     if (fx_card_port_nvm_should_block(99u) != 0) return 14u;
@@ -394,6 +396,27 @@ uint32_t drv_run_all(void) {
 
     /* Clear */
     if (fx_card_port_nvm_clear() != FX_OK) return 30u;
+
+    /* Real port_nvm_guard_glue.c:fx_port_nvm_ram_writable() weak-hook replay gate with live AT S1E1W:
+     * Re-seed B_01.1 on card, then test replay suppression (drv_allow_ram_replay==0) vs allow (==1). */
+    memset(&drv_nvm_store, 0, sizeof(drv_nvm_store));
+    drv_allow_ram_replay = 1u;
+    if (fx_card_port_nvm_on_latch() != FX_OK) return 31u;
+    if (fx_card_port_nvm_write_schema(1u, &sd_w) != 1) return 32u;
+    if (fx_card_port_nvm_poll(0u, 1) != FX_OK) return 33u;
+    volatile uint8_t *replay_ram = (volatile uint8_t *)drv_nvm_replays[0].ram_addr;
+    for (uint32_t i = 0u; i < 16u; ++i) replay_ram[i] = 0x99u;
+    memset(&drv_nvm_store, 0, sizeof(drv_nvm_store));
+    drv_allow_ram_replay = 0u;
+    if (fx_card_port_nvm_on_latch() != FX_OK) return 34u;
+    for (uint32_t i = 0u; i < 16u; ++i) { if (replay_ram[i] != 0x99u) return 35u; }
+    memset(sdst, 0, sizeof(sdst));
+    if (fx_card_port_nvm_read_block_post(1u, sdst, 16u, 0u) != 1u || sdst[0] != 1u || sdst[15] != 16u) return 36u;
+    memset(&drv_nvm_store, 0, sizeof(drv_nvm_store));
+    drv_allow_ram_replay = 1u;
+    if (fx_card_port_nvm_on_latch() != FX_OK) return 37u;
+    if (replay_ram[0] != 1u || replay_ram[15] != 16u) return 38u;
+    if (fx_card_port_nvm_clear() != FX_OK) return 39u;
 
     /* --- Part B: port_exec_context.c (all branches) --- */
     static FxPortExecContext ctx;

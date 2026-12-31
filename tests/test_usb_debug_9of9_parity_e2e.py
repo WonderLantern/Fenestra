@@ -1637,6 +1637,13 @@ int main(void) {
     assert(strstr(ab->doc_buf, "Port Contributors: Port Maintainer") != NULL);
     assert(strstr(ab->doc_buf, "FxCorePort v4 verified.") != NULL);
 
+    /* Empty/separator-only port_author and empty port_copyright fall back consistently in About > Port */
+    FxPortAboutInfo empty_pa = { "1.0.0", " , ; ", "", "P_21EE53.BIN", 22u, 0u, NULL };
+    char empty_doc[512]; uint32_t empty_pos = 0u;
+    fx_about_format_port("Z9", "C 5.33", 0x90533u, &empty_pa, empty_doc, (uint32_t)sizeof(empty_doc), &empty_pos);
+    assert(strstr(empty_doc, "Port Contributors: R3tr0ooo\n") != NULL);
+    assert(strstr(empty_doc, "Port Copyright: Copyright (c) 2026 R3tr0ooo\n") != NULL);
+
     assert(invoke_row_action(ab, FX_ABOUT_ROW_LICENSE) == 1u);
     assert(strstr(ab->doc_buf, "PolyForm Noncommercial License 1.0.0") != NULL);
     assert(strstr(ab->doc_buf, "EXCEPTIONS.md") != NULL);

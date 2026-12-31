@@ -234,7 +234,8 @@ uint64_t fx_port_menu_observation_disconnect_epoch(int bump) {
 
 int fx_port_nvm_allow_ram_replay(void) {
     FxPortState *s = fx_port_state();
-    return !(s && atomic_load_explicit(&s->boot_settled, memory_order_acquire));
+    return !(s && (atomic_load_explicit(&s->boot_settled, memory_order_acquire) ||
+                   atomic_load_explicit(&s->nvm_replay_closed, memory_order_acquire)));
 }
 
 int fx_port_nvm_shutting_down(void) {

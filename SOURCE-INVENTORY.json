@@ -103,8 +103,8 @@
     },
     {
       "path": "docs/validation.md",
-      "bytes": 21437,
-      "sha256": "d6b11eef2d45842a80b98a5b8d5ad743508273f4024adefe384d5d045f16dfdb"
+      "bytes": 21728,
+      "sha256": "ef29f2f5645993fec0a19b182ad2255f8382061dc406b246ea842877a428dabd"
     },
     {
       "path": "emulation/c110_menu.ld",
@@ -523,8 +523,8 @@
     },
     {
       "path": "include/fenestra_about.h",
-      "bytes": 31766,
-      "sha256": "88d4f9fd2980c1490d3fe92ac800046062710bab1b2cd28c36ebfe79aaafc447"
+      "bytes": 31933,
+      "sha256": "654922c1341adfeb84d101cd1115bcc0c31306bb86aac422a63220b65d8c3736"
     },
     {
       "path": "include/fenestra_accounting.h",
@@ -1853,8 +1853,8 @@
     },
     {
       "path": "src/platform/common/port_lifecycle.c",
-      "bytes": 22758,
-      "sha256": "7fe8f07ce6026bdfa11046af7f8cd3d918dd6a86af21354d21934032f5d867d3"
+      "bytes": 22997,
+      "sha256": "996765f0e22e8044688b78fcdcf64fe2831d3afe8819b4059da8ebd746d59f44"
     },
     {
       "path": "src/platform/common/port_lifecycle_tier.c",
@@ -1863,8 +1863,8 @@
     },
     {
       "path": "src/platform/common/port_loader.c",
-      "bytes": 36863,
-      "sha256": "49a90488ff35f85b40e257fb61810eda3f054e99c8d8d75a971549cddf2f493b"
+      "bytes": 36871,
+      "sha256": "b8445ecd8ef575c0a13a39cb8d18171f9935e6c237a0e76fcb8225e66cecad19"
     },
     {
       "path": "src/platform/common/port_menu_ui.c",
@@ -1923,13 +1923,13 @@
     },
     {
       "path": "src/platform/common/port_state.c",
-      "bytes": 23958,
-      "sha256": "b864624d68f601e540ee7e8fc08466e731deed23ec7e987e24fd216ad1af4e57"
+      "bytes": 24048,
+      "sha256": "d85541fe5372b0fbc76272e68afcfa27f19006e201cc021d8b95d0410a76d5f1"
     },
     {
       "path": "src/platform/common/port_state.h",
-      "bytes": 17666,
-      "sha256": "22c7841658a5374af796c57942a75c6d0fda1d5b8b10ab8ad8c5efa342e67003"
+      "bytes": 17685,
+      "sha256": "d392cee7348302d1bddd9323fbd3e0eefe59224cefd1610bd02c89f1cbe0d4cf"
     },
     {
       "path": "src/platform/common/port_task.c",
@@ -2223,8 +2223,8 @@
     },
     {
       "path": "src/worker_wait.c",
-      "bytes": 8450,
-      "sha256": "56a93fac763425e06ae3e2ce5bec496991ebe0639b92592cd168334eb5b0594b"
+      "bytes": 8613,
+      "sha256": "c8f8b48ebf4d90cb238487005f9e37bd408b9e75d460cb1c6adfd902db18d579"
     },
     {
       "path": "targets/nikon-zr.json",
@@ -4033,8 +4033,8 @@
     },
     {
       "path": "tests/test_loader_lifecycle.py",
-      "bytes": 59412,
-      "sha256": "80f8f12fc9d7d272c5e5225d018e8abf73aef3b7d33994432a4019d070805a82"
+      "bytes": 59918,
+      "sha256": "339f4371cd75a6b3c504907538aed8c630edea3575ad0e1c8559594ec92107e9"
     },
     {
       "path": "tests/test_locate_profile.py",
@@ -4318,8 +4318,8 @@
     },
     {
       "path": "tests/test_stage4_port_common_el1_unicorn.py",
-      "bytes": 40735,
-      "sha256": "a658bfb4ec97ce95c5848d9be1b35c3370401cc05f8c541d8c096d58e4a95a93"
+      "bytes": 42155,
+      "sha256": "3e71b4c5242326bd546415fcd7c1bbbf1d33dd5628ceccab1fb685bdad96c014"
     },
     {
       "path": "tests/test_stage4_port_common_host_ui.py",
@@ -4353,8 +4353,8 @@
     },
     {
       "path": "tests/test_usb_debug_9of9_parity_e2e.py",
-      "bytes": 134686,
-      "sha256": "62be10c348cc2174d5badff93ca867b8c37e99d063292b1c94beec5c0bfb5e2c"
+      "bytes": 135207,
+      "sha256": "cb4d5d4462866b44655f4b0e7fcf5e80a84e6b8e962a08766d00f30ef53a7e28"
     },
     {
       "path": "tests/test_v10_r3_hardening.py",
@@ -4403,8 +4403,8 @@
     },
     {
       "path": "tests/test_wave6_core_perf_lifecycle.py",
-      "bytes": 105873,
-      "sha256": "d55a9efa68a1fef20a499ed81b9df0d148fe41aefdd0cd9a94687265cfe2c029"
+      "bytes": 109640,
+      "sha256": "6933acdb4f1136f56984803871b16ec562a57d436a6dbee4244ac41cd176b1e4"
     },
     {
       "path": "tests/test_wave7_boot_speedup.py",

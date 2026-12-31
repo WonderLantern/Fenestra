@@ -174,7 +174,7 @@ static void seed_accounting(FxPortState *s) {
     fx_linux_account_packets(fx_port_core_linux(s), mem, fx_account_observer(fx_shared_account_row(&acc->state, "debug.linux.packets")), fx_account_observer(fx_shared_account_row(&acc->state, "debug.linux.metadata")));
     if (fx_port_ui_space_ready(s) == FX_OK) (void)fx_platform_capacity_init(cap, fx_port_core_capacity_domains(s), mem, fx_account_observer(fx_shared_account_row(&acc->state, "capacity.metadata")), fx_port_core_ui_space(s));
     if (!lw_ready(lw)) (void)fx_worker_wait_init(lw, fx_platform_target(), 10u);
-    lw->event_capacity = fx_capacity_find(cap, "rtos.events");
+    if (lw) lw->event_capacity = fx_capacity_find(cap, "rtos.events");
     fx_port_core_hooks(s)->page_observer = fx_account_observer(&acc->pages);
     fx_port_core_hooks(s)->owner_account = fx_account_hook_storage; uid->tasks.owner_account = fx_account_task_storage;
     for (const FxNativeTextBank *b = atomic_load_explicit(&s->text_bank, memory_order_seq_cst); b; b = b->previous)

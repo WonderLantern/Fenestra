@@ -783,8 +783,14 @@ class LoaderLifecycleTests(unittest.TestCase):
                 '    atomic_store(&g_startup.shutdown_epoch, 0u);\n'
                 '    g_aborted = 1;\n'
                 '    if (wait_boot_ready() != FX_INTERRUPTED) return 9u;\n'
+                '    if (atomic_load(&g_s.nvm_replay_closed) != 1u) return 11u;\n'
                 '    g_aborted = 0;\n'
                 '    if (wait_boot_ready() != FX_OK) return 10u;\n'
+                '    /* Timeout exit with boot_settled==0 MUST still close nvm_replay_closed! */\n'
+                '    atomic_store(&g_s.boot_settled, 0u);\n'
+                '    atomic_store(&g_s.nvm_replay_closed, 0u);\n'
+                '    if (wait_boot_ready() != FX_TIMEOUT) return 12u;\n'
+                '    if (atomic_load(&g_s.nvm_replay_closed) != 1u || atomic_load(&g_s.boot_settled) != 0u) return 13u;\n'
                 '    return 0u;\n'
                 '}\n',
                 encoding='ascii',
