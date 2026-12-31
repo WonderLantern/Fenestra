@@ -232,6 +232,17 @@ uint64_t fx_port_menu_observation_disconnect_epoch(int bump) {
     return atomic_load_explicit(&s->observation_disconnect, memory_order_acquire);
 }
 
+int fx_port_nvm_allow_ram_replay(void) {
+    FxPortState *s = fx_port_state();
+    return !(s && atomic_load_explicit(&s->boot_settled, memory_order_acquire));
+}
+
+int fx_port_nvm_shutting_down(void) {
+    FxPortState *s = fx_port_state();
+    FxStartupService *st = s ? fx_port_core_startup(s) : 0;
+    return st && fx_startup_service_shutting_down(st);
+}
+
 int fx_port_nvm_guard_latch(void) {
     FxPortState *s = fx_port_state();
     const FxPortBoardProfile *b = fx_port_board();
@@ -239,6 +250,7 @@ int fx_port_nvm_guard_latch(void) {
     for (uint32_t spins = 0u; spins < 6000u; ++spins) {
         uint32_t cur = atomic_load_explicit(&s->nvm_guard_latched, memory_order_acquire);
         if (cur == 1u) return FX_OK;
+        if (fx_port_nvm_shutting_down()) return FX_STATE;
         if (cur == 2u) {
             if (b->task_delay) (void)FX_PORT_FN(b->task_delay, int32_t (*)(uint32_t))(1u);
             continue;

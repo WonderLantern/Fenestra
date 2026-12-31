@@ -25,7 +25,11 @@ static uint64_t fx_port_nvm_now_ms(void) {
 #endif
 }
 
+__attribute__((weak)) int fx_port_nvm_allow_ram_replay(void);
+__attribute__((weak)) int fx_port_nvm_shutting_down(void);
+
 static int fx_port_nvm_ram_writable(uintptr_t addr, uint32_t bytes) {
+    if (fx_port_nvm_allow_ram_replay && !fx_port_nvm_allow_ram_replay()) return 0;
     const FxPortNvmSpec *sp = port_nvm_spec();
     if (!sp || !addr || !bytes || addr > UINTPTR_MAX - bytes) return 0;
     for (uint64_t at = (uint64_t)addr; at < (uint64_t)addr + bytes; ) {
@@ -120,6 +124,7 @@ int fx_card_port_nvm_on_latch(void) {
         : fx_nvm_virtual_activate(store, &io, sp->replay_specs, sp->replay_count);
     int32_t (*delay_fn)(uint32_t) = (int32_t (*)(uint32_t))sp->task_delay;
     for (uint32_t wait = 0u; r == FX_BUSY && wait < 5000u && delay_fn; ++wait) {
+        if (fx_port_nvm_shutting_down && fx_port_nvm_shutting_down()) return (int)FX_STATE;
         (void)delay_fn(1u);
         r = dir
             ? fx_nvm_virtual_activate_scanned(store, &io, dir, sp->replay_specs, sp->replay_count)

@@ -560,27 +560,27 @@ FxResult fx_service_stop(FxServiceOwner *s) {
     if(!s)return FX_ARGUMENT;
     s->active=0u;
     if(s->fault) {fx_service_fault(s);return FX_STATE;}
-    if(s->stop_state==FX_SERVICE_STOP_DONE)return FX_OK;
-    s->stop_state=FX_SERVICE_STOP_PENDING;
+    if(__atomic_load_n(&s->stop_state,__ATOMIC_ACQUIRE)==FX_SERVICE_STOP_DONE)return FX_OK;
+    __atomic_store_n(&s->stop_state,FX_SERVICE_STOP_PENDING,__ATOMIC_RELEASE);
     FxResult stopped=s->backend.stop?s->backend.stop(s->backend.context,0u):FX_OK;
     if(stopped==FX_BUSY)return FX_BUSY;
     if(stopped!=FX_OK || s->fault) {fx_service_fault(s);return stopped==FX_OK?FX_STATE:stopped;}
     FxResult r=s->patch_committed?restore(s):FX_OK;
-    if(r==FX_OK) {s->patch_count=0u;s->stop_state=FX_SERVICE_STOP_DONE;}
+    if(r==FX_OK) {s->patch_count=0u;__atomic_store_n(&s->stop_state,FX_SERVICE_STOP_DONE,__ATOMIC_RELEASE);}
     return r;
 }
 void fx_service_fault(FxServiceOwner *s) {
     if(!s)return;
     uint32_t first=!s->fault;s->fault=1u;s->active=0u;
     if(first && s->wake_callback)s->wake_callback(s->wake_context);
-    if(s->stop_state!=FX_SERVICE_STOP_FAULT) {
-        s->stop_state=FX_SERVICE_STOP_FAULT;
-        if(s->backend.stop && s->backend.stop(s->backend.context,1u)==FX_BUSY)
-            s->stop_state=FX_SERVICE_STOP_FAULT_PENDING;
+    if(__atomic_load_n(&s->stop_state,__ATOMIC_ACQUIRE)!=FX_SERVICE_STOP_FAULT) {
+        __atomic_store_n(&s->stop_state,FX_SERVICE_STOP_FAULT_PENDING,__ATOMIC_RELEASE);
+        if(!s->backend.stop || s->backend.stop(s->backend.context,1u)!=FX_BUSY)
+            __atomic_store_n(&s->stop_state,FX_SERVICE_STOP_FAULT,__ATOMIC_RELEASE);
     }
 }
 void fx_service_fault_poll(FxServiceOwner *s) {
-    if(s && s->fault && s->stop_state==FX_SERVICE_STOP_FAULT_PENDING)fx_service_fault(s);
+    if(s && s->fault && __atomic_load_n(&s->stop_state,__ATOMIC_ACQUIRE)==FX_SERVICE_STOP_FAULT_PENDING)fx_service_fault(s);
 }
 
 /* Shared dynamic identity store. An open-addressed table keeps large scans

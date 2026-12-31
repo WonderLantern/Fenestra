@@ -261,7 +261,7 @@ void fx_port_worker_run_inline(FxPortModuleWorker *w,uint32_t auto_reclaim) {
     FxPlatformOwner *platform=&((FxPortServices *)w->service.backend.context)->platform;
     if(!worker_init_session(w,platform)) {
         if(auto_reclaim) {
-            for(uint32_t k=0u;k<200u && w->service.stop_state==FX_SERVICE_STOP_FAULT_PENDING;++k) {
+            for(uint32_t k=0u;k<200u && __atomic_load_n(&w->service.stop_state,__ATOMIC_ACQUIRE)==FX_SERVICE_STOP_FAULT_PENDING;++k) {
                 fx_service_fault_poll(&w->service);(void)fx_port_task_delay_ticks(1u);
             }
             drain_scene_bounded(platform);
@@ -281,7 +281,7 @@ void fx_port_worker_run_inline(FxPortModuleWorker *w,uint32_t auto_reclaim) {
         }
         if(atomic_load_explicit(&w->phase,memory_order_acquire)==FX_PORT_WORKER_FAULT) {
             w->wait.armed=0u;
-            if(w->service.stop_state==FX_SERVICE_STOP_FAULT_PENDING)(void)fx_port_task_delay_ticks(auto_reclaim?1u:100u);
+            if(__atomic_load_n(&w->service.stop_state,__ATOMIC_ACQUIRE)==FX_SERVICE_STOP_FAULT_PENDING)(void)fx_port_task_delay_ticks(auto_reclaim?1u:100u);
             else if(auto_reclaim){drain_scene_bounded(owner);return;}
             else park(w,loop_ticket,fx_native_scene_needs_poll(owner)?1u:UINT32_MAX);
             continue;
@@ -413,7 +413,7 @@ int fx_port_worker_quiesced(const FxPortModuleWorker *w) {
     if(!w || w->magic!=MAGIC)return 1;
     uint32_t phase=atomic_load_explicit(&w->phase,memory_order_acquire);
     if(phase==FX_PORT_WORKER_QUIESCED)return 1;
-    return phase==FX_PORT_WORKER_FAULT && w->service.stop_state!=FX_SERVICE_STOP_FAULT_PENDING;
+    return phase==FX_PORT_WORKER_FAULT && __atomic_load_n(&w->service.stop_state,__ATOMIC_ACQUIRE)!=FX_SERVICE_STOP_FAULT_PENDING;
 }
 uint32_t fx_port_worker_phase(const FxPortModuleWorker *w){return w && w->magic==MAGIC?atomic_load_explicit(&w->phase,memory_order_acquire):FX_PORT_WORKER_EMPTY;}
 uint32_t fx_port_worker_error(const FxPortModuleWorker *w){return w && w->magic==MAGIC?atomic_load_explicit(&w->error,memory_order_acquire):FX_ARGUMENT;}

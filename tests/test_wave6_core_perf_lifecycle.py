@@ -1833,6 +1833,312 @@ int main(void) {
             self.assertEqual(ran.returncode, 0, f'run failed:\n{ran.stdout}\n{ran.stderr}')
             self.assertIn('BUG123_RETAINED_TELEMETRY_AND_STOP_PASS', ran.stdout)
 
+    def test_10_nvm_post_boot_replay_gate_shutdown_abort_and_stop_state_tsan(self) -> None:
+        """High-1 & Medium-1 regression: post-boot_settled NVM RAM replay suppression,
+        immediate shutdown abort on FX_BUSY latch spin, and TSan stop_state ordering."""
+        from _native_runner import asan_exec_prefix, default_tmp_root, ensure_gcc_ready, run_cmd, to_runner_path
+
+        ensure_gcc_ready(self)
+        nvm_harness = r"""
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "port_state.h"
+#include "internal/core_runtime_internal.h"
+#include "fenestra_nvm_guard.h"
+#include "fenestra_nvm_virtual.h"
+#include "internal/nvm_virtual_codec.h"
+#include "fenestra_startup_service.h"
+
+static FxPortState g_state;
+static FxCoreRuntime g_rt;
+static FxPortHal g_hal;
+static FxPortBoardProfile g_board;
+static FxPortNvmSpec g_nvm_spec;
+static FxPortServicesV4 g_svc;
+static FxNvmVirtualStore g_store;
+static uint32_t g_delay_calls = 0u;
+static uint8_t g_ram_buf[64];
+static uint8_t g_card_rec[FX_NVM_VIRTUAL_HEADER_BYTES + 64u];
+static uint32_t g_card_rec_len = 0u;
+static uint32_t g_open_pos = 0u;
+static int g_dir_step = 0;
+
+static void *h_alloc(uint32_t b, uint32_t a) { (void)a; return calloc(1u, b ? b : 1u); }
+static void h_free(void *p) { free(p); }
+static int32_t h_delay(uint32_t t) { (void)t; ++g_delay_calls; return 0; }
+static int32_t h_open(const char *path, uint32_t fl, uint32_t attr) {
+    (void)fl; (void)attr;
+    if (path && strstr(path, "B_01.0")) { g_open_pos = 0u; return 7; }
+    return -1;
+}
+static uint32_t h_read(int32_t fd, void *buf, uint32_t n, uint32_t *got) {
+    if (fd != 7) { *got = 0u; return 1u; }
+    uint32_t rem = g_open_pos < g_card_rec_len ? g_card_rec_len - g_open_pos : 0u;
+    uint32_t take = rem < n ? rem : n;
+    if (take) memcpy(buf, g_card_rec + g_open_pos, take);
+    g_open_pos += take;
+    *got = take;
+    return 0u;
+}
+static uint32_t h_write(int32_t fd, const void *buf, uint32_t n, uint32_t *done, void *r) {
+    (void)fd; (void)buf; (void)r; *done = n; return 0u;
+}
+static uint32_t h_close(int32_t fd) { (void)fd; return 0u; }
+static uint32_t h_unlink(const char *p) { (void)p; return 0u; }
+static uint32_t h_mkdir(const char *p) { (void)p; return 0u; }
+static uint32_t s_dir_open(const char *p, int32_t *fd) { (void)p; g_dir_step = 0; *fd = 3; return 0u; }
+static uint32_t s_dir_next(int32_t fd, char out[64]) {
+    (void)fd;
+    if (g_dir_step > 0) return 1u;
+    ++g_dir_step;
+    memcpy(out, "B_01.0", 7u);
+    return 0u;
+}
+static uint32_t s_dir_close(int32_t fd) { (void)fd; return 0u; }
+static uint64_t h_now_ms(void) { return 1000u; }
+
+const FxPortServicesV4 *fx_core_services(void) { return &g_svc; }
+FxPortState *fx_card_port_state_get(void) { return &g_state; }
+FxNvmVirtualStore *fx_core_nvm_store(void) { return &g_store; }
+void *fx_core_subsys(FxCoreRuntime *rt, uint32_t kind) {
+    if (!rt) return NULL;
+    if (kind == FX_CORE_SUB_STARTUP) return &rt->startup;
+    return NULL;
+}
+void fx_core_port_state_set(FxPortState *s) { (void)s; }
+const FxPlatform *fx_platform_target(void) { return NULL; }
+void fx_worker_wait_signal(void *w) { (void)w; }
+int fx_resident_request_stop_edge(FxResident *r, uint32_t p) { (void)r;(void)p; return 0; }
+void fx_port_worker_shutdown(FxPortModuleWorker *w) { (void)w; }
+uint32_t fx_port_worker_phase(const FxPortModuleWorker *w) { (void)w; return 0u; }
+const char *fx_port_worker_identity(const FxPortModuleWorker *w) { (void)w; return ""; }
+const FxPortExecDiagnostics *fx_port_worker_diagnostics(const FxPortModuleWorker *w) { (void)w; return NULL; }
+FxResult fx_port_service_stop(void *c, uint32_t p) { (void)c; (void)p; return FX_OK; }
+int fx_native_scene_needs_poll(FxPlatformOwner *o) { (void)o; return 0; }
+
+extern int fx_port_nvm_allow_ram_replay(void);
+extern int fx_port_nvm_shutting_down(void);
+extern int fx_card_port_nvm_on_latch(void);
+
+static int test_ram_writable(uintptr_t addr, uint32_t bytes) {
+    (void)addr; (void)bytes;
+    return fx_port_nvm_allow_ram_replay();
+}
+
+int main(void) {
+    memset(&g_state, 0, sizeof(g_state));
+    memset(&g_rt, 0, sizeof(g_rt));
+    memset(&g_hal, 0, sizeof(g_hal));
+    memset(&g_board, 0, sizeof(g_board));
+    memset(&g_nvm_spec, 0, sizeof(g_nvm_spec));
+    memset(&g_svc, 0, sizeof(g_svc));
+    memset(&g_store, 0, sizeof(g_store));
+    g_hal.menu.state_magic = UINT32_C(0x46585053);
+    g_state.magic = g_hal.menu.state_magic;
+    atomic_store(&g_state.installed, 1u);
+    g_state.runtime = &g_rt;
+
+    static const FxNvmReplaySpec rspec[1] = { { 1u, 64u, (uintptr_t)g_ram_buf } };
+    static const uint64_t masks[1] = { 2u };
+    uint8_t sha[32]; memset(sha, 0xA5, sizeof(sha));
+    uint8_t payload[64]; memset(payload, 0x42, sizeof(payload));
+    FxNvmRecordHeader hdr;
+    fxi_nvm_encode_header(&hdr, 1u, 5u, 0u, sha, payload, 64u);
+    g_card_rec_len = (uint32_t)sizeof(g_card_rec);
+    memcpy(g_card_rec, &hdr, sizeof(hdr));
+    memcpy(g_card_rec + sizeof(hdr), payload, 64u);
+
+    g_nvm_spec.masks = masks; g_nvm_spec.mask_words = 1u;
+    g_nvm_spec.replay_specs = rspec; g_nvm_spec.replay_count = 1u;
+    g_nvm_spec.allocate = (uintptr_t)h_alloc; g_nvm_spec.release = (uintptr_t)h_free;
+    g_nvm_spec.open = (uintptr_t)h_open; g_nvm_spec.read = (uintptr_t)h_read;
+    g_nvm_spec.write = (uintptr_t)h_write; g_nvm_spec.close = (uintptr_t)h_close;
+    g_nvm_spec.unlink = (uintptr_t)h_unlink; g_nvm_spec.mkdir = (uintptr_t)h_mkdir;
+    g_nvm_spec.task_delay = (uintptr_t)h_delay; g_nvm_spec.boot_drive = 'A';
+    memcpy(g_nvm_spec.tag6, "606D61", 7u);
+    memcpy(g_nvm_spec.target_sha256, sha, 32u);
+
+    g_board.boot_drive = 'A';
+    g_board.ddr_min = 1u; g_board.ddr_max = UINTPTR_MAX - 65536u;
+    g_board.task_delay = (uintptr_t)h_delay;
+    g_svc.abi = FX_PORT_SERVICES_ABI; g_svc.bytes = sizeof(g_svc);
+    g_svc.hal = &g_hal; g_svc.board = &g_board; g_svc.nvm = &g_nvm_spec;
+
+    /* 1. Post-boot_settled (boot_settled==1): live PreparePhase RAM MUST NOT be overwritten! */
+    atomic_store_explicit(&g_state.boot_settled, 1u, memory_order_release);
+    assert(fx_port_nvm_allow_ram_replay() == 0);
+    memset(g_ram_buf, 0x99, sizeof(g_ram_buf));
+    FxNvmVirtualIO io = {
+        h_alloc, h_free, h_open, h_read, h_write, h_close, h_unlink, h_mkdir,
+        h_now_ms, test_ram_writable, 'A', "606D61", {0}
+    };
+    memcpy(io.target_sha256, sha, 32u);
+    FxNvmVirtualDirScan dscan = { s_dir_open, s_dir_next, s_dir_close };
+    assert(fx_nvm_virtual_activate_scanned(&g_store, &io, &dscan, rspec, 1u) == FX_OK);
+    for (uint32_t i = 0u; i < 64u; ++i) assert(g_ram_buf[i] == 0x99u);
+    assert(g_store.slot_count == 1u && g_store.slots[0].valid == 1u && (g_store.slots[0].replayed & 1u) == 0u);
+    uint8_t rd[64] = {0};
+    assert(fx_nvm_virtual_read(&g_store, 1u, rd, 64u) == 1 && rd[0] == 0x42u && rd[63] == 0x42u);
+    free(g_store.slots[0].data);
+
+    /* 2. Early boot (boot_settled==0): PreparePhase RAM replay IS allowed and restores 0x42! */
+    memset(&g_store, 0, sizeof(g_store));
+    atomic_store_explicit(&g_state.boot_settled, 0u, memory_order_release);
+    assert(fx_port_nvm_allow_ram_replay() == 1);
+    memset(g_ram_buf, 0x99, sizeof(g_ram_buf));
+    assert(fx_nvm_virtual_activate_scanned(&g_store, &io, &dscan, rspec, 1u) == FX_OK);
+    for (uint32_t i = 0u; i < 64u; ++i) assert(g_ram_buf[i] == 0x42u);
+    assert(g_store.slot_count == 1u && (g_store.slots[0].replayed & 1u) == 1u);
+    free(g_store.slots[0].data);
+
+    /* 3. Shutdown abort in BOTH fx_card_port_nvm_on_latch() and fx_port_nvm_guard_latch():
+     *    active == FX_NVM_INIT_BIT (2u) returns FX_BUSY, shutdown aborts with 0 delay ticks burned! */
+    memset(&g_store, 0, sizeof(g_store));
+    atomic_store_explicit(&g_store.active, 2u, memory_order_release); /* FX_NVM_INIT_BIT */
+    atomic_store_explicit(&g_rt.startup.shutdown_epoch, (1u << 2u) | 1u, memory_order_release);
+    assert(fx_port_nvm_shutting_down() == 1);
+    g_delay_calls = 0u;
+    assert(fx_card_port_nvm_on_latch() == (int)FX_STATE);
+    assert(g_delay_calls == 0u);
+    atomic_store_explicit(&g_state.nvm_guard_latched, 2u, memory_order_release);
+    assert(fx_port_nvm_guard_latch() == FX_STATE);
+    assert(g_delay_calls == 0u);
+    /* Already latched (1u) still succeeds even during shutdown */
+    atomic_store_explicit(&g_state.nvm_guard_latched, 1u, memory_order_release);
+    assert(fx_port_nvm_guard_latch() == FX_OK);
+
+    puts("NVM_REPLAY_GATE_AND_SD_ABORT_PASS");
+    return 0;
+}
+"""
+        tsan_harness = r"""
+#include <assert.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "fenestra_services.h"
+
+static FxServiceOwner g_svc;
+static _Atomic uint32_t g_phase = 0u; /* mimics w->phase (FX_PORT_WORKER_FAULT == 4u) */
+static _Atomic int g_in_stop = 0;
+static _Atomic int g_stop_done = 0;
+static _Atomic uint32_t g_busy_left = 0u;
+static _Atomic int g_stop_reader = 0;
+static _Atomic uint32_t g_polls = 0u;
+
+static FxResult mock_backend_stop(void *ctx, uint32_t panic) {
+    (void)ctx; assert(panic == 1u);
+    atomic_store_explicit(&g_in_stop, 1, memory_order_release);
+    sched_yield();
+    uint32_t rem = atomic_load_explicit(&g_busy_left, memory_order_acquire);
+    if (rem > 0u) {
+        atomic_store_explicit(&g_busy_left, rem - 1u, memory_order_release);
+        atomic_store_explicit(&g_in_stop, 0, memory_order_release);
+        return FX_BUSY;
+    }
+    atomic_store_explicit(&g_stop_done, 1, memory_order_release);
+    atomic_store_explicit(&g_in_stop, 0, memory_order_release);
+    return FX_OK;
+}
+
+static int quiesced_check(void) {
+    uint32_t ph = atomic_load_explicit(&g_phase, memory_order_acquire);
+    return ph == 4u && __atomic_load_n(&g_svc.stop_state, __ATOMIC_ACQUIRE) != FX_SERVICE_STOP_FAULT_PENDING;
+}
+
+static void *reader_fn(void *arg) {
+    (void)arg;
+    while (!atomic_load_explicit(&g_stop_reader, memory_order_acquire)) {
+        int q = quiesced_check();
+        if (q) {
+            /* Must NEVER report quiesced before backend.stop returned FX_OK! */
+            assert(atomic_load_explicit(&g_stop_done, memory_order_acquire) == 1);
+            assert(atomic_load_explicit(&g_in_stop, memory_order_acquire) == 0);
+        }
+        atomic_fetch_add_explicit(&g_polls, 1u, memory_order_relaxed);
+        sched_yield();
+    }
+    return NULL;
+}
+
+int main(void) {
+    FxServiceBackend be = { NULL, NULL, mock_backend_stop };
+    for (uint32_t round = 0u; round < 150u; ++round) {
+        fx_service_init(&g_svc, 1u, round + 1u, FX_SDK_QUERY, be);
+        atomic_store_explicit(&g_phase, 0u, memory_order_release);
+        atomic_store_explicit(&g_in_stop, 0, memory_order_release);
+        atomic_store_explicit(&g_stop_done, 0, memory_order_release);
+        atomic_store_explicit(&g_busy_left, 2u, memory_order_release);
+        atomic_store_explicit(&g_stop_reader, 0, memory_order_release);
+        pthread_t th;
+        assert(pthread_create(&th, NULL, reader_fn, NULL) == 0);
+        fx_service_fault(&g_svc);
+        atomic_store_explicit(&g_phase, 4u, memory_order_release);
+        while (__atomic_load_n(&g_svc.stop_state, __ATOMIC_ACQUIRE) == FX_SERVICE_STOP_FAULT_PENDING) {
+            fx_service_fault_poll(&g_svc);
+            sched_yield();
+        }
+        assert(quiesced_check() == 1);
+        atomic_store_explicit(&g_stop_reader, 1, memory_order_release);
+        assert(pthread_join(th, NULL) == 0);
+    }
+    assert(atomic_load(&g_polls) > 0u);
+    puts("STOP_STATE_TSAN_PASS");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix='fx-nvm-stop-', dir=str(default_tmp_root())) as tmp:
+            td = Path(tmp)
+            nsrc = td / 'nvm_gate.c'
+            nexe = td / 'nvm_gate.elf'
+            nsrc.write_text(nvm_harness, encoding='ascii', newline='\n')
+            comp1 = run_cmd([
+                'gcc', '-std=c11', '-O2', '-g', '-Wall', '-Wextra', '-Werror',
+                '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                '-DFX_UNIVERSAL_CORE=1',
+                '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                '-I', to_runner_path(ROOT / 'include'),
+                '-I', to_runner_path(ROOT / 'src'),
+                '-I', to_runner_path(ROOT / 'src/platform/common'),
+                to_runner_path(nsrc),
+                to_runner_path(ROOT / 'src/platform/common/port_state.c'),
+                to_runner_path(ROOT / 'src/platform/common/port_nvm_guard_glue.c'),
+                to_runner_path(ROOT / 'src/nvm_guard.c'),
+                to_runner_path(ROOT / 'src/nvm_virtual.c'),
+                to_runner_path(ROOT / 'src/nvm_virtual_codec.c'),
+                to_runner_path(ROOT / 'src/memory.c'),
+                '-o', to_runner_path(nexe),
+            ], capture_output=True, text=True, timeout=60)
+            self.assertEqual(comp1.returncode, 0, f'nvm compile failed:\n{comp1.stdout}\n{comp1.stderr}')
+            ran1 = run_cmd([*asan_exec_prefix(), to_runner_path(nexe)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(ran1.returncode, 0, f'nvm run failed:\n{ran1.stdout}\n{ran1.stderr}')
+            self.assertIn('NVM_REPLAY_GATE_AND_SD_ABORT_PASS', ran1.stdout)
+
+            tsrc = td / 'stop_tsan.c'
+            texe = td / 'stop_tsan.elf'
+            tsrc.write_text(tsan_harness, encoding='ascii', newline='\n')
+            comp2 = run_cmd([
+                'gcc', '-std=c11', '-O1', '-g', '-pthread', '-Wall', '-Wextra', '-Werror',
+                '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                '-fsanitize=thread', '-fno-omit-frame-pointer',
+                '-I', to_runner_path(ROOT / 'include'),
+                '-I', to_runner_path(ROOT / 'src'),
+                to_runner_path(tsrc),
+                to_runner_path(ROOT / 'src/services.c'),
+                to_runner_path(ROOT / 'src/memory.c'),
+                '-o', to_runner_path(texe),
+            ], capture_output=True, text=True, timeout=60)
+            self.assertEqual(comp2.returncode, 0, f'tsan compile failed:\n{comp2.stdout}\n{comp2.stderr}')
+            ran2 = run_cmd([to_runner_path(texe)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(ran2.returncode, 0, f'tsan run failed:\n{ran2.stdout}\n{ran2.stderr}')
+            self.assertIn('STOP_STATE_TSAN_PASS', ran2.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()

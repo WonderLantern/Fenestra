@@ -14,9 +14,13 @@
  * - On-card files live under <drive>:\FENESTRA\NVM\<TAG6>\B_<XX>.0/.1 (strict
  *   8.3 FAT32+exFAT names) with full 32-byte target_sha256 binding, monotonic
  *   generation counter, atomic A/B slot alternation, and IEEE CRC-32.
- * - At early boot (inside fx_port_nvm_guard_latch, before Create2nd), valid
- *   blocks are loaded from card into the Shadow Cache and replayed into their
- *   firmware-verified DataService PreparePhase RAM buffers.
+ * - At early boot (inside fx_port_nvm_guard_latch, before boot_settled / Create2nd),
+ *   valid blocks are loaded from card into the Shadow Cache and replayed into their
+ *   firmware-verified DataService PreparePhase RAM buffers. If activation occurs
+ *   after boot_settled (Zero-Early deferred or mid-session ON_DEMAND launch),
+ *   live PreparePhase RAM replay is suppressed (ram_writable returns 0) so live
+ *   Nikon DataService RAM is never overwritten while NOR guard & Shadow Cache
+ *   protection still activate cleanly.
  * - A background worker task flushes dirty blocks to the alternating A/B slot
  *   with debouncing during runtime and synchronously on shutdown cleanup. */
 #define FX_NVM_VIRTUAL_MAGIC "FNVM"

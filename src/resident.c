@@ -527,7 +527,7 @@ FxResult fx_resident_poll(FxResident *r) {
             FxResult stop_res = FX_OK;
             if (stop == 2u) {
                 fx_service_fault(&r->service);
-                if (r->service.stop_state == FX_SERVICE_STOP_FAULT_PENDING)
+                if (__atomic_load_n(&r->service.stop_state, __ATOMIC_ACQUIRE) == FX_SERVICE_STOP_FAULT_PENDING)
                     stop_res = FX_BUSY;
                 else {
                     stop_res = fx_platform_stop(&r->owner, 1u);
