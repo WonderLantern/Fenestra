@@ -399,6 +399,8 @@ static void handle_shutdown_event(void) {
     FxStartupService *startup = fx_port_core_startup(s);
     uint32_t ep = fx_startup_service_begin_shutdown(startup);
     signal_boot_ready(s);
+    FxWorkerWait *lw = fx_port_core_loader_wait(s);
+    if (lw && lw->initialized) fx_worker_wait_signal(lw);
     if (atomic_load_explicit(&s->loader_started, memory_order_acquire) &&
         !atomic_load_explicit(&s->task_start_error, memory_order_acquire)) {
         for (uint32_t i = 0u; i < 60u && !fx_startup_service_shutdown_completed(startup, ep); ++i) {

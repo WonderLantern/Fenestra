@@ -323,7 +323,7 @@ static int worker_entry_valid(const FxDiscoveredModule *entry,uint32_t capabilit
 static int worker_args_valid(void *allocation,uint32_t bytes,void *session_allocation,uint32_t session_bytes,
                              const FxDiscoveredModule *entry,uint32_t owner,uint32_t generation,
                              FxServiceBackend backend,FxWorkerWait *ready_wait,FxPortModuleWorker **out) {
-    if(!out || *out || !owner || owner>65535u || !generation || !backend.call || !backend.stop ||
+    if(!out || __atomic_load_n(out,__ATOMIC_ACQUIRE) || !owner || owner>65535u || !generation || !backend.call || !backend.stop ||
        !callback((uintptr_t)backend.call) || !callback((uintptr_t)backend.stop))return 0;
     if(!native_ram(allocation,bytes) || bytes<sizeof(FxPortModuleWorker) ||
        !native_ram(session_allocation,session_bytes) ||
@@ -366,7 +366,7 @@ FxResult fx_port_worker_init_pooled(void *allocation,uint32_t bytes,void *sessio
     w->service.wake_context=&w->wait;w->service.wake_callback=fx_worker_wait_signal;
     FxResult r=fx_port_session_init_stacks(session_allocation,session_bytes,entry->bytes,entry->image_bytes,entry->stacks,&w->session,&w->buffers);
     if(r!=FX_OK){fault_worker(w,r);return r;}
-    atomic_store_explicit(&w->phase,FX_PORT_WORKER_LOADING,memory_order_release);*out=w;
+    atomic_store_explicit(&w->phase,FX_PORT_WORKER_LOADING,memory_order_release);__atomic_store_n(out,w,__ATOMIC_RELEASE);
     return FX_OK;
 }
 FxResult fx_port_worker_launch_standalone(FxPortModuleWorker *w) {
@@ -382,7 +382,7 @@ FxResult fx_port_worker_start_preloaded(void *allocation,uint32_t bytes,void *se
     FxResult r=fx_port_worker_init_pooled(allocation,bytes,session_allocation,session_bytes,entry,owner,generation,
                                           capabilities,backend,ready_wait,preloaded,preloaded_capacity,preloaded_mem,out);
     if(r!=FX_OK)return r;
-    return fx_port_worker_launch_standalone(*out);
+    return fx_port_worker_launch_standalone(__atomic_load_n(out,__ATOMIC_ACQUIRE));
 }
 void *fx_port_worker_stack_top(const FxPortModuleWorker *w) {
     return (w && w->magic==MAGIC && w->buffers.kernel_stack)

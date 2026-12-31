@@ -3751,6 +3751,9 @@ FxResult fx_port_services_init(FxPortServices *svc, uint32_t o, uint32_t g, uint
 }
 FxResult fx_port_service_call(void *c, const FxServiceRequest *q, FxServiceReply *a) { (void)c;(void)q;(void)a; return FX_OK; }
 FxResult fx_port_service_stop(void *c, uint32_t p) { (void)c;(void)p; return FX_OK; }
+static _Atomic uint32_t g_nvm_latch_cnt = 0u;
+int fx_port_nvm_guard_latch(void) { atomic_fetch_add(&g_nvm_latch_cnt, 1u); return FX_OK; }
+int fx_port_stop_retained_service(FxPortServices *svc) { (void)svc; return 0; }
 FxResult fx_port_worker_init_pooled(void *wa, uint32_t wb, void *sa, uint32_t sb,
     const FxDiscoveredModule *dm, uint32_t o, uint32_t g, uint32_t caps, FxServiceBackend be,
     FxWorkerWait *rw, uint8_t *pre, uint32_t pc, FxIndexMemory pm, FxPortModuleWorker **out) {
@@ -4076,11 +4079,13 @@ int main(void) {
     fx_port_lifecycle_try_reclaim_el1(NULL, 0u, "ok");
 
     /* 6. Clean shutdown + pool destroy + lifecycle_ctrl release -> 0 B leaked under LSan! */
+    assert(atomic_load(&g_nvm_latch_cnt) >= 20u);
     fx_port_lifecycle_shutdown(&g_state);
     assert(fx_port_lifecycle_trigger(&g_state, FX_TRIGGER_VIDEO_MODE) == 0u);
     fx_port_pool_shutdown(pool);
     uint32_t tn = atomic_load(&g_th_n);
     for (uint32_t i = 0u; i < tn; ++i) assert(pthread_join(g_ths[i], NULL) == 0);
+    assert(fx_port_lifecycle_stop_retained(&g_state) == 0);
     fx_port_pool_destroy(pool);
     atomic_store(&g_state.worker_pool, NULL);
     FxPortLifecycleCtrl *ctrl = atomic_exchange(&g_state.lifecycle_ctrl, NULL);

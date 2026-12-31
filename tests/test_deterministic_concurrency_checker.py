@@ -3655,6 +3655,8 @@ FxResult fx_port_services_init(FxPortServices *svc, uint32_t o, uint32_t g, uint
 }
 FxResult fx_port_service_call(void *c, const FxServiceRequest *q, FxServiceReply *a) { (void)c;(void)q;(void)a; return FX_OK; }
 FxResult fx_port_service_stop(void *c, uint32_t p) { (void)c;(void)p; return FX_OK; }
+int fx_port_nvm_guard_latch(void) { return FX_OK; }
+int fx_port_stop_retained_service(FxPortServices *svc) { (void)svc; return 0; }
 FxResult fx_port_worker_init_pooled(void *wa, uint32_t wb, void *sa, uint32_t sb,
     const FxDiscoveredModule *dm, uint32_t o, uint32_t g, uint32_t caps, FxServiceBackend be,
     FxWorkerWait *rw, uint8_t *pre, uint32_t pc, FxIndexMemory pm, FxPortModuleWorker **out) {
@@ -3799,6 +3801,7 @@ int main(void) {
     fx_port_lifecycle_shutdown(&g_s8_state);
     FxPortWorkerPool *lp = atomic_exchange(&g_s8_state.worker_pool, NULL);
     if (lp) { fx_port_pool_shutdown(lp); s8_join_pool_threads(); fx_port_pool_destroy(lp); }
+    assert(fx_port_lifecycle_stop_retained(&g_s8_state) == 0);
     FxPortLifecycleCtrl *ctrl = atomic_exchange(&g_s8_state.lifecycle_ctrl, NULL);
     if (ctrl) fx_port_release(ctrl);
 
@@ -3938,6 +3941,7 @@ int main(void) {
     fx_port_lifecycle_shutdown(&g_s8_state);
     FxPortWorkerPool *lp = atomic_exchange(&g_s8_state.worker_pool, NULL);
     if (lp) { fx_port_pool_shutdown(lp); s8_join_pool_threads(); fx_port_pool_destroy(lp); }
+    assert(fx_port_lifecycle_stop_retained(&g_s8_state) == 0);
     FxPortLifecycleCtrl *ctrl = atomic_exchange(&g_s8_state.lifecycle_ctrl, NULL);
     if (ctrl) fx_port_release(ctrl);
 
@@ -4313,6 +4317,8 @@ FxResult fx_port_services_init(FxPortServices *svc, uint32_t o, uint32_t g, uint
 }
 FxResult fx_port_service_call(void *c, const FxServiceRequest *q, FxServiceReply *a) { (void)c;(void)q;(void)a; return FX_OK; }
 FxResult fx_port_service_stop(void *c, uint32_t p) { (void)c;(void)p; return FX_OK; }
+int fx_port_nvm_guard_latch(void) { return FX_OK; }
+int fx_port_stop_retained_service(FxPortServices *svc) { (void)svc; return 0; }
 FxResult fx_port_worker_init_pooled(void *wa, uint32_t wb, void *sa, uint32_t sb,
     const FxDiscoveredModule *dm, uint32_t o, uint32_t g, uint32_t caps, FxServiceBackend be,
     FxWorkerWait *rw, uint8_t *pre, uint32_t pc, FxIndexMemory pm, FxPortModuleWorker **out) {

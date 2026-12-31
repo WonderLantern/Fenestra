@@ -1,6 +1,8 @@
 # Fenestra v1.0
 
-> **Fenestra v1.0 (`1.0.0`):** Card-boot camera firmware extension runtime with keyless [AnyZCam](https://github.com/AnyZcam) `.zplugin` installation, `FNB3+FPI1` PIE DDR byte-identical universal Core (`BOOT.BIN`, `467,280 B`, `866` dynamic exports, `<= 16 MiB` DDR ceiling) & thin pure-data camera Ports (`FxCorePort v4`, `<= 24 KiB`, `<= 25` Core IAT imports, `0` Core C functions, `"FXPORT-ABI-v4:"` semantic ABI decoupling), declarative 4-tier module lifecycle (`DORMANT` / `ONESHOT` / `ON_DEMAND` / `RESIDENT`) with tiered early-vs-deferred boot barrier (zero-early instant release), single-pass `INDEX.FXC` v2 catalog caching (`152 B` entries, GPR HW CRC-32), and reusable EL0 worker pooling, unified `SOLID + SNOR_USER + Live DDR` `FNOR` v1/v2 overlays, slot 0 (`"A:"`) exclusive multi-camera single-card support, UTF-16LE Safe Format card protection, latched `DataService` internal-NVM guard with Card-Backed Virtual NVM (`A/B` CRC-32), 7-row `About` menu, and decoupled 9/9 `USB Debug` (`op = 9/10/11/12`, `FXP1` `200 B` boot-perf telemetry, `16 × 16 MiB` binary loader, `256 KiB` PTP, `128 KiB` `FXL3` Linux bridge, Windows/Linux/macOS). **Qualification status: `physical_qualified: false`** — offline static, sanitizer, multi-ROM disassembly, Unicorn, and 4-core QEMU verification do not replace physical camera hardware testing.
+> **Fenestra v1.0 (`1.0.0`):** Card-boot camera firmware extension runtime with keyless [AnyZCam](https://github.com/AnyZcam) `.zplugin` installation, `FNB3+FPI1` PIE DDR byte-identical universal Core (`BOOT.BIN`, `467,288 B`, `867` dynamic exports, `<= 16 MiB` DDR ceiling) & thin pure-data camera Ports (`FxCorePort v4`, `<= 24 KiB`, `<= 25` Core IAT imports, `0` Core C functions, `"FXPORT-ABI-v4:"` semantic ABI decoupling), declarative 4-tier module lifecycle (`DORMANT` / `ONESHOT` / `ON_DEMAND` / `RESIDENT`) with tiered early-vs-deferred boot barrier (zero-early instant release), single-pass `INDEX.FXC` v2 catalog caching (`152 B` entries, GPR HW CRC-32), and reusable EL0 worker pooling, unified `SOLID + SNOR_USER + Live DDR` `FNOR` v1/v2 overlays, slot 0 (`"A:"`) exclusive multi-camera single-card support, UTF-16LE Safe Format card protection, latched `DataService` internal-NVM guard with Card-Backed Virtual NVM (`A/B` CRC-32), 7-row `About` menu, and decoupled 9/9 `USB Debug` (`op = 9/10/11/12`, `FXP1` `200 B` boot-perf telemetry, `16 × 16 MiB` binary loader, `256 KiB` PTP, `128 KiB` `FXL3` Linux bridge, Windows/Linux/macOS). **Qualification status: `physical_qualified: false`** — offline static, sanitizer, multi-ROM disassembly, Unicorn, and 4-core QEMU verification do not replace physical camera hardware testing.
+
+> **Attribution & Noncommercial Notice:** Fenestra is authored by **Xizhe Wang and the Fenestra contributors** (`Copyright (c) 2026 Xizhe Wang and the Fenestra contributors`) under **[PolyForm Noncommercial 1.0.0](LICENSE)** with the **[Commercial Photography Permission](EXCEPTIONS.md)**. You **must** retain all copyright, author attribution, `Required Notice:`, `LICENSE`, `NOTICE`, `EXCEPTIONS.md`, and in-camera `About` attribution notices. **Removing or obscuring attribution, selling/reselling/renting/paywalling Fenestra or derivative builds/modules, or providing paid flashing, installation, activation, or update services to third parties is strictly prohibited.** See [Attribution, Prohibited Uses, and License](#attribution-prohibited-uses-and-license) below.
 
 **Bricking risk is still there, but we found ways to unbrick your brick😋.**
 
@@ -83,6 +85,32 @@ For a module targeting an already supported profile, begin with [Module developm
 - [Testing and compatibility](docs/validation.md)
 - [Contributing and releases](docs/publication.md)
 
-## License
+## Attribution, Prohibited Uses, and License
 
-[PolyForm Noncommercial 1.0.0](LICENSE), with a separate [commercial photography permission](EXCEPTIONS.md). Commercial photography, filmmaking, and paid shooting assignments are permitted. The permission does not authorize selling covered software or modules, or providing paid flashing services to third parties; derivative `.wlm` modules incorporating Fenestra code remain under PolyForm Noncommercial 1.0.0 and `EXCEPTIONS.md`. Separately licensed dependencies retain their own terms.
+Fenestra is created and maintained by **Xizhe Wang and the Fenestra contributors** and is licensed under **[PolyForm Noncommercial License 1.0.0](LICENSE)** (`PolyForm-Noncommercial-1.0.0`), together with the separate **[Commercial Photography Permission](EXCEPTIONS.md)** and **[NOTICE](NOTICE)**.
+
+### Mandatory Attribution (Must Be Retained)
+
+Any copy, redistribution, repackaged memory-card bundle, modified build, or derivative work based on Fenestra **must** preserve all original authorship, copyright, and license notices intact:
+
+- Keep the unmodified [LICENSE](LICENSE), [EXCEPTIONS.md](EXCEPTIONS.md), and [NOTICE](NOTICE) files with every copy or distribution.
+- Retain the mandatory `Required Notice:` line required by the PolyForm `Notices` clause:
+  > `Required Notice: Fenestra (Copyright (c) 2026 Xizhe Wang and the Fenestra contributors). Not affiliated with or endorsed by Nikon or RED.`
+- Preserve source-file attribution/copyright notices and the in-camera `About` (`0x7002`) author, copyright, license, and credits attribution.
+
+### Strictly Prohibited Uses
+
+The following activities are **not authorized** under [LICENSE](LICENSE) or [EXCEPTIONS.md](EXCEPTIONS.md):
+
+- **Removing, stripping, replacing, or hiding attribution:** You may not delete, obscure, or tamper with author credits (`Xizhe Wang` and Fenestra contributors), copyright headers, `Required Notice:`, `NOTICE`, `LICENSE`, `EXCEPTIONS.md`, or the in-camera `About` attribution.
+- **Commercial resale or distribution of the software:** You may not sell, resell, rent, lease, charge for access to, paywall, bundle for sale (including pre-loaded memory cards or paid download packs), or commercially distribute Fenestra, modified builds, or derivative `.wlm` modules incorporating Fenestra code.
+- **Paid flashing, installation, or servicing:** You may not charge third parties for installing, flashing, activating, unlocking, configuring, or updating Fenestra on cameras.
+- **Incompatible relicensing:** Derivative `.wlm` modules, patches, and adaptations that incorporate Fenestra project code remain governed by [PolyForm Noncommercial 1.0.0](LICENSE) and [EXCEPTIONS.md](EXCEPTIONS.md) with respect to that project code and may not be relicensed under commercial or incompatible terms.
+
+Under the `Violations` clause of [PolyForm Noncommercial 1.0.0](LICENSE), violating these terms ends your licenses unless cured in full within 32 days of first written notice.
+
+### Permitted Uses
+
+- **Noncommercial use:** Personal, hobby, research, educational, and other noncommercial use, modification, and redistribution are permitted under [PolyForm Noncommercial 1.0.0](LICENSE) when all required notices are kept intact.
+- **Commercial photography and filmmaking (`EXCEPTIONS.md`):** Installing, running, internally reproducing, and modifying Fenestra to operate cameras you own or operate and produce photographs, video, or audio (including paid assignments, employment, commercial filmmaking, and internal business production) is explicitly permitted. Output photographs, video, and audio created with the camera are not covered by Fenestra's license and require no Fenestra attribution.
+- **Independent third-party modules & dependencies:** Independently authored `.wlm` modules that do **not** incorporate Fenestra project code remain under their authors' own rights. Separately licensed dependencies retain their own terms. No rights to Nikon or RED firmware, trademarks, or third-party materials are granted.

@@ -1189,9 +1189,11 @@ FxCapacityRegistry *fx_port_core_capacity(FxPortState *s) { (void)s; return &g_c
 FxWorkerWait *fx_port_core_loader_wait(FxPortState *s) { (void)s; return &g_lwait; }
 FxPtp *fx_port_core_ptp(FxPortState *s) { (void)s; return &g_ptp; }
 FxHookRegistry *fx_port_core_hooks(FxPortState *s) { (void)s; return NULL; }
+static _Atomic uint32_t g_mark_persistent = 0u;
 FxResult fx_port_services_init(FxPortServices *s, uint32_t o, uint32_t g, uint32_t c) {
     s->platform.owner = o; s->platform.generation = g; s->platform.capabilities = c;
     atomic_store(&s->platform.phase, FX_OWNER_RUNNING);
+    if (atomic_load(&g_mark_persistent)) s->platform.nor_auto_cookie = 0xCAFEu;
     return FX_OK;
 }
 FxResult fx_port_service_call(void *c, const FxServiceRequest *q, FxServiceReply *a) { (void)c;(void)q;(void)a; return FX_OK; }
@@ -1203,6 +1205,27 @@ FxResult fx_port_session_layout_stacks(uint32_t pb, uint32_t ib, FxModuleStacks 
 static _Atomic uint32_t g_el1_reclaims = 0u;
 static _Atomic uint32_t g_fast_finish = 0u;
 static _Atomic uint32_t g_hammer_stop = 0u;
+static _Atomic uint32_t g_nvm_latch_calls = 0u;
+static _Atomic int g_nvm_latch_rc = FX_OK;
+static _Atomic uint32_t g_retained_stop_calls = 0u;
+static _Atomic uint32_t g_retained_stop_busy_left = 0u;
+static FxPortServices *g_last_retained_svc = NULL;
+int fx_port_nvm_guard_latch(void) {
+    atomic_fetch_add(&g_nvm_latch_calls, 1u);
+    return atomic_load(&g_nvm_latch_rc);
+}
+int fx_port_stop_retained_service(FxPortServices *svc) {
+    if (!svc) return 0;
+    g_last_retained_svc = svc;
+    atomic_fetch_add(&g_retained_stop_calls, 1u);
+    uint32_t left = atomic_load(&g_retained_stop_busy_left);
+    if (left > 0u) {
+        atomic_store(&g_retained_stop_busy_left, left - 1u);
+        return 1;
+    }
+    svc->platform.nor_auto_cookie = 0u;
+    return 0;
+}
 void fx_resident_request_stop(FxResident *r, uint32_t p) { (void)r;(void)p; }
 FxResult fx_resident_poll(FxResident *r) { (void)r; return FX_OK; }
 int fx_resident_reclaim_eligible(const FxResident *r, const FxHookRegistry *h) { (void)h; return r != NULL ? 1 : 0; }
@@ -1367,9 +1390,15 @@ int main(void) {
     assert(fx_port_lifecycle_cache_load(&st, inv, 3u, sha, &loaded, &lcnt) == FX_EMPTY);
     sha[0] ^= 1u;
 
-    /* 2. ON_DEMAND 20x USB trigger/leave cycles -> 1 RTOS task created, 0 B retained module RAM! */
+    /* 2. ON_DEMAND fail-closed NVM guard latch + 20x USB trigger/leave cycles -> 1 RTOS task, 0 B retained RAM! */
     FxPortWorkerPool *pool = fx_port_ensure_worker_pool(&st);
     uint32_t baseline_allocs = atomic_load(&g_live_allocs);
+    atomic_store(&g_nvm_latch_calls, 0u);
+    atomic_store(&g_nvm_latch_rc, FX_IO);
+    assert(fx_port_lifecycle_trigger(&st, FX_TRIGGER_USB_CONNECTED) == 0u);
+    assert(atomic_load(&g_nvm_latch_calls) == 1u);
+    assert(atomic_load(&g_live_allocs) == baseline_allocs);
+    atomic_store(&g_nvm_latch_rc, FX_OK);
     for (uint32_t cycle = 0u; cycle < 20u; ++cycle) {
         assert(fx_port_lifecycle_trigger(&st, FX_TRIGGER_USB_CONNECTED) == 1u);
         assert(fx_port_lifecycle_leave(&st, FX_TRIGGER_USB_CONNECTED) == 1u);
@@ -1380,6 +1409,7 @@ int main(void) {
         uint32_t expected_live = baseline_allocs + 1u;
         assert(atomic_load(&g_live_allocs) == expected_live);
     }
+    assert(atomic_load(&g_nvm_latch_calls) == 21u);
     FxPortPoolStats pst;
     fx_port_pool_stats(pool, &pst);
     assert(pst.tasks_created == 1u && pst.jobs_completed == 20u && pst.jobs_reclaimed == 20u);
@@ -1417,6 +1447,37 @@ int main(void) {
         fx_port_task_delay_ticks(1u);
     }
     fx_port_task_delay_ticks(5u);
+
+    /* 4b. Persistent ON_DEMAND service survives finish, blocks duplicate re-trigger, and stops cleanly on shutdown */
+    FxDiscoveredModule persist_mod; memset(&persist_mod, 0, sizeof(persist_mod));
+    strcpy(persist_mod.id, "pnd"); strcpy(persist_mod.file, "pnd.wlm");
+    persist_mod.bytes = 512u; persist_mod.image_bytes = 4096u;
+    persist_mod.entry_abi = FX_MODULE_ENTRY_SERVICES; persist_mod.required = FX_SDK_QUERY; persist_mod.enabled = 1u;
+    assert(fx_port_lifecycle_register_ondemand(&st, &persist_mod, FX_TRIGGER_VIDEO_MODE) == FX_OK);
+    atomic_store(&g_fast_finish, 1u);
+    atomic_store(&g_mark_persistent, 1u);
+    uint32_t before_persist = atomic_load(&g_live_allocs);
+    assert(fx_port_lifecycle_trigger(&st, FX_TRIGGER_VIDEO_MODE) == 1u);
+    while (fx_port_pool_busy_count(pool) != 0u) fx_port_task_delay_ticks(1u);
+    fx_port_task_delay_ticks(5u);
+    atomic_store(&g_mark_persistent, 0u);
+    atomic_store(&g_fast_finish, 0u);
+    /* Retained persistent service MUST keep svc + binding.metadata row live (+2 allocs) and block duplicate launch */
+    assert(atomic_load(&g_live_allocs) == before_persist + 2u);
+    assert(fx_port_lifecycle_trigger(&st, FX_TRIGGER_VIDEO_MODE) == 0u);
+    /* Shutdown stop_retained must poll until service quiesces (1 BUSY -> 0 OK) */
+    atomic_store(&g_retained_stop_calls, 0u);
+    atomic_store(&g_retained_stop_busy_left, 1u);
+    assert(fx_port_lifecycle_stop_retained(&st) == 1);
+    assert(fx_port_lifecycle_stop_retained(&st) == 0);
+    assert(atomic_load(&g_retained_stop_calls) == 2u);
+    assert(g_last_retained_svc != NULL);
+    /* Release retained service allocation in test teardown so LSan proves 0 leaks */
+    (void)fx_account_release(&g_last_retained_svc->accounting.allocation, sizeof(*g_last_retained_svc), 1u, 1u);
+    fx_platform_destroy(&g_last_retained_svc->platform);
+    assert(fx_account_destroy(&g_last_retained_svc->accounting.state) == FX_OK);
+    fx_port_release(g_last_retained_svc);
+    g_last_retained_svc = NULL;
 
     /* 5. #320 Bug 3 regression: submit-fail concurrent with fx_port_lifecycle_leave() (Dekker drain, 0 UAF/leak) */
     fx_port_pool_shutdown(pool);

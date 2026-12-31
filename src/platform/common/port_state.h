@@ -217,6 +217,7 @@ uint32_t fx_port_lifecycle_trigger(FxPortState *s, uint32_t trigger_mask);
 uint32_t fx_port_lifecycle_leave(FxPortState *s, uint32_t trigger_mask);
 void fx_port_lifecycle_poll(FxPortState *s);
 void fx_port_lifecycle_shutdown(FxPortState *s);
+int fx_port_lifecycle_stop_retained(FxPortState *s);
 FxResult fx_port_lifecycle_cache_load(FxPortState *s, const FxDiscoveredModule *inv, uint32_t inv_count,
                                       const uint8_t target_sha[32], FxIndexCacheEntry **out_entries, uint32_t *out_count);
 void fx_port_lifecycle_cache_save(FxPortState *s, const FxIndexCacheEntry *entries, uint32_t count,

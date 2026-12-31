@@ -14,6 +14,7 @@ __attribute__((weak)) int fx_port_dir_snapshot_bind_io(const FxPortState *s, con
 __attribute__((weak)) int fx_port_dir_snapshot_index_present(const FxPortState *s);
 __attribute__((weak)) void fx_port_dir_snapshot_free(FxPortState *s);
 __attribute__((weak)) int fx_port_lifecycle_cache_hydrate(const FxIndexCacheEntry *cache, uint32_t cache_cnt, FxDiscoveredModule *entry, uint32_t *tier, uint32_t *mask, uint32_t *boot_flags);
+__attribute__((weak)) int fx_port_lifecycle_stop_retained(FxPortState *s);
 
 enum { FX_LOADER_SINGLE_READ_MAX = 262144u, FX_LOADER_PRELOAD_BUDGET = 4u * 1024u * 1024u,
        FX_LOADER_PREFLIGHT_MAX = 2048u, FX_LOADER_MAX_INFLIGHT = 4u };
@@ -487,6 +488,7 @@ FxResult fx_port_startup_stop(void *context, uint32_t ep) {
         else if (svc && !pool_busy && fx_port_stop_retained_service(svc)) pending = 1;
     }
     fx_port_slot_read_leave(s);
+    if (!pool_busy && fx_port_lifecycle_stop_retained && fx_port_lifecycle_stop_retained(s)) pending = 1;
     if (pending) return FX_BUSY;
 #if defined(FX_UNIVERSAL_CORE) || defined(FX_CARD_PORT_INPUTS)
     const FxPortServicesV4 *svc = fx_core_services();

@@ -1,6 +1,7 @@
 #include "port_state.h"
 #include "fenestra_module_lifecycle.h"
 #include "fenestra_memory.h"
+#include "fenestra_nvm_guard.h"
 #include "fenestra_platform_native.h"
 #include <stdatomic.h>
 
@@ -8,7 +9,8 @@ enum {
     FX_PORT_ON_DEMAND_MAX = 64u,
     FX_ONDEMAND_INACTIVE  = 0u,
     FX_ONDEMAND_LOADING   = 1u,
-    FX_ONDEMAND_ACTIVE    = 2u
+    FX_ONDEMAND_ACTIVE    = 2u,
+    FX_ONDEMAND_RETAINED  = 3u
 };
 
 typedef struct {
@@ -21,6 +23,7 @@ typedef struct {
     _Atomic uint32_t state;
     uint32_t reserved;
     _Atomic(FxPortModuleWorker *) active_worker;
+    _Atomic(FxPortServices *) retained_svc;
 } FxPortOnDemandSlot;
 _Static_assert(sizeof(FxPortOnDemandSlot) <= 256u, "compact on-demand stub <= 256B");
 
@@ -53,11 +56,14 @@ static void ondemand_on_reclaim(void *ctx, uint32_t slot_id, const char *id, uin
     FxPortLifecycleCtrl *c = ctx; (void)id; (void)ph; (void)err;
     if (!c || slot_id >= FX_PORT_ON_DEMAND_MAX) return;
     FxPortOnDemandSlot *sl = &c->slots[slot_id];
+    FxPortServices *svc = atomic_load_explicit(&sl->retained_svc, memory_order_acquire);
+    int keep = svc && fx_port_owner_has_persistent_state(&svc->platform);
+    if (!keep) atomic_store_explicit(&sl->retained_svc, 0, memory_order_seq_cst);
     atomic_store_explicit(&sl->active_worker, 0, memory_order_seq_cst);
     while (atomic_load_explicit(&c->slot_readers, memory_order_seq_cst) != 0u)
         (void)fx_port_task_delay_ticks(1u);
     atomic_fetch_add_explicit(&c->unloads, 1u, memory_order_relaxed);
-    atomic_store_explicit(&sl->state, FX_ONDEMAND_INACTIVE, memory_order_release);
+    atomic_store_explicit(&sl->state, keep ? FX_ONDEMAND_RETAINED : FX_ONDEMAND_INACTIVE, memory_order_release);
 }
 
 FxResult fx_port_lifecycle_register_ondemand(FxPortState *s, const FxDiscoveredModule *entry, uint32_t trigger_mask) {
@@ -89,7 +95,10 @@ FxResult fx_port_lifecycle_register_ondemand(FxPortState *s, const FxDiscoveredM
 
 static int launch_ondemand_slot(FxPortState *s, FxPortLifecycleCtrl *c, uint32_t idx) {
     FxPortOnDemandSlot *sl = &c->slots[idx];
-    if (sl->entry_abi != FX_MODULE_ENTRY_SERVICES || !sl->image_bytes) return 0;
+    if (sl->entry_abi != FX_MODULE_ENTRY_SERVICES || !sl->image_bytes ||
+        atomic_load_explicit(&sl->retained_svc, memory_order_acquire))
+        return 0;
+    if (fx_port_nvm_guard_latch() != FX_OK) return 0;
     FxPortWorkerPool *pool = fx_port_ensure_worker_pool(s);
     if (!pool) return 0;
     FxDiscoveredModule dm;
@@ -138,6 +147,7 @@ static int launch_ondemand_slot(FxPortState *s, FxPortLifecycleCtrl *c, uint32_t
     if (r == FX_OK) {
         /* Publish ACTIVE before submit so a fast worker completing ondemand_on_reclaim()
          * cannot have its INACTIVE reset overwritten after submit returns. */
+        atomic_store_explicit(&sl->retained_svc, svc, memory_order_release);
         atomic_store_explicit(&sl->state, FX_ONDEMAND_ACTIVE, memory_order_release);
         atomic_store_explicit(&sl->active_worker, pw, memory_order_seq_cst);
         FxPortPoolJob job = {pw, sess, sbytes, svc, 1u, 0u, idx, mem, ondemand_on_reclaim, c};
@@ -146,6 +156,7 @@ static int launch_ondemand_slot(FxPortState *s, FxPortLifecycleCtrl *c, uint32_t
             atomic_fetch_add_explicit(&c->loads, 1u, memory_order_relaxed);
             return 1;
         }
+        atomic_store_explicit(&sl->retained_svc, 0, memory_order_seq_cst);
         atomic_store_explicit(&sl->active_worker, 0, memory_order_seq_cst);
         while (atomic_load_explicit(&c->slot_readers, memory_order_seq_cst) != 0u)
             (void)fx_port_task_delay_ticks(1u);
@@ -208,6 +219,21 @@ void fx_port_lifecycle_shutdown(FxPortState *s) {
     if (!c) return;
     atomic_store_explicit(&c->shutting_down, 1u, memory_order_seq_cst);
     (void)fx_port_lifecycle_leave(s, FX_TRIGGER_KNOWN_MASK);
+}
+
+int fx_port_lifecycle_stop_retained(FxPortState *s) {
+    FxPortLifecycleCtrl *c = s ? atomic_load_explicit(&s->lifecycle_ctrl, memory_order_acquire) : 0;
+    if (!c) return 0;
+    uint32_t n = atomic_load_explicit(&c->count, memory_order_acquire);
+    int pending = 0;
+    for (uint32_t i = 0u; i < n; ++i) {
+        FxPortOnDemandSlot *sl = &c->slots[i];
+        FxPortServices *svc = atomic_load_explicit(&sl->retained_svc, memory_order_acquire);
+        if (svc && !atomic_load_explicit(&sl->active_worker, memory_order_acquire) &&
+            fx_port_stop_retained_service(svc))
+            pending = 1;
+    }
+    return pending;
 }
 
 FxResult fx_port_lifecycle_cache_load(FxPortState *s, const FxDiscoveredModule *inv, uint32_t inv_count,

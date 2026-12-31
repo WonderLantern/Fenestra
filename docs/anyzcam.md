@@ -17,7 +17,7 @@ Running `python fenestra.py dist` produces two AnyZCam installation modes under 
   - `z9-fenestra-c533-loader.zplugin` (`Nikon Z9`, `C 5.33`)
   - `z6iii-fenestra-c201-loader.zplugin` (`Nikon Z6III`, `C 2.01`)
 - **Card runtime directory** (`card/FENESTRA/`):
-  - `FENESTRA/BOOT.BIN` — single shared byte-identical `FNB3+FPI1` PIE DDR universal Core (`467,280 B`, `866` dynamic exports, `0` dead exports, `<= 16 MiB` DDR ceiling, `FxCorePort v4` `core_abi_sha256 = 29107a6f00b285b5c412e02740a1e482e1f20909751a599a98a1414c836d1bba`)
+  - `FENESTRA/BOOT.BIN` — single shared byte-identical `FNB3+FPI1` PIE DDR universal Core (`467,288 B`, `867` dynamic exports, `0` dead exports, `<= 16 MiB` DDR ceiling, `FxCorePort v4` `core_abi_sha256 = 29107a6f00b285b5c412e02740a1e482e1f20909751a599a98a1414c836d1bba`)
   - `FENESTRA/PORTS/P_<TAG6>.BIN` — thin pure-data per-firmware PIE DDR Ports (`21,308–21,328 B`, `<= 24 KiB` ceiling, `22` Core IAT imports `<= 25`, `52` routes, `1,248 B` veneer island, `0` Core C functions)
   - `FENESTRA/INDEX.FXC` — auto-generated validated module catalog cache (`"FXIC"` v2, `64 B` header + `152 B` entries, IEEE CRC-32 + `target_sha256` + 64-bit directory fingerprint + `boot_flags`)
   - Optional `.wlm` modules (target-pinned or `--portable` EL0 modules; keep stems `<= 8` chars for FAT32; supports `--lifecycle-tier {resident,oneshot,on-demand,dormant}`) and `.nor` overlays
